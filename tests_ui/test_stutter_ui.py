@@ -49,6 +49,15 @@ BINARY = ROOT / "target" / "debug" / SUPPORTED_BINARY_NAME
 
 SEED = "00" * 32
 
+# **La sección de microsatélites** es obligatoria desde el 29/10/2026 para
+# declarar un locus (REQ-CONF-142), y con ella el locus tiene que coincidir con
+# un tramo detectado (REQ-REF-40). Lo que estas pruebas comprueban no es la
+# detección, así que la sección se limita a una región que contiene el tracto
+# `(CA)15` de 101..130 con seis bases de margen a cada lado: el catálogo es
+# exactamente el de antes, el locus declarado y ninguno más. Sin la región, los
+# flancos de `G` serían loci detectados con alelos generados, y la fila de la
+# matriz en chr1:20 retiraría uno de ellos. El deslizamiento común no lo usa
+# nadie: el locus declara sus alelos.
 SCENARIO = f"""config_kind = "general"
 schema_version = "4"
 seed = "{SEED}"
@@ -62,6 +71,17 @@ fasta = "reference.fa"
 id = "chr1"
 class = "chromosome"
 length = 400
+
+[reference.repeat_detection]
+
+[reference.repeat_detection.slippage]
+model = "stepwise"
+mean_events = 1.0
+
+[[reference.repeat_detection.regions]]
+sequence = "chr1"
+start = 95
+end = 136
 
 [[reference.repeat_loci]]
 id = "STR-1"
@@ -256,7 +276,10 @@ class StutterEditorTest(unittest.TestCase):
 
         Referencia, locus con su motivo, alelos, frecuencias y tasa. Una
         interfaz con parámetros de tartamudeo y sin forma de declarar el locus
-        produciría un documento sin `reference.repeat_loci`.
+        produciría un documento sin `reference.repeat_loci`. Desde el
+        29/10/2026 hace falta además la sección de microsatélites, sin la cual
+        el locus no existe (REQ-CONF-142): una interfaz que la perdiera al
+        escribir produciría un documento que el simulador rechaza.
 
         **Esto es una comprobación de texto y nada más**, y por eso no basta
         para cerrar la contradicción C-6: pasaría igual si Rust rechazara el
@@ -265,6 +288,7 @@ class StutterEditorTest(unittest.TestCase):
 
         form = parse_general_toml(SCENARIO)
         rendered = render_general_toml(form)
+        self.assertIn("[reference.repeat_detection.slippage]", rendered)
         self.assertIn("[[reference.repeat_loci]]", rendered)
         self.assertIn('motif = "CA"', rendered)
         self.assertIn("[[reference.repeat_loci.alleles]]", rendered)

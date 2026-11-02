@@ -181,6 +181,47 @@ class RepeatAdmissionForm:
 
 
 @dataclass(eq=True)
+class DetectionRegionRow:
+    """Una región a la que se limita la detección.
+
+    En coordenadas de la referencia **final**, base uno y cerrada (DP-SSR-18):
+    con un tracto insertado, ya desplazadas. Si cabe en su secuencia y si se
+    solapa con otra lo decide el lector de Rust, que conoce la referencia final.
+    """
+
+    sequence: str
+    start: int
+    end: int
+
+
+@dataclass(eq=True)
+class RepeatDetectionForm:
+    """La sección de microsatélites, `[reference.repeat_detection]` (REQ-CONF-142).
+
+    Su **presencia** activa la detección; sin ella no hay microsatélites.
+
+    **Ningún campo tiene valor por omisión aquí**, y menos que ninguno el
+    deslizamiento común: el modelo y la media de pasos se exigen sin valor
+    oculto, y si el usuario no los escribe el documento sale sin ellos para que
+    el lector lo rechace (REQ-UI-17). Por eso no se reutiliza
+    `RepeatSlippageForm`, que trae `"stepwise"` y `"1.0"` de partida: con ella,
+    un campo olvidado se rellenaría solo. Los números se conservan como
+    literales, igual que en el resto del editor.
+
+    `min_copies` y `max_units` ausentes son los valores de omisión de Rust;
+    `regions` ausente es la referencia entera.
+    """
+
+    slippage_model: str | None = None
+    slippage_mean_events: str | None = None
+    slippage_expansion_bias: str | None = None
+    slippage_step_units: int | None = None
+    min_copies: list[int] | None = None
+    max_units: int | None = None
+    regions: list[DetectionRegionRow] | None = None
+
+
+@dataclass(eq=True)
 class ReferenceForm:
     kind: str
     id: str
@@ -192,6 +233,8 @@ class ReferenceForm:
     max_tract_output_bases: int | None = None
     # Nombre de la referencia final cuando algún locus inserta su tracto.
     inserted_reference_id: str | None = None
+    # La sección de microsatélites; sin ella, ni detección ni loci declarados.
+    repeat_detection: RepeatDetectionForm | None = None
 
 
 @dataclass(eq=True)
@@ -597,6 +640,17 @@ def direct_event_from_editor_row(row: Mapping[str, Any], path: str) -> DirectEve
 # para generar loci al azar: ni una ni otra pertenecen a este corte, y una
 # columna que las pidiera sería una promesa que el simulador no cumple.
 
+# Suelos de copias de la detección por longitud de motivo, de 1 a 6 pb, y tope
+# de unidades de un detectado: **los mismos que Rust lleva dentro**
+# (`src/repeat_detection.rs`). Aquí solo sirven para que la tabla del panel
+# aparezca con lo que el simulador usaría de todos modos y para decir en la
+# etiqueta qué significa dejar el tope vacío; la autoridad sigue siendo Rust, y
+# `tests_ui/test_repeat_detection_ui.py` comprueba contra la configuración
+# efectiva que las dos copias coinciden. **El deslizamiento común no tiene
+# constante aquí, a propósito**: no tiene valor por omisión (REQ-CONF-142).
+DETECTION_DEFAULT_MIN_COPIES = (8, 6, 6, 6, 5, 4)
+DETECTION_DEFAULT_MAX_UNITS = 200
+
 
 def stutter_motif_rate_editor_rows(
     stutter: StutterForm | None,
@@ -924,6 +978,126 @@ def stutter_from_editor_rows(
     )
 
 
+def repeat_detection_min_copies_editor_rows(
+    detection: RepeatDetectionForm | None,
+) -> list[dict[str, Any]]:
+    """Los seis suelos de copias, **siempre los seis**, con los de omisión puestos.
+
+    Como la tabla de tasas del tartamudeo: no crece ni encoge, porque el
+    detector mira motivos de 1 a 6 pb y ningún otro.
+    """
+    declared = (
+        detection.min_copies
+        if detection is not None and detection.min_copies is not None
+        else list(DETECTION_DEFAULT_MIN_COPIES)
+    )
+    return [
+        {"order": length, "motif_length_bases": length, "min_copies": declared[length - 1]}
+        for length in range(1, len(DETECTION_DEFAULT_MIN_COPIES) + 1)
+    ]
+
+
+def repeat_detection_region_editor_rows(
+    detection: RepeatDetectionForm | None,
+) -> list[dict[str, Any]]:
+    return [
+        {"order": order, "sequence": region.sequence, "start": region.start, "end": region.end}
+        for order, region in enumerate(
+            (detection.regions or []) if detection is not None else [], start=1
+        )
+    ]
+
+
+def repeat_detection_from_editor_rows(
+    enabled: bool,
+    min_copies_rows: Sequence[Mapping[str, Any]],
+    max_units: str,
+    slippage_model: str,
+    slippage_mean_events: str,
+    slippage_expansion_bias: str,
+    slippage_step_units: str,
+    region_rows: Sequence[Mapping[str, Any]],
+) -> RepeatDetectionForm | None:
+    """Reconstruye la sección de microsatélites desde los controles del panel.
+
+    Vive aquí y no dentro del cuaderno por la misma razón que la del
+    tartamudeo: una función con nombre puede probarse.
+
+    - Sin el interruptor no hay sección, escriba lo que se escriba debajo: la
+      presencia de la sección es lo que activa la detección.
+    - **El deslizamiento común se toma tal cual**: una celda vacía queda
+      ausente y el documento sale sin ese campo, de modo que el lector lo
+      rechaza nombrándolo (REQ-UI-17). Nada se rellena aquí.
+    - Los seis suelos que coinciden con los de omisión **no cuentan como
+      declarados** y no se escriben: el resultado efectivo es el mismo, y así
+      activar la detección sin tocarlos no añade una clave que nadie escribió.
+      Basta con cambiar uno para que se escriban los seis, que es la forma que
+      el contrato exige.
+    - Una región sin secuencia es el borrador vacío y se omite; sin ninguna,
+      se barre la referencia entera.
+    """
+    if not enabled:
+        return None
+    path = "reference.repeat_detection"
+    by_length: dict[int, int] = {}
+    for row in min_copies_rows:
+        length = editor_integer(row.get("motif_length_bases"), f"{path}.min_copies")
+        if length not in range(1, len(DETECTION_DEFAULT_MIN_COPIES) + 1) or length in by_length:
+            raise EditorError(
+                f"{path}.min_copies",
+                "la tabla lleva una fila por longitud de motivo, de 1 a 6 pb, sin repetir",
+            )
+        by_length[length] = _checked_positive_u64(
+            editor_integer(row.get("min_copies"), f"{path}.min_copies[{length - 1}]"),
+            f"{path}.min_copies[{length - 1}]",
+        )
+    if len(by_length) != len(DETECTION_DEFAULT_MIN_COPIES):
+        raise EditorError(
+            f"{path}.min_copies", "se exige un suelo por cada longitud de motivo, de 1 a 6 pb"
+        )
+    min_copies = [by_length[length] for length in sorted(by_length)]
+    model = str(slippage_model or "").strip()
+    mean_events = str(slippage_mean_events or "").strip()
+    regions = [
+        DetectionRegionRow(
+            sequence=str(row["sequence"]).strip(),
+            start=_checked_positive_u64(
+                editor_integer(row.get("start"), f"{path}.regions[{index}].start"),
+                f"{path}.regions[{index}].start",
+            ),
+            end=_checked_positive_u64(
+                editor_integer(row.get("end"), f"{path}.regions[{index}].end"),
+                f"{path}.regions[{index}].end",
+            ),
+        )
+        for index, row in enumerate(
+            ordered_editor_rows(
+                [row for row in region_rows if str(row.get("sequence", "") or "").strip()],
+                f"{path}.regions",
+            )
+        )
+    ]
+    return RepeatDetectionForm(
+        slippage_model=model or None,
+        slippage_mean_events=(
+            _editor_non_negative_literal(mean_events, f"{path}.slippage.mean_events")
+            if mean_events
+            else None
+        ),
+        slippage_expansion_bias=_optional_editor_literal(
+            slippage_expansion_bias, f"{path}.slippage.expansion_bias"
+        ),
+        slippage_step_units=_optional_editor_u64(
+            slippage_step_units, f"{path}.slippage.step_units"
+        ),
+        min_copies=(
+            None if tuple(min_copies) == DETECTION_DEFAULT_MIN_COPIES else min_copies
+        ),
+        max_units=_optional_editor_u64(max_units, f"{path}.max_units"),
+        regions=regions or None,
+    )
+
+
 def repeat_locus_editor_rows(loci: Sequence[RepeatLocusRow]) -> list[dict[str, Any]]:
     return [
         {
@@ -1010,11 +1184,62 @@ def repeat_interruption_editor_rows(
     return rows
 
 
+# La fila con la que arranca la tabla del generador en el cuaderno: el borrador
+# vacío, sin locus. Es copia de la que escribe `ui/gps_app.py` (allí va literal,
+# porque la regla de cierre busca los nombres de columna en el cuaderno), y
+# `tests_ui/test_repeat_detection_ui.py` comprueba que las dos coinciden.
+REPEAT_SLIPPAGE_DRAFT_ROW = {
+    "locus_id": "",
+    "model": "stepwise",
+    "mean_events": "1.0",
+    "expansion_bias": "",
+    "step_units": "",
+}
+
+
+def _orphan_editor_rows(
+    allele_rows: Sequence[Mapping[str, Any]],
+    interruption_rows: Sequence[Mapping[str, Any]],
+    slippage_rows: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Las tablas con alguna fila **escrita** que no nombra ningún locus.
+
+    Una fila sin locus es el borrador con el que arranca la tabla y se ignora;
+    pero si lleva contenido es que el usuario olvidó el nombre. Cuenta como
+    contenido: en un alelo, `units` o `sequence`; en una interrupción, `bases`;
+    en el generador, cualquier celda distinta del borrador. Lo que no se puede
+    distinguir del borrador —un generador escrito exactamente como él— no se
+    cuenta, y eso es una limitación, no una garantía.
+    """
+
+    def nameless(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        return [row for row in rows if not _cell_text(row.get("locus_id"))]
+
+    tables = []
+    if any(
+        _cell_text(row.get("units")) or _cell_text(row.get("sequence"))
+        for row in nameless(allele_rows)
+    ):
+        tables.append("reference.repeat_loci.alleles")
+    if any(_cell_text(row.get("bases")) for row in nameless(interruption_rows)):
+        tables.append("reference.repeat_loci.alleles.interruptions")
+    if any(
+        any(
+            _cell_text(row.get(key)) != draft
+            for key, draft in REPEAT_SLIPPAGE_DRAFT_ROW.items()
+        )
+        for row in nameless(slippage_rows)
+    ):
+        tables.append("reference.repeat_loci.slippage")
+    return tables
+
+
 def repeat_loci_from_editor_rows(
     locus_rows: Sequence[Mapping[str, Any]],
     allele_rows: Sequence[Mapping[str, Any]],
     interruption_rows: Sequence[Mapping[str, Any]],
     slippage_rows: Sequence[Mapping[str, Any]] = (),
+    detection: bool = False,
 ) -> list[RepeatLocusRow]:
     """Reúne las tres tablas planas en los loci que el TOML declara.
 
@@ -1022,6 +1247,16 @@ def repeat_loci_from_editor_rows(
     que la tabla arranca. Un alelo o una interrupción que nombren un locus
     inexistente **no** se omiten, se denuncian: omitirlos en silencio perdería
     justo lo que el usuario acaba de escribir.
+
+    Con la detección activa (`detection`), un locus sin alelos ni generador se
+    admite: **hereda el deslizamiento común** de la sección, y declararlo sirve
+    para ajustar su tope o sus mínimos (REQ-CONF-139, REQ-REF-40), igual que en
+    el lector de Rust. **Pero solo si no queda ninguna fila escrita sin nombre
+    de locus** (`_orphan_editor_rows`): con la herencia, olvidar el nombre en
+    las filas de alelos ya no daba «no declara ningún alelo», sino un locus que
+    heredaba en silencio y perdía lo escrito. Por la misma razón se denuncian
+    las interrupciones de un locus que acaba sin alelos, porque genera los
+    suyos o hereda: escribirlas no tendría ningún efecto.
     """
     loci: list[RepeatLocusRow] = []
     ordered_loci = ordered_editor_rows(
@@ -1047,7 +1282,8 @@ def repeat_loci_from_editor_rows(
         # exclusión, que es la que sabe explicar lo que pasa.
         alleles = (
             []
-            if slippage is not None and not _has_allele_rows(locus_id, allele_rows)
+            if (slippage is not None or detection)
+            and not _has_allele_rows(locus_id, allele_rows)
             else _repeat_alleles_from_editor_rows(
                 locus_id, allele_rows, interruption_rows, f"{path}.alleles", len(motifs)
             )
@@ -1060,10 +1296,30 @@ def repeat_loci_from_editor_rows(
                 f"{path}.slippage",
                 "un locus no puede declarar alelos y pedir además que se generen",
             )
-        if slippage is None and not alleles:
+        if slippage is None and not alleles and not detection:
             raise EditorError(
                 f"{path}.alleles",
-                "el locus no declara ningún alelo ni pide generarlos",
+                "el locus no declara ningún alelo ni pide generarlos (con la"
+                " detección de microsatélites activa heredaría el deslizamiento común)",
+            )
+        if slippage is None and not alleles:
+            orphans = _orphan_editor_rows(allele_rows, interruption_rows, slippage_rows)
+            if orphans:
+                raise EditorError(
+                    orphans[0],
+                    f"el locus {locus_id} no tiene filas propias y heredaría el"
+                    " deslizamiento común, pero hay filas escritas sin nombre de"
+                    " locus: escriba en ellas el locus al que pertenecen, o bórrelas"
+                    " si el locus debe heredar",
+                )
+        if not alleles and any(
+            _cell_text(item.get("locus_id")) == locus_id for item in interruption_rows
+        ):
+            raise EditorError(
+                f"{path}.alleles.interruptions",
+                f"el locus {locus_id} no declara alelos (los genera o hereda el"
+                " deslizamiento común) y hay interrupciones escritas para él, que"
+                " no tendrían ningún efecto",
             )
         # **O el locus señala un tracto con su tramo, o inserta el suyo**
         # (DTC-098): con `insert_after` las celdas del tramo van vacías.
@@ -1896,7 +2152,7 @@ def _parse_reference(
     kind = _string(table.get("kind"), f"{path}.kind")
     common = {"kind", "id", "sequences"}
     repeat_keys: set[str] = (
-        {"repeat_loci", "repeat_admission", "max_tract_output_bases"}
+        {"repeat_loci", "repeat_admission", "max_tract_output_bases", "repeat_detection"}
         if declares_repeats
         else set()
     )
@@ -1965,8 +2221,25 @@ def _parse_reference(
                 _positive_u64(row["length"], f"{row_path}.length"),
             )
         )
+    repeat_detection = (
+        _parse_repeat_detection(
+            _mapping(table["repeat_detection"], f"{path}.repeat_detection"),
+            f"{path}.repeat_detection",
+        )
+        if declares_repeats and "repeat_detection" in table
+        else None
+    )
+    # **Sin la sección de microsatélites no hay microsatélites** (REQ-CONF-142):
+    # el lector de Rust rechaza los loci sin ella, y la interfaz no puede
+    # admitir un documento que el simulador rechaza.
+    if repeat_detection is None and "repeat_loci" in table:
+        raise EditorError(f"{path}.repeat_detection", _LOCI_WITHOUT_DETECTION)
     repeat_loci = (
-        _parse_repeat_loci(table.get("repeat_loci", []), f"{path}.repeat_loci")
+        _parse_repeat_loci(
+            table.get("repeat_loci", []),
+            f"{path}.repeat_loci",
+            detection=repeat_detection is not None,
+        )
         if declares_repeats
         else []
     )
@@ -2000,6 +2273,110 @@ def _parse_reference(
             if "inserted_reference_id" in table
             else None
         ),
+        repeat_detection=repeat_detection,
+    )
+
+
+_LOCI_WITHOUT_DETECTION = (
+    "los loci de repetición, los tractos insertados y los plantados solo existen"
+    " con la sección de microsatélites: active la detección y escriba su"
+    " deslizamiento común (modelo y media de pasos, sin valor por omisión); con"
+    " ella la referencia final se barre y cada locus declarado ajusta uno detectado"
+)
+
+
+def _parse_repeat_detection(table: Mapping[str, Any], path: str) -> RepeatDetectionForm:
+    """Lee la sección de microsatélites con las mismas exigencias que Rust.
+
+    El deslizamiento común es obligatorio y su modelo y su media también; el
+    sesgo y el paso, opcionales. Que una región quepa en su secuencia o no se
+    solape con otra lo juzga Rust, que conoce la referencia final.
+    """
+    _keys(
+        table,
+        allowed={"min_copies", "max_units", "slippage", "regions"},
+        required=set(),
+        path=path,
+    )
+    slippage_path = f"{path}.slippage"
+    if "slippage" not in table:
+        raise EditorError(
+            slippage_path,
+            "la sección de microsatélites exige su deslizamiento común, sin valor por omisión",
+        )
+    slippage = _mapping(table["slippage"], slippage_path)
+    _keys(
+        slippage,
+        allowed={"model", "mean_events", "expansion_bias", "step_units"},
+        required=set(),
+        path=slippage_path,
+    )
+    for key in ("model", "mean_events"):
+        if key not in slippage:
+            raise EditorError(
+                f"{slippage_path}.{key}",
+                f"el deslizamiento común exige {key}, sin valor por omisión",
+            )
+    min_copies = None
+    if "min_copies" in table:
+        values = _sequence(table["min_copies"], f"{path}.min_copies")
+        if len(values) != len(DETECTION_DEFAULT_MIN_COPIES):
+            raise EditorError(
+                f"{path}.min_copies",
+                f"exige exactamente {len(DETECTION_DEFAULT_MIN_COPIES)} valores, uno por"
+                " longitud de motivo de 1 a 6 pb",
+            )
+        min_copies = [
+            _positive_u64(value, f"{path}.min_copies[{index}]")
+            for index, value in enumerate(values)
+        ]
+    regions = None
+    if "regions" in table:
+        values = _sequence(table["regions"], f"{path}.regions")
+        if not values:
+            raise EditorError(
+                f"{path}.regions",
+                "la lista de regiones está vacía: retírela para barrer la referencia entera",
+            )
+        regions = []
+        for index, value in enumerate(values):
+            region_path = f"{path}.regions[{index}]"
+            region = _mapping(value, region_path)
+            _keys(
+                region,
+                allowed={"sequence", "start", "end"},
+                required={"sequence", "start", "end"},
+                path=region_path,
+            )
+            regions.append(
+                DetectionRegionRow(
+                    sequence=_non_empty_string(region["sequence"], f"{region_path}.sequence"),
+                    start=_positive_u64(region["start"], f"{region_path}.start"),
+                    end=_positive_u64(region["end"], f"{region_path}.end"),
+                )
+            )
+    return RepeatDetectionForm(
+        slippage_model=_non_empty_string(slippage["model"], f"{slippage_path}.model"),
+        slippage_mean_events=_number_literal(
+            slippage["mean_events"], f"{slippage_path}.mean_events"
+        ),
+        slippage_expansion_bias=(
+            _number_literal(slippage["expansion_bias"], f"{slippage_path}.expansion_bias")
+            if "expansion_bias" in slippage
+            else None
+        ),
+        slippage_step_units=(
+            _positive_u64(slippage["step_units"], f"{slippage_path}.step_units")
+            if "step_units" in slippage
+            else None
+        ),
+        min_copies=min_copies,
+        max_units=(
+            _positive_u64(table["max_units"], f"{path}.max_units")
+            if "max_units" in table
+            else None
+        ),
+        regions=regions,
     )
 
 
@@ -2028,7 +2405,9 @@ def _parse_repeat_admission(
     )
 
 
-def _parse_repeat_loci(value: Any, path: str) -> list[RepeatLocusRow]:
+def _parse_repeat_loci(
+    value: Any, path: str, detection: bool = False
+) -> list[RepeatLocusRow]:
     rows = _sequence(value, path)
     loci: list[RepeatLocusRow] = []
     for index, entry in enumerate(rows):
@@ -2072,7 +2451,12 @@ def _parse_repeat_loci(value: Any, path: str) -> list[RepeatLocusRow]:
             if "slippage" in locus
             else None
         )
-        if ("alleles" in locus) == (slippage is not None):
+        # Con la sección de microsatélites, un locus sin alelos ni generador
+        # hereda el deslizamiento común (REQ-CONF-139); las dos cosas a la vez
+        # siguen siendo excluyentes.
+        if ("alleles" in locus) == (slippage is not None) and not (
+            detection and "alleles" not in locus
+        ):
             raise EditorError(
                 f"{locus_path}.alleles",
                 "se exige exactamente alleles o slippage: o se declaran los alelos"
@@ -2411,6 +2795,7 @@ def render_general_toml(form: GeneralForm) -> str:
     # byte, y solo uno que los declare sube a la versión que los conoce.
     declares_repeats = (
         bool(form.reference.repeat_loci)
+        or form.reference.repeat_detection is not None
         or form.reference.repeat_admission is not None
         or form.reference.max_tract_output_bases is not None
         # **El bloque de tartamudeo cuenta.** La tabla del evento técnico solo
@@ -2532,6 +2917,15 @@ def render_general_toml(form: GeneralForm) -> str:
                 form.reference.max_tract_output_bases,
                 "reference.max_tract_output_bases",
             ),
+        )
+    # **El editor de loci solo escribe loci con la sección presente** (REQ-UI-17):
+    # sin ella el lector de Rust los rechaza, y escribir el fichero solo
+    # aplazaría el rechazo hasta la validación.
+    if form.reference.repeat_loci and form.reference.repeat_detection is None:
+        raise EditorError("reference.repeat_detection", _LOCI_WITHOUT_DETECTION)
+    if form.reference.repeat_detection is not None:
+        reference.add(
+            "repeat_detection", _render_repeat_detection(form.reference.repeat_detection)
         )
     if form.reference.repeat_loci:
         reference.add("repeat_loci", _render_repeat_loci(form))
@@ -3001,6 +3395,11 @@ def _render_repeat_loci(form: GeneralForm) -> Any:
             loci.append(table)
             continue
         if not locus.alleles:
+            # Con la sección de microsatélites, un locus sin alelos ni generador
+            # hereda el deslizamiento común (REQ-CONF-139).
+            if form.reference.repeat_detection is not None:
+                loci.append(table)
+                continue
             raise EditorError(f"{path}.alleles", "el locus no declara ningún alelo")
         # El reparto se comprueba **aquí**, antes de escribir nada: un TOML con
         # frecuencias que no suman uno no llega a existir.
@@ -3077,6 +3476,77 @@ def _render_repeat_loci(form: GeneralForm) -> Any:
         table.add("alleles", alleles)
         loci.append(table)
     return loci
+
+
+def _render_repeat_detection(detection: RepeatDetectionForm) -> Any:
+    """Escribe la sección de microsatélites con lo declarado y nada más.
+
+    **El deslizamiento común se escribe tal y como llegó**: un campo ausente
+    no se escribe, y sin ninguno no hay tabla. El documento sale entonces sin
+    lo que el contrato exige y el lector lo rechaza nombrando el campo, con un
+    ejemplo en el mensaje (REQ-UI-17). Rellenarlo aquí sería el valor oculto
+    que REQ-CONF-142 prohíbe.
+    """
+    path = "reference.repeat_detection"
+    table = tomlkit.table()
+    if detection.min_copies is not None:
+        if len(detection.min_copies) != len(DETECTION_DEFAULT_MIN_COPIES):
+            raise EditorError(
+                f"{path}.min_copies",
+                f"exige exactamente {len(DETECTION_DEFAULT_MIN_COPIES)} valores, uno por"
+                " longitud de motivo de 1 a 6 pb",
+            )
+        table.add(
+            "min_copies",
+            [
+                _checked_positive_u64(value, f"{path}.min_copies[{index}]")
+                for index, value in enumerate(detection.min_copies)
+            ],
+        )
+    if detection.max_units is not None:
+        table.add("max_units", _checked_positive_u64(detection.max_units, f"{path}.max_units"))
+    slippage = tomlkit.table()
+    if detection.slippage_model is not None:
+        slippage.add(
+            "model", _non_empty_string(detection.slippage_model, f"{path}.slippage.model")
+        )
+    if detection.slippage_mean_events is not None:
+        slippage.add(
+            "mean_events",
+            _non_negative_literal_item(
+                detection.slippage_mean_events, f"{path}.slippage.mean_events"
+            ),
+        )
+    if detection.slippage_expansion_bias is not None:
+        slippage.add(
+            "expansion_bias",
+            _non_negative_literal_item(
+                detection.slippage_expansion_bias, f"{path}.slippage.expansion_bias"
+            ),
+        )
+    if detection.slippage_step_units is not None:
+        slippage.add(
+            "step_units",
+            _checked_positive_u64(detection.slippage_step_units, f"{path}.slippage.step_units"),
+        )
+    if slippage:
+        table.add("slippage", slippage)
+    if detection.regions is not None:
+        if not detection.regions:
+            raise EditorError(
+                f"{path}.regions",
+                "la lista de regiones está vacía: retírela para barrer la referencia entera",
+            )
+        regions = tomlkit.aot()
+        for index, region in enumerate(detection.regions):
+            region_path = f"{path}.regions[{index}]"
+            row = tomlkit.table()
+            row.add("sequence", _non_empty_string(region.sequence, f"{region_path}.sequence"))
+            row.add("start", _checked_positive_u64(region.start, f"{region_path}.start"))
+            row.add("end", _checked_positive_u64(region.end, f"{region_path}.end"))
+            regions.append(row)
+        table.add("regions", regions)
+    return table
 
 
 def _render_repeat_slippage(slippage: RepeatSlippageForm, path: str) -> Any:

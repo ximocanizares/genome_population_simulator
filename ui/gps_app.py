@@ -19,6 +19,7 @@ def _():
         ReferenceForm,
         RepeatAdmissionForm,
         SequenceRow,
+        DETECTION_DEFAULT_MAX_UNITS,
         default_form,
         direct_event_from_editor_row,
         editor_integer,
@@ -31,6 +32,9 @@ def _():
         reduction_from_editor_row,
         render_general_toml,
         repeat_allele_editor_rows,
+        repeat_detection_from_editor_rows,
+        repeat_detection_min_copies_editor_rows,
+        repeat_detection_region_editor_rows,
         repeat_interruption_editor_rows,
         repeat_loci_from_editor_rows,
         repeat_locus_editor_rows,
@@ -95,6 +99,7 @@ def _():
         effective_incompatible_genotype_authorization,
         explicit_snp_authorization_summary,
         individuals_panel,
+        repeat_detection_panel,
         repeats_panel,
         pcr_panel,
         stutter_panel,
@@ -150,6 +155,11 @@ def _():
         REPEAT_ALLELE_SOURCES,
         REPEAT_ALLELE_SOURCE_DECLARED,
         REPEAT_ALLELE_SOURCE_GENERATED,
+        DETECTION_DEFAULT_MAX_UNITS,
+        repeat_detection_from_editor_rows,
+        repeat_detection_min_copies_editor_rows,
+        repeat_detection_panel,
+        repeat_detection_region_editor_rows,
         repeats_panel,
         repeat_allele_editor_rows,
         repeat_interruption_editor_rows,
@@ -740,6 +750,90 @@ def _(
 
 @app.cell
 def _(
+    DETECTION_DEFAULT_MAX_UNITS,
+    imported_form,
+    mo,
+    repeat_detection_min_copies_editor_rows,
+    repeat_detection_region_editor_rows,
+):
+    # **El deslizamiento común arranca vacío** salvo que el fichero importado
+    # lo declare (REQ-UI-17): no tiene valor por omisión, y un control relleno
+    # escribiría por el usuario lo que el contrato le exige escribir a él.
+    _imported_detection = imported_form.reference.repeat_detection
+    _declared = _imported_detection is not None
+    repeat_detection_enabled_control = mo.ui.checkbox(
+        value=_declared,
+        label="Detectar microsatélites en la referencia final",
+    )
+    repeat_detection_min_copies_editor = mo.ui.data_editor(
+        repeat_detection_min_copies_editor_rows(_imported_detection),
+        label=(
+            "Mínimo de copias completas por longitud de motivo (vienen puestos"
+            " los de omisión; si no cambia ninguno, no se escriben)"
+        ),
+        pagination=False,
+    )
+    repeat_detection_max_units_control = mo.ui.text(
+        value=(
+            str(_imported_detection.max_units)
+            if _declared and _imported_detection.max_units is not None
+            else ""
+        ),
+        label=(
+            "Tope de unidades de un locus detectado; con más es un satélite y se"
+            f" descarta (vacío es {DETECTION_DEFAULT_MAX_UNITS})"
+        ),
+    )
+    repeat_detection_model_control = mo.ui.text(
+        value=(_imported_detection.slippage_model or "") if _declared else "",
+        label=(
+            "Modelo del deslizamiento común (obligatorio y sin valor por omisión;"
+            " el único admitido es `stepwise`)"
+        ),
+    )
+    repeat_detection_mean_events_control = mo.ui.text(
+        value=(_imported_detection.slippage_mean_events or "") if _declared else "",
+        label=(
+            "Media de pasos por copia haplotípica del deslizamiento común"
+            " (obligatoria y sin valor por omisión)"
+        ),
+    )
+    repeat_detection_expansion_bias_control = mo.ui.text(
+        value=(_imported_detection.slippage_expansion_bias or "") if _declared else "",
+        label="Sesgo de expansión del deslizamiento común (vacío es 0.5, simétrico)",
+    )
+    repeat_detection_step_units_control = mo.ui.text(
+        value=(
+            str(_imported_detection.slippage_step_units)
+            if _declared and _imported_detection.slippage_step_units is not None
+            else ""
+        ),
+        label="Tamaño de paso en unidades del deslizamiento común (vacío es 1)",
+    )
+    repeat_detection_regions_editor = mo.ui.data_editor(
+        repeat_detection_region_editor_rows(_imported_detection)
+        or [{"order": 1, "sequence": "", "start": 1, "end": 1}],
+        label=(
+            "Regiones a las que se limita la detección, en coordenadas de la"
+            " referencia final, base uno y cerradas (una fila sin `sequence` se"
+            " omite; sin ninguna se barre la referencia entera)"
+        ),
+        pagination=False,
+    )
+    return (
+        repeat_detection_enabled_control,
+        repeat_detection_expansion_bias_control,
+        repeat_detection_max_units_control,
+        repeat_detection_mean_events_control,
+        repeat_detection_min_copies_editor,
+        repeat_detection_model_control,
+        repeat_detection_regions_editor,
+        repeat_detection_step_units_control,
+    )
+
+
+@app.cell
+def _(
     REPEAT_ALLELE_SOURCES,
     REPEAT_ALLELE_SOURCE_DECLARED,
     REPEAT_ALLELE_SOURCE_GENERATED,
@@ -940,6 +1034,15 @@ def _(
     render_general_toml,
     RepeatAdmissionForm,
     repeat_alleles_editor,
+    repeat_detection_enabled_control,
+    repeat_detection_expansion_bias_control,
+    repeat_detection_from_editor_rows,
+    repeat_detection_max_units_control,
+    repeat_detection_mean_events_control,
+    repeat_detection_min_copies_editor,
+    repeat_detection_model_control,
+    repeat_detection_regions_editor,
+    repeat_detection_step_units_control,
     repeat_interruptions_editor,
     repeat_loci_editor,
     repeat_loci_from_editor_rows,
@@ -1118,11 +1221,22 @@ def _(
                 ),
             )
         )
+        authored_repeat_detection = repeat_detection_from_editor_rows(
+            bool(repeat_detection_enabled_control.value),
+            repeat_detection_min_copies_editor.value,
+            str(repeat_detection_max_units_control.value),
+            str(repeat_detection_model_control.value),
+            str(repeat_detection_mean_events_control.value),
+            str(repeat_detection_expansion_bias_control.value),
+            str(repeat_detection_step_units_control.value),
+            repeat_detection_regions_editor.value,
+        )
         authored_repeat_loci = repeat_loci_from_editor_rows(
             repeat_loci_editor.value,
             repeat_alleles_editor.value,
             repeat_interruptions_editor.value,
             repeat_slippage_editor.value,
+            detection=authored_repeat_detection is not None,
         )
         _declared_min_purity = str(repeat_min_purity_control.value).strip()
         _declared_min_run = str(repeat_min_longest_run_control.value).strip()
@@ -1197,6 +1311,7 @@ def _(
                     if selected_kind == "supplied"
                     else None
                 ),
+                repeat_detection=authored_repeat_detection,
             ),
             reduced_references=authored_reductions,
             population_snvs=population_snvs,
@@ -1911,6 +2026,15 @@ def _(
     initial_populations_editor,
     individuals_panel,
     mo,
+    repeat_detection_enabled_control,
+    repeat_detection_expansion_bias_control,
+    repeat_detection_max_units_control,
+    repeat_detection_mean_events_control,
+    repeat_detection_min_copies_editor,
+    repeat_detection_model_control,
+    repeat_detection_panel,
+    repeat_detection_regions_editor,
+    repeat_detection_step_units_control,
     repeats_panel,
     repeat_allele_source_control,
     repeat_alleles_editor,
@@ -2457,21 +2581,36 @@ def _(
                 incompatible_authorization,
                 incompatible_authorization_summary,
             ),
-            "Repeticiones": repeats_panel(
-                mo,
-                repeat_loci_editor,
-                repeat_allele_source_control,
-                repeat_alleles_editor,
-                repeat_interruptions_editor,
-                repeat_slippage_editor,
-                mo.vstack(
-                    [
-                        repeat_min_purity_control,
-                        repeat_min_longest_run_control,
-                        repeat_max_tract_output_control,
-                        inserted_reference_id_control,
-                    ]
-                ),
+            "Repeticiones": mo.vstack(
+                [
+                    repeat_detection_panel(
+                        mo,
+                        repeat_detection_enabled_control,
+                        repeat_detection_min_copies_editor,
+                        repeat_detection_max_units_control,
+                        repeat_detection_model_control,
+                        repeat_detection_mean_events_control,
+                        repeat_detection_expansion_bias_control,
+                        repeat_detection_step_units_control,
+                        repeat_detection_regions_editor,
+                    ),
+                    repeats_panel(
+                        mo,
+                        repeat_loci_editor,
+                        repeat_allele_source_control,
+                        repeat_alleles_editor,
+                        repeat_interruptions_editor,
+                        repeat_slippage_editor,
+                        mo.vstack(
+                            [
+                                repeat_min_purity_control,
+                                repeat_min_longest_run_control,
+                                repeat_max_tract_output_control,
+                                inserted_reference_id_control,
+                            ]
+                        ),
+                    ),
+                ]
             ),
             "Tartamudeo": stutter_panel(
                 mo,

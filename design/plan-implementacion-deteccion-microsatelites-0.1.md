@@ -705,6 +705,12 @@ editor de loci existente sigue sirviendo para los ajustes. Con detección, el
 editor escribe el general v5 (según DP-SSR-15); sin ella, lo de hoy
 (`ui/config_editor.py:2413`). Las pruebas, en `tests_ui/` con `unittest`.
 
+> *Nota del 02/11/2026 (entrega 5): «el general v5» quedó superado por la nota
+> alfa de DTC-036 (la entrega 3 retocó in situ el general v4, que es el que
+> declara la sección); con detección el editor escribe el general v4, igual
+> que con loci, tartamudeo o PCR. La referencia `ui/config_editor.py:2413` ya
+> no apunta a esa línea: la versión la decide `render_general_toml`.*
+
 ### DP-SSR-17. Escala: cómo se recorre el genoma y dónde está el coste
 
 **Memoria del barrido.** Con simulación la referencia ya está entera en memoria
@@ -2465,7 +2471,7 @@ esta entrega.
 
 ### Entrega 5 — Marimo
 
-- ☐ **F6.4.a.16.** Panel de detección.
+- ☑ **F6.4.a.16.** Panel de detección.
   - Depende de: F6.4.a.9.
   - Procede de: REQ-UI-17; DP-SSR-16; `hoja-de-ruta-0.1.md` §2.9.
   - Cambia: `ui/config_editor.py`, `ui/gps_app.py`, `tests_ui/test_repeat_detection_ui.py`
@@ -2473,6 +2479,92 @@ esta entrega.
   - Se comprueba con: ida y vuelta UI→TOML→efectiva para cada campo;
     `marimo check --strict`; sin la tabla, el TOML escrito es el de hoy. **Debe
     fallar contra:** un deslizamiento rellenado por el panel.
+
+> **Estado, 02/11/2026: entrega 5 implementada, pendiente de la revisión
+> adversarial.** Sin *commit*.
+>
+> - **El panel.** En la pestaña «Repeticiones», encima del editor de loci: un
+>   interruptor «Detectar microsatélites en la referencia final» y, solo con
+>   él encendido, el deslizamiento común (modelo, media, sesgo y paso, los
+>   cuatro **vacíos** salvo que el fichero importado los traiga), la tabla de
+>   los seis suelos de copias (con `[8, 6, 6, 6, 5, 4]` puestos), el tope de
+>   unidades (vacío es 200) y la tabla de regiones (vacía es la referencia
+>   entera). La pureza y la tirada siguen siendo las de admisión general del
+>   mismo panel (DP-SSR-02). La sección la reconstruye
+>   `repeat_detection_from_editor_rows` (`ui/config_editor.py`), que no
+>   rellena nada: un campo vacío del deslizamiento no se escribe y el lector
+>   de Rust rechaza el documento nombrándolo. Los suelos que no cambian no se
+>   escriben (mismo resultado efectivo); con uno cambiado se escriben los
+>   seis. Con el interruptor apagado no hay sección, y el TOML es byte a byte
+>   el de `6d1f0cd` (huellas medidas con el editor y el cuaderno de ese
+>   commit).
+> - **Decisiones de esta entrega** (el responsable puede reabrirlas): el
+>   editor **se niega a escribir loci sin la sección**, y el lector de la
+>   interfaz rechaza al importar un documento con loci y sin ella (REQ-UI-17;
+>   antes escribía un TOML que Rust rechazaba); un locus declarado **sin
+>   alelos ni generador** se admite con la sección y hereda el deslizamiento
+>   común, en el editor de filas, en el escritor y en el lector, como en Rust
+>   (REQ-CONF-139), porque sin eso la interfaz no podía escribir ni importar
+>   la forma de ajustar un detectado.
+> - **Los cinco fallos de `tests_ui` que venían de la entrega 3.** Los cinco
+>   tenían la misma causa: el editor escribía loci sin la sección y Rust los
+>   rechazaba desde el 29/10 (REQ-CONF-142). Se arreglan en las dos mitades
+>   que manda la norma: la interfaz ahora escribe la sección, y los
+>   escenarios de las pruebas la declaran **a través de la función del
+>   panel** (el del tartamudeo, en su texto TOML, que pasa por el lector y el
+>   escritor de la interfaz). La sección se limita a una región con el tracto
+>   declarado y seis bases de margen, como el ayudante de las pruebas de Rust
+>   (`tests/support/detection_section.rs`), para que el catálogo sea el de
+>   antes; el tracto insertado de cinco copias de `CAG` baja desde la tabla el
+>   suelo de 3 pb a cinco. Las aserciones no cambian. La entrega 4 bis no
+>   cambió nada aquí: las pruebas leen `repeat_loci[0]`, que es el declarado.
+> - **Pruebas nuevas**: `tests_ui/test_repeat_detection_ui.py`, trece, cuatro
+>   de ellas ejecutando el cuaderno entero con `app.run` y cinco el binario.
+> - **Mutaciones** (copia extraída con `git archive` de `6d1f0cd` más los
+>   ficheros cambiados, con su propio directorio de compilación; huella antes,
+>   mutada y restaurada comprobada en cada una; copias de seguridad fuera de
+>   git): diecinueve, todas muertas. Entre ellas, la media rellenada por la
+>   reconstrucción y el modelo rellenado por el escritor (mueren la prueba del
+>   deslizamiento sin escribir y la de la reconstrucción), el control de la
+>   media arrancando con `1.0` (muere la del panel recién abierto), el sesgo o
+>   el paso perdidos, los suelos sin tocar escritos, el interruptor apagado
+>   que deja la sección, la constante de los suelos separada de Rust, y, para
+>   los cinco fallos arreglados, el escritor que pierde la sección (mueren los
+>   cinco), `insert_after`, el sesgo del generador del locus, `reference_units`,
+>   las interrupciones y el tartamudeo (muere en cada caso la prueba que lo
+>   comprueba).
+> - **Puertas** (con `python3` 3.12.7 del entorno del proyecto y `bcftools` y
+>   `tabix` 1.24): formato y `clippy` limpios; batería 2254 pasan, 0 fallan,
+>   14 ignoradas; pruebas de documentación 2; compilación optimizada; cinco
+>   PASS de los validadores independientes; cobertura de los jueces dentro de
+>   su techo en los quince; Marimo limpio; 191 pruebas de Python con solo los
+>   dos fallos antiguos.
+>
+> **Revisión adversarial de la entrega 5 (02/11/2026).** Un hallazgo medio y
+> cuatro menores, aplicados:
+>
+> - **Medio: con la detección activa, los alelos escritos sin el nombre del
+>   locus se perdían en silencio.** Una fila sin locus es el borrador de la
+>   tabla; antes de la herencia, un locus cuyas filas no lo nombraban se
+>   rechazaba por no tener alelos, y con ella heredaba el deslizamiento común
+>   y perdía lo escrito. Ahora un locus solo hereda si no queda ninguna fila
+>   de alelos, interrupciones o generador **escrita** sin nombre de locus (los
+>   borradores sin tocar no cuentan; un generador escrito exactamente igual
+>   que el borrador no se distingue de él), y se denuncian las interrupciones
+>   de un locus que acaba sin alelos, lo que cierra también el caso anterior
+>   de una interrupción sobre un locus con generador propio.
+> - **Menores**: prueba del cableado de la herencia en el cuaderno
+>   (importar y reexportar un locus que hereda); prueba del lector de la
+>   interfaz con la sección sin modelo o sin media, que antes no ejercitaba
+>   nadie; las dos pruebas que juntas cazan un deslizamiento rellenado dicen
+>   en su documentación qué mitad caza cada una. **No aplicado**: conservar
+>   `min_copies = [8, 6, 6, 6, 5, 4]` escrito a mano al reexportar exigiría
+>   que la tabla recordara si se importó la clave; la efectiva es la misma y
+>   el tartamudeo hace lo mismo con sus tasas calibradas.
+> - **Mutaciones**: cinco nuevas, todas muertas, y las diecinueve de la
+>   primera ronda repetidas, todas muertas. **Puertas de esta ronda**: Marimo
+>   limpio; 195 pruebas de Python con solo los dos fallos antiguos; Rust sin
+>   cambios.
 
 ### Entrega 6 — batería de parejas finales y cierre
 

@@ -33,6 +33,7 @@ from ui_panels import (  # noqa: E402
     repeats_panel,
 )
 from config_editor import (  # noqa: E402
+    DETECTION_DEFAULT_MIN_COPIES,
     EditorError,
     InitialPopulationRow,
     PopulationSnvsForm,
@@ -44,6 +45,8 @@ from config_editor import (  # noqa: E402
     parse_general_toml,
     render_general_toml,
     repeat_allele_editor_rows,
+    repeat_detection_from_editor_rows,
+    repeat_detection_min_copies_editor_rows,
     repeat_interruption_editor_rows,
     repeat_loci_from_editor_rows,
     repeat_locus_editor_rows,
@@ -100,6 +103,7 @@ COMPOSITE_LOCUS_ROW = {
     "min_purity": "",
     "min_longest_run_units": "",
 }
+COMPOSITE_TRACT = ("chr1", 101, 130)
 COMPOSITE_ALLELE_ROWS = [
     {"order": 1, "locus_id": "STR-C", "units": "9,4", "sequence": "", "frequency": "0.5"},
     {"order": 2, "locus_id": "STR-C", "units": "10,4", "sequence": "", "frequency": "0.5"},
@@ -120,6 +124,12 @@ INSERTING_LOCUS_ROW = {
     "min_purity": "",
     "min_longest_run_units": "",
 }
+# El tracto insertado, en coordenadas de la referencia **final**, que es donde
+# se detecta y donde se dan las regiones. Tiene cinco copias de un motivo de
+# 3 pb, una menos que el suelo de omisión, así que su sección baja ese suelo a
+# cinco desde la tabla del panel.
+INSERTED_TRACT = ("chr1", 51, 65)
+INSERTED_MIN_COPIES = DETECTION_DEFAULT_MIN_COPIES[:2] + (5,) + DETECTION_DEFAULT_MIN_COPIES[3:]
 INSERTING_ALLELE_ROWS = [
     {"order": 1, "locus_id": "STR-INS", "units": "5", "sequence": "", "frequency": "0.5"},
     {"order": 2, "locus_id": "STR-INS", "units": "6", "sequence": "", "frequency": "0.5"},
@@ -144,13 +154,80 @@ INTERRUPTION_ROWS = [
 ]
 
 
-def supplied_form(loci: list[RepeatLocusRow]):
+# Margen de las regiones de detección a cada lado del tracto declarado, el
+# mismo que el ayudante de las pruebas de Rust (`tests/support/detection_section.rs`).
+DETECTION_MARGIN = 6
+
+
+def detection_through_the_panel(region: tuple[str, int, int], min_copies=None):
+    """La sección de microsatélites **tal y como la escribe el panel**.
+
+    Desde el 29/10/2026 un locus declarado solo existe con la sección
+    `[reference.repeat_detection]` (REQ-CONF-142), y entonces tiene que coincidir
+    con un tramo detectado (REQ-REF-40). Estas pruebas no prueban la detección:
+    prueban que lo que el editor de loci escribe llega al simulador. Por eso la
+    sección se limita a **una región que contiene el tracto declarado con
+    `DETECTION_MARGIN` bases a cada lado**, de modo que el catálogo sea
+    exactamente el de antes, el locus declarado y ninguno más: sin ella, los
+    flancos de `G` serían loci detectados que recibirían alelos generados y
+    retirarían del sorteo de la matriz de SNV las posiciones donde la prueba
+    del generador la confina. Lo que la detección hace por su cuenta lo prueba
+    `tests_ui/test_repeat_detection_ui.py`.
+
+    Se construye con la función que el cuaderno llama, partiendo de la tabla de
+    suelos tal y como el panel la enseña, y con el deslizamiento común escrito,
+    porque es obligatorio. Ningún locus de estas pruebas lo hereda: todos
+    declaran sus alelos o su generador.
+    """
+    copies = repeat_detection_min_copies_editor_rows(None)
+    if min_copies is not None:
+        for row, value in zip(copies, min_copies, strict=True):
+            row["min_copies"] = value
+    sequence, start, end = region
+    return repeat_detection_from_editor_rows(
+        True,
+        copies,
+        "",
+        "stepwise",
+        "1.0",
+        "",
+        "",
+        [
+            {
+                "order": 1,
+                "sequence": sequence,
+                "start": start - DETECTION_MARGIN,
+                "end": end + DETECTION_MARGIN,
+            }
+        ],
+    )
+
+
+# El tracto `(CA)50` de `REFERENCE_BASES`, en base uno y cerrado.
+REFERENCE_TRACT = ("chr1", 101, 200)
+
+
+def inserted_detection():
+    return detection_through_the_panel(INSERTED_TRACT, INSERTED_MIN_COPIES)
+
+
+def supplied_form(loci: list[RepeatLocusRow], detection=None):
+    """Formulario con referencia suministrada y los loci dados.
+
+    Con algún locus lleva la sección de microsatélites, que el editor exige:
+    la que se pase o, si no, la del tracto de `REFERENCE_BASES`. Sin loci no la
+    lleva, para que el documento siga siendo el de siempre.
+    """
     form = default_form()
     form.reference.kind = "supplied"
     form.reference.fasta = "reference.fa"
     form.reference.composition = None
     form.reference.sequences[0].length = len(REFERENCE_BASES)
     form.reference.repeat_loci = loci
+    if loci:
+        form.reference.repeat_detection = detection or detection_through_the_panel(
+            REFERENCE_TRACT
+        )
     return form
 
 
@@ -716,6 +793,7 @@ class RepeatLociUiTests(unittest.TestCase):
         self.assertEqual(loci[0].reference_units, [9, 4])
         form = default_form()
         form.reference.repeat_loci = loci
+        form.reference.repeat_detection = detection_through_the_panel(COMPOSITE_TRACT)
         rendered = render_general_toml(form)
         self.assertIn("reference_units = [9, 4]", rendered)
         parsed = parse_general_toml(rendered)
@@ -761,6 +839,7 @@ class RepeatLociUiTests(unittest.TestCase):
         )
         form = default_form()
         form.reference.repeat_loci = loci
+        form.reference.repeat_detection = detection_through_the_panel(COMPOSITE_TRACT)
         toml = render_general_toml(form)
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -801,7 +880,7 @@ class RepeatLociUiTests(unittest.TestCase):
         loci = repeat_loci_from_editor_rows(locus_rows, INSERTING_ALLELE_ROWS, [])
         self.assertEqual(loci[0].insert_after, 50)
         self.assertIsNone(loci[0].start)
-        form = supplied_form(loci)
+        form = supplied_form(loci, inserted_detection())
         form.reference.inserted_reference_id = "ref-final"
         rendered = render_general_toml(form)
         self.assertIn("insert_after = 50", rendered)
@@ -825,7 +904,7 @@ class RepeatLociUiTests(unittest.TestCase):
             )
         self.assertIn("insert_after", raised.exception.path)
         loci = repeat_loci_from_editor_rows([dict(INSERTING_LOCUS_ROW)], INSERTING_ALLELE_ROWS, [])
-        form = supplied_form(loci)
+        form = supplied_form(loci, inserted_detection())
         form.reference.inserted_reference_id = "ref-final"
         rendered = render_general_toml(form)
         parse_general_toml(rendered)
@@ -842,7 +921,7 @@ class RepeatLociUiTests(unittest.TestCase):
         inserción sin referencia final.
         """
         loci = repeat_loci_from_editor_rows([dict(INSERTING_LOCUS_ROW)], INSERTING_ALLELE_ROWS, [])
-        form = supplied_form(loci)
+        form = supplied_form(loci, inserted_detection())
         form.reference.inserted_reference_id = "ref-final"
         toml = render_general_toml(form)
         with tempfile.TemporaryDirectory() as directory:

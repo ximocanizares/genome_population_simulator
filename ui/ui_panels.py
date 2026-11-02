@@ -122,6 +122,70 @@ REPEAT_ALLELE_SOURCES = (
 )
 
 
+def repeat_detection_panel(
+    mo,
+    repeat_detection_enabled_control,
+    repeat_detection_min_copies_editor,
+    repeat_detection_max_units_control,
+    repeat_detection_model_control,
+    repeat_detection_mean_events_control,
+    repeat_detection_expansion_bias_control,
+    repeat_detection_step_units_control,
+    repeat_detection_regions_editor,
+):
+    """Render the microsatellite detection controls; Rust stays the authority.
+
+    **El interruptor decide qué se ve.** Sin él no hay sección y lo que se
+    escribiera debajo no llegaría al documento, así que no se enseña: un control
+    visible que no escribe nada sería una promesa falsa.
+
+    La pureza y la tirada mínimas que usa el detector **no** están aquí: son
+    las de admisión general del panel de repeticiones, sin una segunda perilla
+    (DP-SSR-02).
+    """
+    children = [
+        mo.md("## Detectar microsatélites"),
+        mo.callout(
+            "Con la detección activa, el simulador barre la referencia final y "
+            "cada repetición en tándem que cumple los criterios se convierte en "
+            "un locus cuyos alelos genera el deslizamiento común. Sin ella no hay "
+            "microsatélites: los loci de abajo solo pueden declararse con la "
+            "detección activa, y sirven para ajustar uno detectado.",
+            kind="info",
+        ),
+        repeat_detection_enabled_control,
+    ]
+    if getattr(repeat_detection_enabled_control, "value", False):
+        children.extend(
+            [
+                mo.md("### Deslizamiento común"),
+                repeat_detection_model_control,
+                repeat_detection_mean_events_control,
+                mo.callout(
+                    "El modelo y la media de pasos no tienen valor por omisión y "
+                    "vienen vacíos: hay que escribirlos. Si faltan, el simulador "
+                    "rechaza el documento nombrando el campo. Lo reciben todos los "
+                    "loci detectados y los declarados que no escriben ni sus "
+                    "alelos ni su propio generador.",
+                    kind="warn",
+                ),
+                repeat_detection_expansion_bias_control,
+                repeat_detection_step_units_control,
+                mo.md("### Criterios"),
+                repeat_detection_min_copies_editor,
+                repeat_detection_max_units_control,
+                mo.md("### Regiones"),
+                repeat_detection_regions_editor,
+                mo.callout(
+                    "Un tramo se detecta solo si cabe entero en una región. Dos "
+                    "regiones de la misma secuencia no pueden solaparse.",
+                    kind="info",
+                ),
+            ]
+        )
+    return mo.vstack(children)
+
+
 def repeats_panel(
     mo,
     repeat_loci_editor,
