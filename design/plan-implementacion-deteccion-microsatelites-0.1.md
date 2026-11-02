@@ -2568,7 +2568,7 @@ esta entrega.
 
 ### Entrega 6 — batería de parejas finales y cierre
 
-- ☐ **F6.4.a.17.** Escenarios nuevos en la batería de DTC-101.
+- ☑ **F6.4.a.17.** Escenarios nuevos en la batería de DTC-101.
   - Depende de: F6.4.a.14.
   - Procede de: DTC-101; REQ-VAL-03.
   - Cambia: `tests/final_pairs_against_truth.rs`.
@@ -2581,12 +2581,12 @@ esta entrega.
     catálogo ni del detector; cada escenario exige `repeat_bases_sampled > 0`
     en un locus **detectado** (no solo en el declarado), para que no pueda
     pasar sin ejercitar la detección.
-- ☐ **F6.4.a.18.** Puerta externa del VCF sobre un escenario con detección.
+- ☑ **F6.4.a.18.** Puerta externa del VCF sobre un escenario con detección.
   - Depende de: F6.4.a.17.
   - Procede de: DTC-066.
   - Se comprueba con: `scripts/validate_vcf_external.sh` con `bcftools` y
     `tabix` 1.24, incluido un locus pegado a una `N` (DP-SSR-08).
-- ☐ **F6.4.a.19.** Demostración y registro.
+- ☑ **F6.4.a.19.** Demostración y registro.
   - Depende de: F6.4.a.18.
   - Procede de: decisión 7; `hoja-de-ruta-0.1.md` §7.
   - Cambia: sección de cierre de este plan; trazabilidad.
@@ -2596,6 +2596,27 @@ esta entrega.
 > **Revisión de cierre:** revisión adversarial independiente sobre una copia
 > extraída con `git archive`, con su propio directorio de compilación
 > (`CLAUDE.md` §2).
+
+> **Estado, 02/11/2026: entrega 6 implementada, pendiente de la revisión
+> adversarial de cierre.** Sin *commit*. Lo hecho, las mutaciones, la puerta
+> externa y las cifras de la demostración están en la sección 12.
+>
+> - **Una premisa del plan era falsa y se corrigió en el oráculo.** «El
+>   oráculo lee los loci de la verdad publicada» no basta: la verdad publica
+>   un locus solo en las copias con un alelo **distinto** del de la
+>   referencia (un alelo igual no es un suceso), y el tartamudeo actúa sobre
+>   todo tracto del catálogo. Leyendo solo la verdad, tres escenarios de antes
+>   fallaban (sus loci declarados llevan solo el alelo de la referencia). El
+>   oráculo lee de la verdad todos los loci que varían, y en ellos manda la
+>   verdad; completa los **declarados** que la verdad no nombra con la
+>   configuración efectiva y los **detectados** que no nombra con el catálogo
+>   publicado, leído como texto; el detector no interviene. La primera
+>   versión de la entrega no completaba los detectados, y la revisión de
+>   cierre demostró que así un detectado sin variación era invisible: la
+>   batería fallaba con un programa correcto según la semilla, y un programa
+>   que no tartamudeara esos loci pasaba en silencio. **Decisión del
+>   responsable del 02/11/2026:** completar los detectados con el catálogo;
+>   nota fechada en DTC-101.
 
 ---
 
@@ -2688,7 +2709,7 @@ Pendientes; este plan no las resuelve.
 | 3 | Detección conectada | Verdad plantada encontrada en las tres referencias; dos semillas | Microsatélite fuera de la referencia final; rechazos por azar |
 | 4 | Catálogo publicado y juzgado | Juez sin detector, con cada comprobación disparada | Catálogo falso que nadie juzga; espejo |
 | 5 | Panel | Ida y vuelta UI→TOML→efectiva | Opción sin control |
-| 6 | Parejas finales y VCF | Batería con detectados ejercitados; `bcftools` 1.24 | Lecturas o VCF incoherentes con la verdad |
+| 6 | Parejas finales y VCF | Batería con detectados juzgados, también sin variación (cinco escenarios; once mutaciones, de las que una sobrevive por diseño, más una equivalente de la primera ronda; 12.1); `bcftools` 1.24 sobre texto, TBI y CSI con código 0 (12.2); demostración en el tomate reducido, 542 s y 3,76 GiB (12.3) | Lecturas o VCF incoherentes con la verdad |
 
 ---
 
@@ -3830,3 +3851,216 @@ pruebas nuevas; y todos los loci detectados de la batería salen de
 subproceso registra uno). Las secciones de detección que fabrica
 `tests/support/detection_section.rs` (seis bases de margen) no ganan nada con
 el recorte.
+
+## 12. Cierre: entrega 6 (02/11/2026)
+
+Implementada el 02/11/2026 sobre `869f6b0`, sin *commit*, pendiente de la
+revisión adversarial de cierre. `rustc 1.97.1`; `bcftools` y `tabix` 1.24 en
+`/usr/local/bin`; `python3` del entorno del proyecto.
+
+### 12.1. F6.4.a.17: escenarios con detectados en la batería de parejas finales
+
+**El oráculo** (`tests/final_pairs_oracle/mod.rs`) lee primero los loci de los
+fragmentos `repeat_allele` de `truth.jsonl` (identificador, tramo de la
+referencia y motivos de los bloques), y en ellos manda la verdad. Completa los
+**declarados** que la verdad no nombra con `repeat_loci` de la configuración
+efectiva y los **detectados** que no nombra con `repeat_catalog.tsv`, leído
+como texto (nota del 02/11/2026 en DTC-101); un locus que está en los dos
+sitios tiene que publicar el mismo tramo y los mismos motivos. El detector no
+interviene. Además: con tractos insertados lee la referencia **final**
+(`inserted_reference` de la efectiva; hasta hoy leía la suministrada y se
+salía del FASTA, porque ningún escenario insertaba); y cuenta por locus las
+bases del tracto muestreadas (varíe o no la copia), los pasos de tartamudeo de
+base y los de linaje.
+
+**Los escenarios** (`tests/final_pairs_against_truth.rs`), cada uno con el
+binario y el oráculo, y con los detectados escritos a mano desde las
+posiciones plantadas sobre un fondo sin tramos detectables (cada base
+distinta de las dos anteriores). «Juzgado» quiere decir que el oráculo lo leyó
+de la verdad o lo completó desde el catálogo. Cifras con la semilla del
+fichero:
+
+| Escenario | Qué ejercita | Detectado juzgado con bases muestreadas que exige |
+|---|---|---|
+| (1) `supplied_reference_with_planted_periods_one_two_and_four_matches_the_truth` | Suministrada, `A×14`, `(CA)×12` y `(AAAG)×8` plantados, sin declarados; alelos del deslizamiento común; tartamudeo de base con tasas por longitud de motivo de 0,3 (con las calibradas el tetranucleótido no resbala ni una vez con esta cobertura) | Los tres: `SSR-1-1001-1014-A`, `SSR-1-2001-2024-CA`, `SSR-1-3001-3032-AAAG`; además son **exactamente** los loci de la verdad y los tres tartamudean (26, 6 y 17 pasos) |
+| (2) `inserted_and_detected_tracts_with_a_generated_matrix_match_the_truth` | `(CAG)10` insertado tras la base 1500, matriz generada, `(CA)×12` plantado **después** (R-6), tasas de 0,3 para motivos de 2 y 3 pb | `SSR-1-3031-3054-CA` (30 bases más allá de su sitio de partida; la prueba exige que `SSR-1-3001-3024-CA` **no** se juzgue) y el insertado `STR-INS`; los dos tartamudean (3 y 28 pasos) |
+| (3) `simulated_reference_with_a_planted_tract_and_clonal_stutter_matches_the_truth` | Simulada de 6000 bases, `(CA)×12` plantado por un declarado, suelo de las tiras de una base bajado a 5, PCR con resbalón por ciclo para motivos de 1 y 2 pb | 16 detectados del relleno al azar, cada uno comprobado **por fuerza bruta** contra el FASTA publicado (`assert_real_tract`, sin el detector; no comprueba que el tracto sea maximal ni la pureza, y lo dice); al menos uno con bases y pasos de linaje. Los 16 tienen pasos de linaje; 15 tienen bases de fragmentos de la verdad y `SSR-1-51-55-T` solo de copias con el alelo de la referencia (35 bases de tracto, 6 pasos) |
+| (4) `a_declared_locus_with_its_own_slippage_and_stutter_rate_beside_detected_ones_matches_the_truth` | Un declarado sobre el `(CA)×14` con su deslizamiento (media 5, sesgo 0,7) y su tasa de tartamudeo (0,8), junto a `(GAT)×12` y `A×16` detectados con las tasas calibradas; cobertura 60 | `SSR-1-2501-2536-GAT` y `SSR-1-4001-4016-A`; el declarado tartamudea (199 pasos) y al menos un detectado también (1 y 3). Con cobertura 30 esta última aserción caía con la semilla `4…4` |
+| (5) `detected_loci_without_variation_still_stutter_and_match_the_truth` (nuevo tras la revisión de cierre) | Deslizamiento común casi nulo (`mean_events = 0.001`): `(GAT)×12` y `A×16` detectados que **no varían**; un declarado con su propio deslizamiento sobre el `(CA)×14` | Los dos detectados **no** están en la verdad, **sí** los completa el oráculo desde el catálogo, tienen bases de tracto (3 952 y 1 485) y tartamudean (46 y 40 pasos) |
+
+La batería pasa de 12 a 17 escenarios y de 3 960 a 11 215 parejas comparadas,
+todas en verde.
+
+**Semillas.** Con la constante `SEED` del fichero puesta a `1…1`, `2…2`,
+`3…3`, `4…4` y `5…5` y el programa intacto, **ningún escenario tiene una sola
+discrepancia en el oráculo**. Solo cae una aserción propia, anterior a esta
+entrega: la de recuento de `clonal_stutter_lineage_matches_the_truth` con
+`3…3`; se anota en su comentario y no se persigue. Antes del arreglo, la
+revisión había visto caer el oráculo en el escenario (3) con `1…1`, `3…3` y
+`4…4` y en el (2) con `1…1`.
+
+**Mutaciones** (en el árbol, con copia de seguridad fuera de git en el
+directorio temporal de la sesión; restauración comprobada con `sha256sum -c`
+tras cada una). Se midieron sobre la prueba de SHA-256 `5324d8cb…`, el
+oráculo `7d27ea8e…` (el entregado, `44b352ad…`, solo cambia un comentario) y
+`src/application.rs` `cda78b3c…`. La columna da el SHA del fichero mutado.
+
+| Mutación | SHA mutado | Qué muere |
+|---|---|---|
+| H1. El programa no tartamudea los detectados con un solo alelo (la de la revisión) | `src/application.rs` `fff87f63…` | (5), en el oráculo: 69 discrepancias. Antes del arreglo sobrevivía a toda la puerta |
+| K1. El oráculo sin completar los detectados desde el catálogo (el de la primera versión) | oráculo `80272158…` | (5), en el oráculo, con el programa correcto: 69 discrepancias |
+| O3b. `repeat_catalog.tsv` borrado antes del juicio en (5) | prueba `7f95a9b3…` | (5), en el oráculo: 69 discrepancias |
+| O3. `repeat_catalog.tsv` y `repeat_alleles.tsv` borrados antes del juicio en (1) | prueba `d33879e2…` | **Nada, por diseño**: en (1) todos los detectados varían y el oráculo no necesita el catálogo |
+| P1. El programa no tartamudea ningún detectado | `src/application.rs` `a84f0552…` | (2), (3), (4) y (5) en el oráculo (3, 533, 4 y 69 discrepancias); (1) por su aserción de pasos por locus: sin declarados, la efectiva del mutante no publica tartamudeo (catálogo de azar `f4-technical-v3`, comprobado) y el oráculo, que lo lee de ahí, coincide con el programa |
+| F1. (1) sin detectados (suelos a 1000) | prueba `a2f1ffd1…` | (1): la verdad no tiene los tres plantados |
+| F2. (2) sin detectar el dinucleótido | prueba `b2c8722e…` | (2): «el locus SSR-1-3031-3054-CA no está ni en la verdad ni completado desde el catálogo» |
+| F3. (3) sin detectar tiras de una base | prueba `db8d24d8…` | (3): «ningún detectado en la verdad» |
+| F4. (4) solo con el declarado | prueba `cf999576…` | (4): «el locus SSR-1-2501-2536-GAT no está ni en la verdad ni completado desde el catálogo» |
+| O1. En la verdad publicada, `SSR-1-2001-2024-CA` renombrado `…-AC` antes del juicio | prueba `b266253b…` | (1), en el oráculo: 6 discrepancias |
+| O2. En la verdad publicada, el motivo `AAAG` cambiado a `AAAC` | prueba `c4d29b40…` | (1), en el oráculo, en la guarda de coherencia entre la verdad y el catálogo, antes de rehacer ninguna lectura |
+
+En la primera ronda (sobre la prueba `9c327fc7…`, antes del arreglo) se midió
+además el cambio de `AAAG` a `AAGA`, que **sobrevive y es equivalente**:
+`AAGA` es una rotación de `AAAG`, y quitar o poner una copia de un tracto puro
+da las mismas bases en cualquier fase. Son, pues, once mutaciones en esta
+ronda; diez mueren y una (O3) sobrevive por diseño. La equivalente es de la
+primera.
+
+**Lo que no se ejercita, dicho sin adornos:** las guardas de coherencia entre
+la verdad y la efectiva (declarados) y entre copias de la verdad no las
+dispara ningún escenario ni mutación (la de verdad frente a catálogo, sí: O2).
+Un declarado **compuesto** que varíe toma los motivos en el orden de aparición
+en los bloques de su alelo, que puede no ser el declarado; ningún escenario
+declara compuestos. Las dos cosas las dice el comentario del oráculo.
+
+### 12.2. F6.4.a.18: puerta externa del VCF con un locus junto a una `N`
+
+**Fixture** (escrito en el directorio temporal de la sesión, fuera del árbol):
+una secuencia de 4000 bases sin tramos detectables con tres tractos junto a
+tandas de 20 `N`: `(CA)×10` en 1022..1041 con una `G` entre él y la `N`
+(se detecta, `SSR-1-1022-1041-CA`); `(CA)×10` **pegado** a la `N` en
+2021..2040 y `(AAAG)×8` **pegado** a la `N` por la derecha en 3001..3032 (se
+descartan por el borde: el metadato del catálogo cuenta un descarte de borde
+en los periodos 2 y 4). Cuatro SNV suministrados, tres diploides, sección de
+detección con deslizamiento común. Tres ejecuciones con el binario
+`--release` (SHA-256 `a82bcaaa…`): VCF de texto, BGZF con TBI (la misma
+secuencia) y BGZF con CSI (la misma secuencia seguida de `N` hasta 536 871 000
+bases, por encima de 2^29; 40 s y 1 034 MiB de memoria máxima). Los
+registros esperados que se pasan a la puerta salen **sin `bcftools` ni
+`tabix`**: los del propio fichero leídos con `zcat`, y para la región los que
+solapan `chr1:1000-1100` con su `REF`, calculados con `awk`. Dicho sin
+adornos: eso comprueba que las herramientas externas leen exactamente lo
+escrito, no que lo escrito sea la verdad; eso último lo garantiza el oráculo
+semántico del VCF, que el productor ejecuta al publicar.
+
+**Comando y resultado** (`$G` es el directorio del fixture):
+
+```text
+scripts/validate_vcf_external.sh \
+  $G/small-text/published/resources/references/ref-main.fa $G/small-text/published/outputs/truth.vcf none - $G/small-text/expected.records \
+  $G/small-bgzf/published/resources/references/ref-main.fa $G/small-bgzf/published/outputs/truth.vcf.gz tbi chr1:1000-1100 $G/small-bgzf/expected.records \
+  $G/large-csi/published/resources/references/ref-main.fa $G/large-csi/published/outputs/truth.vcf.gz csi chr1:1000-1100 $G/large-csi/expected.records
+```
+
+Salida: tres líneas de `bcftools norm` (`5/0/0/1/0/0/0`: cinco registros, uno
+realineado, el de repetición, que la puerta excluye de la comparación por
+DTC-064), «DTC-066: rechazo esperado verificado para
+referencia_corta_declara_csi» y **código de salida 0**. Es la primera vez que
+esta puerta se ejecuta entera con las versiones que exige DTC-066. No cambia el
+estado de la aceptación externa de F2.5, que pide la puerta sobre sus propias
+tres salidas VCF y sigue anotada como pendiente en sus documentos.
+
+**Lo que la puerta no ve, comprobado.** En una copia del árbol con la regla
+del borde quitada del detector, los dos tractos pegados a la `N` se detectan,
+el juez independiente del catálogo rechaza la publicación («no tiene una base
+A, C, G o T a cada lado») y, sobre los VCF que llegan a escribirse, **la
+puerta pasa igual**: `bcftools norm` ancla el registro de 2021 en la `N` de
+2020 (`NCACACA`) sin quejarse. Lo que impide un locus anclado en una `N` es la
+regla del borde (DP-SSR-08) y el juez del catálogo, no el juez externo.
+
+**Prueba permanente**: `a_tract_next_to_an_n_is_left_out_and_the_vcf_passes_the_external_normalizer`
+(`tests/repeat_detection_run.rs`), con la misma secuencia y la forma de las
+pruebas que ya llaman a `bcftools norm` (`tests/vcf_overlap_fusion.rs`,
+`tests/repeat_vcf_projection.rs`): exige el catálogo de un solo locus, los
+descartes de borde, las posiciones del VCF y que `bcftools norm --check-ref e`
+1.24 lo acepte, deje intactos los registros que no son de repetición y ancle
+el de repetición en la `G` de 1021. En la copia con la regla quitada muere en
+la ejecución (el juez del catálogo); con la comprobación del juez quitada
+también y sin las aserciones de catálogo y posiciones, muere en la del ancla
+(`chr1 2020 N NCACA`). La del ancla está implicada por la del catálogo, y su
+comentario lo dice.
+
+### 12.3. F6.4.a.19: demostración sobre el tomate reducido
+
+**Lo decidido en la pausa** (apartado 11.7): detección sobre el genoma entero
+(sin regiones), suelos por omisión `[8, 6, 6, 6, 5, 4]`, tope de 200
+unidades, catálogo aparte en TSV. Con 10 individuos, que es lo que la pausa
+dio por viable en esta máquina.
+
+**Entorno.** Binario `--release` de este árbol
+(`target/x86_64-unknown-linux-gnu/release/genome-population-simulator`,
+SHA-256 `a82bcaaa64e30d8cda7afba0c8c1f98095d5d79981d2fcf762e9c9ed11d0f7ea`);
+`src/` igual que `869f6b0` (la entrega 6 solo toca pruebas y documentos). FASTA
+`results/tomato-sl4-retain-10pct-canonical/resources/references/tomato-sl4-retain-10pct.fa`,
+SHA-256 `f5a8d13a…`, 13 secuencias, 78 252 003 bases. WSL2, 14 núcleos, 27 GB;
+nada más en marcha (comprobado con `ps`), sin bucles de espera: la ejecución
+se lanzó en segundo plano y se esperó su notificación. Una sola pasada.
+
+**Configuración** (`general.toml`, escrita por un guion en el directorio
+temporal de la sesión): referencia suministrada con las 13 secuencias (`ch00`
+como andamio); `[reference.repeat_detection]` sin más campos que el
+deslizamiento común (`stepwise`, media 1,0); matriz **generada** de 1000 SNV
+uniformes para una población de 10 diploides en Hardy-Weinberg; VCF `bgzf`;
+evento técnico de los 10 individuos a 0,1× con tartamudeo de base encendido
+con las tasas calibradas y los cuatro pasos de siempre (−3, −2, −1, +1 con
+pesos 0,05, 0,15, 0,6 y 0,2).
+
+**Comando:**
+
+```text
+/usr/bin/time -v target/x86_64-unknown-linux-gnu/release/genome-population-simulator \
+    run general.toml --output published-1
+```
+
+**Cifras:**
+
+| Medida | Valor |
+|---|---|
+| Tiempo de pared | **9 min 2 s** (542 s; usuario 467 s, sistema 75 s, 99 % de CPU: un solo núcleo) |
+| Memoria residente máxima | **3 944 512 kB** (3,76 GiB) |
+| Loci del catálogo | **56 736** (48 629 de periodo 1, 5 986 de 2, 1 807 de 3, 157 de 4, 25 de 5 y 132 de 6); ninguno retirado por una variante. Coincide cifra a cifra con el apartado 11.12 |
+| Registros del VCF | 57 717: 56 732 de repetición y 985 SNV |
+| Filas de `repeat_alleles.tsv` | 261 895 alelos |
+| Total publicado | 1 155 373 467 bytes (1,08 GiB; la suma de los ficheros de la tabla de abajo), borrado al terminar |
+
+Bytes de cada fichero publicado:
+
+| Fichero | Bytes |
+|---|---:|
+| `outputs/truth.jsonl` | 974 434 409 |
+| `resources/references/tomato-reduced.fa` | 79 230 297 |
+| `repeat_alleles.tsv` | 20 930 537 |
+| `outputs/truth.vcf.gz` | 17 318 643 |
+| `events/reads/manifest.json` | 13 676 977 |
+| `repeat_catalog.tsv` | 3 618 456 |
+| `effective-config.json` | 2 732 223 |
+| `manifest.json` | 2 728 755 |
+| `population_snvs.metadata.json` | 784 189 |
+| `population_snvs.tsv` | 85 141 |
+| `outputs/truth.vcf.gz.tbi` | 39 162 |
+| `repeat_catalog.metadata.json` | 3 526 |
+| `inputs/config/general.toml` | 3 289 |
+| `outputs/fastq/reads/*_R1.fastq.gz` y `*_R2.fastq.gz` (20 ficheros) | 1 988 277 a 1 990 482 cada uno; 39 787 863 en total |
+
+**Lectura.** El apartado 11.10.5 extrapolaba para este caso (10 individuos con
+evento a 0,1×, catálogo de 50 284 loci) unos 430–475 s y unos 10,8 GB; hoy, con
+56 736 loci, son 542 s y **3,76 GiB**: la memoria bajó a un tercio con el
+catálogo aparte de las entregas 4 y 4 bis (la efectiva y el manifiesto pasan
+de cientos de megabytes a 2,7 MB cada uno). El tiempo es del mismo orden; no
+se midió por fases. Lo que más pesa es la verdad: 974 MB, el 84 % de lo
+publicado, unos 17 kB por locus con 10 individuos.
+
+**Disco.** Antes: 595 GB libres de 1007 GB (`df -h /`, 38 %). La salida de la
+demostración ocupaba 1,08 GiB y los fixtures de la puerta externa 1,09 GB (el
+FASTA de 545 MB, suministrado y publicado); los dos y una copia del árbol de
+2,3 GB para las mutaciones se borraron al terminar.

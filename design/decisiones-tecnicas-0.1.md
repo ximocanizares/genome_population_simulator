@@ -2715,6 +2715,24 @@ junto a detectados. Cada escenario exige que el oráculo haya visto
 el oráculo lee los loci de la **verdad publicada**, no del catálogo ni del
 detector. Los escenarios que hoy declaran loci sin detección se reescriben con
 la sección de microsatélites, porque ese régimen se retira.
+**Nota del 02/11/2026 (entrega 6 del plan de detección; decisión del
+responsable tras la revisión de cierre).** «Lee los loci de la verdad
+publicada» no basta: `truth.jsonl` solo nombra un locus en las copias con un
+alelo **distinto** del de la referencia, y el tartamudeo actúa sobre todo
+tracto del catálogo, varíe o no. Por eso el oráculo lee primero los loci de la
+verdad, y en ellos manda la verdad; **completa los declarados que no nombra**
+con `repeat_loci` de la configuración efectiva, y **los detectados que no
+nombra**, con el catálogo publicado (`repeat_catalog.tsv`), leído como texto y
+sin tipos ni funciones del programa. Un locus que está a la vez en la verdad y
+en la efectiva o el catálogo tiene que publicar en los dos el mismo tramo y los
+mismos motivos, o el oráculo se niega a juzgar. El detector sigue sin
+intervenir. Sin esta excepción, un detectado que no variaba era invisible para
+el oráculo: la batería fallaba con un programa correcto según la semilla, y un
+programa que dejara de tartamudear esos loci pasaba en silencio. La exigencia
+de los escenarios se lee entonces como «un locus detectado juzgado por el
+oráculo con bases de su tracto muestreadas», esté en la verdad o completado
+desde el catálogo, y la batería incluye un escenario con detectados que no
+varían y tartamudean.
 
 
 ## DTC-102 — El tartamudeo de una molécula quimérica, tramo a tramo

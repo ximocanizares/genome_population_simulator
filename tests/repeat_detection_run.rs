@@ -1636,3 +1636,171 @@ fn a_direct_base_change_inside_a_detected_tract_retires_it() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// **Un tracto pegado a una `N` no entra en el catálogo, y el VCF de una
+/// ejecución con detección pasa el juez externo** (plan de detección,
+/// F6.4.a.18; DP-SSR-08; DTC-066).
+///
+/// Tres `(CA)` y `(AAAG)` plantados junto a tandas de `N`, todo escrito aquí:
+///
+/// - `N×20` en 1001..1020, una `G` en 1021 y `(CA)×10` en 1022..1041: tiene
+///   una base A/C/G/T a cada lado y se detecta como `SSR-1-1022-1041-CA`;
+/// - `N×20` en 2001..2020 y `(CA)×10` **pegado** en 2021..2040: se descarta;
+/// - `(AAAG)×8` en 3001..3032 **pegado** a `N×20` en 3033..3052: se descarta.
+///
+/// El metadato del catálogo cuenta un descarte por borde en los periodos 2 y
+/// 4, y el VCF de texto solo lleva el registro de repetición de 1022 junto a
+/// los cuatro SNV. Después `bcftools norm --check-ref e` 1.24 (el juez externo
+/// de DTC-066) tiene que aceptarlo, dejar intactos los registros que no son
+/// de repetición y anclar el registro de repetición recortado en una base
+/// A/C/G/T, **nunca en una `N`**.
+///
+/// **Qué hace que pueda fallar, comprobado el 02/11/2026 en una copia aparte**
+/// quitando la regla del borde del detector: entonces se detectan también
+/// `SSR-1-2021-2040-CA` y `SSR-1-3001-3032-AAAG`, el juez independiente del
+/// catálogo rechaza la publicación («no tiene una base A, C, G o T a cada
+/// lado») y, sobre el VCF que llega a escribirse, `bcftools norm` ancla el
+/// registro de 2021 en la `N` de 2020 (`NCACACA`) **sin quejarse**: el juez
+/// externo por sí solo no ve el caso; lo que lo impide es la regla del borde.
+/// La aserción del ancla sobre lo normalizado es la que traduce esa regla a
+/// los términos del juez externo.
+///
+/// **Dicho sin adornos: aquí esa aserción del ancla está implicada por la del
+/// catálogo**: si el catálogo solo tiene el locus flanqueado, ningún registro
+/// puede anclarse en una `N`, y con la regla del borde quitada la ejecución ya
+/// muere antes, en el juez del catálogo. Se ejercitó sola en la misma copia,
+/// quitando además la comprobación del borde del juez del catálogo y las
+/// aserciones del catálogo y de las posiciones: muere con el registro
+/// `chr1 2020 N NCACA`.
+///
+/// La puerta completa (`scripts/validate_vcf_external.sh`, que exige además un
+/// VCF BGZF con índice CSI de una secuencia de más de 2^29 bases) se ejecuta
+/// aparte; el comando y su resultado están en el cierre del plan.
+#[test]
+fn a_tract_next_to_an_n_is_left_out_and_the_vcf_passes_the_external_normalizer() {
+    use std::process::Command;
+    let root = TemporaryRoot(temporary("next-to-n"));
+    let mut chr1 = background(0x5DEE_CE66_D1CE_4E5B, 4000);
+    let write = |bases: &mut [u8], start: usize, text: &[u8]| {
+        bases[start - 1..start - 1 + text.len()].copy_from_slice(text);
+    };
+    write(&mut chr1, 1001, &[b'N'; 20]);
+    write(&mut chr1, 1021, b"G");
+    write(&mut chr1, 1022, "CA".repeat(10).as_bytes());
+    write(&mut chr1, 1042, b"G");
+    write(&mut chr1, 2001, &[b'N'; 20]);
+    write(&mut chr1, 2021, "CA".repeat(10).as_bytes());
+    write(&mut chr1, 2041, b"G");
+    write(&mut chr1, 3000, b"C");
+    write(&mut chr1, 3001, "AAAG".repeat(8).as_bytes());
+    write(&mut chr1, 3033, &[b'N'; 20]);
+    let sequences = vec![("chr1", chr1)];
+    let rows = [
+        ("chr1", 500),
+        ("chr1", 1700),
+        ("chr1", 2600),
+        ("chr1", 3600),
+    ];
+    let config = write_config(
+        &root.0,
+        SEED_A,
+        &sequences,
+        &rows,
+        &format!("[reference.repeat_detection]\n\n{SLIPPAGE}"),
+        "[vcf_output]\nmode = \"text\"\n",
+    );
+    let effective = run(&root.0, &config)
+        .unwrap_or_else(|error| panic!("detección junto a N: {}", detail(&error)));
+    assert_eq!(
+        catalog(&effective),
+        vec![entry(
+            "SSR-1-1022-1041-CA",
+            "detected",
+            "chr1",
+            1022,
+            1041,
+            "CA"
+        )]
+    );
+    let metadata = catalog_metadata(&root.0);
+    let edges: Vec<u64> = metadata["counts_by_motif_length"]
+        .as_array()
+        .expect("recuentos")
+        .iter()
+        .map(|row| row["discarded"]["edge"].as_u64().expect("borde"))
+        .collect();
+    assert_eq!(
+        edges,
+        vec![0, 1, 0, 1, 0, 0],
+        "descartes por borde: {metadata}"
+    );
+
+    let published = published_dir(&effective);
+    let fasta = published.join("resources/references/ref-main.fa");
+    let vcf = published.join("outputs/truth.vcf");
+    let text = fs::read_to_string(&vcf).expect("VCF publicado");
+    let records: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    let positions: Vec<&str> = records
+        .iter()
+        .map(|line| line.split('\t').nth(1).expect("POS"))
+        .collect();
+    assert_eq!(positions, ["500", "1022", "1700", "2600", "3600"], "{text}");
+    let repeat = records[1].split('\t').collect::<Vec<_>>();
+    assert_eq!(repeat[3], "CA".repeat(10), "REF del registro de repetición");
+
+    let version = Command::new("bcftools")
+        .arg("--version")
+        .output()
+        .expect("bcftools instalado");
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).lines().next(),
+        Some("bcftools 1.24"),
+        "DTC-066 exige exactamente esta versión"
+    );
+    let normalized = Command::new("bcftools")
+        .args(["norm", "--no-version", "--check-ref", "e", "--fasta-ref"])
+        .arg(&fasta)
+        .arg(&vcf)
+        .output()
+        .expect("bcftools norm");
+    assert!(
+        normalized.status.success(),
+        "bcftools norm falló: {}",
+        String::from_utf8_lossy(&normalized.stderr)
+    );
+    let normalized = String::from_utf8(normalized.stdout).expect("UTF-8");
+    let after: Vec<&str> = normalized
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        after.len(),
+        records.len(),
+        "norm no reparte ni junta registros"
+    );
+    for record in records.iter().filter(|line| !line.contains("RN=")) {
+        assert!(
+            after.contains(record),
+            "bcftools norm alteró un registro que no es de repetición: {record}"
+        );
+    }
+    let anchored = after
+        .iter()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .find(|fields| fields[1] == "1021")
+        .unwrap_or_else(|| panic!("el registro recortado se ancla en 1021:\n{normalized}"));
+    assert!(
+        anchored[3].starts_with('G'),
+        "el ancla es la G de 1021, no una N: {}",
+        anchored[3]
+    );
+    for fields in after
+        .iter()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+    {
+        assert!(
+            !fields[3].starts_with('N'),
+            "un registro normalizado se ancla en una N: {fields:?}"
+        );
+    }
+}

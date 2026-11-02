@@ -100,35 +100,55 @@ impl Scenario {
             ));
         }
         fs::write(root.join("population-snvs.tsv"), matrix).expect("matriz de SNV");
-        let config = root.join("general.toml");
-        fs::write(
-            &config,
-            detection_section::with_detection_section(&format!(
-                "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
-                 [population_snvs]\nmode = \"supplied\"\ninput_path = \"population-snvs.tsv\"\n\n\
-                 [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\n\
-                 {declared}{}\n{}",
-                self.body, self.event
-            )),
-        )
-        .expect("configuración");
-        let destination = root.join("published");
-        let output = Command::new(env!("CARGO_BIN_EXE_genome-population-simulator"))
-            .arg("run")
-            .arg(&config)
-            .arg("--output")
-            .arg(&destination)
-            .output()
-            .expect("binario del simulador");
-        assert!(
-            output.status.success(),
-            "{}: la ejecución falló\n{}\n{}",
-            self.name,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        check_final_pairs_against_truth(&destination, Path::new(env!("CARGO_MANIFEST_DIR")))
+        let document = detection_section::with_detection_section(&format!(
+            "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+             [population_snvs]\nmode = \"supplied\"\ninput_path = \"population-snvs.tsv\"\n\n\
+             [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\n\
+             {declared}{}\n{}",
+            self.body, self.event
+        ));
+        run_and_judge(self.name, &root, &document, |_| {})
     }
+}
+
+/// Escribe `document` como `general.toml` en `root` (donde la prueba ya dejó
+/// sus otros ficheros), ejecuta el **binario** y juzga lo publicado con el
+/// oráculo. `inspect` ve el directorio publicado antes del juicio.
+fn run_and_judge(
+    name: &str,
+    root: &Path,
+    document: &str,
+    inspect: impl FnOnce(&Path),
+) -> OracleTally {
+    let config = root.join("general.toml");
+    fs::write(&config, document).expect("configuración");
+    let destination = root.join("published");
+    let output = Command::new(env!("CARGO_BIN_EXE_genome-population-simulator"))
+        .arg("run")
+        .arg(&config)
+        .arg("--output")
+        .arg(&destination)
+        .output()
+        .expect("binario del simulador");
+    assert!(
+        output.status.success(),
+        "{name}: la ejecución falló\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    inspect(&destination);
+    check_final_pairs_against_truth(&destination, Path::new(env!("CARGO_MANIFEST_DIR")))
+}
+
+/// Raíz temporal de un escenario, que se borra al soltarse.
+fn scenario_root(name: &str) -> (PathBuf, TemporaryRoot) {
+    let root = std::env::temp_dir().join(format!(
+        "gps-final-pairs-{}-{}-{name}",
+        std::process::id(),
+        NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).expect("raíz del escenario");
+    (root.clone(), TemporaryRoot(root))
 }
 
 /// Directorio temporal de un escenario: se borra al soltarse, de modo que un
@@ -639,6 +659,9 @@ fn base_stutter_without_pcr_matches_the_truth() {
 /// y la probabilidad por ciclo del dinucleótido se declara alta, de modo que
 /// lo que cambia las bases es solo la genealogía de cada familia: progenitor,
 /// ciclo de divergencia, resbalón por ciclo y paso.
+///
+/// Anotado el 02/11/2026, sin perseguirlo: con la semilla `3…3` cae una de
+/// sus aserciones de recuento (no el oráculo); con la de este fichero pasa.
 #[test]
 fn clonal_stutter_lineage_matches_the_truth() {
     let mut chr1 = bases(0x3C6E_F372_FE94_F82B, 3500);
@@ -769,4 +792,557 @@ fn chimeric_stutter_across_two_sequences_matches_the_truth() {
         tally.suffix_stutter_steps_from_other_sequence > 0,
         "ningún tracto del sufijo de otra secuencia tartamudeó: {tally:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Escenarios con detección de microsatélites (plan de detección, F6.4.a.17).
+//
+// El oráculo lee los loci de la **verdad publicada** (`truth.jsonl`), no del
+// catálogo ni del detector; los declarados que no varían los completa con la
+// efectiva (ver `with_declared_loci` en el oráculo). Cada escenario exige que
+// un locus **detectado** —con el identificador escrito aquí a mano desde las
+// posiciones plantadas, o comprobado contra el FASTA publicado por fuerza
+// bruta cuando la referencia es al azar— esté en la verdad y tenga bases
+// muestreadas (riesgo R-8): un escenario que solo ejercitara el locus
+// declarado no puede pasar.
+// ---------------------------------------------------------------------------
+
+/// Fondo en el que el detector no acepta nada con los suelos por omisión:
+/// cada base es distinta de las dos anteriores (xorshift64 reproducible), de
+/// modo que no hay tiras de una base ni repeticiones de periodo 2, y una de
+/// periodo 3 a 6 con el suelo por omisión (seis, cinco o cuatro copias
+/// exactas) es inalcanzable en la práctica. La misma construcción que
+/// `tests/repeat_detection_run.rs`.
+fn quiet_bases(seed: u64, length: usize) -> Vec<u8> {
+    let mut state = seed;
+    let mut bases: Vec<u8> = Vec::with_capacity(length);
+    while bases.len() < length {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let candidate = b"ACGT"[usize::try_from(state % 4).expect("dos bits")];
+        let n = bases.len();
+        if (n >= 1 && bases[n - 1] == candidate) || (n >= 2 && bases[n - 2] == candidate) {
+            continue;
+        }
+        bases.push(candidate);
+    }
+    bases
+}
+
+/// Planta `motif × units` desde la base `start` (base uno) y pone en cada
+/// flanco una base que no prolonga el tracto (distinta de la primera y de la
+/// última del motivo). Devuelve el identificador que el detector tiene que
+/// darle en la secuencia `sequence_index` (base uno): `SSR-<i>-<inicio>-<fin>-<motivo>`
+/// (DTC-096), escrito aquí desde las posiciones y no leído del programa.
+fn plant_tract(
+    bases: &mut [u8],
+    sequence_index: usize,
+    start: usize,
+    motif: &str,
+    units: usize,
+) -> String {
+    let tract = motif.repeat(units);
+    let begin = start - 1;
+    let end = begin + tract.len();
+    bases[begin..end].copy_from_slice(tract.as_bytes());
+    let motif_bytes = motif.as_bytes();
+    let flank = *b"ACGT"
+        .iter()
+        .find(|base| **base != motif_bytes[0] && **base != motif_bytes[motif_bytes.len() - 1])
+        .expect("una base libre");
+    bases[begin - 1] = flank;
+    bases[end] = flank;
+    format!("SSR-{sequence_index}-{start}-{end}-{motif}")
+}
+
+fn fasta_text(sequences: &[(&str, &[u8])]) -> String {
+    let mut fasta = String::new();
+    for (id, bases) in sequences {
+        fasta.push('>');
+        fasta.push_str(id);
+        fasta.push('\n');
+        for chunk in bases.chunks(70) {
+            fasta.push_str(std::str::from_utf8(chunk).expect("ASCII"));
+            fasta.push('\n');
+        }
+    }
+    fasta
+}
+
+/// Matriz suministrada de una población con la base de referencia leída de
+/// la secuencia; la alternativa es la primera de `ACGT` distinta.
+fn matrix_text(bases: &[u8], contig: &str, positions: &[usize]) -> String {
+    let mut matrix = String::from("contig\tposition\tref\talt\tpopulation_id\talt_af\n");
+    for position in positions {
+        let reference = bases[position - 1];
+        let alternate = *b"ACGT"
+            .iter()
+            .find(|base| **base != reference)
+            .expect("alternativa");
+        matrix.push_str(&format!(
+            "{contig}\t{position}\t{}\t{}\tP1\t0.5\n",
+            char::from(reference),
+            char::from(alternate)
+        ));
+    }
+    matrix
+}
+
+/// Sección de detección con el deslizamiento común (obligatorio) y, si se
+/// pasa, la tabla de suelos.
+fn detection(mean_events: f64, min_copies: Option<&str>) -> String {
+    let floors = min_copies.map_or(String::new(), |floors| format!("min_copies = {floors}\n"));
+    format!(
+        "[reference.repeat_detection]\n{floors}\n[reference.repeat_detection.slippage]\n\
+         model = \"stepwise\"\nmean_events = {mean_events}\nexpansion_bias = 0.5\n\n"
+    )
+}
+
+/// Matriz generada de tres SNV para la población `P1`.
+const GENERATED_MATRIX: &str = "[population_snvs]\nmode = \"generate\"\n\n\
+     [population_snvs.generate]\ncount_mode = \"exact\"\nlocus_count = 3\n\
+     spatial_mode = \"uniform\"\nsubstitution_profile = \"uniform_snv12_v1\"\n\n\
+     [[population_snvs.generate.populations]]\npopulation_id = \"P1\"\n\
+     frequency_model = \"uniform\"\nmin_alt_af = 0.2\nmax_alt_af = 0.8\n\n";
+
+/// Cada locus de `ids` es uno de los que el oráculo juzgó —de la verdad o,
+/// si no varía en ninguna copia, completado desde el catálogo publicado— y
+/// tiene bases de su tracto muestreadas. Que esté en la verdad depende de la
+/// semilla (un detectado puede no variar); que el oráculo lo juzgue, no.
+fn assert_detected_sampled(tally: &OracleTally, ids: &[&str]) {
+    for id in ids {
+        assert!(
+            tally.truth_loci.contains(*id) || tally.catalog_only_loci.contains(*id),
+            "el locus {id} no está ni en la verdad ni completado desde el catálogo: {:?} {:?}",
+            tally.truth_loci,
+            tally.catalog_only_loci
+        );
+        assert!(
+            tally.tract_bases_by_locus.get(*id).copied().unwrap_or(0) > 0,
+            "el locus {id} no tiene bases muestreadas: {:?}",
+            tally.tract_bases_by_locus
+        );
+    }
+}
+
+/// Bases de cada secuencia de un FASTA publicado.
+fn published_fasta(path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut sequences = std::collections::BTreeMap::new();
+    let mut current: Option<(String, Vec<u8>)> = None;
+    for line in fs::read_to_string(path).expect("FASTA publicado").lines() {
+        if let Some(id) = line.strip_prefix('>') {
+            if let Some((id, bases)) = current.take() {
+                sequences.insert(id, bases);
+            }
+            current = Some((id.trim().to_owned(), Vec::new()));
+        } else if let Some((_, bases)) = current.as_mut() {
+            bases.extend_from_slice(line.trim().as_bytes());
+        }
+    }
+    if let Some((id, bases)) = current {
+        sequences.insert(id, bases);
+    }
+    sequences
+}
+
+/// **Comprobación por fuerza bruta, sin el detector**, de que un
+/// identificador `SSR-<i>-<inicio>-<fin>-<motivo>` (DTC-096) describe un tracto
+/// real del FASTA publicado: las bases de `[inicio, fin]` repiten el motivo
+/// desde su primera base (con una copia parcial al final como mucho), hay al
+/// menos `min_units` copias completas, y cada flanco es una base `A`, `C`,
+/// `G` o `T` (DP-SSR-08). Sirve para la referencia al azar, donde los
+/// detectados no se pueden escribir de antemano.
+///
+/// **Lo que no comprueba, dicho sin adornos:** que el tracto sea maximal (que
+/// el detector no lo haya cortado antes de tiempo) ni la pureza, y aplica el
+/// mismo suelo de copias a todos los periodos (el escenario solo baja el de
+/// los homopolímeros, de modo que para los demás es más laxo que el real).
+/// Dice que el identificador describe una repetición real del FASTA
+/// publicado, no que el catálogo sea el que daría el detector.
+fn assert_real_tract(sequences: &[(String, Vec<u8>)], id: &str, min_units: usize) {
+    let fields: Vec<&str> = id.split('-').collect();
+    assert_eq!(fields.len(), 5, "{id}");
+    assert_eq!(fields[0], "SSR", "{id}");
+    let index: usize = fields[1].parse().expect("índice de secuencia");
+    let start: usize = fields[2].parse().expect("inicio");
+    let end: usize = fields[3].parse().expect("fin");
+    let motif = fields[4].as_bytes();
+    let bases = &sequences[index - 1].1;
+    let tract = &bases[start - 1..end];
+    for (offset, base) in tract.iter().enumerate() {
+        assert_eq!(*base, motif[offset % motif.len()], "{id}: base {offset}");
+    }
+    assert!(tract.len() / motif.len() >= min_units, "{id}");
+    for flank in [bases[start - 2], bases[end]] {
+        assert!(b"ACGT".contains(&flank), "{id}: flanco {flank}");
+    }
+}
+
+/// **(1) Referencia suministrada con tractos plantados de periodos 1, 2 y 4,
+/// detección, alelos generados para todos y tartamudeo de base encendido con
+/// las tasas calibradas.**
+///
+/// Sin ningún locus declarado: los tres loci del catálogo son detectados y
+/// reciben alelos del deslizamiento común. El tartamudeo declara tasas por
+/// longitud de motivo (1, 2 y 4 pb) altas, para que los tres tartamudeen con
+/// la cobertura de una prueba; con las calibradas (2,7 %, 1,1 % y 0,16 %) el
+/// tetranucleótido no resbalaría ni una vez. Las calibradas las usa el
+/// escenario (4). El escenario exige que los tres detectados, con su
+/// identificador escrito aquí, sean exactamente los loci de la verdad, tengan
+/// bases muestreadas y hayan tartamudeado.
+#[test]
+fn supplied_reference_with_planted_periods_one_two_and_four_matches_the_truth() {
+    let (root, _cleanup) = scenario_root("detected-supplied");
+    let mut chr1 = quiet_bases(0x6C8E_9CF5_7093_2A1D, 5000);
+    let mono = plant_tract(&mut chr1, 1, 1001, "A", 14);
+    let di = plant_tract(&mut chr1, 1, 2001, "CA", 12);
+    let tetra = plant_tract(&mut chr1, 1, 3001, "AAAG", 8);
+    assert_eq!(
+        [mono.as_str(), di.as_str(), tetra.as_str()],
+        [
+            "SSR-1-1001-1014-A",
+            "SSR-1-2001-2024-CA",
+            "SSR-1-3001-3032-AAAG"
+        ]
+    );
+    fs::write(root.join("reference.fa"), fasta_text(&[("chr1", &chr1)])).expect("FASTA");
+    fs::write(
+        root.join("population-snvs.tsv"),
+        matrix_text(&chr1, "chr1", &[500, 2600, 4200]),
+    )
+    .expect("matriz");
+    let individuals = ["V1", "V2", "V3"];
+    let document = format!(
+        "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+         [population_snvs]\nmode = \"supplied\"\ninput_path = \"population-snvs.tsv\"\n\n\
+         [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\n\
+         [[reference.sequences]]\nid = \"chr1\"\nclass = \"chromosome\"\nlength = 5000\n\n{}{}{}",
+        detection(3.0, None),
+        population("P1", 2, &individuals),
+        event_header(
+            &individuals,
+            20,
+            &format!(
+                "sequencing_errors = \"disabled\"\n\n[technical_event.stutter]\nenabled = true\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 1\nrate = 0.3\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 2\nrate = 0.3\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 4\nrate = 0.3\n\
+                 {STUTTER_STEPS}\n{}",
+                libraries(&individuals)
+            ),
+        )
+    );
+    let tally = run_and_judge("detected-supplied", &root, &document, |_| {});
+    let detected = [mono.as_str(), di.as_str(), tetra.as_str()];
+    assert_eq!(
+        tally.truth_loci,
+        detected.iter().map(|id| (*id).to_owned()).collect(),
+        "la verdad publica exactamente los tres plantados"
+    );
+    assert_detected_sampled(&tally, &detected);
+    for id in detected {
+        assert!(
+            tally
+                .base_stutter_steps_by_locus
+                .get(id)
+                .copied()
+                .unwrap_or(0)
+                > 0,
+            "el detectado {id} no tartamudeó: {tally:?}"
+        );
+    }
+}
+
+/// **(2) Tracto insertado y detectado, con matriz generada.**
+///
+/// Un `(CAG)10` insertado tras la base 1500 de la referencia suministrada, con
+/// la matriz generada (la suministrada no se admite con inserción), y un
+/// `(CA)12` plantado **después** del punto de inserción (riesgo R-6): en la
+/// referencia final está 30 bases más allá, en 3031..3054, y así se llama.
+/// Si la detección corriera sobre la referencia de partida, el detectado se
+/// llamaría `SSR-1-3001-3024-CA` y la aserción no lo encontraría en la verdad.
+/// El tartamudeo de base está encendido con tasas altas para los motivos de 2
+/// y 3 pb, de modo que el oráculo tiene que situar los dos tractos en
+/// coordenadas finales al rehacer las lecturas, y el escenario exige que los
+/// dos hayan tartamudeado.
+#[test]
+fn inserted_and_detected_tracts_with_a_generated_matrix_match_the_truth() {
+    let (root, _cleanup) = scenario_root("detected-insertion");
+    let mut chr1 = quiet_bases(0x1F3D_5B79_A2C4_E6F8, 5000);
+    let planted = plant_tract(&mut chr1, 1, 3001, "CA", 12);
+    assert_eq!(planted, "SSR-1-3001-3024-CA");
+    // Bases que no prolongan el tracto insertado a ningún lado.
+    chr1[1499] = b'T';
+    chr1[1500] = b'T';
+    fs::write(root.join("reference.fa"), fasta_text(&[("chr1", &chr1)])).expect("FASTA");
+    let individuals = ["W1", "W2", "W3"];
+    let document = format!(
+        "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+         {GENERATED_MATRIX}\
+         [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\
+         inserted_reference_id = \"ref-final\"\n\n\
+         [[reference.sequences]]\nid = \"chr1\"\nclass = \"chromosome\"\nlength = 5000\n\n{}\
+         [[reference.repeat_loci]]\nid = \"STR-INS\"\nsequence = \"chr1\"\ninsert_after = 1500\n\
+         motif = \"CAG\"\nreference_units = [10]\n\n{}{}",
+        detection(3.0, None),
+        population("P1", 2, &individuals),
+        event_header(
+            &individuals,
+            20,
+            &format!(
+                "sequencing_errors = \"disabled\"\n\n[technical_event.stutter]\nenabled = true\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 2\nrate = 0.3\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 3\nrate = 0.3\n\
+                 {STUTTER_STEPS}\n{}",
+                libraries(&individuals)
+            ),
+        )
+    );
+    let tally = run_and_judge("detected-insertion", &root, &document, |_| {});
+    let shifted = "SSR-1-3031-3054-CA";
+    assert_detected_sampled(&tally, &[shifted, "STR-INS"]);
+    assert!(
+        !tally.truth_loci.contains(&planted) && !tally.catalog_only_loci.contains(&planted),
+        "el detectado está en coordenadas de partida: {:?} {:?}",
+        tally.truth_loci,
+        tally.catalog_only_loci
+    );
+    for id in [shifted, "STR-INS"] {
+        assert!(
+            tally
+                .base_stutter_steps_by_locus
+                .get(id)
+                .copied()
+                .unwrap_or(0)
+                > 0,
+            "{id} no tartamudeó: {tally:?}"
+        );
+    }
+}
+
+/// **(3) Referencia simulada con un tracto plantado y PCR con tartamudeo
+/// clonal.**
+///
+/// La secuencia es al azar (la genera el programa), con un `(CA)12` plantado
+/// por un locus declarado. Los detectados salen del relleno al azar: con el
+/// suelo de las tiras de una base bajado a cinco, una secuencia de 6000 bases
+/// trae varias. Como no se pueden escribir de antemano, cada detectado de la
+/// verdad se comprueba **por fuerza bruta** contra el FASTA publicado
+/// (`assert_real_tract`, sin el detector). La PCR declara resbalón por ciclo
+/// para los motivos de 1 y 2 pb, de modo que los linajes cambian también los
+/// detectados; el escenario exige pasos de linaje en un detectado.
+#[test]
+fn simulated_reference_with_a_planted_tract_and_clonal_stutter_matches_the_truth() {
+    let (root, _cleanup) = scenario_root("detected-simulated");
+    let individuals = ["Y1", "Y2"];
+    let document = format!(
+        "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+         {GENERATED_MATRIX}\
+         [reference]\nkind = \"simulated\"\nid = \"ref-sim\"\n\n\
+         [reference.composition]\nA = 0.25\nC = 0.25\nG = 0.25\nT = 0.25\n\n\
+         [[reference.sequences]]\nid = \"chr1\"\nclass = \"chromosome\"\nlength = 6000\n\n{}\
+         [[reference.repeat_loci]]\nid = \"STR-SIM\"\nsequence = \"chr1\"\nstart = 3001\n\
+         end = 3024\nmotif = \"CA\"\n\n{}{}",
+        detection(3.0, Some("[5, 6, 6, 6, 5, 4]")),
+        population("P1", 2, &individuals),
+        event_header(
+            &individuals,
+            25,
+            &format!(
+                "sequencing_errors = \"disabled\"\nlibrary_preparation = \"pcr\"\n\n\
+                 [technical_event.pcr]\nduplicate_fraction = 0.6\ncycles = 10\nefficiency = 0.9\n\
+                 [technical_event.pcr.stutter]\n[[technical_event.pcr.stutter.per_cycle_slip]]\n\
+                 motif_length_bases = 1\nprobability = 0.2\n\
+                 [[technical_event.pcr.stutter.per_cycle_slip]]\n\
+                 motif_length_bases = 2\nprobability = 0.2\n\n\
+                 [technical_event.stutter]\nenabled = true\n{STUTTER_STEPS}\n{}",
+                libraries(&individuals)
+            ),
+        )
+    );
+    let mut sequences = Vec::new();
+    let tally = run_and_judge("detected-simulated", &root, &document, |published| {
+        sequences = published_fasta(&published.join("resources/references/ref-sim.fa"))
+            .into_iter()
+            .collect();
+    });
+    let detected: Vec<&String> = tally
+        .truth_loci
+        .iter()
+        .chain(&tally.catalog_only_loci)
+        .filter(|id| id.starts_with("SSR-"))
+        .collect();
+    assert!(
+        !detected.is_empty(),
+        "ningún detectado en la verdad: {tally:?}"
+    );
+    for id in &detected {
+        assert_real_tract(&sequences, id, 5);
+    }
+    assert!(
+        detected.iter().any(
+            |id| tally.repeat_bases_by_locus.get(*id).copied().unwrap_or(0) > 0
+                && tally.lineage_steps_by_locus.get(*id).copied().unwrap_or(0) > 0
+        ),
+        "ningún detectado con bases muestreadas y pasos de linaje: {tally:?}"
+    );
+    assert_detected_sampled(&tally, &["STR-SIM"]);
+}
+
+/// **(4) Un declarado que ajusta su deslizamiento y su tasa de tartamudeo,
+/// junto a detectados.**
+///
+/// Tres tractos plantados; el `(CA)14` lo declara un locus con su propio
+/// deslizamiento y su propia tasa de tartamudeo (REQ-REF-40: declarar sirve
+/// para ajustar parámetros), y los otros dos quedan detectados, con el
+/// deslizamiento común y las tasas calibradas por longitud de motivo. El
+/// escenario exige que el declarado tartamudee y que los dos detectados tengan
+/// bases muestreadas, y que al menos uno de ellos haya tartamudeado con las
+/// tasas calibradas (2,7 % y 0,29 % por pareja, bajas): con cobertura 30 esa
+/// aserción caía con la semilla `4…4`; con 60 aguanta las semillas `1…1` a
+/// `5…5` (comprobado el 02/11/2026), sin garantía para cualquier otra.
+#[test]
+fn a_declared_locus_with_its_own_slippage_and_stutter_rate_beside_detected_ones_matches_the_truth()
+{
+    let (root, _cleanup) = scenario_root("detected-declared");
+    let mut chr1 = quiet_bases(0x0F1E_2D3C_4B5A_6978, 5000);
+    let declared = plant_tract(&mut chr1, 1, 1001, "CA", 14);
+    assert_eq!(declared, "SSR-1-1001-1028-CA");
+    let tri = plant_tract(&mut chr1, 1, 2501, "GAT", 12);
+    let mono = plant_tract(&mut chr1, 1, 4001, "A", 16);
+    assert_eq!(
+        [tri.as_str(), mono.as_str()],
+        ["SSR-1-2501-2536-GAT", "SSR-1-4001-4016-A"]
+    );
+    fs::write(root.join("reference.fa"), fasta_text(&[("chr1", &chr1)])).expect("FASTA");
+    fs::write(
+        root.join("population-snvs.tsv"),
+        matrix_text(&chr1, "chr1", &[600, 3300]),
+    )
+    .expect("matriz");
+    let individuals = ["Z1", "Z2", "Z3"];
+    let document = format!(
+        "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+         [population_snvs]\nmode = \"supplied\"\ninput_path = \"population-snvs.tsv\"\n\n\
+         [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\n\
+         [[reference.sequences]]\nid = \"chr1\"\nclass = \"chromosome\"\nlength = 5000\n\n{}\
+         [[reference.repeat_loci]]\nid = \"STR-ADJ\"\nsequence = \"chr1\"\nstart = 1001\n\
+         end = 1028\nmotif = \"CA\"\n\n[reference.repeat_loci.slippage]\nmodel = \"stepwise\"\n\
+         mean_events = 5.0\nexpansion_bias = 0.7\n\n{}{}",
+        detection(3.0, None),
+        population("P1", 2, &individuals),
+        event_header(
+            &individuals,
+            60,
+            &format!(
+                "sequencing_errors = \"disabled\"\n\n[technical_event.stutter]\nenabled = true\n\
+                 [[technical_event.stutter.locus_rates]]\nlocus_id = \"STR-ADJ\"\nrate = 0.8\n\
+                 {STUTTER_STEPS}\n{}",
+                libraries(&individuals)
+            ),
+        )
+    );
+    let tally = run_and_judge("detected-declared", &root, &document, |_| {});
+    assert_detected_sampled(&tally, &[tri.as_str(), mono.as_str()]);
+    let steps = |id: &str| {
+        tally
+            .base_stutter_steps_by_locus
+            .get(id)
+            .copied()
+            .unwrap_or(0)
+    };
+    assert!(
+        steps("STR-ADJ") > 0,
+        "el declarado no tartamudeó: {tally:?}"
+    );
+    assert!(
+        steps(&tri) + steps(&mono) > 0,
+        "ningún detectado tartamudeó con las tasas calibradas: {tally:?}"
+    );
+}
+
+/// **(5) Detectados que no varían en ninguna copia y tartamudean igual**
+/// (revisión de cierre de la entrega 6, 02/11/2026).
+///
+/// La verdad no deja fragmento para un alelo igual al de la referencia, de
+/// modo que un detectado que no varía no está en `truth.jsonl`; el oráculo lo
+/// completa con el catálogo publicado (excepción a DTC-101 del 02/11/2026).
+/// Aquí el deslizamiento común es casi nulo (`mean_events = 0.001`), así que
+/// el `(GAT)×12` y el `A×16` detectados no varían, y un declarado con su
+/// propio deslizamiento sobre el `(CA)×14` sí. Con tasas altas para los
+/// motivos de 1 y 3 pb, los dos detectados tienen que tartamudear.
+///
+/// El escenario exige que los dos detectados **no** estén en la verdad,
+/// **sí** en el catálogo (el oráculo los completó desde él), tengan bases de
+/// tracto muestreadas y pasos de tartamudeo. **Debe fallar contra** un
+/// oráculo que no los completara (las lecturas tartamudeadas no coincidirían)
+/// y contra un programa que no tartamudeara los detectados con un solo alelo
+/// (las esperadas no coincidirían).
+#[test]
+fn detected_loci_without_variation_still_stutter_and_match_the_truth() {
+    let (root, _cleanup) = scenario_root("detected-invariant");
+    let mut chr1 = quiet_bases(0x0F1E_2D3C_4B5A_6978, 5000);
+    let declared = plant_tract(&mut chr1, 1, 1001, "CA", 14);
+    assert_eq!(declared, "SSR-1-1001-1028-CA");
+    let tri = plant_tract(&mut chr1, 1, 2501, "GAT", 12);
+    let mono = plant_tract(&mut chr1, 1, 4001, "A", 16);
+    fs::write(root.join("reference.fa"), fasta_text(&[("chr1", &chr1)])).expect("FASTA");
+    fs::write(
+        root.join("population-snvs.tsv"),
+        matrix_text(&chr1, "chr1", &[600, 3300]),
+    )
+    .expect("matriz");
+    let individuals = ["N1", "N2", "N3"];
+    let document = format!(
+        "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+         [population_snvs]\nmode = \"supplied\"\ninput_path = \"population-snvs.tsv\"\n\n\
+         [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\n\
+         [[reference.sequences]]\nid = \"chr1\"\nclass = \"chromosome\"\nlength = 5000\n\n{}\
+         [[reference.repeat_loci]]\nid = \"STR-KEEP\"\nsequence = \"chr1\"\nstart = 1001\n\
+         end = 1028\nmotif = \"CA\"\n\n[reference.repeat_loci.slippage]\nmodel = \"stepwise\"\n\
+         mean_events = 3.0\nexpansion_bias = 0.5\n\n{}{}",
+        detection(0.001, None),
+        population("P1", 2, &individuals),
+        event_header(
+            &individuals,
+            25,
+            &format!(
+                "sequencing_errors = \"disabled\"\n\n[technical_event.stutter]\nenabled = true\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 1\nrate = 0.4\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 2\nrate = 0.3\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 3\nrate = 0.4\n\
+                 {STUTTER_STEPS}\n{}",
+                libraries(&individuals)
+            ),
+        )
+    );
+    let tally = run_and_judge("detected-invariant", &root, &document, |_| {});
+    assert!(
+        tally.truth_loci.contains("STR-KEEP"),
+        "el declarado varía: {tally:?}"
+    );
+    for id in [tri.as_str(), mono.as_str()] {
+        assert!(
+            !tally.truth_loci.contains(id),
+            "{id} no debería variar: {tally:?}"
+        );
+        assert!(
+            tally.catalog_only_loci.contains(id),
+            "{id} no se completó desde el catálogo: {tally:?}"
+        );
+        assert!(
+            tally.tract_bases_by_locus.get(id).copied().unwrap_or(0) > 0,
+            "{id} sin bases muestreadas: {tally:?}"
+        );
+        assert!(
+            tally
+                .base_stutter_steps_by_locus
+                .get(id)
+                .copied()
+                .unwrap_or(0)
+                > 0,
+            "{id} no tartamudeó: {tally:?}"
+        );
+    }
 }

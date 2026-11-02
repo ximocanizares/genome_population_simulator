@@ -340,10 +340,10 @@ pedía conservar los FASTQ de un evento fallido (DT-003)—.
 
 ## 8. Entorno
 
-Disco WSL. **El 21 de septiembre de 2026 el volumen se amplió**: hoy son 393 GB
-con 143 libres, al 62 %. Antes eran 256 GiB al 96 %, y esa cifra circuló en
-informes hasta que una revisión la encontró caducada — conviene volver a
-medirla antes de citarla. Sigue valiendo lo demás: el volumen **no crece solo**
+Disco WSL. El volumen se ha ampliado dos veces: el 21 de septiembre de 2026
+pasó de 256 GiB al 96 % a 393 GB con 143 libres, y el 2 de noviembre de 2026
+medía 1007 GB con 687 libres, al 29 %. Las dos cifras anteriores circularon en
+informes después de caducar — conviene volver a medirla antes de citarla. Sigue valiendo lo demás: el volumen **no crece solo**
 más allá de su techo, y liberar dentro no devuelve espacio a Windows sin
 compactar el `.vhdx`. `target/debug` ocupa 16 GB; `cargo clean` solo adelanta
 trabajo, porque se rellena en la siguiente compilación.

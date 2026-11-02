@@ -7,6 +7,17 @@
 //! que el programa escribió: bases, calidades, mate, cabecera, biblioteca tras
 //! el salto de índice y bandera de contaminación agregada.
 //!
+//! **Los loci de repetición salen primero de la verdad**, nunca del detector
+//! (plan de detección de microsatélites, paso F6.4.a.17): cada fragmento vigente `repeat_allele` de
+//! `truth.jsonl` nombra su locus, el tramo de la referencia que sustituye y
+//! los motivos de sus bloques. La verdad solo lo publica en las copias con un
+//! alelo distinto del de la referencia; los declarados que no varían se
+//! completan con la configuración efectiva (`with_declared_loci`) y los
+//! detectados que no varían, con el catálogo publicado leído como texto
+//! (`with_detected_loci_absent_from_truth`; excepción a DTC-101 del
+//! 02/11/2026). En los que varían manda la verdad, y el catálogo o la
+//! efectiva tienen que coincidir con ella. El detector no interviene.
+//!
 //! # Qué comparte con el productor y qué no
 //!
 //! Comparte **únicamente** las primitivas normativas documentadas:
@@ -101,6 +112,25 @@ pub struct OracleTally {
     /// tractos comparten la clave de la decisión de base (DTC-102).
     pub same_locus_in_both_segments: u64,
     pub sequences_sampled: BTreeSet<String>,
+    /// Bases de tracto de repetición muestreadas, por locus de la verdad.
+    /// Sirve para exigir que un locus **detectado** concreto, con el
+    /// identificador escrito a mano en la prueba, se haya muestreado.
+    pub repeat_bases_by_locus: BTreeMap<String, u64>,
+    /// Pasos de tartamudeo de base escritos, por locus.
+    pub base_stutter_steps_by_locus: BTreeMap<String, u64>,
+    /// Pasos heredados del linaje de PCR escritos, por locus.
+    pub lineage_steps_by_locus: BTreeMap<String, u64>,
+    /// Los loci que nombra algún fragmento `repeat_allele` de la verdad
+    /// (sin los declarados que solo completa la efectiva). Una prueba puede
+    /// exigir que los detectados que planta estén aquí.
+    pub truth_loci: BTreeSet<String>,
+    /// Los detectados que la verdad no nombra (ninguna copia varía) y que el
+    /// oráculo completó con el catálogo publicado.
+    pub catalog_only_loci: BTreeSet<String>,
+    /// Bases de la molécula dentro del tracto de cada locus, varíe o no en
+    /// la copia muestreada (a diferencia de `repeat_bases_by_locus`, que solo
+    /// cuenta los fragmentos `repeat_allele` de la verdad).
+    pub tract_bases_by_locus: BTreeMap<String, u64>,
 }
 
 /// Compara el paquete publicado en `published` con la reconstrucción
@@ -108,7 +138,11 @@ pub struct OracleTally {
 /// cuanto una sola pareja difiere.
 pub fn check_final_pairs_against_truth(published: &Path, repository: &Path) -> OracleTally {
     let run = PublishedRun::load(published, repository);
-    let mut tally = OracleTally::default();
+    let mut tally = OracleTally {
+        truth_loci: run.truth_loci.clone(),
+        catalog_only_loci: run.catalog_only_loci.clone(),
+        ..OracleTally::default()
+    };
     let expected = run.expected_final_pairs(&mut tally);
     let mut mismatches = Vec::new();
     for library in run.event.libraries.values() {
@@ -277,6 +311,10 @@ struct PublishedRun {
     reference_length: u64,
     individuals: BTreeMap<String, IndividualView>,
     loci: Vec<Locus>,
+    /// Los loci que nombra algún fragmento `repeat_allele` de la verdad.
+    truth_loci: BTreeSet<String>,
+    /// Los detectados que la verdad no nombra y que se leyeron del catálogo.
+    catalog_only_loci: BTreeSet<String>,
     event: EventView,
     event_manifest: Value,
 }
@@ -333,8 +371,16 @@ impl PublishedRun {
         let effective = read_json(&root.join("effective-config.json"));
         let seed = RootSeed::parse("seed", text(&effective["seed"]["root"], "seed.root"))
             .expect("semilla raíz publicada");
-        let reference_id = text(&effective["reference"]["id"], "reference.id").to_owned();
-        let declared_order = effective["reference"]["sequences"]
+        // Con tractos insertados se simula sobre la referencia **final**, que
+        // la efectiva publica aparte en `inserted_reference` (DTC-098); sin
+        // inserción, la final es la suministrada o la simulada.
+        let simulated = if effective["inserted_reference"].is_object() {
+            &effective["inserted_reference"]
+        } else {
+            &effective["reference"]
+        };
+        let reference_id = text(&simulated["id"], "reference.id").to_owned();
+        let declared_order = simulated["sequences"]
             .as_array()
             .expect("secuencias de referencia")
             .iter()
@@ -368,68 +414,16 @@ impl PublishedRun {
             }
         }
 
-        let individuals = read_truth_copies(
+        let (individuals, loci) = read_truth_copies(
             &root.join("outputs/truth.jsonl"),
             &fasta,
             &declared_order,
             &population_of,
         );
 
-        // Con la sección de microsatélites, los loci son los del catálogo
-        // publicado: desde la entrega 4 bis la efectiva solo lleva los
-        // declarados y los detectados viven en `repeat_catalog.tsv`.
-        let catalog = std::fs::read_to_string(root.join("repeat_catalog.tsv")).ok();
-        let loci = if let Some(catalog) = catalog {
-            catalog
-                .lines()
-                .skip(1)
-                .map(|line| {
-                    let fields: Vec<&str> = line.split('\t').collect();
-                    let id = fields[0].to_owned();
-                    Locus {
-                        typed: RepeatLocusId::parse(id.clone(), "oracle")
-                            .expect("identificador de locus"),
-                        id,
-                        sequence_id: fields[1].to_owned(),
-                        // Base 1 e inclusivas en la tabla.
-                        start: fields[2].parse::<u64>().expect("inicio") - 1,
-                        end: fields[3].parse().expect("fin"),
-                        motifs: fields[4]
-                            .split(',')
-                            .map(|motif| motif.as_bytes().to_vec())
-                            .collect(),
-                    }
-                })
-                .collect()
-        } else {
-            effective["repeat_loci"]
-                .as_array()
-                .map(|loci| {
-                    loci.iter()
-                        .map(|locus| {
-                            let id = text(&locus["id"], "repeat_loci.id").to_owned();
-                            Locus {
-                                typed: RepeatLocusId::parse(id.clone(), "oracle")
-                                    .expect("identificador de locus"),
-                                id,
-                                sequence_id: text(&locus["sequence_id"], "repeat_loci.sequence_id")
-                                    .to_owned(),
-                                // Coordenadas declaradas en base 1 e inclusivas.
-                                start: integer(&locus["start"], "repeat_loci.start") - 1,
-                                end: integer(&locus["end"], "repeat_loci.end"),
-                                motifs: locus["motifs"]
-                                    .as_array()
-                                    .expect("motivos del locus")
-                                    .iter()
-                                    .map(|motif| text(motif, "motif").as_bytes().to_vec())
-                                    .collect(),
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-
+        let truth_loci = loci.iter().map(|locus| locus.id.clone()).collect();
+        let loci = with_declared_loci(loci, &effective);
+        let (loci, catalog_only_loci) = with_detected_loci_absent_from_truth(loci, root);
         let event = read_event(&effective, seed, &reference_id, repository);
         let event_manifest =
             read_json(&root.join(format!("events/{}/manifest.json", event.event_id)));
@@ -439,6 +433,8 @@ impl PublishedRun {
             reference_length,
             individuals,
             loci,
+            truth_loci,
+            catalog_only_loci,
             event,
             event_manifest,
         }
@@ -502,15 +498,22 @@ impl PublishedRun {
 
 /// Reconstruye cada copia concatenando sus piezas vigentes: tramos de la
 /// referencia con sus SNV aplicados, bases insertadas y alelos de repetición.
+///
+/// Devuelve también **los loci de repetición tal como los publica la
+/// verdad**: identificador, tramo de la referencia (`source`, base cero y
+/// semiabierto) y motivos de los bloques en su orden, sin repetir. Un mismo
+/// locus tiene que publicar el mismo tramo y los mismos motivos en todas las
+/// copias; si no, el oráculo se niega a juzgar.
 fn read_truth_copies(
     path: &Path,
     fasta: &BTreeMap<String, Vec<u8>>,
     declared_order: &[String],
     population_of: &BTreeMap<String, String>,
-) -> BTreeMap<String, IndividualView> {
+) -> (BTreeMap<String, IndividualView>, Vec<Locus>) {
     let content =
         std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let mut individuals: BTreeMap<String, IndividualView> = BTreeMap::new();
+    let mut loci: BTreeMap<String, Locus> = BTreeMap::new();
     for line in content.lines() {
         let record: Value = serde_json::from_str(line).expect("línea JSON de la verdad");
         if record["record_type"] != "haplotype_copy" {
@@ -575,12 +578,50 @@ fn read_truth_copies(
                     let allele = text(&piece["bases"], "repeat_allele.bases").as_bytes();
                     bases.extend_from_slice(allele);
                     origin.extend(std::iter::repeat_n(3_u8, allele.len()));
+                    let locus_id = text(&piece["locus_id"], "repeat_allele.locus_id").to_owned();
+                    let source = &piece["source"];
+                    // Motivos en orden de primera aparición en los bloques,
+                    // sin repetir. Limitación sin probar: en un declarado
+                    // compuesto que varíe, ese orden es el de los bloques de
+                    // su alelo, que puede no coincidir con el declarado (y el
+                    // orden decide la tirada en un empate de `longest_run`);
+                    // ningún escenario de la batería declara compuestos.
+                    let mut motifs: Vec<Vec<u8>> = Vec::new();
+                    for block in piece["blocks"].as_array().expect("bloques del alelo") {
+                        let motif = text(&block["motif"], "block.motif").as_bytes().to_vec();
+                        if !motifs.contains(&motif) {
+                            motifs.push(motif);
+                        }
+                    }
+                    let locus = Locus {
+                        typed: RepeatLocusId::parse(locus_id.clone(), "oracle")
+                            .expect("identificador de locus"),
+                        id: locus_id.clone(),
+                        sequence_id: text(
+                            &source["sequence_id"],
+                            "repeat_allele.source.sequence_id",
+                        )
+                        .to_owned(),
+                        start: integer(&source["start"], "repeat_allele.source.start"),
+                        end: integer(&source["end"], "repeat_allele.source.end"),
+                        motifs,
+                    };
+                    match loci.get(&locus_id) {
+                        Some(seen) => assert!(
+                            seen.sequence_id == locus.sequence_id
+                                && seen.start == locus.start
+                                && seen.end == locus.end
+                                && seen.motifs == locus.motifs,
+                            "el locus {locus_id} publica tramos o motivos distintos en dos copias de la verdad"
+                        ),
+                        None => {
+                            loci.insert(locus_id.clone(), locus);
+                        }
+                    }
                     pieces.push(Piece {
                         offset,
                         length: allele.len() as u64,
-                        kind: PieceKind::Repeat {
-                            locus_id: text(&piece["locus_id"], "repeat_allele.locus_id").to_owned(),
-                        },
+                        kind: PieceKind::Repeat { locus_id },
                     });
                 }
                 other => panic!("pieza vigente desconocida en la verdad: {other}"),
@@ -617,7 +658,134 @@ fn read_truth_copies(
             )
         });
     }
-    individuals
+    (individuals, loci.into_values().collect())
+}
+
+/// Completa los loci de la verdad con los **declarados** de la configuración
+/// efectiva (`repeat_loci`, que desde la entrega 4 bis solo lleva los
+/// declarados, en coordenadas de la referencia final).
+///
+/// # Por qué hace falta, dicho sin adornos
+///
+/// La verdad publica un locus solo en las copias que llevan un alelo
+/// **distinto del de la referencia**: un alelo igual a la referencia no es un
+/// suceso y no deja fragmento `repeat_allele` (comprobado el 02/11/2026: el
+/// `(CA)20` de la reproducción de DT-060, con un único alelo de 20 unidades,
+/// no aparece en `truth.jsonl`). Pero el tartamudeo actúa sobre todo tracto
+/// del catálogo, varíe o no. Los declarados se completan aquí; un declarado
+/// que también está en la verdad tiene que publicar ahí el mismo tramo y los
+/// mismos motivos.
+///
+/// Los detectados que la verdad no nombra los completa
+/// [`with_detected_loci_absent_from_truth`] con el catálogo publicado.
+fn with_declared_loci(truth: Vec<Locus>, effective: &Value) -> Vec<Locus> {
+    let mut loci: BTreeMap<String, Locus> = truth
+        .into_iter()
+        .map(|locus| (locus.id.clone(), locus))
+        .collect();
+    for declared in effective["repeat_loci"].as_array().into_iter().flatten() {
+        let id = text(&declared["id"], "repeat_loci.id").to_owned();
+        let locus = Locus {
+            typed: RepeatLocusId::parse(id.clone(), "oracle").expect("identificador de locus"),
+            id: id.clone(),
+            sequence_id: text(&declared["sequence_id"], "repeat_loci.sequence_id").to_owned(),
+            // Base uno e inclusivas en la efectiva.
+            start: integer(&declared["start"], "repeat_loci.start") - 1,
+            end: integer(&declared["end"], "repeat_loci.end"),
+            motifs: declared["motifs"]
+                .as_array()
+                .expect("motivos del locus")
+                .iter()
+                .map(|motif| text(motif, "motif").as_bytes().to_vec())
+                .collect(),
+        };
+        match loci.get(&id) {
+            // Ningún escenario de la batería dispara esta guarda (ni su gemela
+            // de `read_truth_copies`): una verdad incoherente la rechaza antes
+            // el juez de la verdad del propio programa. Está para que el
+            // oráculo no juzgue con dos versiones de un mismo locus.
+            Some(seen) => assert!(
+                seen.sequence_id == locus.sequence_id
+                    && seen.start == locus.start
+                    && seen.end == locus.end
+                    && seen.motifs == locus.motifs,
+                "el declarado {id} publica en la verdad otro tramo u otros motivos que en la efectiva"
+            ),
+            None => {
+                loci.insert(id, locus);
+            }
+        }
+    }
+    loci.into_values().collect()
+}
+
+/// Completa con el **catálogo publicado** (`repeat_catalog.tsv`, leído aquí
+/// como texto) **solo los detectados que la verdad no nombra**, y devuelve
+/// también cuáles fueron. Excepción a DTC-101 decidida por el responsable el
+/// 02/11/2026 (nota fechada en la decisión).
+///
+/// # Por qué, dicho sin adornos
+///
+/// Un detectado cuyas copias llevan todas el alelo de la referencia no deja
+/// fragmento en la verdad (ver [`with_declared_loci`]), pero tartamudea igual.
+/// Sin esta lectura el oráculo no lo veía: con la semilla adecuada la batería
+/// fallaba con un programa correcto, y un programa que dejara de tartamudear
+/// justo esos loci pasaba en silencio (revisión de cierre de la entrega 6).
+///
+/// La verdad sigue mandando en los que varían: un detectado que está en la
+/// verdad y en el catálogo tiene que publicar en los dos el mismo tramo y el
+/// mismo motivo, o el oráculo se niega a juzgar. Las filas de origen
+/// `declared` no se leen (los declarados los completa la efectiva). Ni el
+/// detector ni ningún tipo de `src/` intervienen.
+fn with_detected_loci_absent_from_truth(
+    loci: Vec<Locus>,
+    root: &Path,
+) -> (Vec<Locus>, BTreeSet<String>) {
+    let mut loci: BTreeMap<String, Locus> = loci
+        .into_iter()
+        .map(|locus| (locus.id.clone(), locus))
+        .collect();
+    let mut completed = BTreeSet::new();
+    let Ok(catalog) = std::fs::read_to_string(root.join("repeat_catalog.tsv")) else {
+        return (loci.into_values().collect(), completed);
+    };
+    for line in catalog.lines().skip(1) {
+        // locus_id, sequence_id, start, end, motif, score, origin; base uno,
+        // cerradas.
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 7, "fila del catálogo: {line}");
+        if fields[6] != "detected" {
+            continue;
+        }
+        let locus = Locus {
+            typed: RepeatLocusId::parse(fields[0].to_owned(), "oracle")
+                .expect("identificador de locus"),
+            id: fields[0].to_owned(),
+            sequence_id: fields[1].to_owned(),
+            start: fields[2].parse::<u64>().expect("inicio") - 1,
+            end: fields[3].parse().expect("fin"),
+            motifs: vec![fields[4].as_bytes().to_vec()],
+        };
+        match loci.get(&locus.id) {
+            // Ningún escenario la dispara con el programa correcto. Se
+            // ejercitó el 02/11/2026 alterando la verdad publicada antes del
+            // juicio (el motivo `AAAG` de un detectado cambiado a `AAAC`):
+            // muere aquí, antes de rehacer ninguna lectura.
+            Some(seen) => assert!(
+                seen.sequence_id == locus.sequence_id
+                    && seen.start == locus.start
+                    && seen.end == locus.end
+                    && seen.motifs == locus.motifs,
+                "el detectado {} publica en la verdad otro tramo u otro motivo que en el catálogo",
+                locus.id
+            ),
+            None => {
+                completed.insert(locus.id.clone());
+                loci.insert(locus.id.clone(), locus);
+            }
+        }
+    }
+    (loci.into_values().collect(), completed)
 }
 
 fn read_event(
@@ -1543,6 +1711,34 @@ impl PublishedRun {
                     _ => {}
                 }
             }
+            for piece in &copy.pieces {
+                let PieceKind::Repeat { locus_id } = &piece.kind else {
+                    continue;
+                };
+                let from = piece.offset.max(molecule.start);
+                let to = (piece.offset + piece.length).min(molecule.start + insert);
+                if from < to {
+                    *tally
+                        .repeat_bases_by_locus
+                        .entry(locus_id.clone())
+                        .or_default() += to - from;
+                }
+            }
+            for locus in &self.loci {
+                if locus.sequence_id != copy.sequence_id {
+                    continue;
+                }
+                if let Some((start, end)) = locate_tract(copy, locus) {
+                    let from = start.max(molecule.start);
+                    let to = end.min(molecule.start + insert);
+                    if from < to {
+                        *tally
+                            .tract_bases_by_locus
+                            .entry(locus.id.clone())
+                            .or_default() += to - from;
+                    }
+                }
+            }
             // Quimera (DTC-084), decidida por pareja sobre la molécula intacta.
             let (bases, segments) = self.chimera(
                 individual,
@@ -2221,6 +2417,10 @@ impl PublishedRun {
                     window_end = usize::try_from(window_end as i64 + delta).expect("ventana");
                     shift += delta;
                     tally.lineage_steps += 1;
+                    *tally
+                        .lineage_steps_by_locus
+                        .entry(locus.id.clone())
+                        .or_default() += 1;
                     let _ = write!(provenance, " linaje {}{net:+}", locus.id);
                 }
             }
@@ -2302,6 +2502,10 @@ impl PublishedRun {
             );
             shift += step * motif_length as i64;
             tally.base_stutter_steps += 1;
+            *tally
+                .base_stutter_steps_by_locus
+                .entry(locus.id.clone())
+                .or_default() += 1;
             let _ = write!(provenance, " tartamudeo {}{step:+}", locus.id);
         }
         bases
