@@ -252,12 +252,18 @@ fn statistics_document(
 ) -> Result<Value, InitialIndividualsMaterializationError> {
     let mut rows_by_locus = BTreeMap::<LocusKey, Vec<&PreparedPopulationSnv>>::new();
     for row in matrix.rows() {
+        // Las estadísticas de los loci con *indels* llegan en la entrega 2 del
+        // plan de indels poblacionales; hasta entonces la ejecución rechaza
+        // una matriz con *indels* y con individuos antes de sortear.
+        let (reference, _) = row
+            .snv_bases()
+            .ok_or(InitialIndividualsMaterializationError::InvalidStatistics)?;
         rows_by_locus
             .entry(LocusKey {
                 population_id: row.population_id().clone(),
                 contig: row.contig().clone(),
                 position_1based: row.position_1based(),
-                reference: row.reference(),
+                reference,
             })
             .or_default()
             .push(row);
@@ -265,7 +271,7 @@ fn statistics_document(
     for rows in rows_by_locus.values_mut() {
         rows.sort_by(|left, right| {
             left.alternate()
-                .cmp(&right.alternate())
+                .cmp(right.alternate())
                 .then(left.variant_id().cmp(right.variant_id()))
         });
     }
@@ -401,7 +407,7 @@ fn locus_statistics(
                         0
                     } else {
                         rows.iter()
-                            .position(|row| row.alternate() == allele.as_byte())
+                            .position(|row| row.alternate().as_bytes() == [allele.as_byte()])
                             .map(|index| index + 1)
                             .ok_or(InitialIndividualsMaterializationError::InvalidStatistics)?
                     };
@@ -449,7 +455,7 @@ fn locus_statistics(
     }))
     .chain(rows.iter().enumerate().map(|(index, row)| {
         json!({
-            "allele": char::from(row.alternate()).to_string(),
+            "allele": row.alternate(),
             "kind": "alt",
             "variant_id": row.variant_id().as_str(),
             "source_id": row.source_id(),

@@ -1392,16 +1392,34 @@ pub fn derive_matrix_variant_id(
     reference: u8,
     alternate: u8,
 ) -> Result<VariantId, Diagnostic> {
+    derive_matrix_variant_id_from_alleles(
+        reference_id,
+        sequence_id,
+        position_1based,
+        &char::from(reference).to_string(),
+        &char::from(alternate).to_string(),
+    )
+}
+
+/// Igual que [`derive_matrix_variant_id`], con `ref` y `alt` como cadenas: es
+/// la forma de una fila *indel* de la matriz (DTC-105). Los componentes son
+/// los mismos y se codifican con su longitud, de modo que un SNV escrito como
+/// dos cadenas de una base conserva exactamente su identificador.
+pub fn derive_matrix_variant_id_from_alleles(
+    reference_id: &ReferenceId,
+    sequence_id: &SequenceId,
+    position_1based: u64,
+    reference: &str,
+    alternate: &str,
+) -> Result<VariantId, Diagnostic> {
     let position = position_1based.to_string();
-    let reference = char::from(reference).to_string();
-    let alternate = char::from(alternate).to_string();
     let components = [
         ("class", "variant"),
         ("reference_id", reference_id.as_str()),
         ("sequence_id", sequence_id.as_str()),
         ("position_1based", position.as_str()),
-        ("ref", reference.as_str()),
-        ("alt", alternate.as_str()),
+        ("ref", reference),
+        ("alt", alternate),
     ];
     let mut material = Vec::new();
     material.extend_from_slice(

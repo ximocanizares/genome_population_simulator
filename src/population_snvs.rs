@@ -13,7 +13,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::identity::{PopulationId, ReferenceId, SequenceId, VariantId, derive_matrix_variant_id};
+use crate::identity::{
+    PopulationId, ReferenceId, SequenceId, VariantId, derive_matrix_variant_id,
+    derive_matrix_variant_id_from_alleles,
+};
 use crate::randomness::{
     RandomSamplingError, RootSeed, RuntimeSubseedScope, categorical_f64, derive_subseed,
     fisher_yates, linear_uniform, log_uniform, open_unit_f64, poisson_count,
@@ -42,7 +45,7 @@ pub const ALT_FREQUENCY_CANONICAL_ORDER: &str =
 /// Algoritmo y versión de suma auditados por DTC-049.
 pub const ALT_FREQUENCY_SUM_ALGORITHM: &str = "neumaier_sum_v1";
 
-type AltGroupKey<'a> = (&'a str, &'a str, &'a str, &'a str);
+type AltGroupKey<'a> = (&'a str, &'a str, String, String);
 type ParsedAltRow<'a> = (usize, &'a PopulationSnvRow, f64);
 
 /// Un registro tabular aún no interpretado semánticamente.
@@ -165,6 +168,11 @@ impl AltFrequencyDecision {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuditedAltFrequency {
     row_index: usize,
+    /// Posición y `ref` de la propia fila. En un locus de una sola posición
+    /// son los del grupo; en un locus compuesto pueden no serlo, y entonces
+    /// la auditoría publicada los lleva en el valor.
+    position: String,
+    reference: String,
     alt: String,
     variant_id: String,
     source_id: String,
@@ -176,6 +184,16 @@ impl AuditedAltFrequency {
     #[must_use]
     pub const fn row_index(&self) -> usize {
         self.row_index
+    }
+    /// Posición de la propia fila, como texto.
+    #[must_use]
+    pub fn position(&self) -> &str {
+        &self.position
+    }
+    /// `ref` de la propia fila.
+    #[must_use]
+    pub fn reference(&self) -> &str {
+        &self.reference
     }
     #[must_use]
     pub fn alt(&self) -> &str {
@@ -283,14 +301,43 @@ pub struct NormalizedPopulationSnvs {
     groups: Vec<AltFrequencyNormalization>,
 }
 
+/// Clase de una fila de la matriz (REQ-IND-60, DTC-105): un cambio de una
+/// base, o un *indel* pequeño en forma VCF anclada —la base de anclaje es
+/// `position` y aparece la primera en `ref` y en `alt`—.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum MatrixVariantKind {
+    Snv,
+    /// `ref` es el ancla; `alt`, el ancla seguida de las bases nuevas.
+    Insertion,
+    /// `ref` es el ancla seguida de las bases borradas; `alt`, el ancla.
+    Deletion,
+}
+
+impl MatrixVariantKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Snv => "snv",
+            Self::Insertion => "insertion",
+            Self::Deletion => "deletion",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_indel(self) -> bool {
+        !matches!(self, Self::Snv)
+    }
+}
+
 /// Fila activa, canónica y separada de la tabla suministrada original.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedPopulationSnv {
     variant_id: VariantId,
     contig: SequenceId,
     position_1based: u64,
-    reference: u8,
-    alternate: u8,
+    reference: String,
+    alternate: String,
+    kind: MatrixVariantKind,
     population_id: PopulationId,
     alt_af: f64,
     source_id: String,
@@ -309,13 +356,39 @@ impl PreparedPopulationSnv {
     pub const fn position_1based(&self) -> u64 {
         self.position_1based
     }
+    /// `ref` tal como lo escribe el TSV: una base en un SNV; el ancla y lo
+    /// que borra en una deleción; solo el ancla en una inserción.
     #[must_use]
-    pub const fn reference(&self) -> u8 {
-        self.reference
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+    /// `alt` tal como lo escribe el TSV.
+    #[must_use]
+    pub fn alternate(&self) -> &str {
+        &self.alternate
     }
     #[must_use]
-    pub const fn alternate(&self) -> u8 {
-        self.alternate
+    pub const fn kind(&self) -> MatrixVariantKind {
+        self.kind
+    }
+    /// Las dos bases de un SNV, o `None` si la fila es un *indel*. Es la única
+    /// puerta para el código que solo sabe de cambios de base: un *indel* no
+    /// puede pasar por él en silencio como si fuera un SNV.
+    #[must_use]
+    pub fn snv_bases(&self) -> Option<(u8, u8)> {
+        (self.kind == MatrixVariantKind::Snv)
+            .then(|| (self.reference.as_bytes()[0], self.alternate.as_bytes()[0]))
+    }
+    /// Última base, en base 1, del intervalo `REF` con su ancla: la que usa
+    /// la agrupación en loci compuestos (REQ-IND-60).
+    #[must_use]
+    pub fn reference_end_1based(&self) -> u64 {
+        self.position_1based + self.reference.len() as u64 - 1
+    }
+    /// Bases de secuencia nueva: las borradas o las insertadas; cero en un SNV.
+    #[must_use]
+    pub fn indel_length(&self) -> u64 {
+        self.reference.len().abs_diff(self.alternate.len()) as u64
     }
     #[must_use]
     pub const fn population_id(&self) -> &PopulationId {
@@ -489,16 +562,20 @@ impl PreparedPopulationSnvs {
     #[must_use]
     pub fn allele_frequencies_for_rows(&self, rows: &[&PreparedPopulationSnv]) -> Option<Vec<f64>> {
         let first = *rows.first()?;
+        // Solo loci de SNV: el locus compuesto con *indels* llega en la
+        // entrega 2 del plan de indels poblacionales, y aquí no puede pasar
+        // por un SNV.
         if rows.iter().any(|row| {
             row.population_id() != first.population_id()
                 || row.contig() != first.contig()
                 || row.position_1based() != first.position_1based()
                 || row.reference() != first.reference()
+                || row.kind() != MatrixVariantKind::Snv
         }) {
             return None;
         }
         let position = first.position_1based().to_string();
-        let reference = char::from(first.reference()).to_string();
+        let reference = first.reference().to_owned();
         let group = self.normalization_audit.iter().find(|group| {
             group.population_id() == first.population_id().as_str()
                 && group.contig() == first.contig().as_str()
@@ -508,7 +585,7 @@ impl PreparedPopulationSnvs {
         let mut expected = rows.to_vec();
         expected.sort_by(|left, right| {
             left.alternate()
-                .cmp(&right.alternate())
+                .cmp(right.alternate())
                 .then(left.variant_id().cmp(right.variant_id()))
         });
         let active_variants = expected
@@ -524,7 +601,7 @@ impl PreparedPopulationSnvs {
         for value in group.values() {
             let variant_id = value.variant_id();
             if let Some((alternate, frequency)) = active_variants.get(variant_id) {
-                if value.alt().as_bytes() != [*alternate]
+                if value.alt() != *alternate
                     || value.effective().to_bits() != frequency.to_bits()
                     || !seen_active.insert(variant_id)
                 {
@@ -541,6 +618,120 @@ impl PreparedPopulationSnvs {
         frequencies.push(group.reference_frequency());
         frequencies.extend(expected.iter().map(|row| row.alt_af()));
         Some(frequencies)
+    }
+
+    /// Los loci compuestos de la matriz activa (REQ-IND-60, DTC-105), en el
+    /// orden de las filas: las filas cuyos `REF` con ancla comparten una base,
+    /// unidas de forma transitiva. Cada locus lleva una fila por variante —la
+    /// de la primera población—, en el orden canónico de las filas.
+    #[must_use]
+    pub fn composite_loci(&self) -> Vec<MatrixLocus<'_>> {
+        let position_texts = self
+            .rows
+            .iter()
+            .map(|row| row.position_1based().to_string())
+            .collect::<Vec<_>>();
+        let items = self
+            .rows
+            .iter()
+            .zip(&position_texts)
+            .map(|(row, position)| LocusItem {
+                contig: row.contig().as_str(),
+                position_text: position,
+                reference: row.reference(),
+                position: Some(row.position_1based()),
+                active: true,
+            })
+            .collect::<Vec<_>>();
+        let keys = composite_locus_keys(&items);
+        let mut loci: Vec<MatrixLocus<'_>> = Vec::new();
+        let mut index_by_key = BTreeMap::new();
+        for (row, (position, reference)) in self.rows.iter().zip(keys) {
+            let index = *index_by_key
+                .entry((row.contig().as_str(), position.clone(), reference.clone()))
+                .or_insert_with(|| {
+                    loci.push(MatrixLocus {
+                        contig: row.contig(),
+                        start_1based: position.parse().unwrap_or(row.position_1based()),
+                        reference,
+                        variants: Vec::new(),
+                    });
+                    loci.len() - 1
+                });
+            let locus = &mut loci[index];
+            if !locus
+                .variants
+                .iter()
+                .any(|known| known.variant_id() == row.variant_id())
+            {
+                locus.variants.push(row);
+            }
+        }
+        loci
+    }
+
+    /// Las cotas de REQ-IND-71 de cada locus compuesto con la ploidía de una
+    /// población que lo va a sortear: como mucho 255 alelos alternativos, y
+    /// como mucho [`COMPOSITE_LOCUS_GENOTYPE_LIMIT`] genotipos enumerados,
+    /// `C(n + P − 1, P)` con `n` alelos contando la referencia. Se comprueba
+    /// antes de sortear; un locus de SNV, con cuatro alelos como mucho, nunca
+    /// las alcanza (286 genotipos con P = 10).
+    pub fn check_composite_locus_bounds(
+        &self,
+        ploidy: u8,
+    ) -> Result<(), PopulationSnvsPreparationError> {
+        for locus in self.composite_loci() {
+            let alternates = locus.variants.len();
+            if alternates > COMPOSITE_LOCUS_ALTERNATE_LIMIT {
+                return Err(rejected(
+                    PopulationSnvsPreparationError::CompositeLocusTooManyAlleles {
+                        contig: locus.contig.as_str().to_owned(),
+                        start: locus.start_1based(),
+                        end: locus.end_1based(),
+                        alternates,
+                    },
+                ));
+            }
+            let genotypes = enumerated_genotypes(alternates + 1, ploidy);
+            if genotypes > COMPOSITE_LOCUS_GENOTYPE_LIMIT {
+                return Err(rejected(
+                    PopulationSnvsPreparationError::CompositeLocusTooManyGenotypes {
+                        contig: locus.contig.as_str().to_owned(),
+                        start: locus.start_1based(),
+                        end: locus.end_1based(),
+                        alleles: alternates + 1,
+                        ploidy,
+                        genotypes: u64::try_from(genotypes).unwrap_or(u64::MAX),
+                    },
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Cada variante de la matriz activa frente al catálogo de
+    /// microsatélites, con su identificador: una por variante, no por
+    /// población, en el orden de las filas.
+    #[must_use]
+    pub fn catalog_variants(&self) -> Vec<(CatalogVariant<'_>, &str)> {
+        let mut variants: Vec<(CatalogVariant<'_>, &str)> = Vec::new();
+        for row in &self.rows {
+            // Las filas de una misma variante son consecutivas: el orden es
+            // secuencia, posición, `ref`, `alt` y población.
+            if variants
+                .last()
+                .is_none_or(|(_, last)| *last != row.variant_id().as_str())
+            {
+                variants.push((CatalogVariant::from_row(row), row.variant_id().as_str()));
+            }
+        }
+        variants
+    }
+
+    /// Si alguna fila de la matriz activa es un *indel*.
+    #[must_use]
+    pub fn has_indel_rows(&self) -> bool {
+        self.rows.iter().any(|row| row.kind().is_indel())
     }
 
     /// Huella SHA-256 de la proyección canónica exacta consumida por F2.3.
@@ -569,6 +760,61 @@ impl PreparedPopulationSnvs {
     }
 }
 
+/// Un locus compuesto de la matriz activa (REQ-IND-60): su tramo y una fila
+/// por variante, en el orden canónico de las filas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatrixLocus<'a> {
+    contig: &'a SequenceId,
+    start_1based: u64,
+    reference: String,
+    variants: Vec<&'a PreparedPopulationSnv>,
+}
+
+impl<'a> MatrixLocus<'a> {
+    #[must_use]
+    pub const fn contig(&self) -> &'a SequenceId {
+        self.contig
+    }
+    /// La primera base del tramo, que identifica el locus.
+    #[must_use]
+    pub const fn start_1based(&self) -> u64 {
+        self.start_1based
+    }
+    /// La última base del tramo.
+    #[must_use]
+    pub fn end_1based(&self) -> u64 {
+        self.start_1based + self.reference.len() as u64 - 1
+    }
+    /// La referencia del tramo entero.
+    #[must_use]
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+    #[must_use]
+    pub fn variants(&self) -> &[&'a PreparedPopulationSnv] {
+        &self.variants
+    }
+    /// Si alguna de sus filas es un *indel*.
+    #[must_use]
+    pub fn has_indel(&self) -> bool {
+        self.variants.iter().any(|row| row.kind().is_indel())
+    }
+}
+
+/// `C(n + P − 1, P)`: los genotipos no ordenados de `P` copias con `n`
+/// alelos. Exacto en `u128` para los tamaños que admite la matriz (`n` ≤ 256,
+/// `P` ≤ 10); satura si no.
+#[must_use]
+pub fn enumerated_genotypes(alleles: usize, ploidy: u8) -> u128 {
+    let alleles = alleles as u128;
+    let mut count = 1_u128;
+    for step in 1..=u128::from(ploidy) {
+        // `count · (n − 1 + i) / i` es siempre entero: es `C(n − 1 + i, i)`.
+        count = count.saturating_mul(alleles + step - 1) / step;
+    }
+    count
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PopulationSnvsPreparationError {
     /// Se pidieron bases de una referencia validada sin conservarlas.
@@ -593,25 +839,80 @@ pub enum PopulationSnvsPreparationError {
         field: &'static str,
         value: String,
     },
+    /// `ref` no es lo que la referencia lleva en esas bases. `expected` es
+    /// `?` cuando el intervalo se sale de la secuencia.
     ReferenceMismatch {
         row_index: usize,
         contig: String,
         position: u64,
-        expected: u8,
-        found: u8,
+        expected: String,
+        found: String,
+    },
+    /// Ni SNV, ni inserción pura anclada, ni deleción pura anclada: un alelo
+    /// complejo, una sustitución de varias bases o un ancla que no coincide.
+    UnsupportedAlleleShape {
+        row_index: usize,
+        reference: String,
+        alternate: String,
+    },
+    /// La secuencia nueva de un *indel* alcanza el umbral estructural.
+    IndelTooLong {
+        row_index: usize,
+        contig: String,
+        position: u64,
+        length: u64,
+        threshold: u64,
+    },
+    /// Una inserción tras la última base, o una deleción que no deja una base
+    /// detrás (REQ-IND-40/41).
+    IndelAtSequenceEdge {
+        row_index: usize,
+        contig: String,
+        position: u64,
+        sequence_length: u64,
+    },
+    /// Un *indel* que no está alineado a la izquierda. `normalized` es su
+    /// forma normalizada (posición, `ref`, `alt`), o `None` si esa forma
+    /// empezaría en la primera base y no tendría ancla.
+    NotNormalized {
+        row_index: usize,
+        contig: String,
+        position: u64,
+        reference: String,
+        alternate: String,
+        normalized: Option<Box<(u64, String, String)>>,
     },
     DuplicateAltPopulation {
         contig: String,
         position: u64,
-        reference: u8,
-        alternate: u8,
+        reference: String,
+        alternate: String,
         population: String,
     },
     IncompletePopulationCoverage {
         contig: String,
         position: u64,
-        reference: u8,
-        alternate: u8,
+        reference: String,
+        alternate: String,
+    },
+    /// Un locus compuesto con más alelos alternativos de los que caben en el
+    /// índice de un byte (REQ-IND-71).
+    CompositeLocusTooManyAlleles {
+        contig: String,
+        start: u64,
+        end: u64,
+        alternates: usize,
+    },
+    /// Un locus compuesto cuya enumeración de genotipos supera la cota fija
+    /// del programa (REQ-IND-71).
+    CompositeLocusTooManyGenotypes {
+        contig: String,
+        start: u64,
+        end: u64,
+        alleles: usize,
+        ploidy: u8,
+        /// Saturada a `u64::MAX`: con 256 alelos y P = 10 no se llega.
+        genotypes: u64,
     },
     EmptyActiveMatrixRequiresAuthorization,
     Frequencies(AltFrequencyNormalizationError),
@@ -619,7 +920,97 @@ pub enum PopulationSnvsPreparationError {
 
 impl fmt::Display for PopulationSnvsPreparationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        // La línea del TSV: la cabecera es la 1 y la primera fila, la 2.
+        let line = |row_index: &usize| row_index + 2;
+        match self {
+            Self::UnsupportedAlleleShape {
+                row_index,
+                reference,
+                alternate,
+            } => write!(
+                f,
+                "la línea {} de la matriz ({reference}>{alternate}) no es un SNV, ni una inserción \
+                 pura anclada (ref = ancla, alt = ancla + bases nuevas), ni una deleción pura \
+                 anclada (ref = ancla + bases borradas, alt = ancla): los alelos complejos y las \
+                 sustituciones de varias bases no se admiten",
+                line(row_index)
+            ),
+            Self::IndelTooLong {
+                row_index,
+                contig,
+                position,
+                length,
+                threshold,
+            } => write!(
+                f,
+                "la línea {} de la matriz ({contig}:{position}) cambia {length} bases; un indel de \
+                 la matriz tiene como mucho {} (umbral estructural {threshold} menos una)",
+                line(row_index),
+                threshold.saturating_sub(1)
+            ),
+            Self::IndelAtSequenceEdge {
+                row_index,
+                contig,
+                position,
+                sequence_length,
+            } => write!(
+                f,
+                "la línea {} de la matriz ({contig}:{position}) es un indel que llega a la última \
+                 base de {contig} ({sequence_length} pb): una inserción no puede ir tras la última \
+                 base y una deleción debe dejar al menos una base detrás",
+                line(row_index)
+            ),
+            Self::NotNormalized {
+                row_index,
+                contig,
+                position,
+                reference,
+                alternate,
+                normalized,
+            } => match normalized.as_deref() {
+                Some((normalized_position, normalized_reference, normalized_alternate)) => write!(
+                    f,
+                    "la línea {} de la matriz ({contig}:{position} {reference}>{alternate}) no está \
+                     normalizada (alineada a la izquierda); su forma normalizada es \
+                     {contig}:{normalized_position} {normalized_reference}>{normalized_alternate}. \
+                     La matriz no se normaliza en silencio: corrígela, por ejemplo con \
+                     `bcftools norm -f referencia.fa`",
+                    line(row_index)
+                ),
+                None => write!(
+                    f,
+                    "la línea {} de la matriz ({contig}:{position} {reference}>{alternate}) no está \
+                     normalizada (alineada a la izquierda), y su forma normalizada empezaría en la \
+                     primera base de {contig}, sin una base de anclaje delante: una fila de la \
+                     matriz no puede representarla",
+                    line(row_index)
+                ),
+            },
+            Self::CompositeLocusTooManyAlleles {
+                contig,
+                start,
+                end,
+                alternates,
+            } => write!(
+                f,
+                "el locus compuesto {contig}:{start}-{end} de la matriz tiene {alternates} alelos \
+                 alternativos; el índice de alelo ocupa un byte y admite como mucho 255"
+            ),
+            Self::CompositeLocusTooManyGenotypes {
+                contig,
+                start,
+                end,
+                alleles,
+                ploidy,
+                genotypes,
+            } => write!(
+                f,
+                "el locus compuesto {contig}:{start}-{end} de la matriz tiene {alleles} alelos \
+                 contando la referencia; con ploidía {ploidy} son {genotypes} genotipos, por encima \
+                 de la cota de {COMPOSITE_LOCUS_GENOTYPE_LIMIT}"
+            ),
+            _ => write!(f, "{self:?}"),
+        }
     }
 }
 impl std::error::Error for PopulationSnvsPreparationError {}
@@ -699,6 +1090,7 @@ fn prepare_population_snvs(
     tolerance: f64,
     allow_empty_matrix: bool,
 ) -> Result<PreparedPopulationSnvs, PopulationSnvsPreparationError> {
+    type VariantKey = (String, u64, String, String);
     let mut normalized = normalize_alt_frequencies(table, tolerance)
         .map_err(PopulationSnvsPreparationError::Frequencies)?;
     let mut effective = BTreeMap::new();
@@ -720,9 +1112,9 @@ fn prepare_population_snvs(
             })
         })
         .collect::<Result<BTreeSet<_>, _>>()?;
+    let threshold = matrix_indel_threshold();
     let mut seen = BTreeSet::new();
-    let mut alt_populations: BTreeMap<(String, u64, u8, u8), BTreeSet<PopulationId>> =
-        BTreeMap::new();
+    let mut alt_populations: BTreeMap<VariantKey, BTreeSet<PopulationId>> = BTreeMap::new();
     let mut parsed = Vec::with_capacity(table.rows().len());
     for (row_index, row) in table.rows().iter().enumerate() {
         let contig = SequenceId::parse(row.field(1), "population_snvs").map_err(|_| {
@@ -737,15 +1129,9 @@ fn prepare_population_snvs(
                 value: row.field(2).to_owned(),
             })
         })?;
-        let reference_base = parse_snv_base(row.field(3), row_index, "ref")?;
-        let alternate = parse_snv_base(row.field(4), row_index, "alt")?;
-        if reference_base == alternate {
-            return Err(rejected(PopulationSnvsPreparationError::InvalidAllele {
-                row_index,
-                field: "alt",
-                value: row.field(4).to_owned(),
-            }));
-        }
+        let reference_allele = row.field(3);
+        let alternate = row.field(4);
+        let kind = parse_matrix_alleles(reference_allele, alternate, row_index)?;
         // Inalcanzable porque el primer recorrido de `prepare_population_snvs` (el que
         // reúne `populations`) ya llamó a `PopulationId::parse(row.field(5), ..)` sobre
         // cada fila y devolvió `InvalidPopulation` si fallaba: es el mismo texto.
@@ -761,34 +1147,21 @@ fn prepare_population_snvs(
                 value: contig.as_str().to_owned(),
             })
         })?;
-        let offset = usize::try_from(position - 1).ok();
-        let expected = offset
-            .and_then(|index| sequence.get(index).copied())
-            .ok_or_else(|| {
-                rejected(PopulationSnvsPreparationError::ReferenceMismatch {
-                    row_index,
-                    contig: contig.as_str().to_owned(),
-                    position,
-                    expected: b'?',
-                    found: reference_base,
-                })
-            })?;
-        if expected != reference_base {
-            return Err(rejected(
-                PopulationSnvsPreparationError::ReferenceMismatch {
-                    row_index,
-                    contig: contig.as_str().to_owned(),
-                    position,
-                    expected,
-                    found: reference_base,
-                },
-            ));
-        }
+        validate_matrix_row_against_sequence(
+            row_index,
+            contig.as_str(),
+            position,
+            reference_allele,
+            alternate,
+            kind,
+            sequence,
+            threshold,
+        )?;
         let key = (
             contig.as_str().to_owned(),
             position,
-            reference_base,
-            alternate,
+            reference_allele.to_owned(),
+            alternate.to_owned(),
             population.as_str().to_owned(),
         );
         if !seen.insert(key) {
@@ -796,8 +1169,8 @@ fn prepare_population_snvs(
                 PopulationSnvsPreparationError::DuplicateAltPopulation {
                     contig: contig.as_str().to_owned(),
                     position,
-                    reference: reference_base,
-                    alternate,
+                    reference: reference_allele.to_owned(),
+                    alternate: alternate.to_owned(),
                     population: population.as_str().to_owned(),
                 },
             ));
@@ -806,8 +1179,8 @@ fn prepare_population_snvs(
             .entry((
                 contig.as_str().to_owned(),
                 position,
-                reference_base,
-                alternate,
+                reference_allele.to_owned(),
+                alternate.to_owned(),
             ))
             .or_default()
             .insert(population.clone());
@@ -815,37 +1188,38 @@ fn prepare_population_snvs(
             row_index,
             contig,
             position,
-            reference_base,
-            alternate,
+            reference_allele.to_owned(),
+            alternate.to_owned(),
+            kind,
             population,
             row.field(7).to_owned(),
         ));
     }
     let variant_ids = parsed
         .iter()
-        .map(|(_, contig, position, reference_base, alternate, ..)| {
-            derive_matrix_variant_id(
+        .map(|(_, contig, position, reference_allele, alternate, ..)| {
+            derive_matrix_variant_id_from_alleles(
                 prepared_reference.reference_id(),
                 contig,
                 *position,
-                *reference_base,
-                *alternate,
+                reference_allele,
+                alternate,
             )
             .map(|variant_id| {
                 (
                     (
                         contig.as_str().to_owned(),
                         *position,
-                        *reference_base,
-                        *alternate,
+                        reference_allele.clone(),
+                        alternate.clone(),
                     ),
                     variant_id,
                 )
             })
-            // Inalcanzable porque `derive_matrix_variant_id` solo falla si un componente supera
-            // `u32::MAX` bytes (`append_length_prefixed`) y sus componentes son el ID de la
-            // referencia y el de la secuencia (64 bytes como máximo, ya validados), la
-            // posición y dos bases.
+            // Inalcanzable porque `derive_matrix_variant_id_from_alleles` solo falla si un
+            // componente supera `u32::MAX` bytes (`append_length_prefixed`) y sus componentes
+            // son el ID de la referencia y el de la secuencia (64 bytes como máximo, ya
+            // validados), la posición y dos alelos de menos de 50 bases.
             .map_err(|error| {
                 rejected(PopulationSnvsPreparationError::AuthoritativeFasta {
                     detail: error.render_human(),
@@ -855,22 +1229,23 @@ fn prepare_population_snvs(
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     for group in &mut normalized.groups {
         let contig = group.contig().to_owned();
-        let position_text = group.position().to_owned();
-        let reference = group.reference().to_owned();
         for value in &mut group.values {
-            let reference_base = parse_snv_base(&reference, value.row_index(), "ref")?;
-            let alternate = parse_snv_base(value.alt(), value.row_index(), "alt")?;
-            // Inalcanzable porque `position_text` es el `row.field(2)` de una fila que el
-            // bucle anterior ya analizó como `u64` positivo: si no, devolvió `InvalidPosition`
-            // antes de llegar aquí.
-            let position = position_text.parse::<u64>().map_err(|_| {
+            // Inalcanzable porque la posición de cada valor es el `row.field(2)` de una fila
+            // que el bucle anterior ya analizó como posición canónica: si no, devolvió
+            // `InvalidPosition` antes de llegar aquí.
+            let position = parse_canonical_position(&value.position).ok_or_else(|| {
                 rejected(PopulationSnvsPreparationError::InvalidPosition {
                     row_index: value.row_index(),
-                    value: position_text.clone(),
+                    value: value.position.clone(),
                 })
             })?;
             value.variant_id = variant_ids
-                .get(&(contig.clone(), position, reference_base, alternate))
+                .get(&(
+                    contig.clone(),
+                    position,
+                    value.reference.clone(),
+                    value.alt.clone(),
+                ))
                 // Inalcanzable porque cada valor de cada grupo procede de una fila de `parsed`: su
                 // contig, posición, REF y ALT son los mismos textos con los que se rellenó
                 // `variant_ids`, de modo que la clave siempre existe.
@@ -887,7 +1262,7 @@ fn prepare_population_snvs(
         .values()
         .any(|covered| covered != &populations)
     {
-        let Some(((contig, position, reference_base, alternate), _)) = alt_populations
+        let Some(((contig, position, reference_allele, alternate), _)) = alt_populations
             // Inalcanzable porque este `find` usa el mismo predicado que el `any` que acaba
             // de ser cierto: siempre encuentra el grupo.
             .iter()
@@ -903,58 +1278,55 @@ fn prepare_population_snvs(
             PopulationSnvsPreparationError::IncompletePopulationCoverage {
                 contig: contig.clone(),
                 position: *position,
-                reference: *reference_base,
-                alternate: *alternate,
+                reference: reference_allele.clone(),
+                alternate: alternate.clone(),
             },
         ));
     }
     let mut discarded = Vec::new();
-    let inactive: BTreeSet<(String, u64, u8, u8)> = alt_populations
-        .iter()
-        .filter_map(|((contig, position, reference_base, alternate), _)| {
-            let all_zero = parsed
+    let inactive: BTreeSet<VariantKey> = alt_populations
+        .keys()
+        .filter(|(contig, position, reference_allele, alternate)| {
+            parsed
                 .iter()
-                .filter(|(_, c, p, r, a, _, _)| {
-                    c.as_str() == contig && p == position && r == reference_base && a == alternate
+                .filter(|(_, c, p, r, a, ..)| {
+                    c.as_str() == contig && p == position && r == reference_allele && a == alternate
                 })
-                .all(|(index, ..)| effective[index] == 0.0);
-            all_zero.then_some((contig.clone(), *position, *reference_base, *alternate))
+                .all(|(index, ..)| effective[index] == 0.0)
         })
-        .collect::<BTreeSet<_>>();
+        .cloned()
+        .collect();
     let mut rows = Vec::new();
-    for (index, contig, position, reference_base, alternate, population, source_id) in parsed {
-        let variant_id = derive_matrix_variant_id(
-            prepared_reference.reference_id(),
-            &contig,
-            position,
-            reference_base,
-            alternate,
-        )
-        // Inalcanzable por la misma razón que el `derive_matrix_variant_id` de
-        // `variant_ids` (arriba): componentes de tamaño acotado, y es la misma llamada
-        // con los mismos argumentos, que ya salió bien.
-        .map_err(|error| {
-            rejected(PopulationSnvsPreparationError::AuthoritativeFasta {
-                detail: error.render_human(),
-            })
-        })?;
-        if inactive.contains(&(
+    for (index, contig, position, reference_allele, alternate, kind, population, source_id) in
+        parsed
+    {
+        let key = (
             contig.as_str().to_owned(),
             position,
-            reference_base,
+            reference_allele,
             alternate,
-        )) {
+        );
+        // Inalcanzable por la misma razón que la búsqueda de `variant_ids` en la auditoría:
+        // la clave es la de una fila de `parsed`, con la que se rellenó el mapa.
+        let variant_id = variant_ids.get(&key).cloned().ok_or_else(|| {
+            rejected(PopulationSnvsPreparationError::AuthoritativeFasta {
+                detail: "invariante de identidad de fila".to_owned(),
+            })
+        })?;
+        if inactive.contains(&key) {
             if !discarded.contains(&variant_id) {
                 discarded.push(variant_id);
             }
             continue;
         }
+        let (_, _, reference_allele, alternate) = key;
         rows.push(PreparedPopulationSnv {
             variant_id,
             contig,
             position_1based: position,
-            reference: reference_base,
+            reference: reference_allele,
             alternate,
+            kind,
             population_id: population,
             alt_af: effective[&index],
             source_id,
@@ -965,8 +1337,8 @@ fn prepare_population_snvs(
             .ordinal(left.contig().as_str())
             .cmp(&fasta.ordinal(right.contig().as_str()))
             .then(left.position_1based().cmp(&right.position_1based()))
-            .then(left.reference().cmp(&right.reference()))
-            .then(left.alternate().cmp(&right.alternate()))
+            .then(left.reference().cmp(right.reference()))
+            .then(left.alternate().cmp(right.alternate()))
             .then(
                 left.population_id()
                     .as_str()
@@ -1002,8 +1374,8 @@ pub fn canonical_tsv_bytes(prepared: &PreparedPopulationSnvs) -> Vec<u8> {
             row.variant_id().as_str(),
             row.contig().as_str(),
             row.position_1based(),
-            char::from(row.reference()),
-            char::from(row.alternate()),
+            row.reference(),
+            row.alternate(),
             row.population_id().as_str(),
             row.alt_af(),
             row.source_id(),
@@ -1101,13 +1473,25 @@ pub fn normalization_audit_document(prepared: &PreparedPopulationSnvs) -> Value 
                     "effective_delta": group.effective_delta(),
                     "reference_frequency": group.reference_frequency(),
                     "decision": group.decision().as_str(),
-                    "values": group.values().iter().map(|value| json!({
-                        "alt": value.alt(),
-                        "variant_id": value.variant_id(),
-                        "source_id": value.source_id(),
-                        "original": value.original(),
-                        "effective": value.effective(),
-                    })).collect::<Vec<_>>(),
+                    "values": group.values().iter().map(|value| {
+                        let mut audited = json!({
+                            "alt": value.alt(),
+                            "variant_id": value.variant_id(),
+                            "source_id": value.source_id(),
+                            "original": value.original(),
+                            "effective": value.effective(),
+                        });
+                        // En un locus compuesto, la fila que no empieza en la
+                        // primera base del tramo con su `ref` entero lleva los
+                        // suyos; con solo SNV nunca, y los bytes no cambian.
+                        if value.position() != group.position()
+                            || value.reference() != group.reference()
+                        {
+                            audited["position"] = json!(value.position());
+                            audited["ref"] = json!(value.reference());
+                        }
+                        audited
+                    }).collect::<Vec<_>>(),
                 })
             })
             .collect(),
@@ -1588,13 +1972,24 @@ fn restore_published_allele_frequencies(
                 // Igual que `reference_frequency`: `is_finite` no discrimina.
                 .filter(|value| value.is_finite() && *value >= 0.0)
                 .ok_or_else(|| audit_error("effective"))?;
+            // La posición y el `ref` de la fila, si no son los del grupo (un
+            // locus compuesto). Su forma la juzga después
+            // `validate_normalization_audit_document`.
+            let value_position = value
+                .get("position")
+                .map_or(Some(position), Value::as_str)
+                .ok_or_else(|| audit_error("position"))?;
+            let value_reference = value
+                .get("ref")
+                .map_or(Some(reference), Value::as_str)
+                .ok_or_else(|| audit_error("ref"))?;
             if values
                 .insert(
                     (
                         population.to_owned(),
                         contig.to_owned(),
-                        position.to_owned(),
-                        reference.to_owned(),
+                        value_position.to_owned(),
+                        value_reference.to_owned(),
                         alt.to_owned(),
                         variant_id.to_owned(),
                         source_id.to_owned(),
@@ -1612,8 +2007,8 @@ fn restore_published_allele_frequencies(
             row.population_id().as_str().to_owned(),
             row.contig().as_str().to_owned(),
             row.position_1based().to_string(),
-            char::from(row.reference()).to_string(),
-            char::from(row.alternate()).to_string(),
+            row.reference().to_owned(),
+            row.alternate().to_owned(),
             row.variant_id().as_str().to_owned(),
             row.source_id().to_owned(),
         );
@@ -1635,8 +2030,8 @@ fn restore_published_allele_frequencies(
             let key = (
                 group.population_id.clone(),
                 group.contig.clone(),
-                group.position.clone(),
-                group.reference.clone(),
+                value.position.clone(),
+                value.reference.clone(),
                 value.alt.clone(),
                 value.variant_id.clone(),
                 value.source_id.clone(),
@@ -1648,6 +2043,11 @@ fn restore_published_allele_frequencies(
     }
     Ok(())
 }
+
+/// Un valor de la auditoría con lo que hace falta para comprobar su grupo:
+/// secuencia, posición y `ref` propios, si su fila está en el TSV, y la clave
+/// (`position`, `ref`) publicada de su grupo.
+type AuditMember = (String, String, String, bool, (String, String));
 
 /// Comprueba que la auditoría publicada conserva la decisión original y que
 /// sus valores efectivos siguen correspondiendo exactamente al TSV canónico.
@@ -1670,8 +2070,8 @@ pub fn validate_normalization_audit_document(
                     row.population_id().as_str().to_owned(),
                     row.contig().as_str().to_owned(),
                     row.position_1based().to_string(),
-                    char::from(row.reference()).to_string(),
-                    char::from(row.alternate()).to_string(),
+                    row.reference().to_owned(),
+                    row.alternate().to_owned(),
                     row.variant_id().as_str().to_owned(),
                     row.source_id().to_owned(),
                 ),
@@ -1682,6 +2082,11 @@ pub fn validate_normalization_audit_document(
     let mut seen = BTreeSet::new();
     let mut previous_group = None;
     let mut absent_variant_pairs = BTreeSet::new();
+    let threshold = matrix_indel_threshold();
+    // Cada valor con su grupo, para comprobar al final que los grupos son los
+    // loci compuestos de sus filas: (contig, posición y `ref` propios, si
+    // está activo, y la clave publicada del grupo).
+    let mut members: Vec<AuditMember> = Vec::new();
     for group in groups {
         let object = group
             .as_object()
@@ -1735,8 +2140,15 @@ pub fn validate_normalization_audit_document(
         }
         let position =
             parse_canonical_position(position_text).ok_or_else(|| audit_error("position"))?;
-        let reference_base =
-            parse_snv_base(reference_text, 0, "ref").map_err(|_| audit_error("ref"))?;
+        // El `ref` del grupo es el del tramo entero del locus compuesto: una
+        // base en un locus de SNV.
+        if reference_text.is_empty()
+            || !reference_text
+                .bytes()
+                .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+        {
+            return Err(audit_error("ref"));
+        }
         let sequence_id =
             SequenceId::parse(contig, "normalization_audit").map_err(|_| audit_error("contig"))?;
         let sequence = reference
@@ -1744,16 +2156,18 @@ pub fn validate_normalization_audit_document(
             .iter()
             .find(|sequence| sequence.id() == &sequence_id)
             .ok_or_else(|| audit_error("contig ausente de referencia"))?;
-        if sequence
+        let bases = sequence
             .sequence()
             .as_bytes()
-            .map_err(|_| rejected(PopulationSnvsPreparationError::BasesNotMaterialized))?
-            // Inalcanzable porque `usize::try_from(u64)` no falla en 64 bits (el único
-            // destino que se compila y se publica) y `position - 1` no desborda: se filtró
-            // `position > 0`.
-            .get(usize::try_from(position - 1).map_err(|_| audit_error("position"))?)
-            .copied()
-            != Some(reference_base)
+            .map_err(|_| rejected(PopulationSnvsPreparationError::BasesNotMaterialized))?;
+        // Inalcanzable porque `usize::try_from(u64)` no falla en 64 bits (el único
+        // destino que se compila y se publica) y `position - 1` no desborda: se filtró
+        // `position > 0`.
+        let offset = usize::try_from(position - 1).map_err(|_| audit_error("position"))?;
+        if offset
+            .checked_add(reference_text.len())
+            .and_then(|end| bases.get(offset..end))
+            != Some(reference_text.as_bytes())
         {
             return Err(audit_error("ref no coincide con referencia"));
         }
@@ -1790,15 +2204,44 @@ pub fn validate_normalization_audit_document(
             let value = value
                 .as_object()
                 .ok_or_else(|| audit_error("valor inválido"))?;
-            const VALUE_FIELDS: [&str; 5] =
-                ["alt", "variant_id", "source_id", "original", "effective"];
-            if value.len() != VALUE_FIELDS.len()
+            // `position` y `ref` van juntos, y solo cuando la fila no es la del
+            // grupo (un locus compuesto).
+            const VALUE_FIELDS: [&str; 7] = [
+                "alt",
+                "variant_id",
+                "source_id",
+                "original",
+                "effective",
+                "position",
+                "ref",
+            ];
+            let own_fields = value.contains_key("position") || value.contains_key("ref");
+            if value.len() != if own_fields { 7 } else { 5 }
                 || value
                     .keys()
                     .any(|field| !VALUE_FIELDS.contains(&field.as_str()))
             {
                 return Err(audit_error("campos de valor inválidos"));
             }
+            let (value_position_text, value_reference) = if own_fields {
+                let own = |field| {
+                    value
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| audit_error(field))
+                };
+                let own = (own("position")?, own("ref")?);
+                if own == (position_text, reference_text) {
+                    return Err(audit_error(
+                        "posición y ref de valor iguales a las del grupo",
+                    ));
+                }
+                own
+            } else {
+                (position_text, reference_text)
+            };
+            let value_position = parse_canonical_position(value_position_text)
+                .ok_or_else(|| audit_error("position"))?;
             let alt = value
                 .get("alt")
                 .and_then(Value::as_str)
@@ -1817,24 +2260,39 @@ pub fn validate_normalization_audit_document(
                 .ok_or_else(|| audit_error("variant_id"))?;
             VariantId::parse(variant_id, "normalization_audit")
                 .map_err(|_| audit_error("variant_id"))?;
-            let alternate = parse_snv_base(alt, 0, "alt").map_err(|_| audit_error("alt"))?;
-            if alternate == reference_base {
+            if alt == value_reference {
                 return Err(audit_error("alt igual a ref"));
             }
-            let expected_variant_id = derive_matrix_variant_id(
+            let kind =
+                parse_matrix_alleles(value_reference, alt, 0).map_err(|_| audit_error("alt"))?;
+            // La misma regla que la preparación aplica a cada fila: también
+            // las nulas, que el TSV no lleva, tienen que ser filas válidas.
+            validate_matrix_row_against_sequence(
+                0,
+                contig,
+                value_position,
+                value_reference,
+                alt,
+                kind,
+                bases,
+                threshold,
+            )
+            .map_err(|error| audit_error(format!("fila no válida: {error}")))?;
+            let expected_variant_id = derive_matrix_variant_id_from_alleles(
                 reference.id(),
                 &sequence_id,
-                position,
-                reference_base,
-                alternate,
+                value_position,
+                value_reference,
+                alt,
             )
-            // Inalcanzable porque `derive_matrix_variant_id` solo falla si un componente supera
-            // `u32::MAX` bytes; aquí son IDs de 64 bytes como máximo, una posición y dos bases.
+            // Inalcanzable porque `derive_matrix_variant_id_from_alleles` solo falla si un
+            // componente supera `u32::MAX` bytes; aquí son IDs de 64 bytes como máximo, una
+            // posición y dos alelos de menos de 50 bases.
             .map_err(|_| audit_error("variant_id"))?;
             if variant_id != expected_variant_id.as_str() {
                 return Err(audit_error("variant_id no canónico"));
             }
-            let value_key = (alt, variant_id, source);
+            let value_key = (value_position, value_reference, alt, variant_id, source);
             if previous_value
                 .as_ref()
                 .is_some_and(|last| last >= &value_key)
@@ -1858,12 +2316,20 @@ pub fn validate_normalization_audit_document(
             let key = (
                 population.to_owned(),
                 contig.to_owned(),
-                position.to_string(),
-                reference_text.to_owned(),
+                value_position.to_string(),
+                value_reference.to_owned(),
                 alt.to_owned(),
                 variant_id.to_owned(),
                 source.to_owned(),
             );
+            let in_matrix = active.contains_key(&key);
+            members.push((
+                contig.to_owned(),
+                value_position_text.to_owned(),
+                value_reference.to_owned(),
+                in_matrix,
+                (position_text.to_owned(), reference_text.to_owned()),
+            ));
             if let Some(expected) = active.remove(&key) {
                 if expected.to_bits() != effective.to_bits() {
                     return Err(audit_error("effective no coincide con TSV"));
@@ -1913,6 +2379,28 @@ pub fn validate_normalization_audit_document(
             }
             _ => return Err(audit_error("decisión inválida")),
         }
+    }
+    // **Los grupos son los loci compuestos de sus filas** (REQ-IND-60): los
+    // que forman las filas del TSV, con las nulas donde les toca. Un grupo
+    // partido, o dos loci fundidos en uno, no cuadran con su suma.
+    let items = members
+        .iter()
+        .map(|(contig, position, reference, in_matrix, _)| LocusItem {
+            contig,
+            position_text: position,
+            reference,
+            position: parse_canonical_position(position),
+            active: *in_matrix,
+        })
+        .collect::<Vec<_>>();
+    if composite_locus_keys(&items)
+        .iter()
+        .zip(&members)
+        .any(|(expected, (.., published))| expected != published)
+    {
+        return Err(audit_error(
+            "un grupo no es el locus compuesto de sus filas",
+        ));
     }
     if active.is_empty() {
         let discarded_variant_ids = declared_discarded_variant_pairs
@@ -1967,21 +2455,323 @@ pub(crate) fn parse_canonical_position(text: &str) -> Option<u64> {
         .flatten()
 }
 
-fn parse_snv_base(
-    value: &str,
+/// Cota fija de genotipos enumerados de un locus compuesto (REQ-IND-71,
+/// DP-IND-12): constante del programa, no parámetro.
+pub const COMPOSITE_LOCUS_GENOTYPE_LIMIT: u128 = 10_000;
+/// Alelos alternativos que caben en el índice de un byte, contando la
+/// referencia como el índice cero (REQ-IND-71).
+pub const COMPOSITE_LOCUS_ALTERNATE_LIMIT: usize = 255;
+
+/// El umbral estructural efectivo con que se juzgan las filas *indel*
+/// (DP-IND-05). Se lee del mismo sitio que usan los *indels* pequeños; la
+/// matriz no lo guarda. Cuando F6.2 lo haga configurable, este es el punto que
+/// recibirá el de la ejecución.
+fn matrix_indel_threshold() -> u64 {
+    crate::indel_application::SmallIndelLengths::default().effective_structural_indel_threshold()
+}
+
+/// La forma de los alelos de una fila, sin mirar todavía la referencia
+/// (REQ-IND-60): solo A/C/G/T, y un SNV, una inserción pura anclada o una
+/// deleción pura anclada.
+pub(crate) fn parse_matrix_alleles(
+    reference: &str,
+    alternate: &str,
     row_index: usize,
-    field: &'static str,
-) -> Result<u8, PopulationSnvsPreparationError> {
-    let bytes = value.as_bytes();
-    if bytes.len() == 1 && matches!(bytes[0], b'A' | b'C' | b'G' | b'T') {
-        Ok(bytes[0])
-    } else {
-        Err(rejected(PopulationSnvsPreparationError::InvalidAllele {
+) -> Result<MatrixVariantKind, PopulationSnvsPreparationError> {
+    let canonical = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+    };
+    if !canonical(reference) {
+        return Err(rejected(PopulationSnvsPreparationError::InvalidAllele {
             row_index,
-            field,
-            value: value.to_owned(),
-        }))
+            field: "ref",
+            value: reference.to_owned(),
+        }));
     }
+    if !canonical(alternate) {
+        return Err(rejected(PopulationSnvsPreparationError::InvalidAllele {
+            row_index,
+            field: "alt",
+            value: alternate.to_owned(),
+        }));
+    }
+    let anchored = reference.as_bytes()[0] == alternate.as_bytes()[0];
+    match (reference.len(), alternate.len()) {
+        (1, 1) if reference == alternate => {
+            Err(rejected(PopulationSnvsPreparationError::InvalidAllele {
+                row_index,
+                field: "alt",
+                value: alternate.to_owned(),
+            }))
+        }
+        (1, 1) => Ok(MatrixVariantKind::Snv),
+        (1, _) if anchored => Ok(MatrixVariantKind::Insertion),
+        (_, 1) if anchored => Ok(MatrixVariantKind::Deletion),
+        _ => Err(rejected(
+            PopulationSnvsPreparationError::UnsupportedAlleleShape {
+                row_index,
+                reference: reference.to_owned(),
+                alternate: alternate.to_owned(),
+            },
+        )),
+    }
+}
+
+/// Juzga una fila contra las bases de su secuencia (REQ-IND-60): `ref` igual
+/// a la referencia y, en un *indel*, longitud por debajo del umbral, bordes de
+/// REQ-IND-40/41 y forma normalizada. Es la misma regla para la matriz
+/// suministrada, la reutilizada y el juez de su auditoría.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_matrix_row_against_sequence(
+    row_index: usize,
+    contig: &str,
+    position: u64,
+    reference: &str,
+    alternate: &str,
+    kind: MatrixVariantKind,
+    sequence: &[u8],
+    threshold: u64,
+) -> Result<(), PopulationSnvsPreparationError> {
+    let offset = usize::try_from(position - 1).ok();
+    let observed = offset
+        .and_then(|start| sequence.get(start..start.checked_add(reference.len())?))
+        .ok_or_else(|| {
+            rejected(PopulationSnvsPreparationError::ReferenceMismatch {
+                row_index,
+                contig: contig.to_owned(),
+                position,
+                expected: "?".to_owned(),
+                found: reference.to_owned(),
+            })
+        })?;
+    if observed != reference.as_bytes() {
+        return Err(rejected(
+            PopulationSnvsPreparationError::ReferenceMismatch {
+                row_index,
+                contig: contig.to_owned(),
+                position,
+                expected: String::from_utf8_lossy(observed).into_owned(),
+                found: reference.to_owned(),
+            },
+        ));
+    }
+    if kind == MatrixVariantKind::Snv {
+        return Ok(());
+    }
+    let length = reference.len().abs_diff(alternate.len()) as u64;
+    if length >= threshold {
+        return Err(rejected(PopulationSnvsPreparationError::IndelTooLong {
+            row_index,
+            contig: contig.to_owned(),
+            position,
+            length,
+            threshold,
+        }));
+    }
+    // El `ref` ya cabe en la secuencia; su última base tiene que dejar una
+    // detrás: la inserción no va tras la última base y la deleción deja una a
+    // cada lado (el ancla es la de la izquierda).
+    let reference_end = position + reference.len() as u64 - 1;
+    if reference_end >= sequence.len() as u64 {
+        return Err(rejected(
+            PopulationSnvsPreparationError::IndelAtSequenceEdge {
+                row_index,
+                contig: contig.to_owned(),
+                position,
+                sequence_length: sequence.len() as u64,
+            },
+        ));
+    }
+    if let Some(normalized) = left_aligned_form(position, reference, alternate, kind, sequence)? {
+        return Err(rejected(PopulationSnvsPreparationError::NotNormalized {
+            row_index,
+            contig: contig.to_owned(),
+            position,
+            reference: reference.to_owned(),
+            alternate: alternate.to_owned(),
+            normalized: normalized.map(Box::new),
+        }));
+    }
+    Ok(())
+}
+
+/// `Ok(None)` si el *indel* ya está alineado a la izquierda; si no, su forma
+/// normalizada, o `Some(None)` si esa forma empezaría en la primera base.
+///
+/// El criterio es el de todo el proyecto (DTC-105): la deleción de `D` tras el
+/// ancla `a` está alineada si `a ≠ último(D)`, y la inserción de `I` tras `a`,
+/// si `último(I) ≠ a`. Si no lo está, se desplaza una base a la izquierda —la
+/// deleción conserva su longitud; la inserción rota sus bases— mientras siga
+/// sin estarlo y quede una base de anclaje delante.
+#[allow(clippy::type_complexity)]
+fn left_aligned_form(
+    position: u64,
+    reference: &str,
+    alternate: &str,
+    kind: MatrixVariantKind,
+    sequence: &[u8],
+) -> Result<Option<Option<(u64, String, String)>>, PopulationSnvsPreparationError> {
+    // `position` ya cabe en la secuencia: lo comprobó la comparación del `ref`.
+    let mut anchor = usize::try_from(position - 1).unwrap_or(usize::MAX);
+    match kind {
+        MatrixVariantKind::Snv => Ok(None),
+        MatrixVariantKind::Deletion => {
+            let length = reference.len() - 1;
+            let aligned = |anchor: usize| sequence[anchor] != sequence[anchor + length];
+            if aligned(anchor) {
+                return Ok(None);
+            }
+            while anchor > 0 && !aligned(anchor) {
+                anchor -= 1;
+            }
+            Ok(Some(aligned(anchor).then(|| {
+                let bases = &sequence[anchor..=anchor + length];
+                (
+                    anchor as u64 + 1,
+                    String::from_utf8_lossy(bases).into_owned(),
+                    char::from(bases[0]).to_string(),
+                )
+            })))
+        }
+        MatrixVariantKind::Insertion => {
+            let mut inserted = alternate.as_bytes()[1..].to_vec();
+            let aligned =
+                |anchor: usize, inserted: &[u8]| inserted.last() != Some(&sequence[anchor]);
+            if aligned(anchor, &inserted) {
+                return Ok(None);
+            }
+            while anchor > 0 && !aligned(anchor, &inserted) {
+                inserted.rotate_right(1);
+                anchor -= 1;
+            }
+            Ok(Some(aligned(anchor, &inserted).then(|| {
+                let anchor_base = char::from(sequence[anchor]).to_string();
+                (
+                    anchor as u64 + 1,
+                    anchor_base.clone(),
+                    anchor_base + &String::from_utf8_lossy(&inserted),
+                )
+            })))
+        }
+    }
+}
+
+/// Un elemento que se agrupa en loci compuestos (REQ-IND-60): su secuencia,
+/// su intervalo `REF` con ancla en base 1 —`None` si su posición o su `ref`
+/// no se pueden leer— y si está activo (alguna población con `alt_af` > 0).
+pub(crate) struct LocusItem<'a> {
+    pub(crate) contig: &'a str,
+    pub(crate) position_text: &'a str,
+    pub(crate) reference: &'a str,
+    pub(crate) position: Option<u64>,
+    pub(crate) active: bool,
+}
+
+/// La clave (`position`, `ref`) del locus compuesto al que pertenece cada
+/// elemento, en el mismo orden.
+///
+/// **Los loci se forman con las filas activas**: las que se solapan —sus
+/// intervalos `REF` con ancla comparten una base— se unen de forma transitiva,
+/// y la adyacencia no une. La clave es la primera base del tramo y la
+/// referencia del tramo entero. Una fila **nula en todas las poblaciones** no
+/// une loci —la matriz activa no la lleva, y su ausencia no puede cambiar qué
+/// filas comparten copia—: se audita en el primer locus activo con el que se
+/// solapa y, si no se solapa con ninguno, en un locus formado con las nulas
+/// que tampoco se solapan con ninguno. Con solo SNV, todo esto es la clave
+/// `(posición, ref)` de siempre. Un elemento ilegible conserva su texto.
+pub(crate) fn composite_locus_keys(items: &[LocusItem<'_>]) -> Vec<(String, String)> {
+    struct Component {
+        start: u64,
+        end: u64,
+        bases: Vec<u8>,
+    }
+    fn build<'a>(
+        items: &[LocusItem<'a>],
+        members: &[usize],
+        assigned: &mut [Option<usize>],
+        components: &mut Vec<(&'a str, Component)>,
+    ) {
+        let mut order = members.to_vec();
+        order.sort_by_key(|index| (items[*index].contig, items[*index].position));
+        // Solo se une a un locus de esta misma pasada: las nulas sueltas no
+        // se solapan con ningún locus activo.
+        let first_new = components.len();
+        for index in order {
+            let item = &items[index];
+            let (Some(start), reference) = (item.position, item.reference) else {
+                continue;
+            };
+            let end = start + reference.len() as u64 - 1;
+            let merge = components.len() > first_new
+                && components
+                    .last()
+                    .is_some_and(|(contig, last)| *contig == item.contig && start <= last.end);
+            if !merge {
+                components.push((
+                    item.contig,
+                    Component {
+                        start,
+                        end,
+                        bases: Vec::new(),
+                    },
+                ));
+            }
+            let (_, component) = components.last_mut().expect("just pushed or merged");
+            component.end = component.end.max(end);
+            let width = usize::try_from(component.end - component.start + 1).unwrap_or(0);
+            component.bases.resize(width, 0);
+            let offset = usize::try_from(start - component.start).unwrap_or(0);
+            for (slot, base) in component.bases[offset..].iter_mut().zip(reference.bytes()) {
+                if *slot == 0 {
+                    *slot = base;
+                }
+            }
+            assigned[index] = Some(components.len() - 1);
+        }
+    }
+    let readable = |item: &LocusItem<'_>| item.position.is_some() && !item.reference.is_empty();
+    let mut assigned = vec![None; items.len()];
+    let mut components = Vec::new();
+    let active = (0..items.len())
+        .filter(|index| items[*index].active && readable(&items[*index]))
+        .collect::<Vec<_>>();
+    build(items, &active, &mut assigned, &mut components);
+    let active_count = components.len();
+    // Las nulas: al primer locus activo que solapan, o entre ellas.
+    let mut loose = Vec::new();
+    for index in (0..items.len()).filter(|index| !items[*index].active && readable(&items[*index]))
+    {
+        let item = &items[index];
+        let start = item.position.unwrap_or_default();
+        let end = start + item.reference.len() as u64 - 1;
+        // Los loci activos de una secuencia son disjuntos y están ordenados.
+        let first = components[..active_count]
+            .partition_point(|(contig, component)| (*contig, component.end) < (item.contig, start));
+        match components[..active_count].get(first) {
+            Some((contig, component)) if *contig == item.contig && component.start <= end => {
+                assigned[index] = Some(first);
+            }
+            _ => loose.push(index),
+        }
+    }
+    build(items, &loose, &mut assigned, &mut components);
+    items
+        .iter()
+        .zip(assigned)
+        .map(|(item, component)| match component {
+            Some(component) => {
+                let (_, component) = &components[component];
+                (
+                    component.start.to_string(),
+                    String::from_utf8_lossy(&component.bases).into_owned(),
+                )
+            }
+            None => (item.position_text.to_owned(), item.reference.to_owned()),
+        })
+        .collect()
 }
 
 /// Bases del FASTA autoritativo indexadas por secuencia.
@@ -2157,7 +2947,7 @@ pub fn normalize_alt_frequencies(
             value: tolerance,
         }));
     }
-    let mut groups: BTreeMap<AltGroupKey<'_>, Vec<ParsedAltRow<'_>>> = BTreeMap::new();
+    let mut parsed = Vec::with_capacity(table.rows.len());
     for (row_index, row) in table.rows.iter().enumerate() {
         let literal = row.field(6);
         let value = literal.parse::<f64>().map_err(|_| {
@@ -2175,14 +2965,44 @@ pub fn normalize_alt_frequencies(
                 literal: literal.to_owned(),
             }));
         }
+        parsed.push((row_index, row, value));
+    }
+    // **El grupo es el locus compuesto** (REQ-IND-60, DTC-105): las filas
+    // cuyos `REF` con ancla comparten una base, formado con las filas
+    // activas. Con solo SNV es la clave `(posición, ref)` de siempre.
+    let mut active_variants = BTreeSet::new();
+    for (_, row, value) in &parsed {
+        if *value != 0.0 {
+            active_variants.insert((row.field(1), row.field(2), row.field(3), row.field(4)));
+        }
+    }
+    let items = parsed
+        .iter()
+        .map(|(_, row, _)| LocusItem {
+            contig: row.field(1),
+            position_text: row.field(2),
+            reference: row.field(3),
+            position: parse_canonical_position(row.field(2)),
+            active: active_variants.contains(&(
+                row.field(1),
+                row.field(2),
+                row.field(3),
+                row.field(4),
+            )),
+        })
+        .collect::<Vec<_>>();
+    let keys = composite_locus_keys(&items);
+    let mut groups: BTreeMap<AltGroupKey<'_>, Vec<ParsedAltRow<'_>>> = BTreeMap::new();
+    for ((row_index, row, value), (position, reference)) in parsed.into_iter().zip(keys) {
         groups
-            .entry((row.field(5), row.field(1), row.field(2), row.field(3)))
+            .entry((row.field(5), row.field(1), position, reference))
             .or_default()
             .push((row_index, row, value));
     }
 
     let mut audited = Vec::with_capacity(groups.len());
     for ((population_id, contig, position, reference), mut rows) in groups {
+        let (position, reference) = (position.as_str(), reference.as_str());
         rows.sort_by(|left, right| canonical_alt_order(left.1, right.1));
         let original_sum = neumaier(rows.iter().map(|(_, _, value)| *value));
         let original_delta = (original_sum - 1.0).abs();
@@ -2210,6 +3030,8 @@ pub fn normalize_alt_frequencies(
                 };
                 AuditedAltFrequency {
                     row_index,
+                    position: row.field(2).to_owned(),
+                    reference: row.field(3).to_owned(),
                     alt: row.field(4).to_owned(),
                     variant_id: row.field(0).to_owned(),
                     source_id: row.field(7).to_owned(),
@@ -2283,9 +3105,16 @@ pub fn normalize_alt_frequencies(
     Ok(NormalizedPopulationSnvs { groups: audited })
 }
 
+/// El orden de suma de un grupo, `ALT_FREQUENCY_CANONICAL_ORDER` dentro de un
+/// mismo locus: posición de la fila (numérica), `ref`, `alt`, `variant_id` y
+/// `source_id`. En un locus de una sola posición, las dos primeras empatan y
+/// queda el orden por `alt` de siempre.
 fn canonical_alt_order(left: &PopulationSnvRow, right: &PopulationSnvRow) -> Ordering {
-    left.field(4)
-        .cmp(right.field(4))
+    let position = |row: &PopulationSnvRow| parse_canonical_position(row.field(2));
+    position(left)
+        .cmp(&position(right))
+        .then_with(|| left.field(3).cmp(right.field(3)))
+        .then_with(|| left.field(4).cmp(right.field(4)))
         .then_with(|| left.field(0).cmp(right.field(0)))
         .then_with(|| left.field(7).cmp(right.field(7)))
 }
@@ -2834,6 +3663,106 @@ pub fn generate_population_snvs_from_reference_with_tolerance(
 /// resultado de la semilla.
 pub type ExcludedIntervals = BTreeMap<String, Vec<(u64, u64)>>;
 
+/// Una variante frente al catálogo de microsatélites: una fila de la matriz o
+/// un cambio de base escrito a mano, en coordenadas de la referencia final.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CatalogVariant<'a> {
+    pub sequence_id: &'a str,
+    /// La base de anclaje, en base 1: la posición de la fila.
+    pub position_1based: u64,
+    pub kind: MatrixVariantKind,
+    /// Bases borradas o insertadas; cero en un SNV.
+    pub length: u64,
+}
+
+impl<'a> CatalogVariant<'a> {
+    #[must_use]
+    pub fn from_row(row: &'a PreparedPopulationSnv) -> Self {
+        Self {
+            sequence_id: row.contig().as_str(),
+            position_1based: row.position_1based(),
+            kind: row.kind(),
+            length: row.indel_length(),
+        }
+    }
+
+    /// **La regla única de «tocar» un microsatélite** (REQ-IND-70, DP-IND-15
+    /// (a)), con el tracto `[start, end)` en base 0 y semiabierto y el ancla
+    /// `a`: un SNV toca si `a ∈ [start, end)`; una deleción de `k`, si
+    /// `[a + 1, a + k] ∩ [start, end) ≠ ∅`; una inserción, si
+    /// `a ∈ [start − 1, end − 1]`, es decir, si inserta dentro del tracto o en
+    /// uno de sus bordes. Un SNV en la base anterior no toca.
+    #[must_use]
+    pub fn touches(&self, start: u64, end: u64) -> bool {
+        let Some(anchor) = self.position_1based.checked_sub(1) else {
+            return false;
+        };
+        match self.kind {
+            MatrixVariantKind::Snv => start <= anchor && anchor < end,
+            MatrixVariantKind::Deletion => anchor + 1 < end && start <= anchor + self.length,
+            MatrixVariantKind::Insertion => anchor + 1 >= start && anchor < end,
+        }
+    }
+
+    /// Lo que este tipo de variante hace al tracto, dicho para leerlo: un SNV
+    /// cae dentro; un *indel* lo toca aunque su ancla quede fuera.
+    #[must_use]
+    pub const fn touch_verb(&self) -> &'static str {
+        match self.kind {
+            MatrixVariantKind::Snv => "cae dentro del",
+            MatrixVariantKind::Deletion | MatrixVariantKind::Insertion => "toca el",
+        }
+    }
+}
+
+/// **La clasificación de las variantes frente al catálogo** (REQ-IND-70): para
+/// cada tracto `[start, end)` de `tracts` (base 0), los índices de las
+/// variantes que lo tocan, en su orden de entrada.
+///
+/// Es la única función que lo decide; la usan la retirada de los detectados y
+/// el rechazo frente a los declarados. No compara cada variante con cada
+/// tracto: ordena las variantes por secuencia y ancla una vez y, para cada
+/// tracto, solo mira la ventana de anclas que podría tocarlo —desde
+/// `start − max(k, 1)` hasta `end − 1`—, de modo que el coste crece con las
+/// dos listas y no con su producto.
+#[must_use]
+pub fn variants_touching_tracts(
+    variants: &[CatalogVariant<'_>],
+    tracts: &[(&str, u64, u64)],
+) -> Vec<Vec<usize>> {
+    let mut by_sequence = BTreeMap::<&str, Vec<(u64, usize)>>::new();
+    let mut reach = 1;
+    for (index, variant) in variants.iter().enumerate() {
+        by_sequence
+            .entry(variant.sequence_id)
+            .or_default()
+            .push((variant.position_1based, index));
+        reach = reach.max(variant.length);
+    }
+    for anchors in by_sequence.values_mut() {
+        anchors.sort_unstable();
+    }
+    tracts
+        .iter()
+        .map(|(sequence_id, start, end)| {
+            let Some(anchors) = by_sequence.get(sequence_id) else {
+                return Vec::new();
+            };
+            // Anclas en base 1 de `start + 1 − reach` a `end`.
+            let lowest = (start + 1).saturating_sub(reach);
+            let first = anchors.partition_point(|(position, _)| *position < lowest);
+            let mut touching = anchors[first..]
+                .iter()
+                .take_while(|(position, _)| *position <= *end)
+                .map(|(_, index)| *index)
+                .filter(|index| variants[*index].touches(*start, *end))
+                .collect::<Vec<_>>();
+            touching.sort_unstable();
+            touching
+        })
+        .collect()
+}
+
 /// Si la base `offset` (base cero) cae dentro de algún tramo excluido.
 fn excluded_offset(intervals: &[(u64, u64)], offset: u64) -> bool {
     let index = intervals.partition_point(|(start, _)| *start <= offset);
@@ -3009,8 +3938,9 @@ fn generate_population_snvs_view(
                 variant_id: variant_id.clone(),
                 contig: contig.clone(),
                 position_1based: *position,
-                reference: *reference_base,
-                alternate: *alternate,
+                reference: char::from(*reference_base).to_string(),
+                alternate: char::from(*alternate).to_string(),
+                kind: MatrixVariantKind::Snv,
                 population_id: population_id.clone(),
                 alt_af,
                 source_id: "generated".to_owned(),
@@ -3022,7 +3952,7 @@ fn generate_population_snvs_view(
             .get(left.contig().as_str())
             .cmp(&order.get(right.contig().as_str()))
             .then(left.position_1based().cmp(&right.position_1based()))
-            .then(left.alternate().cmp(&right.alternate()))
+            .then(left.alternate().cmp(right.alternate()))
             .then(
                 left.population_id()
                     .as_str()
@@ -4005,6 +4935,18 @@ chr2\t4\tA\tG\tP2\t0.1
                 }),
                 "valor duplicado",
             ),
+            // La posición y el `ref` propios de un valor de un locus compuesto
+            // (DTC-105), escritos como números.
+            (
+                "own position not a string",
+                Box::new(|audit| audit[0]["values"][0]["position"] = json!(1)),
+                "position",
+            ),
+            (
+                "own ref not a string",
+                Box::new(|audit| audit[0]["values"][0]["ref"] = json!(1)),
+                "ref",
+            ),
         ];
         for (name, edit, reason) in cases {
             let mut audit = pair.metadata["normalization_audit"].clone();
@@ -4083,7 +5025,7 @@ chr2\t4\tA\tG\tP2\t0.1
                 row.population_id().as_str() == "P1"
                     && row.contig().as_str() == "chr1"
                     && row.position_1based() == 1
-                    && row.alternate() == b'C'
+                    && row.alternate() == "C"
             })
             .expect("row");
         assert_eq!(row.alt_af().to_bits(), tweaked.to_bits());
@@ -4234,6 +5176,59 @@ chr2\t4\tA\tG\tP2\t0.1
         );
     }
 
+    /// La posición y el `ref` propios de un valor (DTC-105): van juntos, son
+    /// cadenas, no repiten los del grupo y forman una fila válida. El grupo
+    /// `chr1:1:A` de la pareja tiene dos SNV, `A>C` y `A>G`.
+    #[test]
+    fn the_audit_judge_rejects_a_value_with_malformed_own_position_or_ref() {
+        let pair = pair();
+        let check = |edit: &dyn Fn(&mut Value), reason: &str, name: &str| {
+            let mut audit = pair.metadata["normalization_audit"].clone();
+            let index = group_index(&audit, "P1", "chr1", "1");
+            edit(&mut audit[index]["values"][0]);
+            assert_eq!(
+                check_audit(&pair, &audit, TOLERANCE),
+                Err(audit_reason(reason)),
+                "{name}"
+            );
+        };
+        check(
+            &|value| value["position"] = json!("1"),
+            "campos de valor inválidos",
+            "own position without own ref",
+        );
+        check(
+            &|value| {
+                value["position"] = json!(1);
+                value["ref"] = json!("A");
+            },
+            "position",
+            "own position not a string",
+        );
+        check(
+            &|value| {
+                value["position"] = json!("1");
+                value["ref"] = json!("A");
+            },
+            "posición y ref de valor iguales a las del grupo",
+            "own position and ref equal to the group",
+        );
+        check(
+            &|value| {
+                value["position"] = json!("0");
+                value["ref"] = json!("AC");
+            },
+            "position",
+            "own position zero",
+        );
+        // `A>GT`: dos bases cuya primera no es el ancla, ni SNV ni inserción.
+        check(
+            &|value| value["alt"] = json!("GT"),
+            "alt",
+            "alt of no allowed shape",
+        );
+    }
+
     #[test]
     fn the_audit_judge_rejects_an_identity_that_does_not_fit_the_matrix_or_the_reference() {
         let pair = pair();
@@ -4282,7 +5277,16 @@ chr2\t4\tA\tG\tP2\t0.1
             "position with a plus sign",
         );
         check(&|a| a[0]["ref"] = json!("N"), "ref", "ref not ACGT");
-        check(&|a| a[0]["ref"] = json!("AC"), "ref", "ref two bases");
+        // Un `ref` de varias bases es la forma de un locus compuesto
+        // (DTC-105): ya no se rechaza por su forma, sino porque no es lo que
+        // la referencia lleva en ese tramo.
+        // `chr1` empieza por `AC`: `AG` no es lo que lleva.
+        check(
+            &|a| a[0]["ref"] = json!("AG"),
+            "ref no coincide con referencia",
+            "ref two bases that the reference does not carry",
+        );
+        check(&|a| a[0]["ref"] = json!(""), "ref", "ref empty");
         check(
             &|a| a[0]["contig"] = json!("bad contig"),
             "contig",
@@ -5056,8 +6060,8 @@ chr2\t4\tA\tG\tP2\t0.1
                     row_index: 0,
                     contig: "chr1".to_owned(),
                     position: 11,
-                    expected: b'?',
-                    found: b'A',
+                    expected: "?".to_owned(),
+                    found: "A".to_owned(),
                 },
             ),
             (
@@ -5067,8 +6071,8 @@ chr2\t4\tA\tG\tP2\t0.1
                     row_index: 0,
                     contig: "chr1".to_owned(),
                     position: 2,
-                    expected: b'C',
-                    found: b'A',
+                    expected: "C".to_owned(),
+                    found: "A".to_owned(),
                 },
             ),
             (
@@ -5077,8 +6081,8 @@ chr2\t4\tA\tG\tP2\t0.1
                 PopulationSnvsPreparationError::DuplicateAltPopulation {
                     contig: "chr1".to_owned(),
                     position: 2,
-                    reference: b'C',
-                    alternate: b'T',
+                    reference: "C".to_owned(),
+                    alternate: "T".to_owned(),
                     population: "P1".to_owned(),
                 },
             ),
@@ -5088,8 +6092,8 @@ chr2\t4\tA\tG\tP2\t0.1
                 PopulationSnvsPreparationError::IncompletePopulationCoverage {
                     contig: "chr1".to_owned(),
                     position: 2,
-                    reference: b'C',
-                    alternate: b'T',
+                    reference: "C".to_owned(),
+                    alternate: "T".to_owned(),
                 },
             ),
             (
@@ -5102,10 +6106,17 @@ chr2\t4\tA\tG\tP2\t0.1
                 vec!["chr1\t2\tN\tT\tP1\t0.5"],
                 invalid_allele(0, "ref", "N"),
             ),
+            // Dos bases en `ref` y una en `alt` que no es su ancla: ni SNV ni
+            // deleción pura anclada (DTC-105). Hasta el 03/11/2026 se rechazaba
+            // por la forma de `ref`.
             (
-                "ref has two bases",
+                "ref has two bases and alt is not its anchor",
                 vec!["chr1\t2\tCC\tT\tP1\t0.5"],
-                invalid_allele(0, "ref", "CC"),
+                PopulationSnvsPreparationError::UnsupportedAlleleShape {
+                    row_index: 0,
+                    reference: "CC".to_owned(),
+                    alternate: "T".to_owned(),
+                },
             ),
             (
                 "ref is lower case",
@@ -5117,10 +6128,17 @@ chr2\t4\tA\tG\tP2\t0.1
                 vec!["chr1\t2\tC\tN\tP1\t0.5"],
                 invalid_allele(0, "alt", "N"),
             ),
+            // `C>TT`: dos bases de `alt` que no empiezan por el ancla `C`, ni
+            // SNV ni inserción pura (DTC-105). Hasta el 03/11/2026 se rechazaba
+            // por la forma de `alt`.
             (
-                "alt has two bases",
+                "alt has two bases that do not start with the anchor",
                 vec!["chr1\t2\tC\tTT\tP1\t0.5"],
-                invalid_allele(0, "alt", "TT"),
+                PopulationSnvsPreparationError::UnsupportedAlleleShape {
+                    row_index: 0,
+                    reference: "C".to_owned(),
+                    alternate: "TT".to_owned(),
+                },
             ),
             (
                 "alt is empty",

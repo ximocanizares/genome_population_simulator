@@ -2447,6 +2447,12 @@ impl MatrixCaseLoci {
     ) -> Self {
         let mut loci = Self::default();
         for row in matrix.rows() {
+            // Una fila *indel* no pide caso SNP (DTC-105; comprobado en el
+            // paso F2.2.14, `matrix_indel_shape_probe`): el caso SNP de una
+            // posición lleva solo los alternativos de las filas SNV.
+            if row.snv_bases().is_none() {
+                continue;
+            }
             loci.loci_by_population
                 .entry(row.population_id().as_str().to_owned())
                 .or_default()
@@ -2455,7 +2461,7 @@ impl MatrixCaseLoci {
                     row.position_1based().saturating_sub(1),
                 ))
                 .or_default()
-                .insert(char::from(row.alternate()).to_string());
+                .insert(row.alternate().to_owned());
         }
         loci.add_populations(individuals);
         loci
@@ -4137,3 +4143,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod matrix_indel_shape_probe;

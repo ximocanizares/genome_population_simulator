@@ -114,7 +114,7 @@ fn generation_excludes_n_is_repeatable_and_populations_are_isolated() {
         generate_population_snvs(&config(GeneratedLocusCount::Exact(4)), &reference, seed).unwrap();
     assert_eq!(first, second);
     assert_eq!(first.rows().len(), 8);
-    assert!(first.rows().iter().all(|row| row.reference() != b'N'));
+    assert!(first.rows().iter().all(|row| row.reference() != "N"));
     assert!(
         first
             .rows()

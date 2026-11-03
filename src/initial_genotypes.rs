@@ -245,6 +245,13 @@ pub enum InitialGenotypeSamplingError {
         contig: String,
         position_1based: u64,
     },
+    /// Una fila *indel* de la matriz. Su sorteo llega en la entrega 2 del plan
+    /// de *indels* poblacionales; hasta entonces la ejecución la rechaza antes
+    /// de sortear, y esto es la red por si alguien llama aquí directamente.
+    IndelRowNotYetSampled {
+        contig: String,
+        position_1based: u64,
+    },
     Random(RandomSamplingError),
     Derivation(crate::diagnostics::Diagnostic),
 }
@@ -287,6 +294,15 @@ impl fmt::Display for InitialGenotypeSamplingError {
             } => write!(
                 formatter,
                 "locus inconsistente en {contig}:{position_1based}"
+            ),
+            Self::IndelRowNotYetSampled {
+                contig,
+                position_1based,
+            } => write!(
+                formatter,
+                "la fila de la matriz en {contig}:{position_1based} es un indel: el sorteo de \
+                 genotipos de los indels de la matriz todavía no existe (llega en la entrega 2 \
+                 del plan de indels poblacionales)"
             ),
             Self::Random(error) => write!(formatter, "error RNG al muestrear genotipo: {error:?}"),
             Self::Derivation(error) => {
@@ -522,7 +538,8 @@ pub fn sample_initial_genotype_compositions(
                         .zip(dosage.iter().copied().skip(1))
                         .map(|(row, dosage)| InitialAlternateDosage {
                             variant_id: row.variant_id().clone(),
-                            alternate: row.alternate(),
+                            // `canonical_loci` solo deja pasar filas de SNV.
+                            alternate: row.alternate().as_bytes()[0],
                             dosage,
                         })
                         .collect(),
@@ -601,10 +618,16 @@ fn canonical_loci(
         BTreeMap<PopulationId, Vec<&PreparedPopulationSnv>>,
     )>::new();
     for row in matrix.rows() {
+        let Some((reference, _)) = row.snv_bases() else {
+            return Err(InitialGenotypeSamplingError::IndelRowNotYetSampled {
+                contig: row.contig().as_str().to_owned(),
+                position_1based: row.position_1based(),
+            });
+        };
         let identity = LocusIdentity {
             contig: row.contig().clone(),
             position_1based: row.position_1based(),
-            reference: row.reference(),
+            reference,
         };
         let index = match locus_indices.get(&identity) {
             Some(index) => *index,
@@ -627,7 +650,7 @@ fn canonical_loci(
             for rows in rows_by_population.values_mut() {
                 rows.sort_by(|left, right| {
                     left.alternate()
-                        .cmp(&right.alternate())
+                        .cmp(right.alternate())
                         .then(left.variant_id().cmp(right.variant_id()))
                 });
             }
@@ -639,7 +662,7 @@ fn canonical_loci(
             };
             let alternate_alleles = reference_rows
                 .iter()
-                .map(|row| char::from(row.alternate()).to_string())
+                .map(|row| row.alternate().to_owned())
                 .collect::<Vec<_>>()
                 .join(",");
             if alternate_alleles.is_empty()

@@ -3023,21 +3023,9 @@ fn validate_published_resources_v3(
         allow_empty_snv_matrix,
         reused_snv_metadata,
     )?;
-    let rows: Vec<(&str, u64, &str)> = matrix
+    let rows = matrix
         .as_ref()
-        .map(|matrix| {
-            matrix
-                .rows()
-                .iter()
-                .map(|row| {
-                    (
-                        row.contig().as_str(),
-                        row.position_1based(),
-                        row.variant_id().as_str(),
-                    )
-                })
-                .collect()
-        })
+        .map(PreparedPopulationSnvs::catalog_variants)
         .unwrap_or_default();
     let physical_config = physical_config
         .with_retired_repeat_loci(&rows)?
@@ -3146,22 +3134,25 @@ fn validate_published_resources_v3(
                 })
             })
             .collect::<Vec<_>>();
-        let matrix_variants: Vec<(&str, u64, &str)> = matrix
-            .as_ref()
-            .map(|matrix| {
-                matrix
-                    .rows()
-                    .iter()
-                    .map(|row| {
-                        (
-                            row.contig().as_str(),
-                            row.position_1based(),
-                            row.variant_id().as_str(),
+        let matrix_variants: Vec<crate::repeat_catalog_validation::PublishedMatrixVariant<'_>> =
+            matrix
+                .as_ref()
+                .map(|matrix| {
+                    matrix
+                        .rows()
+                        .iter()
+                        .map(
+                            |row| crate::repeat_catalog_validation::PublishedMatrixVariant {
+                                sequence_id: row.contig().as_str(),
+                                position_1based: row.position_1based(),
+                                variant_id: row.variant_id().as_str(),
+                                reference: row.reference(),
+                                alternate: row.alternate(),
+                            },
                         )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+                        .collect()
+                })
+                .unwrap_or_default();
         crate::repeat_catalog_validation::validate_published_repeat_catalog(
             &crate::repeat_catalog_validation::PublishedCatalogInputs {
                 root,
@@ -8984,10 +8975,12 @@ fn validate_serialized_normalization_audit(
             .and_then(Value::as_str)
             .and_then(crate::population_snvs::parse_canonical_position)
             .ok_or_else(|| reason(detail))?;
+        // El `ref` del grupo es el del tramo entero del locus compuesto
+        // (DTC-105): una base en un locus de SNV.
         let reference = group
             .get("ref")
             .and_then(Value::as_str)
-            .and_then(single_canonical_base)
+            .filter(|value| canonical_bases(value))
             .ok_or_else(|| reason(detail))?;
         if group
             .get("tolerance")
@@ -9024,6 +9017,7 @@ fn validate_serialized_normalization_audit(
             return Err(reason(detail));
         }
         let group_key = (population, contig, position, reference);
+        let position_text = group.get("position").and_then(Value::as_str);
         if previous_group
             .as_ref()
             .is_some_and(|last| last >= &group_key)
@@ -9039,20 +9033,51 @@ fn validate_serialized_normalization_audit(
         let mut previous_value = None;
         for value in values {
             let value = value.as_object().ok_or_else(|| reason(detail))?;
-            const VALUE_FIELDS: [&str; 5] =
-                ["alt", "variant_id", "source_id", "original", "effective"];
-            if value.len() != VALUE_FIELDS.len()
+            // `position` y `ref` van juntos y solo en la fila de un locus
+            // compuesto que no es la del grupo (DTC-105).
+            const VALUE_FIELDS: [&str; 7] = [
+                "alt",
+                "variant_id",
+                "source_id",
+                "original",
+                "effective",
+                "position",
+                "ref",
+            ];
+            let own_fields = value.contains_key("position") || value.contains_key("ref");
+            if value.len() != if own_fields { 7 } else { 5 }
                 || value
                     .keys()
                     .any(|field| !VALUE_FIELDS.contains(&field.as_str()))
             {
                 return Err(reason(detail));
             }
+            let (value_position, value_reference) = if own_fields {
+                let own_position = value
+                    .get("position")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| reason(detail))?;
+                let own_reference = value
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .filter(|value| canonical_bases(value))
+                    .ok_or_else(|| reason(detail))?;
+                if (Some(own_position), own_reference) == (position_text, reference) {
+                    return Err(reason(detail));
+                }
+                (
+                    crate::population_snvs::parse_canonical_position(own_position)
+                        .ok_or_else(|| reason(detail))?,
+                    own_reference,
+                )
+            } else {
+                (position, reference)
+            };
             let alternate = value
                 .get("alt")
                 .and_then(Value::as_str)
-                .and_then(single_canonical_base)
-                .filter(|alternate| *alternate != reference)
+                .filter(|value| canonical_bases(value))
+                .filter(|alternate| matrix_allele_shape(value_reference, alternate))
                 .ok_or_else(|| reason(detail))?;
             let variant_id = value
                 .get("variant_id")
@@ -9072,7 +9097,13 @@ fn validate_serialized_normalization_audit(
             }) {
                 return Err(reason(detail));
             }
-            let value_key = (alternate, variant_id, source_id);
+            let value_key = (
+                value_position,
+                value_reference,
+                alternate,
+                variant_id,
+                source_id,
+            );
             if previous_value
                 .as_ref()
                 .is_some_and(|last| last >= &value_key)
@@ -9085,10 +9116,23 @@ fn validate_serialized_normalization_audit(
     Ok(())
 }
 
-fn single_canonical_base(value: &str) -> Option<u8> {
-    (value.len() == 1)
-        .then(|| value.as_bytes()[0])
-        .filter(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+/// Si `ref` y `alt`, ya de A/C/G/T, tienen una forma de fila de la matriz
+/// (REQ-IND-60): un SNV de dos bases distintas, una inserción pura anclada
+/// (`ref` es el ancla y `alt` empieza por ella) o una deleción pura anclada.
+fn matrix_allele_shape(reference: &str, alternate: &str) -> bool {
+    match (reference.len(), alternate.len()) {
+        (1, 1) => reference != alternate,
+        (1, _) | (_, 1) => reference.as_bytes()[0] == alternate.as_bytes()[0],
+        _ => false,
+    }
+}
+
+/// Una cadena no vacía de A/C/G/T: un alelo de la matriz (DTC-105).
+fn canonical_bases(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
 }
 
 fn validate_effective_population_snvs(

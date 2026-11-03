@@ -1719,9 +1719,15 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
             "effective-config-v3.schema.json",
             "f78ddd1f8a5d60f5e3320168eb163c62e1ddf7b2bfe661b9cd681c2a10a7a48a",
         ),
+        // Retocada a propósito el 03/11/2026 (DTC-105, regla de la etapa alfa;
+        // entrega 1 del plan de indels poblacionales): la auditoría de
+        // normalización admite alelos de varias bases y la posición y el `ref`
+        // propios de una fila de un locus compuesto, porque un documento
+        // general v2 también puede llevar una matriz con indels. Era
+        // 1647da1cda5c512182dd7d9565c36d7dd6497e208c08acf6760efc0a2c3b5d3a.
         (
             "effective-config-v4.schema.json",
-            "1647da1cda5c512182dd7d9565c36d7dd6497e208c08acf6760efc0a2c3b5d3a",
+            "fdc9f9af28bee02adf2e0ecaa9230f9db736de6228c03b68e699c8336c7a9553",
         ),
         (
             "effective-config-v5.schema.json",
@@ -1755,9 +1761,12 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
         // su inmutabilidad (DTC-089): admite el perfil con PCR con el catálogo
         // v5, que es lo que publica toda ejecución amplificada sin loci. Era
         // ada06880f5766c835a8f29609e3af1a969b40ff4423e0723f4829efb148f7b41.
+        // Y otra vez el 03/11/2026, por la misma razón que la configuración
+        // efectiva v4 (DTC-105): era
+        // d493bd74ff0c11cfe5ebaa1bfd430e6dddc125e8ca0a3741f4f37f2fdc0c0370.
         (
             "manifest-general-v4.schema.json",
-            "d493bd74ff0c11cfe5ebaa1bfd430e6dddc125e8ca0a3741f4f37f2fdc0c0370",
+            "57893469f161aeacccaa35d273dcdac0a140097c18bb98452ca59a0d21857c9f",
         ),
         (
             "manifest-general-v5.schema.json",

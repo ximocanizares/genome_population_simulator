@@ -202,17 +202,25 @@ fn approved_versioned_contract_artifacts_remain_byte_for_byte_pinned() {
             &include_bytes!("../schemas/config-general-v2.schema.json")[..],
             "29bd4aeec6663f7a7f08095a075e4a71ffca216a803d8aa4f35c0d5130c84740",
         ),
+        // Retocada a propósito el 03/11/2026 (DTC-105 y la nota de esa fecha
+        // de la arquitectura, regla de la etapa alfa): la auditoría de
+        // normalización admite alelos de varias bases y la posición y el `ref`
+        // propios de una fila de un locus compuesto. Era
+        // 1647da1cda5c512182dd7d9565c36d7dd6497e208c08acf6760efc0a2c3b5d3a.
         (
             &include_bytes!("../schemas/effective-config-v4.schema.json")[..],
-            "1647da1cda5c512182dd7d9565c36d7dd6497e208c08acf6760efc0a2c3b5d3a",
+            "fdc9f9af28bee02adf2e0ecaa9230f9db736de6228c03b68e699c8336c7a9553",
         ),
         // Cambiada a propósito el 12/10/2026 (DT-041), como excepción expresa a
         // su inmutabilidad (DTC-089): admite el perfil con PCR con el catálogo
         // v5, que es lo que publica toda ejecución amplificada sin loci. Era
         // ada06880f5766c835a8f29609e3af1a969b40ff4423e0723f4829efb148f7b41.
+        // Y otra vez el 03/11/2026, por la misma razón que la configuración
+        // efectiva v4 (DTC-105): era
+        // d493bd74ff0c11cfe5ebaa1bfd430e6dddc125e8ca0a3741f4f37f2fdc0c0370.
         (
             &include_bytes!("../schemas/manifest-general-v4.schema.json")[..],
-            "d493bd74ff0c11cfe5ebaa1bfd430e6dddc125e8ca0a3741f4f37f2fdc0c0370",
+            "57893469f161aeacccaa35d273dcdac0a140097c18bb98452ca59a0d21857c9f",
         ),
         (
             &include_bytes!("../schemas/truth-v1.schema.json")[..],

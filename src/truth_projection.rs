@@ -708,11 +708,19 @@ fn project_matrix_genotypes(
 ) -> Result<(), TruthProjectionError> {
     let mut loci = BTreeMap::<(String, String, u64, u8), Vec<_>>::new();
     for row in matrix.rows() {
+        // **Una fila *indel* no tiene caso SNP** (DTC-105, nota del 03/11/2026
+        // de DTC-061): el caso SNP de una posición toma solo los alternativos
+        // de las filas SNV. Sus copias portadoras publicarán un caso *indel*
+        // por copia en la entrega 2; hasta entonces la ejecución rechaza una
+        // matriz con *indels* y con individuos antes de sortear.
+        let Some((reference_base, _)) = row.snv_bases() else {
+            continue;
+        };
         loci.entry((
             row.population_id().as_str().to_owned(),
             row.contig().as_str().to_owned(),
             row.position_1based(),
-            row.reference(),
+            reference_base,
         ))
         .or_default()
         .push(row);
@@ -721,13 +729,13 @@ fn project_matrix_genotypes(
     for ((population_id, sequence_id, position_1based, reference_base), mut rows) in loci {
         rows.sort_by(|left, right| {
             left.alternate()
-                .cmp(&right.alternate())
+                .cmp(right.alternate())
                 .then(left.variant_id().cmp(right.variant_id()))
         });
         let mut alleles = vec![TruthAllele::Reference];
         for row in &rows {
             let allele = TruthAllele::Snp {
-                base: char::from(row.alternate()).to_string(),
+                base: row.alternate().to_owned(),
             };
             if !alleles.contains(&allele) {
                 alleles.push(allele);

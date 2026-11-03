@@ -335,9 +335,11 @@ fn project_matrix_snps(
                     .ok_or_else(|| invalid_locus(locus))?;
                 Some(alternate.alternate())
             };
+            // `rows_for_locus` solo devuelve filas de SNV: su `alt` es una base.
+            let snv_alternate = |row: &PreparedPopulationSnv| row.alternate().as_bytes()[0];
             let variant_ids_by_alternate = rows
                 .iter()
-                .map(|row| (row.alternate(), row.variant_id().clone()))
+                .map(|row| (snv_alternate(row), row.variant_id().clone()))
                 .collect();
             let frequencies = matrix
                 .allele_frequencies_for_rows(&rows)
@@ -345,7 +347,7 @@ fn project_matrix_snps(
             let frequencies_by_alternate = rows
                 .iter()
                 .zip(frequencies.iter().copied().skip(1))
-                .map(|(row, frequency)| (row.alternate(), frequency))
+                .map(|(row, frequency)| (snv_alternate(row), frequency))
                 .collect::<BTreeMap<_, _>>();
             let reference_frequency = frequencies[0];
             if expected_by_target
@@ -365,7 +367,7 @@ fn project_matrix_snps(
             if let Some(alternate) = sampled_alternate {
                 let row = rows
                     .iter()
-                    .find(|row| row.alternate() == alternate)
+                    .find(|row| snv_alternate(row) == alternate)
                     .ok_or_else(|| invalid_locus(locus))?;
                 let event_id = derive_matrix_event_id(root_seed, individual, row, allele.phase())?;
                 snps.push(TargetedSnp::new(
@@ -442,10 +444,12 @@ fn rows_for_locus<'a>(
                 variant_id: dosage.variant_id().clone(),
                 population_id: composition.population_id().as_str().to_owned(),
             })?;
+        // Solo filas de SNV: un *indel* de la matriz no llega aquí (la
+        // ejecución lo rechaza antes de sortear hasta la entrega 2 del plan de
+        // indels poblacionales), y si llegara, no casaría con ningún SNV.
         if row.contig() != composition.contig()
             || row.position_1based() != composition.position_1based()
-            || row.reference() != composition.reference()
-            || row.alternate() != dosage.alternate()
+            || row.snv_bases() != Some((composition.reference(), dosage.alternate()))
         {
             return Err(
                 InitialIndividualIntegrationError::InconsistentMatrixAllele {

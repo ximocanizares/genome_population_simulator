@@ -35,6 +35,7 @@ use crate::identity::{
     PopulationId, ReferenceId, RepeatLocusId, SequenceId,
 };
 use crate::pcr_amplification::PcrSettings;
+use crate::population_snvs::{CatalogVariant, MatrixVariantKind, variants_touching_tracts};
 use crate::population_snvs::{
     FrequencyAssignmentMode, FrequencySampling, FrequencySpectrumComponent,
     GeneratedFrequencySpectrum, GeneratedLocusCount, GeneratedPopulationFrequency,
@@ -2349,98 +2350,130 @@ impl EffectiveConfig {
         )
     }
 
-    /// **Retira del catálogo los loci detectados que contienen una variante
+    /// **Retira del catálogo los loci detectados que toca una variante
     /// pequeña** suministrada o escrita a mano (REQ-CONF-143, DP-SSR-11,
     /// provisional hasta DTF-066): un cambio de base directo, o una fila de la
-    /// matriz de SNV, en coordenadas de la referencia final. El locus queda
-    /// sin variación y la sección publica cuál y por qué.
+    /// matriz, en coordenadas de la referencia final. El locus queda sin
+    /// variación y la sección publica cuál y por qué.
     ///
-    /// Los **declarados** no se retiran: una variante dentro de uno se sigue
+    /// **Qué es tocar** lo decide una sola regla, la de REQ-IND-70
+    /// ([`CatalogVariant::touches`]): un cambio de base, si cae dentro; una
+    /// fila *indel*, si borra una base del tracto o inserta dentro de él o en
+    /// uno de sus bordes, aunque su ancla quede fuera. Mientras la absorción
+    /// de la entrega 3 del plan de *indels* no exista, esta retirada es el
+    /// **estado intermedio** para todas las filas (DP-IND-16).
+    ///
+    /// Los **declarados** no se retiran: una variante que toca uno se sigue
     /// rechazando (S-32) más adelante, en la admisión de los loci frente a las
-    /// variantes pequeñas. Devuelve `None` sin la sección o si no retira
-    /// nada.
+    /// variantes pequeñas, con la misma regla. Devuelve `None` sin la sección
+    /// o si no retira nada.
     ///
-    /// `matrix_rows` son `(secuencia, posición en base uno, identificador)`.
+    /// `matrix_rows` son cada variante de la matriz con su identificador.
     pub fn with_retired_repeat_loci(
         &self,
-        matrix_rows: &[(&str, u64, &str)],
+        matrix_rows: &[(CatalogVariant<'_>, &str)],
     ) -> Result<Option<Self>, Diagnostic> {
         if self.repeat_detection.is_none() {
             return Ok(None);
         }
-        let mut variants: std::collections::BTreeMap<(&str, u64), (String, RetiringVariant)> =
-            std::collections::BTreeMap::new();
+        // Los cambios de base escritos a mano primero y después las filas, en
+        // su orden: ante dos que tocan el mismo tracto se nombra el de ancla
+        // menor y, si empatan, el primero de esta lista, como hasta ahora.
+        let mut variants = Vec::new();
+        let mut causes = Vec::new();
         for event in &self.direct_events {
             if let EffectiveDirectEvent::Snp {
                 sequence_id,
                 position_1based,
                 ..
             } = event
-                && *position_1based > 0
             {
-                variants
-                    .entry((sequence_id.as_str(), position_1based - 1))
-                    .or_insert_with(|| {
-                        (
-                            format!(
-                                "el cambio de base {} en {sequence_id}:{position_1based}",
-                                event.event_id()
-                            ),
-                            RetiringVariant {
-                                source: RetiringVariantSource::DirectEvent,
-                                id: event.event_id().as_str().to_owned(),
-                                position: *position_1based,
-                            },
-                        )
-                    });
+                variants.push(CatalogVariant {
+                    sequence_id: sequence_id.as_str(),
+                    position_1based: *position_1based,
+                    kind: MatrixVariantKind::Snv,
+                    length: 0,
+                });
+                causes.push((
+                    format!(
+                        "el cambio de base {} en {sequence_id}:{position_1based}",
+                        event.event_id()
+                    ),
+                    RetiringVariant {
+                        source: RetiringVariantSource::DirectEvent,
+                        id: event.event_id().as_str().to_owned(),
+                        position: *position_1based,
+                    },
+                ));
             }
         }
-        for (contig, position_1based, variant_id) in matrix_rows {
-            if *position_1based > 0 {
-                variants
-                    .entry((contig, position_1based - 1))
-                    .or_insert_with(|| {
-                        (
-                            format!(
-                                "la variante {variant_id} de la matriz en {contig}:{position_1based}"
-                            ),
-                            RetiringVariant {
-                                source: RetiringVariantSource::PopulationSnvs,
-                                id: (*variant_id).to_owned(),
-                                position: *position_1based,
-                            },
-                        )
-                    });
-            }
+        for (variant, variant_id) in matrix_rows {
+            variants.push(*variant);
+            let what = match variant.kind {
+                MatrixVariantKind::Snv => "la variante",
+                MatrixVariantKind::Deletion => "la deleción",
+                MatrixVariantKind::Insertion => "la inserción",
+            };
+            let anchored = if variant.kind.is_indel() {
+                " anclada"
+            } else {
+                ""
+            };
+            causes.push((
+                format!(
+                    "{what} {variant_id} de la matriz{anchored} en {}:{}",
+                    variant.sequence_id, variant.position_1based
+                ),
+                RetiringVariant {
+                    source: RetiringVariantSource::PopulationSnvs,
+                    id: (*variant_id).to_owned(),
+                    position: variant.position_1based,
+                },
+            ));
         }
+        let tracts = self
+            .repeat_loci
+            .iter()
+            .map(|locus| {
+                let interval = locus.declaration.interval();
+                (
+                    interval.sequence_id().as_str(),
+                    interval.start(),
+                    interval.end(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let touching = variants_touching_tracts(&variants, &tracts);
         let mut retired = Vec::new();
         let mut kept = Vec::with_capacity(self.repeat_loci.len());
-        for locus in &self.repeat_loci {
+        for (locus, touching) in self.repeat_loci.iter().zip(touching) {
             let interval = locus.declaration.interval();
-            let sequence_id = interval.sequence_id().as_str();
-            let inside = (locus.origin == RepeatLocusOrigin::Detected)
+            let first = (locus.origin == RepeatLocusOrigin::Detected)
                 .then(|| {
-                    variants
-                        .range((sequence_id, interval.start())..(sequence_id, interval.end()))
-                        .next()
+                    touching
+                        .into_iter()
+                        .min_by_key(|index| (variants[*index].position_1based, *index))
                 })
                 .flatten();
-            match inside {
-                Some((_, (cause, variant))) => retired.push(RetiredRepeatLocus {
-                    locus_id: locus.id().to_owned(),
-                    sequence_id: sequence_id.to_owned(),
-                    start: interval.start() + 1,
-                    end: interval.end(),
-                    motif: locus
-                        .motifs()
-                        .iter()
-                        .map(RepeatMotif::as_text)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    cause: format!("{cause} cae dentro del tracto"),
-                    score: locus.detector_score.unwrap_or_default(),
-                    variant: variant.clone(),
-                }),
+            match first {
+                Some(index) => {
+                    let (cause, variant) = &causes[index];
+                    retired.push(RetiredRepeatLocus {
+                        locus_id: locus.id().to_owned(),
+                        sequence_id: interval.sequence_id().as_str().to_owned(),
+                        start: interval.start() + 1,
+                        end: interval.end(),
+                        motif: locus
+                            .motifs()
+                            .iter()
+                            .map(RepeatMotif::as_text)
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        cause: format!("{cause} {} tracto", variants[index].touch_verb()),
+                        score: locus.detector_score.unwrap_or_default(),
+                        variant: variant.clone(),
+                    });
+                }
                 None => kept.push(locus.clone()),
             }
         }

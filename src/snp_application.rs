@@ -51,12 +51,19 @@ impl ApplicableSnp {
         row: &PreparedPopulationSnv,
         event_id: EventId,
     ) -> Result<Self, SnpApplicationError> {
+        // Un *indel* de la matriz no es un cambio de base y no puede pasar
+        // por aquí como si lo fuera.
+        let (reference_byte, alternate_byte) =
+            row.snv_bases()
+                .ok_or_else(|| SnpApplicationError::IndelMatrixRow {
+                    variant_id: row.variant_id().clone(),
+                })?;
         let expected_id = derive_matrix_variant_id(
             reference.id(),
             row.contig(),
             row.position_1based(),
-            row.reference(),
-            row.alternate(),
+            reference_byte,
+            alternate_byte,
         )
         .map_err(|error| SnpApplicationError::InvalidMatrixVariantId {
             detail: error.render_human(),
@@ -91,14 +98,14 @@ impl ApplicableSnp {
         .map_err(|_| SnpApplicationError::InvalidMatrixPosition {
             position_1based: row.position_1based(),
         })?;
-        let reference_base = CanonicalBase::from_byte(row.reference()).map_err(|_| {
+        let reference_base = CanonicalBase::from_byte(reference_byte).map_err(|_| {
             SnpApplicationError::NonCanonicalMatrixAllele {
-                allele: row.reference(),
+                allele: reference_byte,
             }
         })?;
-        let alternate = CanonicalBase::from_byte(row.alternate()).map_err(|_| {
+        let alternate = CanonicalBase::from_byte(alternate_byte).map_err(|_| {
             SnpApplicationError::NonCanonicalMatrixAllele {
-                allele: row.alternate(),
+                allele: alternate_byte,
             }
         })?;
         let locus = SnpLocus::new(position, reference_base, alternate)
@@ -205,6 +212,10 @@ pub enum SnpApplicationError {
     },
     NonCanonicalMatrixAllele {
         allele: u8,
+    },
+    /// La fila de la matriz es un *indel*: no se aplica como un cambio de base.
+    IndelMatrixRow {
+        variant_id: crate::identity::VariantId,
     },
     EqualAlleles,
     IndividualReferenceMismatch,

@@ -2201,6 +2201,16 @@ fn audit_value(alt: &str, variant: &str, source: &str) -> Value {
     json!({"alt": alt, "variant_id": variant, "source_id": source, "original": 0.1, "effective": 0.1})
 }
 
+/// Un valor con su propia posición y, si se da, su propio `ref`.
+fn own_value(position: &str, reference: Option<&str>, alt: &str) -> Value {
+    let mut value = audit_value(alt, "VAR_X", "s");
+    value["position"] = json!(position);
+    if let Some(reference) = reference {
+        value["ref"] = json!(reference);
+    }
+    value
+}
+
 fn set_values(values: Vec<Value>) -> impl Fn(&mut Value) {
     move |document| replace_at(document, &g(0, "/values"), Value::Array(values.clone()))
 }
@@ -2305,12 +2315,16 @@ fn the_normalization_audit_groups_are_judged() {
             g(0, "/ref"),
             json!("N"),
         ),
+        // Desde el 03/11/2026 un `ref` de varias bases es el tramo de un locus
+        // compuesto (DTC-105): `AC` ya no se rechaza por su forma, sino porque
+        // con él el `alt` de una base del valor no es su ancla.
         set(
-            "base de referencia de dos letras",
+            "un ref de dos letras cuyo alt de una base no es su ancla",
             AUDIT_INVALID,
             g(0, "/ref"),
             json!("AC"),
         ),
+        set("un ref vacío", AUDIT_INVALID, g(0, "/ref"), json!("")),
         set(
             "base de referencia en minúscula",
             AUDIT_INVALID,
@@ -2700,6 +2714,52 @@ fn the_normalization_audit_values_are_judged() {
                 audit_value("G", "VAR_X", "s"),
             ]),
         ),
+        // La posición y el `ref` propios de un valor de un locus compuesto
+        // (DTC-105): van juntos, son una posición canónica y A/C/G/T, no
+        // repiten los del grupo y, con `alt`, tienen forma de fila.
+        case(
+            "una posición propia sin su ref",
+            AUDIT_INVALID,
+            set_values(vec![own_value("7", None, "G")]),
+        ),
+        case(
+            "una posición propia numérica",
+            AUDIT_INVALID,
+            set_values(vec![{
+                let mut value = own_value("7", Some("CA"), "C");
+                value["position"] = json!(7);
+                value
+            }]),
+        ),
+        case(
+            "una posición propia cero",
+            AUDIT_INVALID,
+            set_values(vec![own_value("0", Some("CA"), "C")]),
+        ),
+        // Con un `alt` válido (`N>A` tiene forma de SNV): solo el filtro de
+        // A/C/G/T del `ref` propio lo rechaza.
+        case(
+            "un ref propio fuera de ACGT",
+            AUDIT_INVALID,
+            set_values(vec![own_value("7", Some("N"), "A")]),
+        ),
+        case(
+            "una posición y un ref propios iguales a los del grupo",
+            AUDIT_INVALID,
+            |document| {
+                let position = pointer_value(document, &g(0, "/position"));
+                let reference = pointer_value(document, &g(0, "/ref"));
+                let mut value = own_value("7", Some("C"), "G");
+                value["position"] = position;
+                value["ref"] = reference;
+                replace_at(document, &g(0, "/values"), json!([value]));
+            },
+        ),
+        case(
+            "un alelo propio sin forma de fila",
+            AUDIT_INVALID,
+            set_values(vec![own_value("7", Some("CA"), "GT")]),
+        ),
     ];
     let mut cases = Vec::from(cases);
     for field in ["original", "effective"] {
@@ -2751,6 +2811,10 @@ fn the_normalization_audit_values_are_judged() {
                 audit_value("G", "VAR_X", "a"),
                 audit_value("G", "VAR_X", "b"),
             ]),
+        ),
+        ok_with(
+            "una deleción con su posición y su ref propios",
+            set_values(vec![own_value("7", Some("CA"), "C")]),
         ),
     ];
     assert_accepted(&package, no_base, &accepted);

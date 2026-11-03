@@ -146,9 +146,36 @@ pub struct PublishedCatalogInputs<'a> {
     pub reference_id: &'a str,
     /// Las secuencias del FASTA final publicado, en su orden.
     pub sequences: &'a [PublishedSequence<'a>],
-    /// Las filas de la matriz de SNV publicada: `(secuencia, posición en base
-    /// uno, identificador)`.
-    pub matrix_variants: &'a [(&'a str, u64, &'a str)],
+    /// Las filas de la matriz publicada.
+    pub matrix_variants: &'a [PublishedMatrixVariant<'a>],
+}
+
+/// Una fila de la matriz publicada, tal como la escribe su TSV.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct PublishedMatrixVariant<'a> {
+    pub sequence_id: &'a str,
+    pub position_1based: u64,
+    pub variant_id: &'a str,
+    pub reference: &'a str,
+    pub alternate: &'a str,
+}
+
+/// Si una fila de la matriz toca el tracto `start..=end` (base 1, cerrado),
+/// con la regla de REQ-IND-70 transcrita aquí, sin llamar al productor: un SNV
+/// si `start ≤ p ≤ end`; una deleción de `k` bases, que borra de `p + 1` a
+/// `p + k`, si ese tramo comparte una base con el tracto; una inserción, si
+/// `start − 1 ≤ p ≤ end`.
+fn matrix_row_touches(row: &PublishedMatrixVariant<'_>, start: u64, end: u64) -> bool {
+    let position = row.position_1based;
+    match (row.reference.len(), row.alternate.len()) {
+        (1, 1) => start <= position && position <= end,
+        (1, _) => start <= position + 1 && position <= end,
+        (deleted_plus_anchor, 1) => {
+            let deleted = deleted_plus_anchor as u64 - 1;
+            position < end && start <= position + deleted
+        }
+        _ => false,
+    }
 }
 
 /// El único constructor de rechazo del juez: anota la línea que rechaza.
@@ -475,8 +502,11 @@ pub fn validate_published_repeat_catalog(
     }
     // Una búsqueda por retirado: con una matriz suministrada de un VCF real
     // puede haber muchas filas y muchos retirados.
-    let matrix: std::collections::BTreeSet<(&str, u64, &str)> =
-        inputs.matrix_variants.iter().copied().collect();
+    let matrix: std::collections::BTreeMap<(&str, u64, &str), PublishedMatrixVariant<'_>> = inputs
+        .matrix_variants
+        .iter()
+        .map(|row| ((row.sequence_id, row.position_1based, row.variant_id), *row))
+        .collect();
     let direct_events = inputs
         .effective
         .get("direct_events")
@@ -500,14 +530,29 @@ pub fn validate_published_repeat_catalog(
         let source = text(variant.get("source"), "variant.source")?;
         let variant_id = text(variant.get("id"), "variant.id")?;
         let position = unsigned(variant.get("position"), "variant.position")?;
-        if position < tract.start || position > tract.end {
+        // Una fila *indel* puede tocar el tracto con el ancla fuera (la base
+        // anterior): lo que se juzga es la regla de tocar, con la fila
+        // publicada. Un cambio de base, solo dentro.
+        let row = (source == "population_snvs")
+            .then(|| matrix.get(&(tract.sequence_id, position, variant_id)))
+            .flatten();
+        let touches = match row {
+            Some(row) => matrix_row_touches(row, tract.start, tract.end),
+            None => tract.start <= position && position <= tract.end,
+        };
+        if !touches {
+            let verb = if row.is_some_and(|row| row.reference.len() != row.alternate.len()) {
+                "no toca el tramo"
+            } else {
+                "no cae dentro del tramo"
+            };
             return Err(catalog_reject(
                 METADATA_PATH,
-                format!("{id}: la variante {variant_id} en {position} no cae dentro del tramo"),
+                format!("{id}: la variante {variant_id} en {position} {verb}"),
             ));
         }
         let exists = match source {
-            "population_snvs" => matrix.contains(&(tract.sequence_id, position, variant_id)),
+            "population_snvs" => row.is_some(),
             "direct_event" => direct_events.iter().any(|event| {
                 event.get("kind").and_then(Value::as_str) == Some("snp")
                     && event.get("event_id").and_then(Value::as_str) == Some(variant_id)
@@ -1428,5 +1473,62 @@ mod tests {
         assert_eq!(decompose(b"CACAGCACA", b"CA"), (8, 2));
         assert_eq!(own_score(b"AAAA", 1), 6);
         assert_eq!(own_score(b"AANA", 1), 2 - 7 - 7);
+    }
+
+    /// La transcripción del juez de la regla de tocar (REQ-IND-70), en base 1
+    /// y desde las cadenas publicadas, da lo mismo que la del productor
+    /// (`CatalogVariant::touches`, en base 0 y desde la clase) en cada ancla
+    /// alrededor de un tracto, para cada clase y longitudes de 1 a 5. Si una de
+    /// las dos se corriera una base en un borde, los veredictos discreparían.
+    #[test]
+    fn the_judge_touch_rule_agrees_with_the_producer_at_every_border() {
+        use crate::population_snvs::{CatalogVariant, MatrixVariantKind};
+        let (start, end) = (101_u64, 120_u64);
+        for position in 90..=125_u64 {
+            for length in 1..=5_usize {
+                let insertion = format!("A{}", "C".repeat(length));
+                let deletion = format!("A{}", "C".repeat(length));
+                for (reference, alternate, kind, bases) in [
+                    ("A", "C", MatrixVariantKind::Snv, 0),
+                    (
+                        "A",
+                        insertion.as_str(),
+                        MatrixVariantKind::Insertion,
+                        length,
+                    ),
+                    (deletion.as_str(), "A", MatrixVariantKind::Deletion, length),
+                ] {
+                    let published = PublishedMatrixVariant {
+                        sequence_id: "chr1",
+                        position_1based: position,
+                        variant_id: "VAR",
+                        reference,
+                        alternate,
+                    };
+                    let producer = CatalogVariant {
+                        sequence_id: "chr1",
+                        position_1based: position,
+                        kind,
+                        length: bases as u64,
+                    };
+                    assert_eq!(
+                        matrix_row_touches(&published, start, end),
+                        producer.touches(start - 1, end),
+                        "{position} {reference}>{alternate}"
+                    );
+                }
+            }
+        }
+        // Y los dos casos que justifican la regla: la deleción de una unidad
+        // anclada en la base anterior toca; un SNV en esa base, no.
+        let anchored = |reference, alternate| PublishedMatrixVariant {
+            sequence_id: "chr1",
+            position_1based: start - 1,
+            variant_id: "VAR",
+            reference,
+            alternate,
+        };
+        assert!(matrix_row_touches(&anchored("GCA", "G"), start, end));
+        assert!(!matrix_row_touches(&anchored("G", "T"), start, end));
     }
 }

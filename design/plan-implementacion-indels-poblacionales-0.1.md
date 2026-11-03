@@ -1243,7 +1243,7 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
 
 ### Entrega 1 — La matriz admite indels (suministrada y reutilizada)
 
-- ☐ **F2.2.14.** Comprobación previa: la verdad v4 representa los indels de
+- ☑ **F2.2.14.** Comprobación previa: la verdad v4 representa los indels de
   matriz sin cambiar de forma.
   - Depende de: F2.2.13.
   - Procede de: DP-IND-02.
@@ -1252,7 +1252,22 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     pasa por el lector y el juez de la verdad.
   - Se comprueba con: la prueba pasa con el esquema actual. **Si no pasa, se
     para y se informa**: DP-IND-02 y la entrega 2 se replantean.
-- ☐ **F2.2.15.** Analizador y preparación de filas *indel*.
+  - *Hecho el 03/11/2026.* **Pasa con el esquema actual: la forma de la
+    verdad no cambia.** La prueba (`src/truth_validation/matrix_indel_shape_probe.rs`)
+    escribe a mano la verdad de un diploide con un SNV, una deleción de la
+    matriz en las dos copias (dos eventos y dos casos *indel*, uno por copia)
+    y una inserción en una, todos con procedencia `matrix` y su bloque, y la
+    pasa por el esquema externo v4, los dos lectores, el reconstructor —con las
+    bases de cada copia calculadas a mano— y el juez del conjunto de casos con
+    la matriz. Un control demuestra lo único que cambia: si las filas *indel*
+    entraran como loci SNP, el juez pediría para ellas un caso SNP. Como el
+    cambio de tipo de las filas obligaba a tocar `MatrixCaseLoci::from_matrix`
+    y la proyección de los casos SNP, las dos **ya saltan las filas *indel***
+    (la regla de DTC-105); una tercera prueba juzga el mismo documento con los
+    loci que `from_matrix` construye desde la matriz preparada con esas tres
+    filas. La proyección no la alcanza ninguna ejecución en esta entrega: con
+    individuos, la matriz con *indels* se rechaza antes.
+- ☑ **F2.2.15.** Analizador y preparación de filas *indel*.
   - Depende de: F2.2.13.
   - Procede de: REQ-IND-60 (enmendado), DTC-105, DP-IND-04/05.
   - Cambia: `src/population_snvs.rs` (gramática de alelo, normalización con
@@ -1261,7 +1276,18 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
   - Se comprueba con: pruebas unitarias de cada rechazo; **una matriz solo SNV
     produce el mismo TSV y el mismo identificador de variante que antes**
     (huellas 1 y 5).
-- ☐ **F2.2.16.** Locus compuesto, suma y normalización de frecuencias.
+  - *Hecho el 03/11/2026.* La fila preparada guarda `ref` y `alt` como
+    cadenas y su clase (`MatrixVariantKind`); el código que solo sabe de
+    cambios de base pasa por `snv_bases()`, que devuelve `None` en un *indel*,
+    de modo que ninguno puede tomarlo por un SNV. El umbral se lee de
+    `SmallIndelLengths::default()`. El identificador sale de
+    `derive_matrix_variant_id_from_alleles`, del que la versión de dos bytes es
+    ahora un caso particular. **Cambio respecto de lo escrito:** los campos
+    `expected` y `found` del rechazo por `ref` distinto y los de
+    `DuplicateAltPopulation` e `IncompletePopulationCoverage` pasan a cadenas,
+    así que su mensaje para un SNV cambia de `65` a `"A"`; no es un byte
+    publicado. Las huellas de las cinco pruebas congeladas siguen intactas.
+- ☑ **F2.2.16.** Locus compuesto, suma y normalización de frecuencias.
   - Depende de: F2.2.15.
   - Procede de: DP-IND-01 (A1), DP-IND-12, DTC-049.
   - Cambia: `src/population_snvs.rs` (agrupación transitiva por `REF` con
@@ -1272,7 +1298,22 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     base común**, que tienen que quedar separadas. Un agrupador sin
     transitividad, o que cuente la adyacencia como solape, falla en un caso
     distinto cada uno.
-- ☐ **F2.2.17.** JSON de la matriz retocado in situ, reutilización y su juez.
+  - *Hecho el 03/11/2026.* Una sola función agrupa (`composite_locus_keys`),
+    usada por la normalización, por `PreparedPopulationSnvs::composite_loci` y
+    por el juez de la auditoría. **Decisión menor tomada aquí, que la norma no
+    resolvía:** los loci se forman con las filas **activas**; una fila nula en
+    todas las poblaciones no une dos loci (su ausencia no puede cambiar qué
+    filas comparten copia, y una matriz reutilizada no la lleva), se audita en
+    el primer locus activo con el que se solapa y, si no se solapa con
+    ninguno, con las nulas que tampoco se solapan con ninguno. Con solo SNV es
+    la clave `(posición, ref)` de siempre, con una salvedad que solo afecta a
+    tablas que se rechazan igual: dos filas de una misma posición con `ref`
+    distintos (una de ellas no coincide con la referencia) caen ahora en un
+    mismo grupo, y la suma puede rechazarlas antes que el `ref`. La cota (10 000 genotipos y 255
+    alternativos, en el mismo método) se juzga **antes de sortear**, con la
+    ploidía de cada población inicial; sin individuos no hay nada que
+    sortear.
+- ☑ **F2.2.17.** JSON de la matriz retocado in situ, reutilización y su juez.
   - Depende de: F2.2.16.
   - Procede de: DP-IND-09 (regla alfa).
   - Cambia: `src/population_snvs.rs` (metadatos `"1"` con filas *indel*;
@@ -1283,7 +1324,23 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     reutiliza en otra con los mismos bytes; un metadato con una fila *indel*
     desalineada se rechaza al reutilizar; `./scripts/check-guard-coverage.sh
     <dir-nuevo>` sin regresión.
-- ☐ **F2.2.18.** Regla única de «tocar» y estado intermedio frente a los
+  - *Hecho el 03/11/2026.* En la auditoría, cada grupo es un locus
+    compuesto por población: `position` es la primera base del tramo y `ref`
+    la referencia del tramo entero; un valor cuya fila no empieza ahí con ese
+    `ref` lleva además los suyos. Lo juzgan el lector de la reutilización
+    (incluida la forma de las filas nulas, que el TSV no lleva, y que cada
+    grupo sea el locus de sus filas) y, en su forma, `validate_serialized_normalization_audit`
+    de `src/results.rs`. **Cambio respecto de lo escrito:** como una
+    ejecución **sin individuos** con una matriz con *indels* publica esa
+    auditoría en la configuración efectiva y en el manifiesto, los esquemas
+    efectiva v4 y v6 y manifiesto v4 y v6 se retocan ya aquí (en
+    `normalization_audit_group.ref` y `normalization_audit_value`), y no en la
+    entrega 2; las estadísticas por locus siguen en A/C/G/T porque solo existen
+    con individuos. Las dos pruebas que congelan los esquemas heredados
+    (`tests/repeat_locus_contract.rs` y `tests/f5_0_1_config_admission.rs`)
+    recongelan con nota las huellas de la efectiva v4 y el manifiesto v4, como
+    DTC-105 decide.
+- ☑ **F2.2.18.** Regla única de «tocar» y estado intermedio frente a los
   microsatélites.
   - Depende de: F2.2.16.
   - Procede de: DP-IND-15 (según), DP-IND-16 (estado intermedio), S-32,
@@ -1302,7 +1359,23 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     nada (comportamiento conservado); una inserción anclada en esa base sí
     toca. **Debe fallar contra:** clasificar por la posición de la fila;
     contar como tocar la base anterior para un SNV. Huella 7 intacta.
-- ☐ **F2.2.19.** Eventos directos frente a la matriz con *indels*.
+  - *Hecho el 03/11/2026.* La regla es `CatalogVariant::touches` y la
+    clasificación `variants_touching_tracts` (`src/population_snvs.rs`), que
+    ordena las variantes por ancla una vez y mira para cada tracto solo la
+    ventana de anclas que podría tocarlo. Sustituye los dos recorridos por
+    posición de la retirada y de la admisión frente a los declarados; el
+    generador conserva su exclusión de `[inicio, fin)`, que es la misma regla
+    para un SNV. El juez del catálogo (`src/repeat_catalog_validation.rs`)
+    juzga la variante de cada retirada con **su propia** transcripción de la
+    regla, y una prueba cruza las dos en cada borde. La causa publicada de un
+    SNV no cambia (huella 8 intacta); la de un *indel* dice «toca el tracto».
+    **Lo que esta entrega no puede ejercitar de extremo a extremo:** ninguna
+    ejecución publica una retirada por un *indel*, porque sin individuos los
+    detectados se descartan por no tener copias y con individuos la matriz con
+    *indels* se rechaza antes de sortear; la retirada se prueba recorriendo
+    por la biblioteca las mismas etapas que `run`, y el rechazo del declarado,
+    por `run`.
+- ☑ **F2.2.19.** Eventos directos frente a la matriz con *indels*.
   - Depende de: F2.2.16.
   - Procede de: DP-IND-03, REQ-IND-69 nuevo.
   - Cambia: admisión de `[[direct_events]]` contra la matriz
@@ -1311,12 +1384,37 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     *indel* se rechaza con dos semillas; en otra secuencia se admite; un SNP
     directo dentro del `REF` de un locus compuesto con *indel* se rechaza y
     fuera de él se admite.
+  - *Hecho el 03/11/2026.* `admit_direct_events_against_matrix_indels`
+    (`src/execution.rs`), en la frontera previa de `validate` y `run`. La
+    tercera regla de REQ-IND-69 (un SNP dentro de un microsatélite que haya
+    absorbido un *indel*) espera a la absorción. «Se admite» se comprueba
+    como que el rechazo que llega después es el del estado intermedio, no el
+    de esta regla.
+  - **Estado intermedio de la entrega (03/11/2026).** Hasta la entrega 2, una
+    ejecución con alguna fila *indel* en la matriz activa **y con
+    individuos** se rechaza antes de sortear, después de las cotas, con un
+    diagnóstico que dice que la aplicación llega en la entrega 2
+    (`admit_matrix_indels_before_sampling`). Sin individuos, la matriz se
+    prepara, se publica y se reutiliza. Las rutas de sorteo, estadísticas,
+    verdad y aplicación de SNV rechazan además por su cuenta una fila *indel*
+    si alguien las llama directamente.
 
 > Revisión de la entrega 1: la matriz con indels se prepara, se reutiliza y
 > se rechaza o retira donde debe, sin depender de la semilla; las huellas sin
 > indels siguen en su sitio.
 
 ### Entrega 2 — Genotipos, copias, verdad, VCF y lecturas
+
+> **Nota del 03/11/2026 (cierre de la entrega 1).** Dos caminos de la entrega
+> 1 no los recorre ninguna ejecución hasta que haya individuos con indels, y
+> esta entrega debe ejercitarlos y verificarlos mutándolos: (1) la
+> reconstrucción de una retirada por *indel* dentro del juez de los recursos
+> publicados (`src/results.rs`); con «reconstruir las filas como SNV», la
+> batería entera sobrevivía; (2) la exclusión de las filas *indel* al
+> proyectar los casos SNP de la verdad (`src/truth_projection.rs`). Las redes
+> de seguridad que rechazan un *indel* en los consumidores de solo SNV
+> (`IndelRowNotYetSampled`, `IndelMatrixRow`) dejan de tener sentido o se
+> retiran aquí.
 
 - ☐ **F2.2.20.** Sorteo del locus compuesto y aplicación a las copias.
   - Depende de: F2.2.14, F2.2.18, F2.2.19.
@@ -1352,6 +1450,10 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     con *indels* en las cuatro combinaciones (general v2 y v4, efectiva y
     manifiesto) y rechaza una cadena con `N`; las huellas sin *indels* no se
     mueven; `check-guard-coverage.sh` sin regresión.
+  - *Nota del 03/11/2026 (entrega 1):* la parte de estos cuatro esquemas que
+    toca la auditoría de normalización (`normalization_audit_group.ref` y
+    `normalization_audit_value`) ya se retocó en F2.2.17; aquí queda la de las
+    estadísticas por locus.
 - ☐ **F2.2.22.** Juez de la verdad: filas *indel* y conjunto de casos.
   - Depende de: F2.2.20.
   - Procede de: DTC-061 (enmendado), `schemas/truth-v4.md`.
@@ -1362,6 +1464,13 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
   - Se comprueba con: mutación que quita la exención «fila *indel* sin caso
     SNP» → la prueba muere; mutación que deja entrar la fila *indel* en los
     alelos del caso SNP → otra prueba muere.
+  - *Nota del 03/11/2026 (entrega 1):* la exención ya está en
+    `MatrixCaseLoci::from_matrix` y en la proyección de los casos SNP, porque
+    el cambio de tipo de las filas obligaba a tocarlas; la ejercita
+    `the_case_loci_of_a_prepared_matrix_skip_its_indel_rows`
+    (`src/truth_validation/matrix_indel_shape_probe.rs`). La de la proyección
+    no la alcanza ninguna ejecución hasta que existan individuos con
+    *indels*.
 - ☐ **F2.2.23.** VCF y juez externo.
   - Depende de: F2.2.22.
   - Procede de: DTC-064/065/066.

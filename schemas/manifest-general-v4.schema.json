@@ -129,7 +129,7 @@
       "required": ["population_id", "contig", "position", "ref", "tolerance", "canonical_order", "sum_algorithm", "original_sum", "original_delta", "effective_sum", "effective_delta", "reference_frequency", "decision", "values"],
       "properties": {
         "population_id": {"type": "string", "minLength": 1}, "contig": {"type": "string", "minLength": 1},
-        "position": {"type": "string", "pattern": "^[1-9][0-9]*$"}, "ref": {"enum": ["A", "C", "G", "T"]},
+        "position": {"type": "string", "pattern": "^[1-9][0-9]*$"}, "ref": {"type": "string", "pattern": "^[ACGT]+$"},
         "tolerance": {"type": "number", "minimum": 0, "maximum": 0.000001},
         "canonical_order": {"const": "population_id,contig,position,ref,alt,variant_id,source_id"}, "sum_algorithm": {"const": "neumaier_sum_v1"},
         "original_sum": {"type": "number", "minimum": 0}, "original_delta": {"type": "number", "minimum": 0},
@@ -142,10 +142,12 @@
       "type": "object", "additionalProperties": false,
       "required": ["alt", "variant_id", "source_id", "original", "effective"],
       "properties": {
-        "alt": {"enum": ["A", "C", "G", "T"]}, "variant_id": {"type": "string", "minLength": 1},
+        "alt": {"type": "string", "pattern": "^[ACGT]+$"}, "variant_id": {"type": "string", "minLength": 1},
         "source_id": {"type": "string"}, "original": {"type": "number", "minimum": 0, "maximum": 1},
-        "effective": {"type": "number", "minimum": 0, "maximum": 1}
-      }
+        "effective": {"type": "number", "minimum": 0, "maximum": 1},
+        "position": {"type": "string", "pattern": "^[1-9][0-9]*$"}, "ref": {"type": "string", "pattern": "^[ACGT]+$"}
+      },
+      "dependentRequired": {"position": ["ref"], "ref": ["position"]}
     },
     "authorizations": { "type": "object", "additionalProperties": false, "required": ["allow_empty_snv_matrix", "allow_incompatible_genotypes"], "properties": {"allow_empty_snv_matrix": {"type": "boolean"}, "allow_incompatible_genotypes": {"type": "boolean"}}},
     "non_empty_id": { "type": "string", "minLength": 1 },

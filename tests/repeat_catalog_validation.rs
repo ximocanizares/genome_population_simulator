@@ -45,7 +45,8 @@ use genome_population_simulator::application::load_and_validate_config;
 use genome_population_simulator::diagnostics::Diagnostic;
 use genome_population_simulator::execution::execute_validated_config;
 use genome_population_simulator::repeat_catalog_validation::{
-    PublishedArtifact, PublishedCatalogInputs, PublishedSequence, validate_published_repeat_catalog,
+    PublishedArtifact, PublishedCatalogInputs, PublishedMatrixVariant, PublishedSequence,
+    validate_published_repeat_catalog,
 };
 use genome_population_simulator::results::{json_document_bytes, validate_published_resources};
 use serde_json::{Value, json};
@@ -380,12 +381,18 @@ impl Package {
             .map(|(id, bases)| PublishedSequence { id, bases })
             .collect();
         let matrix = self.text("population_snvs.tsv");
-        let rows: Vec<(&str, u64, &str)> = matrix
+        let rows: Vec<PublishedMatrixVariant<'_>> = matrix
             .lines()
             .skip(1)
             .map(|line| {
                 let fields: Vec<&str> = line.split('\t').collect();
-                (fields[1], fields[2].parse().expect("posición"), fields[0])
+                PublishedMatrixVariant {
+                    sequence_id: fields[1],
+                    position_1based: fields[2].parse().expect("posición"),
+                    variant_id: fields[0],
+                    reference: fields[3],
+                    alternate: fields[4],
+                }
             })
             .collect();
         validate_published_repeat_catalog(&PublishedCatalogInputs {
@@ -2730,4 +2737,71 @@ fn schema_accepts(package: &Package, document: &Value, schema: &str) -> bool {
         .status()
         .expect("validador de esquemas en Python")
         .success()
+}
+
+/// **El juez del catálogo aplica la regla de tocar de REQ-IND-70 a una
+/// retirada por *indel***. El retirado `SSR-1-801-820-CA` cita la fila de la
+/// matriz de `chr1:810`; se reescribe esa fila del TSV como otra variante con
+/// el mismo identificador —el juez del catálogo no comprueba la huella del TSV
+/// de la matriz— y la posición del retirado se pone en su ancla. El juez acepta
+/// las que tocan el tracto 801-820, también con el ancla fuera, y rechaza las
+/// demás. Si juzgara solo por la posición, la deleción y la inserción ancladas
+/// en 800 y la deleción anclada en 791 se rechazarían.
+///
+/// Es una alteración a mano: ninguna ejecución de la entrega 1 del plan de
+/// *indels* publica una retirada por *indel* (los detectados sin copias se
+/// descartan, y con individuos la matriz con *indels* se rechaza antes).
+#[test]
+fn the_catalog_judge_applies_the_touch_rule_to_an_indel_retirement() {
+    for (position, reference, alternate, accepted) in [
+        (800_u64, "GCA", "G", true), // borra 801-802: toca con el ancla fuera
+        (800, "G", "GCA", true),     // inserta en el borde izquierdo
+        (820, "A", "ACA", true),     // inserta en el borde derecho
+        (820, "AC", "A", false),     // borra la 821: fuera
+        (790, "TGGGGGGGGGG", "T", false), // borra 791-800: fuera
+        (791, "TGGGGGGGGGG", "T", true), // borra 792-801: toca
+        (800, "G", "T", false),      // un SNV antes del tracto
+    ] {
+        let package = Package::copy();
+        let table = package.text("population_snvs.tsv");
+        let variant = table
+            .lines()
+            .map(|line| line.split('\t').collect::<Vec<_>>())
+            .find(|fields| fields.len() > 4 && fields[1] == "chr1" && fields[2] == "810")
+            .map(|fields| fields[0].to_owned())
+            .expect("la fila de chr1:810");
+        let forged = table
+            .lines()
+            .map(|line| {
+                let mut fields: Vec<String> = line.split('\t').map(str::to_owned).collect();
+                if fields.len() > 4 && fields[1] == "chr1" && fields[2] == "810" {
+                    fields[2] = position.to_string();
+                    fields[3] = reference.to_owned();
+                    fields[4] = alternate.to_owned();
+                }
+                fields.join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        assert_ne!(forged, table, "la alteración del TSV no alteró");
+        fs::write(package.dir().join("population_snvs.tsv"), &forged).expect("TSV");
+        let mut metadata = package.json("repeat_catalog.metadata.json");
+        let effective = package.json("effective-config.json");
+        assert_eq!(
+            metadata["retired_tracts"][0]["locus_id"],
+            "SSR-1-801-820-CA"
+        );
+        metadata["retired_tracts"][0]["variant"]["position"] = json!(position);
+        package.republish(TABLE, &metadata, &effective);
+        let verdict = detail(package.judge());
+        let expected = if accepted {
+            "aceptado".to_owned()
+        } else if reference.len() == alternate.len() {
+            format!("SSR-1-801-820-CA: la variante {variant} en {position} no cae dentro del tramo")
+        } else {
+            format!("SSR-1-801-820-CA: la variante {variant} en {position} no toca el tramo")
+        };
+        assert_eq!(verdict, expected, "{position} {reference}>{alternate}");
+    }
 }

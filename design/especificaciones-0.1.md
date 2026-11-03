@@ -2533,6 +2533,21 @@ entrega 1 del plan de *indels* necesite añadirle se retoca en esa misma versió
 La gramática de una fila *indel* es la de REQ-IND-60; la agrupación en loci
 compuestos se deriva de las filas y no se escribe en el TSV.
 
+*Nota del 03/11/2026 (indels poblacionales, entrega 1).* Lo que la entrega 1
+retocó en el JSON es la auditoría de normalización (`normalization_audit`), y
+lo mismo vale para la copia que publican la configuración efectiva y el
+manifiesto: cada grupo es **un locus compuesto en una población**; su
+`position` es la primera base del tramo y su `ref`, la referencia del tramo
+entero. Un valor cuya fila no empieza en esa base con ese `ref` —un SNV
+dentro de una deleción, una inserción en su ancla, la segunda fila de una
+cadena— lleva además su propio `position` y su `ref`, los dos juntos; los
+demás no los llevan. Los valores de un grupo siguen el orden de suma: posición
+de la fila, `ref`, `alt`, `variant_id` y `source_id`. Los loci se forman con
+las filas **activas**: una fila nula en todas las poblaciones no une dos
+loci; se audita en el primer locus activo con el que se solapa y, si no se
+solapa con ninguno, con las nulas que tampoco se solapan con ninguno. Con
+solo SNV, los grupos y los bytes son los de siempre.
+
 La configuración general usa una única tabla `[population_snvs]` con
 `mode = "supplied"`, `"reuse"` o `"generate"`. El modo `supplied` exige
 `input_path`; `reuse` exige `metadata_path`; `generate` no admite rutas y sus

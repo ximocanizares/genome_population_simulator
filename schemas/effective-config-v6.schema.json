@@ -708,12 +708,8 @@
           "pattern": "^[1-9][0-9]*$"
         },
         "ref": {
-          "enum": [
-            "A",
-            "C",
-            "G",
-            "T"
-          ]
+          "type": "string",
+          "pattern": "^[ACGT]+$"
         },
         "tolerance": {
           "type": "number",
@@ -774,12 +770,8 @@
       ],
       "properties": {
         "alt": {
-          "enum": [
-            "A",
-            "C",
-            "G",
-            "T"
-          ]
+          "type": "string",
+          "pattern": "^[ACGT]+$"
         },
         "variant_id": {
           "type": "string",
@@ -797,7 +789,23 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "position": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^[ACGT]+$"
         }
+      },
+      "dependentRequired": {
+        "position": [
+          "ref"
+        ],
+        "ref": [
+          "position"
+        ]
       }
     },
     "authorizations": {

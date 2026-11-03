@@ -187,22 +187,9 @@ fn resolve_repeat_catalog(
     admit_declared_repeat_loci(with_catalog, prepared_reference.reference())?;
     let population_snvs =
         prepare_population_snvs_for_execution(with_catalog, authorizations, prepared_reference)?;
-    let rows: Vec<(&str, u64, &str)> = population_snvs
+    let rows = population_snvs
         .as_ref()
-        .map(|prepared| {
-            prepared
-                .matrix
-                .rows()
-                .iter()
-                .map(|row| {
-                    (
-                        row.contig().as_str(),
-                        row.position_1based(),
-                        row.variant_id().as_str(),
-                    )
-                })
-                .collect()
-        })
+        .map(|prepared| prepared.matrix.catalog_variants())
         .unwrap_or_default();
     let retired = with_catalog.with_retired_repeat_loci(&rows)?;
     drop(rows);
@@ -2100,12 +2087,14 @@ fn preflight_prepared_config(
     prepared_reference: &PreparedReference,
     prepared_population_snvs: Option<PreparedPopulationSnvsForExecution>,
 ) -> Result<PreparedExecution, Diagnostic> {
-    admit_repeat_loci_against_small_variants(
-        effective,
-        prepared_population_snvs
-            .as_ref()
-            .map(|prepared| &prepared.matrix),
-    )?;
+    let matrix = prepared_population_snvs
+        .as_ref()
+        .map(|prepared| &prepared.matrix);
+    admit_repeat_loci_against_small_variants(effective, matrix)?;
+    if let Some(matrix) = matrix {
+        admit_direct_events_against_matrix_indels(effective, matrix)?;
+        admit_matrix_indels_before_sampling(effective, matrix)?;
+    }
     let initial_individuals = preflight_initial_individuals(
         effective,
         prepared_reference.reference(),
@@ -2118,6 +2107,149 @@ fn preflight_prepared_config(
         population_snvs: prepared_population_snvs,
         initial_individuals,
     })
+}
+
+/// **Eventos directos frente a una matriz con *indels*** (REQ-IND-69,
+/// DP-IND-03). Las inserciones y deleciones escritas a mano se declaran en
+/// coordenadas **vigentes** de su copia; si la matriz pone antes *indels* en
+/// esa secuencia, esas coordenadas dependerían de lo que el sorteo puso en cada
+/// copia, que el usuario no conoce al escribir el documento. Por eso, en una
+/// secuencia con **alguna fila *indel*** en la matriz activa, se rechazan; y un
+/// cambio de base escrito a mano dentro del intervalo `REF` de un locus
+/// compuesto con algún *indel*, también. Se decide con lo escrito y la matriz,
+/// antes de sortear: no depende de la semilla.
+///
+/// Los cambios de base fuera de esos loci se admiten, porque se anclan a la
+/// referencia; y en las secuencias sin filas *indel* rige DTC-080 como
+/// siempre. Mientras no exista la absorción (entrega 3 del plan de *indels*),
+/// la tercera regla de REQ-IND-69 —el cambio de base dentro de un
+/// microsatélite que haya absorbido un *indel*— no tiene a qué aplicarse.
+fn admit_direct_events_against_matrix_indels(
+    effective: &EffectiveConfig,
+    matrix: &crate::population_snvs::PreparedPopulationSnvs,
+) -> Result<(), Diagnostic> {
+    if !matrix.has_indel_rows() || effective.direct_events().is_empty() {
+        return Ok(());
+    }
+    // La primera fila *indel* de cada secuencia, en el orden de la matriz.
+    let mut first_indel = BTreeMap::<&str, &crate::population_snvs::PreparedPopulationSnv>::new();
+    for row in matrix.rows() {
+        if row.kind().is_indel() {
+            first_indel.entry(row.contig().as_str()).or_insert(row);
+        }
+    }
+    // Los tramos de los loci compuestos con algún *indel*, por secuencia y en
+    // orden: son disjuntos.
+    let mut indel_loci = BTreeMap::<&str, Vec<(u64, u64)>>::new();
+    for locus in matrix.composite_loci() {
+        if locus.has_indel() {
+            indel_loci
+                .entry(locus.contig().as_str())
+                .or_default()
+                .push((locus.start_1based(), locus.end_1based()));
+        }
+    }
+    for event in effective.direct_events() {
+        let rejection = match event {
+            EffectiveDirectEvent::Insertion { sequence_id, .. }
+            | EffectiveDirectEvent::Deletion { sequence_id, .. } => first_indel
+                .get(sequence_id.as_str())
+                .map(|row| {
+                    format!(
+                        "el evento directo {} es una {} en {sequence_id}, donde la matriz tiene la \
+                         fila indel {} ({}:{} {}>{}): las inserciones y deleciones escritas a mano \
+                         se declaran en coordenadas vigentes de la copia, que dependerían de los \
+                         indels que el sorteo pone antes. En una secuencia con indels de la matriz \
+                         no se admiten",
+                        event.event_id(),
+                        if matches!(event, EffectiveDirectEvent::Insertion { .. }) {
+                            "inserción"
+                        } else {
+                            "deleción"
+                        },
+                        row.variant_id(),
+                        row.contig(),
+                        row.position_1based(),
+                        row.reference(),
+                        row.alternate(),
+                    )
+                }),
+            EffectiveDirectEvent::Snp {
+                sequence_id,
+                position_1based,
+                ..
+            } => indel_loci.get(sequence_id.as_str()).and_then(|loci| {
+                let index = loci.partition_point(|(_, end)| end < position_1based);
+                loci.get(index)
+                    .filter(|(start, _)| start <= position_1based)
+                    .map(|(start, end)| {
+                        format!(
+                            "el cambio de base directo {} en {sequence_id}:{position_1based} cae \
+                             dentro del locus compuesto {sequence_id}:{start}-{end} de la matriz, \
+                             que tiene un indel: cada copia lleva uno solo de los alelos del locus, \
+                             y un cambio escrito a mano dentro de él no tiene un alelo al que \
+                             pertenecer",
+                            event.event_id()
+                        )
+                    })
+            }),
+        };
+        if let Some(detail) = rejection {
+            return Err(Diagnostic::configuration(
+                "GPS-CONF-008",
+                "La configuración contiene una combinación de campos incompatible.",
+            )
+            .with("path", "effective-config")
+            .with("fields", "direct_events,population_snvs")
+            .with("detail", detail));
+        }
+    }
+    Ok(())
+}
+
+/// **Lo que tiene que pasar una matriz con *indels* antes de sortear.**
+///
+/// Primero, las cotas del locus compuesto (REQ-IND-71) con la ploidía de cada
+/// población inicial. Después, el **estado intermedio** de la entrega 1 del
+/// plan de *indels* poblacionales: la matriz ya admite *indels*, se prepara,
+/// se publica y se reutiliza, pero su aplicación a las copias —genotipos,
+/// verdad, VCF y lecturas— llega en la entrega 2. Hasta entonces, una matriz
+/// con alguna fila *indel* y con individuos que sortear se rechaza aquí, con
+/// un diagnóstico que lo dice, en vez de aplicarla mal o en silencio. Sin
+/// individuos no hay nada que sortear y la matriz se publica.
+fn admit_matrix_indels_before_sampling(
+    effective: &EffectiveConfig,
+    matrix: &crate::population_snvs::PreparedPopulationSnvs,
+) -> Result<(), Diagnostic> {
+    if !matrix.has_indel_rows() || effective.initial_populations().is_empty() {
+        return Ok(());
+    }
+    for population in effective.initial_populations() {
+        matrix
+            .check_composite_locus_bounds(population.ploidy().copy_count())
+            .map_err(|error| {
+                population_snvs_error("population_snvs,initial_populations", error.to_string())
+            })?;
+    }
+    let first = matrix
+        .rows()
+        .iter()
+        .find(|row| row.kind().is_indel())
+        .ok_or_else(|| internal("population_snvs", "matrix without indel rows"))?;
+    Err(population_snvs_error(
+        "population_snvs,initial_populations",
+        format!(
+            "la matriz tiene filas indel (la primera, {} en {}:{} {}>{}) y la ejecución tiene \
+             individuos iniciales: aplicar los indels de la matriz a las copias todavía no existe \
+             (llega en la entrega 2 del plan de indels poblacionales). Una matriz con indels se \
+             puede preparar, publicar y reutilizar en una ejecución sin individuos",
+            first.variant_id(),
+            first.contig(),
+            first.position_1based(),
+            first.reference(),
+            first.alternate(),
+        ),
+    ))
 }
 
 /// La proyección F2 solo representa genotipos de individuos iniciales. Un VCF
@@ -2892,6 +3024,10 @@ fn admit_declared_repeat_loci(
 /// deja pasar una invasión ni inventa una que no existe. Las generadas eligen
 /// su posición con un sorteo propio, así que sin esta comprobación declarar un
 /// microsatélite y pedir variantes generadas salía bien o mal según la suerte.
+/// **Desde el 03/11/2026, una fila *indel* de la matriz** también está en
+/// coordenadas de la referencia y se juzga con la regla de tocar de
+/// REQ-IND-70, no por su posición: alinear a la izquierda deja la deleción o
+/// la inserción de una unidad anclada en la base anterior al tracto.
 ///
 /// **Una inserción o una deleción no se juzgan aquí**, y es deliberado: su
 /// punto se declara en **coordenadas vigentes** —las de la secuencia después de
@@ -2952,16 +3088,28 @@ fn admit_repeat_loci_against_small_variants(
                 .or_insert((index, sequence_id, *position_1based));
         }
     }
-    let rows = matrix.map(|matrix| matrix.rows()).unwrap_or_default();
-    let mut rows_by_position = BTreeMap::<(&str, u64), usize>::new();
-    for (index, row) in rows.iter().enumerate() {
-        if row.position_1based() > 0 {
-            rows_by_position
-                .entry((row.contig().as_str(), row.position_1based() - 1))
-                .or_insert(index);
-        }
-    }
-    for locus in effective.repeat_loci() {
+    // **Las filas de la matriz, con la regla única de tocar** (REQ-IND-70):
+    // una fila *indel* toca el tracto aunque su ancla quede en la base
+    // anterior, que es donde la deja alinear a la izquierda. Se clasifican
+    // todas a la vez contra el catálogo, sin comparar cada fila con cada locus.
+    let rows = matrix
+        .map(crate::population_snvs::PreparedPopulationSnvs::catalog_variants)
+        .unwrap_or_default();
+    let row_variants = rows.iter().map(|(variant, _)| *variant).collect::<Vec<_>>();
+    let tracts = effective
+        .repeat_loci()
+        .iter()
+        .map(|locus| {
+            let interval = locus.declaration().interval();
+            (
+                interval.sequence_id().as_str(),
+                interval.start(),
+                interval.end(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let touching_rows = crate::population_snvs::variants_touching_tracts(&row_variants, &tracts);
+    for (locus, touching_rows) in effective.repeat_loci().iter().zip(touching_rows) {
         let interval = locus.declaration().interval();
         let sequence_id = interval.sequence_id().as_str();
         let (start, end) = (interval.start(), interval.end());
@@ -2992,20 +3140,31 @@ fn admit_repeat_loci_against_small_variants(
                         "el cambio de base {} en {event_sequence}:{position_1based}",
                         direct_events[invading].event_id()
                     ),
+                    "cae dentro del",
                 ));
             }
             (_, None) => {}
         }
-        if let Some(invading) = first_inside(&rows_by_position, sequence_id, start, end) {
-            let row = &rows[invading];
+        // La primera, en el orden de la matriz, de las que lo tocan.
+        if let Some(invading) = touching_rows.first() {
+            let (variant, variant_id) = &rows[*invading];
+            let what = match variant.kind {
+                crate::population_snvs::MatrixVariantKind::Snv => "la variante",
+                crate::population_snvs::MatrixVariantKind::Deletion => "la deleción",
+                crate::population_snvs::MatrixVariantKind::Insertion => "la inserción",
+            };
+            let anchored = if variant.kind.is_indel() {
+                " anclada"
+            } else {
+                ""
+            };
             return Err(repeat_invasion_error(
                 locus,
                 &format!(
-                    "la variante {} de la matriz en {}:{}",
-                    row.variant_id(),
-                    row.contig(),
-                    row.position_1based()
+                    "{what} {variant_id} de la matriz{anchored} en {}:{}",
+                    variant.sequence_id, variant.position_1based
                 ),
+                variant.touch_verb(),
             ));
         }
     }
@@ -3034,12 +3193,13 @@ fn first_inside<'index, V: Copy + Ord>(
 fn repeat_invasion_error(
     locus: &crate::application::EffectiveRepeatLocus,
     invader: &str,
+    verb: &str,
 ) -> Diagnostic {
     let interval = locus.declaration().interval();
     repeat_admission_error(
         locus.id(),
         format!(
-            "{invader} cae dentro del tracto declarado ({}:{} a {}). Un alelo de repetición describe el tracto que hay en la referencia, de modo que ninguna otra modificación puede tocarlo: exprésalo como parte de un alelo del locus, con su secuencia o con sus interrupciones",
+            "{invader} {verb} tracto declarado ({}:{} a {}). Un alelo de repetición describe el tracto que hay en la referencia, de modo que ninguna otra modificación puede tocarlo: exprésalo como parte de un alelo del locus, con su secuencia o con sus interrupciones",
             interval.sequence_id(),
             interval.start() + 1,
             interval.end()

@@ -499,7 +499,7 @@ src/f5_closure.rs	42	5
 # La dispara `the_reconstruction_ties_what_the_judge_cannot_see`
 # (`tests/repeat_catalog_validation.rs`), que exige el motivo exacto y muere al quitarla
 # (mutación M12 del plan, en una copia aparte).
-src/results.rs	739	154
+src/results.rs	743	154
 src/event_manifest.rs	147	8
 src/truth_validation.rs	121	32
 # **El 13/10/2026 (DT-015) `src/truth_schema.rs` pasa de 69 a 70 comprobaciones
@@ -509,7 +509,7 @@ src/truth_validation.rs	121	32
 # que muere al quitarla.
 src/truth_schema.rs	70	8
 src/fastq_validation.rs	84	26
-src/population_snvs.rs	143	25
+src/population_snvs.rs	157	25
 src/f5_publication.rs	53	10
 src/reference_fasta.rs	41	7
 src/reference_reduction_io.rs	55	12
@@ -535,3 +535,22 @@ src/technical_profile.rs	15	5
 # como la gemela de los declarados, que ya contaba en el techo: el techo sube de 153
 # a 154 por ella.
 src/repeat_catalog_validation.rs	78	0
+# **El 03/11/2026 (entrega 1 del plan de indels poblacionales) `src/population_snvs.rs`
+# pasa de 143 a 157 comprobaciones y sigue en 25 sin disparar**, y `src/results.rs` pasa
+# de 739 a 743 y sigue en 154. En la matriz entran la forma de una fila *indel* (cuatro:
+# `ref` y `alt` de A/C/G/T, iguales en un SNV, forma no admitida), su juicio contra la
+# referencia (cinco: `ref` fuera de la secuencia o distinto, longitud en el umbral,
+# borde, sin normalizar), las dos cotas del locus compuesto y, en la auditoría, la
+# posición y el `ref` propios de un valor de un locus compuesto, en la restauración (dos)
+# y en el juez (forma de `ref` del grupo, campos propios, iguales a los del grupo,
+# posición, forma del alelo, fila válida y grupo que no es el locus compuesto de sus
+# filas); salen el lector de una base de antes y el segundo cálculo del identificador.
+# Todas las nuevas se disparan salvo dos, ambas inalcanzables y anotadas en el código: la
+# búsqueda del identificador de una fila en el mapa que esas mismas filas rellenan, y la
+# relectura de una posición ya analizada; sustituyen a dos que ya contaban en el techo
+# (el segundo cálculo del identificador y la relectura de la posición con `parse`), de
+# modo que el techo no cambia. Las lanzan `tests/population_indel_matrix.rs` y las
+# pruebas de `population_snvs::guard_tests` con el motivo exacto. En `results.rs`, las
+# cuatro nuevas son la posición y el `ref` propios de un valor de la auditoría publicada
+# (cadena, A/C/G/T, distintos de los del grupo, posición canónica); las dispara
+# `the_normalization_audit_values_are_judged`.
