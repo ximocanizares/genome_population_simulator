@@ -208,9 +208,14 @@ desplazar, inventar o duplicar.
 
 Lo que la verdad publica, por **individuo**, es exactamente esto:
 
-- **un caso SNP por cada fila de la matriz de su población**, en su secuencia
-  y posición, aunque ninguna de sus copias lleve el alternativo (caso
-  todo-REF; DTC-061: la matriz «conserva también loci todo-REF»);
+- **un caso SNP por cada fila SNV de la matriz de su población**, en su
+  secuencia y posición, aunque ninguna de sus copias lleve el alternativo
+  (caso todo-REF; DTC-061: la matriz «conserva también loci todo-REF»). Una
+  fila *indel* de la matriz **no tiene caso SNP**: cada copia portadora lleva
+  su evento —con procedencia `matrix` y su bloque de fuente, población y
+  variante— y publica el caso *indel* de las reglas de abajo, uno por copia;
+  un homocigoto, dos. Un caso SNP en una posición que comparte con una fila
+  *indel* toma solo los alternativos de las filas SNV;
 - **un caso SNP por cada posición en que alguna de sus copias lleva un cambio
   de base vigente**, salvo que ya la cubra el caso de una fila de la matriz.
   Un cambio de base que una deleción posterior eliminó sigue en el historial,
@@ -231,21 +236,19 @@ posición de un caso SNP, el evento de un caso *indel*, el intervalo de un caso
 de repetición. Dos casos con la misma fuente son el mismo caso publicado dos
 veces, aunque lleven `case_id` distintos, y se rechazan.
 
-> **Cambio previsto, sin implementar (03/11/2026, plan de *indels*
-> poblacionales, DTC-105; lo implementa el paso F2.2.22).** Cuando la matriz
-> admita *indels*, el conjunto cambia en tres puntos y la forma de la verdad no,
-> si lo confirma el paso F2.2.14: (1) una fila *indel* de la matriz **no tiene
-> caso SNP**; sus copias portadoras publican un caso *indel* por copia, cada uno
-> con su evento, por la regla de las deleciones e inserciones de arriba; (2) un
-> caso SNP en una posición que comparte con una fila *indel* toma solo los
-> alternativos de las filas SNV; (3) una fila **absorbida** por un microsatélite
-> no tiene caso propio: sus copias aparecen en el caso de repetición del
-> microsatélite, con su secuencia (paso F2.2.26). Hasta que esos pasos se
-> cierren, rige lo que dice este apartado.
+> **Cambio del 03/11/2026 (plan de *indels* poblacionales, DTC-105).** Los
+> puntos (1) y (2) del cambio previsto ya rigen y están escritos arriba (paso
+> F2.2.22, entrega 2); la forma de la verdad no cambió, como confirmó el paso
+> F2.2.14. Queda previsto, sin implementar, el (3): una fila **absorbida** por
+> un microsatélite no tendrá caso propio; sus copias aparecerán en el caso de
+> repetición del microsatélite, con su secuencia (paso F2.2.26). *Hasta esta
+> fecha el primer punto de la lista decía «un caso SNP por cada fila de la
+> matriz de su población».*
 
 **Los alelos de un caso SNP** son exactamente estos y en este orden: la
-referencia; después, si el locus es una fila de la matriz de la población del
-individuo, los alternativos de esa fila en orden de base, seguidos de los que
+referencia; después, si el locus es una fila SNV de la matriz de la población
+del individuo, los alternativos de las filas SNV de esa posición en orden de
+base, seguidos de los que
 llevan sus copias y la fila no tiene, en el orden en que aparecen de la
 primera copia a la última; si no es fila, los que llevan sus copias, en orden
 de base. Un alternativo que nadie lleva solo puede venir de la fila.

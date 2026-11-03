@@ -500,12 +500,8 @@
           "minimum": 1
         },
         "ref": {
-          "enum": [
-            "A",
-            "C",
-            "G",
-            "T"
-          ]
+          "type": "string",
+          "pattern": "^[ACGT]+$"
         },
         "total_copies": {
           "type": "integer",
@@ -551,12 +547,8 @@
       ],
       "properties": {
         "allele": {
-          "enum": [
-            "A",
-            "C",
-            "G",
-            "T"
-          ]
+          "type": "string",
+          "pattern": "^[ACGT]+$"
         },
         "kind": {
           "enum": [

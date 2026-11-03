@@ -132,7 +132,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["contig", "position_1based", "ref", "total_copies", "observed_copies", "missing_by_deletion", "alleles", "complete_genotype_observations", "genotypes"],
       "properties": {
-        "contig": {"type": "string", "minLength": 1}, "position_1based": {"type": "integer", "minimum": 1}, "ref": {"enum": ["A", "C", "G", "T"]},
+        "contig": {"type": "string", "minLength": 1}, "position_1based": {"type": "integer", "minimum": 1}, "ref": {"type": "string", "pattern": "^[ACGT]+$"},
         "total_copies": {"type": "integer", "minimum": 1}, "observed_copies": {"type": "integer", "minimum": 0}, "missing_by_deletion": {"type": "integer", "minimum": 0},
         "alleles": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/initial_population_statistics_allele"}},
         "complete_genotype_observations": {"type": "integer", "minimum": 0}, "genotypes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/initial_population_statistics_genotype"}}
@@ -142,7 +142,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["allele", "kind", "requested_frequency", "realized_count", "realized_frequency"],
       "properties": {
-        "allele": {"enum": ["A", "C", "G", "T"]}, "kind": {"enum": ["ref", "alt"]}, "variant_id": {"type": "string", "minLength": 1}, "source_id": {"type": "string"},
+        "allele": {"type": "string", "pattern": "^[ACGT]+$"}, "kind": {"enum": ["ref", "alt"]}, "variant_id": {"type": "string", "minLength": 1}, "source_id": {"type": "string"},
         "requested_frequency": {"type": "number", "minimum": 0, "maximum": 1}, "realized_count": {"type": "integer", "minimum": 0}, "realized_frequency": {"type": "number", "minimum": 0, "maximum": 1}
       },
       "allOf": [

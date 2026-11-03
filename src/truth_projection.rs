@@ -710,9 +710,9 @@ fn project_matrix_genotypes(
     for row in matrix.rows() {
         // **Una fila *indel* no tiene caso SNP** (DTC-105, nota del 03/11/2026
         // de DTC-061): el caso SNP de una posición toma solo los alternativos
-        // de las filas SNV. Sus copias portadoras publicarán un caso *indel*
-        // por copia en la entrega 2; hasta entonces la ejecución rechaza una
-        // matriz con *indels* y con individuos antes de sortear.
+        // de las filas SNV. Sus copias portadoras llevan el evento de la fila
+        // y publican un caso *indel* por copia en
+        // `project_active_indel_genotypes`.
         let Some((reference_base, _)) = row.snv_bases() else {
             continue;
         };
@@ -1610,22 +1610,50 @@ fn reference_source_from_id(id: &str) -> TruthSourceRef {
         source_id: id.to_owned(),
     }
 }
+/// La fuente de una modificación: el evento escrito a mano o aleatorio, o,
+/// para un *indel* de la matriz, la fuente de su fila —la misma que la de un
+/// SNV de la matriz (DTC-105)—.
 fn domain_source(provenance: &crate::segments::ModificationProvenance) -> TruthSourceRef {
+    if let Some(matrix) = provenance.matrix_source() {
+        return TruthSourceRef {
+            kind: TruthSourceKind::Matrix,
+            source_id: matrix_source_id(matrix.source_id()).to_owned(),
+        };
+    }
+    // `Matrix` sin su fila no existe: los constructores de la procedencia lo
+    // impiden, y aquí se agrupa con `Explicit` solo para cerrar el `match`.
     TruthSourceRef {
         kind: match provenance.origin() {
-            ModificationOrigin::Explicit => TruthSourceKind::Explicit,
+            ModificationOrigin::Explicit | ModificationOrigin::Matrix => TruthSourceKind::Explicit,
             ModificationOrigin::Random => TruthSourceKind::Random,
         },
         source_id: provenance.event_id().as_str().to_owned(),
     }
 }
+/// La procedencia publicada de una modificación; un *indel* de la matriz
+/// lleva la clase `matrix` y su bloque (fuente, población y variante), como un
+/// SNV de la matriz.
 fn domain_provenance(
     provenance: &crate::segments::ModificationProvenance,
     source: TruthSourceRef,
 ) -> ModificationProvenance {
+    if let Some(matrix) = provenance.matrix_source() {
+        return ModificationProvenance {
+            kind: ModificationProvenanceKind::Matrix,
+            version: "1".to_owned(),
+            matrix: Some(MatrixProvenance {
+                matrix_source_id: source.source_id.clone(),
+                population_id: matrix.population_id().as_str().to_owned(),
+                variant_id: matrix.variant_id().as_str().to_owned(),
+            }),
+            source,
+        };
+    }
     ModificationProvenance {
         kind: match provenance.origin() {
-            ModificationOrigin::Explicit => ModificationProvenanceKind::Explicit,
+            ModificationOrigin::Explicit | ModificationOrigin::Matrix => {
+                ModificationProvenanceKind::Explicit
+            }
             ModificationOrigin::Random => ModificationProvenanceKind::Random,
         },
         version: "1".to_owned(),

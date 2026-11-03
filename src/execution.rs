@@ -2207,21 +2207,20 @@ fn admit_direct_events_against_matrix_indels(
     Ok(())
 }
 
-/// **Lo que tiene que pasar una matriz con *indels* antes de sortear.**
+/// **Lo que tiene que pasar una matriz con *indels* antes de sortear**: las
+/// cotas del locus compuesto (REQ-IND-71) con la ploidía de cada población
+/// inicial. Un locus de SNV, con cuatro alelos como mucho, no las alcanza
+/// nunca (286 genotipos con P = 10), y por eso solo se miran con *indels*. Sin
+/// individuos no hay nada que sortear.
 ///
-/// Primero, las cotas del locus compuesto (REQ-IND-71) con la ploidía de cada
-/// población inicial. Después, el **estado intermedio** de la entrega 1 del
-/// plan de *indels* poblacionales: la matriz ya admite *indels*, se prepara,
-/// se publica y se reutiliza, pero su aplicación a las copias —genotipos,
-/// verdad, VCF y lecturas— llega en la entrega 2. Hasta entonces, una matriz
-/// con alguna fila *indel* y con individuos que sortear se rechaza aquí, con
-/// un diagnóstico que lo dice, en vez de aplicarla mal o en silencio. Sin
-/// individuos no hay nada que sortear y la matriz se publica.
+/// *Hasta el 03/11/2026 (entrega 1 del plan de indels poblacionales), aquí se
+/// rechazaba además toda matriz con indels y con individuos, porque su
+/// aplicación a las copias no existía todavía; la entrega 2 la retiró.*
 fn admit_matrix_indels_before_sampling(
     effective: &EffectiveConfig,
     matrix: &crate::population_snvs::PreparedPopulationSnvs,
 ) -> Result<(), Diagnostic> {
-    if !matrix.has_indel_rows() || effective.initial_populations().is_empty() {
+    if !matrix.has_indel_rows() {
         return Ok(());
     }
     for population in effective.initial_populations() {
@@ -2231,25 +2230,7 @@ fn admit_matrix_indels_before_sampling(
                 population_snvs_error("population_snvs,initial_populations", error.to_string())
             })?;
     }
-    let first = matrix
-        .rows()
-        .iter()
-        .find(|row| row.kind().is_indel())
-        .ok_or_else(|| internal("population_snvs", "matrix without indel rows"))?;
-    Err(population_snvs_error(
-        "population_snvs,initial_populations",
-        format!(
-            "la matriz tiene filas indel (la primera, {} en {}:{} {}>{}) y la ejecución tiene \
-             individuos iniciales: aplicar los indels de la matriz a las copias todavía no existe \
-             (llega en la entrega 2 del plan de indels poblacionales). Una matriz con indels se \
-             puede preparar, publicar y reutilizar en una ejecución sin individuos",
-            first.variant_id(),
-            first.contig(),
-            first.position_1based(),
-            first.reference(),
-            first.alternate(),
-        ),
-    ))
+    Ok(())
 }
 
 /// La proyección F2 solo representa genotipos de individuos iniciales. Un VCF

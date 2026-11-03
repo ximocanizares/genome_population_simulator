@@ -131,6 +131,13 @@ pub struct OracleTally {
     /// la copia muestreada (a diferencia de `repeat_bases_by_locus`, que solo
     /// cuenta los fragmentos `repeat_allele` de la verdad).
     pub tract_bases_by_locus: BTreeMap<String, u64>,
+    /// Parejas con alguna lectura que cruza una **inserción de la matriz**
+    /// (lee alguna base insertada): la verdad la publica con procedencia
+    /// `matrix` (entrega 2 del plan de *indels* poblacionales).
+    pub matrix_insertion_pairs: u64,
+    /// Parejas con alguna lectura que cruza la **junta de una deleción de la
+    /// matriz** (lee la base anterior y la siguiente a lo borrado).
+    pub matrix_deletion_pairs: u64,
 }
 
 /// Compara el paquete publicado en `published` con la reconstrucción
@@ -208,6 +215,32 @@ struct CopyView {
     /// Marca por base: 0 referencia, 1 SNV, 2 insertada, 3 tracto de
     /// repetición. Solo alimenta los recuentos de cobertura del oráculo.
     origin: Vec<u8>,
+    /// Los *indels* de la matriz de la copia, en coordenadas de la copia:
+    /// solo alimentan los recuentos de cobertura del oráculo.
+    matrix_indels: Vec<MatrixIndelSite>,
+}
+
+/// Un *indel* de la matriz en una copia, en sus coordenadas.
+#[derive(Clone, Copy, Debug)]
+enum MatrixIndelSite {
+    /// Las bases insertadas, `[start, end)`.
+    Insertion { start: u64, end: u64 },
+    /// La primera base tras lo borrado: una lectura cruza la junta si lee
+    /// esta base y la anterior.
+    Deletion { junction: u64 },
+}
+
+impl MatrixIndelSite {
+    /// Si la ventana `[start, end)` de la copia cruza el *indel*.
+    fn crossed_by(self, start: u64, end: u64) -> bool {
+        match self {
+            Self::Insertion {
+                start: from,
+                end: to,
+            } => start < to && from < end,
+            Self::Deletion { junction } => start < junction && junction < end,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -527,17 +560,40 @@ fn read_truth_copies(
         let mut bases = Vec::new();
         let mut origin = Vec::new();
         let mut pieces = Vec::new();
+        // Las deleciones de la matriz del historial, por su tramo `[start,
+        // end)` de la referencia: dónde una pieza fuente deja un hueco.
+        let matrix_deletions = record["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|event| event["kind"] == "deletion" && event["provenance"]["kind"] == "matrix")
+            .map(|event| {
+                (
+                    integer(&event["start"], "deletion.start"),
+                    integer(&event["end"], "deletion.end"),
+                )
+            })
+            .collect::<BTreeSet<_>>();
+        let mut matrix_indels = Vec::new();
+        let mut previous_source_end = None;
         for piece in record["current_pieces"]
             .as_array()
             .expect("piezas vigentes")
         {
             let offset = bases.len() as u64;
+            let previous = previous_source_end.take();
             match text(&piece["kind"], "piece.kind") {
                 "source" => {
                     let source = &piece["source"];
                     let source_sequence = text(&source["sequence_id"], "source.sequence_id");
                     let start = integer(&source["start"], "source.start");
                     let end = integer(&source["end"], "source.end");
+                    if previous
+                        .is_some_and(|previous| matrix_deletions.contains(&(previous, start)))
+                    {
+                        matrix_indels.push(MatrixIndelSite::Deletion { junction: offset });
+                    }
+                    previous_source_end = Some(end);
                     let reference = fasta
                         .get(source_sequence)
                         .expect("secuencia fuente en el FASTA");
@@ -566,6 +622,12 @@ fn read_truth_copies(
                 }
                 "inserted" => {
                     let inserted = text(&piece["bases"], "inserted.bases").as_bytes();
+                    if piece["provenance"]["kind"] == "matrix" {
+                        matrix_indels.push(MatrixIndelSite::Insertion {
+                            start: offset,
+                            end: offset + inserted.len() as u64,
+                        });
+                    }
                     bases.extend_from_slice(inserted);
                     origin.extend(std::iter::repeat_n(2_u8, inserted.len()));
                     pieces.push(Piece {
@@ -645,6 +707,7 @@ fn read_truth_copies(
                 bases,
                 pieces,
                 origin,
+                matrix_indels,
             });
     }
     for individual in individuals.values_mut() {
@@ -1767,6 +1830,33 @@ impl PublishedRun {
                 bases.len() >= read_length,
                 "inserto más corto que la lectura"
             );
+            // Qué *indels* de la matriz leen R1 y R2, en coordenadas de la
+            // copia de la molécula intacta. Solo cuenta para la cobertura: una
+            // quimera cambia el segundo tramo, y los escenarios que lo exigen
+            // no tienen quimeras.
+            let reads = [
+                (molecule.start, molecule.start + event.read_length),
+                (
+                    molecule.start + insert - event.read_length.min(insert),
+                    molecule.start + insert,
+                ),
+            ];
+            let crosses = |wanted: fn(&MatrixIndelSite) -> bool| {
+                copy.matrix_indels
+                    .iter()
+                    .filter(|site| wanted(site))
+                    .any(|site| {
+                        reads
+                            .iter()
+                            .any(|(start, end)| site.crossed_by(*start, *end))
+                    })
+            };
+            if crosses(|site| matches!(site, MatrixIndelSite::Insertion { .. })) {
+                tally.matrix_insertion_pairs += 1;
+            }
+            if crosses(|site| matches!(site, MatrixIndelSite::Deletion { .. })) {
+                tally.matrix_deletion_pairs += 1;
+            }
             let r1_true = bases[..read_length].to_vec();
             let r2_true = reverse_complement(&bases[bases.len() - read_length..]);
             let (r1, q1) = self.observe_mate(library, ordinal, F4Mate::R1, &r1_true, tally);

@@ -1415,8 +1415,14 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
 > de seguridad que rechazan un *indel* en los consumidores de solo SNV
 > (`IndelRowNotYetSampled`, `IndelMatrixRow`) dejan de tener sentido o se
 > retiran aquí.
+>
+> *Cumplida el 03/11/2026:* los dos caminos los recorren ya ejecuciones con
+> individuos y se verificaron mutándolos (tabla de mutaciones al final de
+> `tests/population_indel_genotypes.rs`); `IndelRowNotYetSampled` y el
+> rechazo del estado intermedio se retiraron, y `IndelMatrixRow` se conserva
+> anotada como inalcanzable desde una ejecución.
 
-- ☐ **F2.2.20.** Sorteo del locus compuesto y aplicación a las copias.
+- ☑ **F2.2.20.** Sorteo del locus compuesto y aplicación a las copias.
   - Depende de: F2.2.14, F2.2.18, F2.2.19.
   - Procede de: REQ-IND-62 (enmendado), DP-IND-01/02.
   - Cambia: `src/initial_genotypes.rs` (locus compuesto, componentes del
@@ -1435,7 +1441,31 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     REQ-EVO-47/48 calculadas en la prueba, no con el productor; (d) con
     detección, un *indel* fijado a la izquierda de un microsatélite no impide
     colocar sus alelos (los alelos se colocan por coordenadas de referencia).
-- ☐ **F2.2.21.** Estadísticas por locus compuesto y esquemas retocados.
+  - *Hecho el 03/11/2026.* El sorteo recorre los loci compuestos de
+    `composite_loci`: el ámbito lleva la primera base del tramo, su `REF` y
+    los alelos **expresados sobre el tramo** (`allele_over_span`), y las filas
+    van en un orden canónico único (`canonical_row_order`: posición, `ref`,
+    `alt`, identificador), el mismo en el sorteo, las frecuencias, las
+    estadísticas y la verdad; en un locus de SNV todo es lo de siempre, y las
+    huellas sin *indels* no se mueven. `allele_frequencies_for_rows` busca el
+    grupo de la auditoría por el tramo. La integración aplica los SNV de la
+    matriz como siempre y los *indels* como inserción o deleción por copia con
+    la procedencia nueva `ModificationOrigin::Matrix` (fila, población y
+    fuente), ordenados por secuencia, copia y ancla decreciente; la verdad los
+    publica con procedencia `matrix` y su bloque, la forma que fijó F2.2.14.
+    Se retiran el rechazo del estado intermedio (`admit_matrix_indels_before_sampling`
+    conserva solo las cotas) y la red `IndelRowNotYetSampled`; la de
+    `SnpApplicationError::IndelMatrixRow` se conserva, anotada como
+    inalcanzable desde una ejecución, porque `from_population_matrix` es
+    pública y acepta cualquier fila. **Decisión menor:** un locus con algún
+    *indel* no registra alelos esperados para las restricciones SNP escritas a
+    mano, porque REQ-IND-69 ya rechaza antes un SNP escrito dentro de él.
+    Pruebas en `tests/population_indel_genotypes.rs`; (a) con una deleción de
+    tres bases y un SNV en su ancla, (b) con cinco filas fijadas de cuatro a
+    ocho bases sin repeticiones, (c) con `F = 0,3` en un diploide y
+    Hardy-Weinberg en un tetraploide, y una prueba más que reproduce cada copia
+    desde las primitivas públicas de azar con el tramo en los ámbitos.
+- ☑ **F2.2.21.** Estadísticas por locus compuesto y esquemas retocados.
   - Depende de: F2.2.20.
   - Procede de: REQ-IND-65, REQ-MAN-91, DP-IND-09.
   - Cambia: `src/initial_individual_materialization.rs` (observación del
@@ -1454,7 +1484,51 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     toca la auditoría de normalización (`normalization_audit_group.ref` y
     `normalization_audit_value`) ya se retocó en F2.2.17; aquí queda la de las
     estadísticas por locus.
-- ☐ **F2.2.22.** Juez de la verdad: filas *indel* y conjunto de casos.
+  - *Hecho el 03/11/2026.* Cada locus de las estadísticas es un locus
+    compuesto: `position_1based` es la primera base del tramo, `ref` su
+    referencia entera y cada alelo se publica **sobre el tramo**; no se añade
+    ningún campo (el tramo se lee de `position_1based` y `ref`), así que un
+    locus de SNV publica los mismos bytes. Un locus de SNV se observa como
+    siempre, por su base; uno con *indel*, por lo que la copia lleva en el
+    tramo de la referencia (`observed_reference_span`, `src/materialization.rs`),
+    comparado con el alelo de cada fila sobre el tramo. Los cuatro esquemas
+    cambian `ref` y `allele` de las estadísticas del enumerado de una base a
+    `^[ACGT]+$`, y el juez de su forma en `src/results.rs` igual; recongeladas
+    con nota, por la regla alfa (DTC-105), las huellas de la efectiva v4 y del
+    manifiesto v4 en `tests/repeat_locus_contract.rs` y
+    `tests/f5_0_1_config_admission.rs`. Dos casos de
+    `the_statistics_loci_are_judged` cambian con nota: un `ref` de dos letras
+    ya no es inválido por su forma (lo rechaza la coherencia con el alelo de
+    referencia) y el alelo de dos letras se sustituye por el vacío. **Lo que
+    se ejercita también con el validador externo:**
+    `the_four_schemas_accept_composite_statistics_and_reject_an_n` publica con
+    un documento general v2 (efectiva y manifiesto v4) y con uno v4 con
+    microsatélites (los dos v6, porque sin loci de repetición el manifiesto
+    sigue en v4) y exige que el validador de Python acepte los cuatro y
+    rechace una `N` en el `ref` del tramo y en un alelo. La puerta de cobertura
+    no cambia: `src/results.rs` sigue en 743 comprobaciones y 154 sin
+    disparar (las dos guardas tocadas son las mismas, con otra regla de
+    forma), y la línea base no se toca.
+  - *Corrección del 03/11/2026, tras la revisión adversarial de la entrega
+    (hallazgo medio):* una deleción anclada en la **última base** de un
+    microsatélite (`820 AGTC>A` tras un `(CA)10` en 801-820) no lo toca por la
+    regla de REQ-IND-70, de modo que el microsatélite conserva sus alelos;
+    pero la observación del tramo del locus veía el alelo de repetición
+    pisando su ancla y rechazaba la ejecución entera. Ahora, si el ancla cae
+    dentro de un alelo de repetición, el alelo del locus es lo que la copia
+    lleva **tras el ancla** (forma VCF anclada, REQ-IND-60: el ancla no es
+    parte del cambio), y las estadísticas publican lo mismo que en cualquier
+    locus: `ref` del tramo y alelos sobre el tramo (`AGTC`, `A`), con los
+    recuentos de lo que las copias llevan detrás. Es la única forma de fila
+    con ese problema: un SNV o una inserción en la última base, o una
+    deleción que borre una base del tracto, lo tocan. La regla de tocar no
+    cambia. Lo prueba
+    `a_deletion_anchored_on_the_last_base_of_a_microsatellite_is_counted_after_its_anchor`,
+    con el tracto detectado y declarado. En la misma ronda, dos hallazgos
+    menores: una prueba fija el orden canónico «posición, `ref`, `alt`» con una
+    inserción y una deleción en la misma ancla, y la verdad comprueba la
+    población del bloque `matrix` de cada deleción con dos poblaciones.
+- ☑ **F2.2.22.** Juez de la verdad: filas *indel* y conjunto de casos.
   - Depende de: F2.2.20.
   - Procede de: DTC-061 (enmendado), `schemas/truth-v4.md`.
   - Cambia: `src/truth_validation.rs` (una fila *indel* no tiene caso SNP; un
@@ -1471,7 +1545,13 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     (`src/truth_validation/matrix_indel_shape_probe.rs`). La de la proyección
     no la alcanza ninguna ejecución hasta que existan individuos con
     *indels*.
-- ☐ **F2.2.23.** VCF y juez externo.
+  - *Hecho el 03/11/2026.* El código ya estaba; ahora lo recorren las
+    ejecuciones con individuos y se verificó mutándolo (tabla de mutaciones
+    de `tests/population_indel_genotypes.rs`). `schemas/truth-v4.md` dice ya
+    «un caso SNP por cada fila SNV» y la regla de las filas *indel*. Las
+    cifras de cobertura de `src/truth_validation.rs` (121/32) y
+    `src/truth_schema.rs` (70/8) no cambian.
+- ☑ **F2.2.23.** VCF y juez externo.
   - Depende de: F2.2.22.
   - Procede de: DTC-064/065/066.
   - Cambia: corpus de `src/vcf_semantic_validation.rs` y de las pruebas con
@@ -1482,7 +1562,17 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     fichero; (c) el locus compuesto sale en un registro fundido y el juez
     reconstruye cada copia desde el `GT`. Comprobar antes que `bcftools` y
     `tabix` del camino de búsqueda son 1.24.
-- ☐ **F2.2.24.** Batería de parejas finales contra la verdad.
+  - *Hecho el 03/11/2026*, con `bcftools` 1.24 y `tabix` 1.24 comprobados.
+    **Cambio respecto de lo escrito:** el VCF no necesitó cambios (se proyecta
+    desde la verdad), y las pruebas van en `tests/population_indel_genotypes.rs`
+    y no en el corpus de `src/vcf_semantic_validation.rs`: cinco filas
+    aisladas salen en cinco registros con su `POS`, `REF` y `ALT`; el locus
+    compuesto sale en un registro fundido; las copias reconstruidas desde el
+    `GT` son las de la verdad; `bcftools norm` no cambia ningún registro; y el
+    juez semántico acepta el publicado y rechaza un `GT` alterado. El VCF
+    comprimido con `tabix` no se probó con *indels* de la matriz: su
+    compresión no depende de lo que contienen los registros.
+- ☑ **F2.2.24.** Batería de parejas finales contra la verdad.
   - Depende de: F2.2.23.
   - Procede de: DTC-101.
   - Cambia: `tests/final_pairs_against_truth.rs` y, si hace falta,
@@ -1494,6 +1584,13 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     uno exige que el oráculo **haya visto** una pareja que cruza un *indel* de
     matriz; sin esa exigencia, un escenario cuyas lecturas no tocaran el
     *indel* pasaría sin probar nada.
+  - *Hecho el 03/11/2026.* El oráculo cuenta las parejas con alguna lectura
+    que lee bases insertadas por la matriz (`matrix_insertion_pairs`) o que
+    cruza la junta de una deleción de la matriz (`matrix_deletion_pairs`),
+    reconociéndolas por la procedencia `matrix` de la verdad. El diploide
+    exige las dos; el tetraploide, con la deleción `1500 ATGCCAGTTAC>A` y el
+    SNV `1504 C>G` a 0,5 cada uno, exige el cruce de la deleción y bases de
+    SNV leídas.
 
 > Revisión de la entrega 2: revisión adversarial única de la ruta
 > suministrada (regla de corte de `CLAUDE.md` §4).

@@ -1346,3 +1346,109 @@ fn detected_loci_without_variation_still_stutter_and_match_the_truth() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Indels de la matriz poblacional (entrega 2 del plan de indels poblacionales,
+// paso F2.2.24).
+// ---------------------------------------------------------------------------
+
+/// Escribe la referencia de una sola secuencia, la matriz con las filas
+/// `contig pos ref alt pop af` tal cual y el documento, y ejecuta y juzga.
+fn matrix_indel_scenario(
+    name: &str,
+    chr1: &[u8],
+    rows: &[&str],
+    body: &str,
+    event: &str,
+) -> OracleTally {
+    let (root, _cleanup) = scenario_root(name);
+    fs::write(root.join("reference.fa"), fasta_text(&[("chr1", chr1)])).expect("FASTA");
+    let mut matrix = String::from("contig\tposition\tref\talt\tpopulation_id\talt_af\n");
+    for row in rows {
+        matrix.push_str(&row.replace(' ', "\t"));
+        matrix.push('\n');
+    }
+    fs::write(root.join("population-snvs.tsv"), matrix).expect("matriz");
+    let document = format!(
+        "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+         [population_snvs]\nmode = \"supplied\"\ninput_path = \"population-snvs.tsv\"\n\n\
+         [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\n\
+         [[reference.sequences]]\nid = \"chr1\"\nclass = \"chromosome\"\nlength = {}\n\n{body}{event}",
+        chr1.len()
+    );
+    run_and_judge(name, &root, &document, |_| {})
+}
+
+/// **Diploide con *indels* de la matriz suministrada y errores de
+/// secuenciación.**
+///
+/// Las copias cambian de longitud por los *indels* de la matriz —no por
+/// eventos escritos a mano— y los errores de secuenciación están activos. Las
+/// filas, en forma VCF anclada y plantadas aquí base a base, sin repeticiones
+/// de una o dos bases: `1000 TACGGA>T` (deleción de cinco), `2000 C>CGATTACAG`
+/// (inserción de ocho), `3000 GTCAAGTCCATC>G` (deleción de once) y dos SNV. El
+/// escenario exige que el oráculo **haya visto** parejas que leen bases
+/// insertadas por la matriz y parejas que cruzan la junta de una deleción de
+/// la matriz: si ninguna lectura las tocara, el escenario no podría fallar por
+/// ellas.
+#[test]
+fn diploid_reads_over_matrix_indels_with_sequencing_errors_match_the_truth() {
+    let mut chr1 = bases(0x3C6E_F372_FE94_F82B, 4000);
+    plant(&mut chr1, 999, b"TACGGA");
+    plant(&mut chr1, 1999, b"C");
+    plant(&mut chr1, 2999, b"GTCAAGTCCATC");
+    plant(&mut chr1, 499, b"A");
+    plant(&mut chr1, 3499, b"T");
+    let individuals = ["M1", "M2"];
+    let tally = matrix_indel_scenario(
+        "diploid-matrix-indels",
+        &chr1,
+        &[
+            "chr1 500 A G P1 0.5",
+            "chr1 1000 TACGGA T P1 0.5",
+            "chr1 2000 C CGATTACAG P1 1",
+            "chr1 3000 GTCAAGTCCATC G P1 1",
+            "chr1 3500 T C P1 0.5",
+        ],
+        &population("P1", 2, &individuals),
+        &event_header(&individuals, 10, &libraries(&individuals)),
+    );
+    assert!(tally.sequencing_errors > 20, "{tally:?}");
+    assert!(tally.matrix_insertion_pairs > 0, "{tally:?}");
+    assert!(tally.matrix_deletion_pairs > 0, "{tally:?}");
+    assert_eq!(tally.copy_indices_sampled.len(), 2, "{tally:?}");
+}
+
+/// **Tetraploide con un locus compuesto saturado: un SNV dentro de una
+/// deleción, en copias distintas.**
+///
+/// La deleción `1500 ATGCCAGTTAC>A` (diez bases) y el SNV `1504 C>G`, que cae
+/// dentro de lo que borra, forman un locus compuesto con 0,5 cada uno: la
+/// referencia tiene frecuencia cero y cada copia lleva **uno solo** de los dos
+/// alelos, de modo que unas copias llevan el hueco y otras el cambio de base
+/// en una base que en las primeras no existe. No hay más SNV en la matriz: el
+/// escenario exige que el oráculo haya leído el SNV del locus y la junta de la
+/// deleción.
+#[test]
+fn tetraploid_reads_over_a_saturated_composite_locus_match_the_truth() {
+    let mut chr1 = bases(0xBB67_AE85_84CA_A73B, 3000);
+    plant(&mut chr1, 1499, b"ATGCCAGTTAC");
+    let individuals = ["K1", "K2"];
+    let tally = matrix_indel_scenario(
+        "tetraploid-composite",
+        &chr1,
+        &["chr1 1500 ATGCCAGTTAC A P1 0.5", "chr1 1504 C G P1 0.5"],
+        &population("P1", 4, &individuals),
+        &event_header(
+            &individuals,
+            12,
+            &format!(
+                "sequencing_errors = \"disabled\"\n{}",
+                libraries(&individuals)
+            ),
+        ),
+    );
+    assert_eq!(tally.copy_indices_sampled.len(), 4, "{tally:?}");
+    assert!(tally.snv_bases_sampled > 0, "{tally:?}");
+    assert!(tally.matrix_deletion_pairs > 0, "{tally:?}");
+}

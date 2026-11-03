@@ -46,12 +46,48 @@ impl CanonicalBase {
 pub struct ModificationProvenance {
     event_id: EventId,
     origin: ModificationOrigin,
+    /// La fila de la matriz de la que sale un *indel* de la matriz; presente
+    /// si y solo si `origin` es [`ModificationOrigin::Matrix`], cosa que los
+    /// constructores garantizan.
+    matrix: Option<Arc<MatrixModificationSource>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModificationOrigin {
     Explicit,
     Random,
+    /// Un alelo *indel* de la matriz poblacional aplicado a una copia
+    /// (DTC-105, DP-IND-02). Los SNV de la matriz llevan su procedencia en el
+    /// propio [`SnpModification`], como siempre.
+    Matrix,
+}
+
+/// La fila de la matriz de la que procede un *indel* de la matriz: la
+/// procedencia `matrix` de la verdad (fuente, población y variante).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MatrixModificationSource {
+    variant_id: VariantId,
+    population_id: PopulationId,
+    source_id: String,
+}
+
+impl MatrixModificationSource {
+    #[must_use]
+    pub const fn variant_id(&self) -> &VariantId {
+        &self.variant_id
+    }
+
+    #[must_use]
+    pub const fn population_id(&self) -> &PopulationId {
+        &self.population_id
+    }
+
+    /// El `source_id` de la fila, tal como lo lleva la matriz (vacío si la
+    /// fila no lo declara).
+    #[must_use]
+    pub fn source_id(&self) -> &str {
+        &self.source_id
+    }
 }
 
 impl ModificationProvenance {
@@ -60,6 +96,7 @@ impl ModificationProvenance {
         Self {
             event_id,
             origin: ModificationOrigin::Explicit,
+            matrix: None,
         }
     }
 
@@ -68,6 +105,26 @@ impl ModificationProvenance {
         Self {
             event_id,
             origin: ModificationOrigin::Random,
+            matrix: None,
+        }
+    }
+
+    /// Procedencia de un *indel* de la matriz aplicado a una copia.
+    #[must_use]
+    pub fn matrix(
+        event_id: EventId,
+        variant_id: VariantId,
+        population_id: PopulationId,
+        source_id: String,
+    ) -> Self {
+        Self {
+            event_id,
+            origin: ModificationOrigin::Matrix,
+            matrix: Some(Arc::new(MatrixModificationSource {
+                variant_id,
+                population_id,
+                source_id,
+            })),
         }
     }
 
@@ -79,6 +136,13 @@ impl ModificationProvenance {
     #[must_use]
     pub const fn origin(&self) -> ModificationOrigin {
         self.origin
+    }
+
+    /// La fila de la matriz de un *indel* de la matriz; `None` en cualquier
+    /// otro origen.
+    #[must_use]
+    pub fn matrix_source(&self) -> Option<&MatrixModificationSource> {
+        self.matrix.as_deref()
     }
 }
 

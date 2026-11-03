@@ -1727,7 +1727,13 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
         // 1647da1cda5c512182dd7d9565c36d7dd6497e208c08acf6760efc0a2c3b5d3a.
         (
             "effective-config-v4.schema.json",
-            "fdc9f9af28bee02adf2e0ecaa9230f9db736de6228c03b68e699c8336c7a9553",
+            // Y otra vez el 03/11/2026, en la entrega 2 del plan de indels
+            // poblacionales (DTC-105, regla de la etapa alfa): las
+            // estadísticas por locus llevan el `ref` del tramo del locus
+            // compuesto y cada alelo expresado sobre él, cadenas de A/C/G/T
+            // en lugar del enumerado de una base. Era
+            // fdc9f9af28bee02adf2e0ecaa9230f9db736de6228c03b68e699c8336c7a9553.
+            "735ff7bd613c75b7cd58549bb4aa1680de6a788a5527750fbd887d693c51bff8",
         ),
         (
             "effective-config-v5.schema.json",
@@ -1766,7 +1772,11 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
         // d493bd74ff0c11cfe5ebaa1bfd430e6dddc125e8ca0a3741f4f37f2fdc0c0370.
         (
             "manifest-general-v4.schema.json",
-            "57893469f161aeacccaa35d273dcdac0a140097c18bb98452ca59a0d21857c9f",
+            // Y una tercera vez el 03/11/2026, por la misma razón que la
+            // efectiva v4 en la entrega 2 (estadísticas por locus compuesto,
+            // DTC-105): era
+            // 57893469f161aeacccaa35d273dcdac0a140097c18bb98452ca59a0d21857c9f.
+            "8c7941beb1b089c79d2ce6d6d649282cbf8ef70c01f22c8cb2caa8785cc67e44",
         ),
         (
             "manifest-general-v5.schema.json",

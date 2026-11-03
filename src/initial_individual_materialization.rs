@@ -22,9 +22,12 @@ use crate::initial_individual_integration::{
     InitialIndividualIntegrationRequest, integrate_initial_individual,
 };
 use crate::materialization::{
-    GenotypeQueryError, MaterializationError, materialize_copy, observed_snp_allele,
+    GenotypeQueryError, MaterializationError, materialize_copy, observed_reference_span,
+    observed_snp_allele,
 };
-use crate::population_snvs::{PreparedPopulationSnv, PreparedPopulationSnvs};
+use crate::population_snvs::{
+    PreparedPopulationSnv, PreparedPopulationSnvs, allele_over_span, canonical_row_order,
+};
 use crate::reference::Reference;
 use crate::repeat_genotypes::{RepeatAlleleDraw, apply_repeat_alleles};
 use crate::segments::{CanonicalBase, CurrentIndelPiece};
@@ -236,12 +239,15 @@ fn validate_individual_materialization(
     Ok(())
 }
 
+/// Un locus compuesto de la matriz (REQ-IND-60) en una población: la primera
+/// base y la referencia de su tramo. En un locus de SNV, la posición y la
+/// base de siempre, con el mismo orden.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct LocusKey {
     population_id: PopulationId,
     contig: SequenceId,
     position_1based: u64,
-    reference: u8,
+    reference: String,
 }
 
 fn statistics_document(
@@ -250,30 +256,33 @@ fn statistics_document(
     matrix: &PreparedPopulationSnvs,
     individuals: &[MaterializedInitialIndividual],
 ) -> Result<Value, InitialIndividualsMaterializationError> {
+    // **Por locus compuesto** (REQ-IND-65): las filas de cada locus y
+    // población, en el orden canónico, con su tramo como clave.
+    let loci = matrix.composite_loci();
+    let mut locus_of_variant = BTreeMap::new();
+    for (index, locus) in loci.iter().enumerate() {
+        for row in locus.variants() {
+            locus_of_variant.insert(row.variant_id(), index);
+        }
+    }
     let mut rows_by_locus = BTreeMap::<LocusKey, Vec<&PreparedPopulationSnv>>::new();
     for row in matrix.rows() {
-        // Las estadísticas de los loci con *indels* llegan en la entrega 2 del
-        // plan de indels poblacionales; hasta entonces la ejecución rechaza
-        // una matriz con *indels* y con individuos antes de sortear.
-        let (reference, _) = row
-            .snv_bases()
+        let locus = locus_of_variant
+            .get(row.variant_id())
+            .map(|index| &loci[*index])
             .ok_or(InitialIndividualsMaterializationError::InvalidStatistics)?;
         rows_by_locus
             .entry(LocusKey {
                 population_id: row.population_id().clone(),
                 contig: row.contig().clone(),
-                position_1based: row.position_1based(),
-                reference,
+                position_1based: locus.start_1based(),
+                reference: locus.reference().to_owned(),
             })
             .or_default()
             .push(row);
     }
     for rows in rows_by_locus.values_mut() {
-        rows.sort_by(|left, right| {
-            left.alternate()
-                .cmp(right.alternate())
-                .then(left.variant_id().cmp(right.variant_id()))
-        });
+        rows.sort_by(|left, right| canonical_row_order(left, right));
     }
     let populations = config
         .initial_populations()
@@ -348,12 +357,6 @@ fn locus_statistics(
     rows: &[&PreparedPopulationSnv],
     individuals: &[MaterializedInitialIndividual],
 ) -> Result<Value, InitialIndividualsMaterializationError> {
-    let reference_base = CanonicalBase::from_byte(key.reference).map_err(|_| {
-        InitialIndividualsMaterializationError::InvalidBase {
-            contig: key.contig.clone(),
-            position_1based: key.position_1based,
-        }
-    })?;
     let position = BasePosition::from_base_1(
         reference.id().clone(),
         key.contig.clone(),
@@ -376,6 +379,7 @@ fn locus_statistics(
     let frequencies = matrix
         .allele_frequencies_for_rows(rows)
         .ok_or(InitialIndividualsMaterializationError::InvalidStatistics)?;
+    let observation = LocusObservation::new(key, rows)?;
     let reference_frequency = frequencies[0];
     if frequencies
         .iter()
@@ -401,16 +405,8 @@ fn locus_statistics(
         let mut genotype = Vec::with_capacity(copies.len());
         let mut complete = true;
         for copy in copies {
-            match observed_snp_allele(copy, &position, reference_base) {
-                Ok(allele) => {
-                    let index = if allele == reference_base {
-                        0
-                    } else {
-                        rows.iter()
-                            .position(|row| row.alternate().as_bytes() == [allele.as_byte()])
-                            .map(|index| index + 1)
-                            .ok_or(InitialIndividualsMaterializationError::InvalidStatistics)?
-                    };
+            match observe_allele(copy, reference, &position, &observation) {
+                Ok(index) => {
                     counts[index] += 1;
                     observed_copies += 1;
                     genotype.push(
@@ -447,7 +443,7 @@ fn locus_statistics(
     let population_individual_count = u64::try_from(population_individual_count)
         .map_err(|_| InitialIndividualsMaterializationError::InvalidStatistics)?;
     let allele_rows = std::iter::once(json!({
-        "allele": char::from(key.reference).to_string(),
+        "allele": key.reference,
         "kind": "ref",
         "requested_frequency": reference_frequency,
         "realized_count": counts[0],
@@ -455,7 +451,7 @@ fn locus_statistics(
     }))
     .chain(rows.iter().enumerate().map(|(index, row)| {
         json!({
-            "allele": row.alternate(),
+            "allele": observation.allele_texts[index + 1],
             "kind": "alt",
             "variant_id": row.variant_id().as_str(),
             "source_id": row.source_id(),
@@ -481,7 +477,7 @@ fn locus_statistics(
     Ok(json!({
         "contig": key.contig.as_str(),
         "position_1based": key.position_1based,
-        "ref": char::from(key.reference).to_string(),
+        "ref": key.reference,
         "total_copies": total_copies,
         "observed_copies": observed_copies,
         "missing_by_deletion": missing_by_deletion,
@@ -489,6 +485,104 @@ fn locus_statistics(
         "complete_genotype_observations": realized_genotypes.values().sum::<u64>(),
         "genotypes": genotypes,
     }))
+}
+
+/// Cómo se observa en una copia el alelo de un locus de la matriz, y el
+/// texto de cada alelo —la referencia y después cada fila, expresadas sobre el
+/// tramo—.
+struct LocusObservation {
+    allele_texts: Vec<String>,
+    kind: ObservationKind,
+}
+
+enum ObservationKind {
+    /// Un locus de SNV: la base de la copia en la posición, como siempre, y
+    /// una copia que perdió la base por una deleción directa cuenta como
+    /// ausente (REQ-IND-65).
+    Base { reference: CanonicalBase },
+    /// Un locus compuesto con algún *indel*: lo que la copia lleva en el
+    /// tramo de la referencia, comparado con el alelo de cada fila sobre el
+    /// tramo. En su secuencia no hay deleciones directas (REQ-IND-69), así
+    /// que ninguna copia queda ausente.
+    Span { start: u64, end: u64 },
+}
+
+impl LocusObservation {
+    fn new(
+        key: &LocusKey,
+        rows: &[&PreparedPopulationSnv],
+    ) -> Result<Self, InitialIndividualsMaterializationError> {
+        let invalid = || InitialIndividualsMaterializationError::InvalidBase {
+            contig: key.contig.clone(),
+            position_1based: key.position_1based,
+        };
+        let mut allele_texts = vec![key.reference.clone()];
+        for row in rows {
+            allele_texts.push(
+                allele_over_span(key.position_1based, &key.reference, row).ok_or_else(invalid)?,
+            );
+        }
+        let kind = if rows.iter().all(|row| row.snv_bases().is_some()) {
+            let [base] = key.reference.as_bytes() else {
+                return Err(invalid());
+            };
+            ObservationKind::Base {
+                reference: CanonicalBase::from_byte(*base).map_err(|_| invalid())?,
+            }
+        } else {
+            let start = key.position_1based - 1;
+            ObservationKind::Span {
+                start,
+                end: start + key.reference.len() as u64,
+            }
+        };
+        Ok(Self { allele_texts, kind })
+    }
+}
+
+/// El índice del alelo que lleva la copia: 0 la referencia, `i` la fila
+/// `i − 1`.
+fn observe_allele(
+    copy: &crate::haplotype::HaplotypeCopy,
+    reference: &Reference,
+    position: &BasePosition,
+    observation: &LocusObservation,
+) -> Result<usize, GenotypeQueryError> {
+    let incompatible = || GenotypeQueryError::IncompatibleSnpInCopy {
+        phase: copy.phase(),
+    };
+    let (observed, skipped) = match observation.kind {
+        ObservationKind::Base { reference: base } => (
+            vec![observed_snp_allele(copy, position, base)?.as_byte()],
+            0,
+        ),
+        ObservationKind::Span { start, end } => {
+            let span = observed_reference_span(copy, reference, start, end)?;
+            (span.bases, usize::from(span.anchor_in_repeat_allele))
+        }
+    };
+    // Con el ancla dentro de un alelo de repetición, el alelo del locus es lo
+    // que la copia lleva tras el ancla (`observed_reference_span`). Ningún
+    // alelo del locus cambia entonces su primera base —un cambio ahí tocaría
+    // el microsatélite—, y se exige: si alguno la cambiara, quitarla podría
+    // confundir dos alelos. Ninguna ejecución llega hoy a ese rechazo: un
+    // alelo que cambie el ancla toca el tracto y lo retira o rechaza el
+    // escenario antes de sortear; quitar la comprobación no mata ninguna
+    // prueba.
+    let reference_anchor = observation.allele_texts[0].as_bytes().first();
+    if skipped == 1
+        && observation
+            .allele_texts
+            .iter()
+            .any(|text| text.as_bytes().first() != reference_anchor)
+    {
+        return Err(incompatible());
+    }
+    observation
+        .allele_texts
+        .iter()
+        .position(|text| text.as_bytes().get(skipped..) == Some(observed.as_slice()))
+        .ok_or_else(incompatible)
 }
 
 fn frequency(count: u64, denominator: u64) -> Result<f64, InitialIndividualsMaterializationError> {

@@ -443,6 +443,102 @@ fn allele_in_copy(
     Ok(allele)
 }
 
+/// Lo que una copia lleva en un tramo de la referencia (ver
+/// [`observed_reference_span`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedReferenceSpan {
+    /// Las bases observadas; sin la primera del tramo si
+    /// `anchor_in_repeat_allele`.
+    pub bases: Vec<u8>,
+    /// La primera base del tramo está dentro de un alelo de repetición de la
+    /// copia —es la última base de su tracto— y no se observa.
+    pub anchor_in_repeat_allele: bool,
+}
+
+/// **Lo que una copia lleva en un tramo de la referencia**: las bases de la
+/// copia que proceden de `[start, end)` (base cero, semiabierto, en la
+/// secuencia de la copia), con sus SNP aplicados, más las bases insertadas
+/// **dentro** del tramo —detrás de una de sus bases, incluida la última—. Una
+/// inserción detrás de la base anterior al tramo no es del tramo, aunque
+/// quede pegada a su primera base.
+///
+/// Es la observación del alelo de un locus compuesto de la matriz
+/// (REQ-IND-65): una deleción del tramo deja sus bases fuera y una inserción
+/// las suyas dentro, de modo que la copia devuelve el alelo que lleva escrito
+/// sobre el tramo.
+///
+/// **Un alelo de repetición que acaba en la primera base del tramo.** Una
+/// deleción anclada en la última base de un microsatélite no lo toca
+/// (REQ-IND-70: borra lo que va detrás del tracto), así que el microsatélite
+/// conserva sus alelos y en una copia con un alelo de repetición el ancla del
+/// locus es la última base de ese alelo, que no procede de la referencia. El
+/// ancla no es parte del cambio (forma VCF anclada, REQ-IND-60), de modo que
+/// esa base no se observa: se devuelven las de detrás y se marca
+/// `anchor_in_repeat_allele`. Es la única forma de que un locus de la matriz
+/// que no toca un microsatélite comparta una base con él: un SNV o una
+/// inserción en la última base, o una deleción que borre una base del
+/// tracto, lo tocan y lo retiran (detectado) o rechazan el escenario
+/// (declarado) antes de sortear.
+///
+/// Un alelo de repetición que solape el tramo **más allá** de su primera base
+/// lo hace ambiguo, porque sus bases no proceden de coordenadas de la
+/// referencia, y se rechaza. Por lo dicho arriba, ninguna ejecución llega hoy
+/// a ese rechazo (REQ-IND-70, estado intermedio hasta la absorción de la
+/// entrega 3).
+pub fn observed_reference_span(
+    copy: &HaplotypeCopy,
+    reference: &Reference,
+    start: u64,
+    end: u64,
+) -> Result<ObservedReferenceSpan, GenotypeQueryError> {
+    let mut observed = Vec::new();
+    let mut anchor_in_repeat_allele = false;
+    // La coordenada de la referencia que sigue a la última base vista: el
+    // punto donde va una inserción que aparezca a continuación.
+    let mut point = None::<u64>;
+    for piece in copy.segments().current_modifications() {
+        match piece {
+            CurrentIndelPiece::Source(source) => {
+                let from = source.source().start().max(start);
+                let to = source.source().end().min(end);
+                if from < to {
+                    append_source_interval(
+                        &mut observed,
+                        copy,
+                        reference,
+                        source,
+                        from - source.source().start(),
+                        to - source.source().start(),
+                    )
+                    .map_err(GenotypeQueryError::Materialization)?;
+                }
+                point = Some(source.source().end());
+            }
+            CurrentIndelPiece::Inserted(inserted) => {
+                if point.is_some_and(|point| start < point && point <= end) {
+                    observed.extend_from_slice(inserted.bases());
+                }
+            }
+            CurrentIndelPiece::RepeatAllele(allele) => {
+                let interval = allele.interval();
+                if interval.start() < end && start < interval.end() {
+                    if interval.end() != start + 1 {
+                        return Err(GenotypeQueryError::AmbiguousLocusInCopy {
+                            phase: copy.phase(),
+                        });
+                    }
+                    anchor_in_repeat_allele = true;
+                }
+                point = Some(interval.end());
+            }
+        }
+    }
+    Ok(ObservedReferenceSpan {
+        bases: observed,
+        anchor_in_repeat_allele,
+    })
+}
+
 /// Consulta el alelo presente en una coordenada de referencia sin imponer cuál
 /// de los ALT multialélicos se espera. Una copia que perdió la coordenada se
 /// informa explícitamente como `LocusDeletedFromCopy`.

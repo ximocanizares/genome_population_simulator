@@ -13,13 +13,15 @@ use crate::haplotype::{HaplotypePhase, Individual};
 use crate::identity::{AutomaticIdRequest, EventId, IdClass, IdentityRegistry, VariantId};
 use crate::initial_genotypes::{InitialPhasedGenotypes, InitialPhasedLocus};
 use crate::population_snvs::{
-    PreparedPopulationSnv, PreparedPopulationSnvs, PreparedReferenceIdentity,
+    MatrixVariantKind, PreparedPopulationSnv, PreparedPopulationSnvs, PreparedReferenceIdentity,
+    allele_over_span,
 };
 use crate::randomness::RootSeed;
 use crate::reference::Reference;
+use crate::segments::ModificationProvenance;
 use crate::small_event_composition::{
-    DeclaredSmallEvent, RandomSmallEventBlock, SmallEventCompositionError,
-    apply_declared_small_events, preflight_declared_small_events,
+    DeclaredSmallEvent, RandomSmallEventBlock, SmallEventCompositionError, TargetedCurrentDeletion,
+    TargetedCurrentInsertion, apply_declared_small_events, preflight_declared_small_events,
 };
 use crate::snp_application::{ApplicableSnp, SnpApplicationError, SnpOrigin, TargetedSnp};
 
@@ -209,9 +211,16 @@ impl fmt::Display for InitialIndividualIntegrationError {
 
 impl std::error::Error for InitialIndividualIntegrationError {}
 
-/// Integra los SNP ALT de la matriz en un individuo ya faseado y después los
-/// cambios directos declarados. Todos los conflictos se validan sobre estados
-/// candidatos antes de devolver una copia derivada.
+/// Integra los alelos ALT de la matriz en un individuo ya faseado y después
+/// los cambios directos declarados. Todos los conflictos se validan sobre
+/// estados candidatos antes de devolver una copia derivada.
+///
+/// **Orden de aplicación** (REQ-IND-62, DTC-105, DP-IND-02): primero los SNV
+/// de la matriz, como siempre; después los *indels* de la matriz, como eventos
+/// por copia y en **orden decreciente de posición** dentro de cada copia, de
+/// modo que cada uno encuentra sus coordenadas vigentes iguales a las de la
+/// referencia —nada a su izquierda ha cambiado todavía de longitud—; y al
+/// final los eventos directos.
 pub fn integrate_initial_individual(
     individual: &Individual,
     reference: &Reference,
@@ -225,6 +234,7 @@ pub fn integrate_initial_individual(
         request.phased,
         request.root_seed,
     )?;
+    let matrix_indels = matrix_projection.indels.clone();
     let (matrix_snps, constraints) = resolve_explicit_snp_constraints(
         matrix_projection,
         request.explicit_events,
@@ -232,8 +242,10 @@ pub fn integrate_initial_individual(
         request.genotype_model,
     )?;
 
-    let mut events = Vec::with_capacity(matrix_snps.len() + request.explicit_events.len());
+    let mut events =
+        Vec::with_capacity(matrix_snps.len() + matrix_indels.len() + request.explicit_events.len());
     events.extend(matrix_snps.into_iter().map(DeclaredSmallEvent::Snp));
+    events.extend(matrix_indels);
     events.extend(request.explicit_events.iter().cloned());
     preflight_declared_small_events(
         individual,
@@ -289,6 +301,9 @@ fn preflight_references(
 #[derive(Clone)]
 struct MatrixProjection {
     snps: Vec<TargetedSnp>,
+    /// Los *indels* de la matriz, ya en su orden de aplicación: por secuencia
+    /// y copia, en orden decreciente de ancla.
+    indels: Vec<DeclaredSmallEvent>,
     expected_by_target: BTreeMap<SnpTarget, ExpectedMatrixAllele>,
 }
 
@@ -315,61 +330,62 @@ fn project_matrix_snps(
     root_seed: RootSeed,
 ) -> Result<MatrixProjection, InitialIndividualIntegrationError> {
     let mut snps = Vec::new();
+    let mut indels = Vec::new();
     let mut expected_by_target = BTreeMap::new();
     for locus in phased.loci() {
         validate_phased_locus(individual, reference, locus)?;
         let rows = rows_for_locus(matrix, locus)?;
+        // Un locus con algún *indel* no admite cambios de base escritos a
+        // mano dentro de su tramo (REQ-IND-69): la admisión los rechaza antes
+        // de sortear, así que no tiene alelos esperados que una restricción
+        // pudiera consultar.
+        let snv_locus = rows.iter().all(|row| row.snv_bases().is_some());
+        let expected = if snv_locus {
+            Some(expected_snv_alleles(matrix, locus, &rows)?)
+        } else {
+            None
+        };
         for allele in locus.alleles_by_phase() {
-            let target = SnpTarget {
-                sequence_id: locus.composition().contig().clone(),
-                phase: allele.phase(),
-                offset: locus.composition().position_1based() - 1,
+            let row = match allele.allele_index() {
+                0 => None,
+                index => Some(
+                    *rows
+                        .get(usize::from(index - 1))
+                        .ok_or_else(|| invalid_locus(locus))?,
+                ),
             };
-            let sampled_alternate = if allele.allele_index() == 0 {
-                None
-            } else {
-                let alternate = locus
-                    .composition()
-                    .alternate_dosages()
-                    .get(usize::from(allele.allele_index() - 1))
-                    .ok_or_else(|| invalid_locus(locus))?;
-                Some(alternate.alternate())
-            };
-            // `rows_for_locus` solo devuelve filas de SNV: su `alt` es una base.
-            let snv_alternate = |row: &PreparedPopulationSnv| row.alternate().as_bytes()[0];
-            let variant_ids_by_alternate = rows
-                .iter()
-                .map(|row| (snv_alternate(row), row.variant_id().clone()))
-                .collect();
-            let frequencies = matrix
-                .allele_frequencies_for_rows(&rows)
-                .ok_or_else(|| invalid_locus(locus))?;
-            let frequencies_by_alternate = rows
-                .iter()
-                .zip(frequencies.iter().copied().skip(1))
-                .map(|(row, frequency)| (snv_alternate(row), frequency))
-                .collect::<BTreeMap<_, _>>();
-            let reference_frequency = frequencies[0];
-            if expected_by_target
-                .insert(
-                    target.clone(),
-                    ExpectedMatrixAllele {
-                        variant_ids_by_alternate,
-                        frequencies_by_alternate,
-                        reference_frequency,
-                        sampled_alternate,
-                    },
-                )
-                .is_some()
-            {
-                return Err(invalid_locus(locus));
+            if let Some(expected) = &expected {
+                let target = SnpTarget {
+                    sequence_id: locus.composition().contig().clone(),
+                    phase: allele.phase(),
+                    offset: locus.composition().position_1based() - 1,
+                };
+                let sampled_alternate = row.and_then(|row| row.snv_bases()).map(|(_, alt)| alt);
+                if expected_by_target
+                    .insert(
+                        target,
+                        ExpectedMatrixAllele {
+                            sampled_alternate,
+                            ..expected.clone()
+                        },
+                    )
+                    .is_some()
+                {
+                    return Err(invalid_locus(locus));
+                }
             }
-            if let Some(alternate) = sampled_alternate {
-                let row = rows
-                    .iter()
-                    .find(|row| snv_alternate(row) == alternate)
-                    .ok_or_else(|| invalid_locus(locus))?;
-                let event_id = derive_matrix_event_id(root_seed, individual, row, allele.phase())?;
+            let Some(row) = row else {
+                continue;
+            };
+            let event_id = derive_matrix_event_id(root_seed, individual, row, allele.phase())?;
+            if row.kind().is_indel() {
+                indels.push((
+                    row.contig().clone(),
+                    allele.phase(),
+                    std::cmp::Reverse(row.position_1based()),
+                    matrix_indel_event(row, allele.phase(), event_id),
+                ));
+            } else {
                 snps.push(TargetedSnp::new(
                     allele.phase(),
                     ApplicableSnp::from_population_matrix(reference, row, event_id)
@@ -379,10 +395,81 @@ fn project_matrix_snps(
         }
     }
     snps.sort_by_key(snp_target);
+    // **Orden decreciente de ancla dentro de cada copia** (DP-IND-02): dos
+    // *indels* de una misma copia son de loci distintos, que no comparten
+    // base, de modo que sus anclas son distintas y el orden es total.
+    indels.sort_by(|left, right| (&left.0, left.1, left.2).cmp(&(&right.0, right.1, right.2)));
     Ok(MatrixProjection {
         snps,
+        indels: indels.into_iter().map(|(.., event)| event).collect(),
         expected_by_target,
     })
+}
+
+/// Lo que una restricción SNP escrita a mano consulta de un locus de SNV de
+/// la matriz: el identificador y la frecuencia de cada base alternativa y la
+/// de la referencia, todavía sin el alelo sorteado de ninguna copia.
+fn expected_snv_alleles(
+    matrix: &PreparedPopulationSnvs,
+    locus: &InitialPhasedLocus,
+    rows: &[&PreparedPopulationSnv],
+) -> Result<ExpectedMatrixAllele, InitialIndividualIntegrationError> {
+    let frequencies = matrix
+        .allele_frequencies_for_rows(rows)
+        .ok_or_else(|| invalid_locus(locus))?;
+    let mut expected = ExpectedMatrixAllele {
+        variant_ids_by_alternate: BTreeMap::new(),
+        frequencies_by_alternate: BTreeMap::new(),
+        reference_frequency: frequencies[0],
+        sampled_alternate: None,
+    };
+    for (row, frequency) in rows.iter().zip(frequencies.iter().copied().skip(1)) {
+        let (_, alternate) = row.snv_bases().ok_or_else(|| invalid_locus(locus))?;
+        expected
+            .variant_ids_by_alternate
+            .insert(alternate, row.variant_id().clone());
+        expected
+            .frequencies_by_alternate
+            .insert(alternate, frequency);
+    }
+    Ok(expected)
+}
+
+/// **Un alelo *indel* de la matriz como evento de su copia** (DP-IND-02), en
+/// coordenadas vigentes que, aplicados en orden decreciente después de los
+/// SNV, son las de la referencia: la inserción anclada en la base `p` (base
+/// uno) va en el punto `p` (entre las bases de índice `p − 1` y `p`), y la
+/// deleción de `k` bases anclada en `p` borra `[p, p + k)` en base cero.
+/// `row` es una fila *indel*.
+fn matrix_indel_event(
+    row: &PreparedPopulationSnv,
+    phase: HaplotypePhase,
+    event_id: EventId,
+) -> DeclaredSmallEvent {
+    let provenance = ModificationProvenance::matrix(
+        event_id,
+        row.variant_id().clone(),
+        row.population_id().clone(),
+        row.source_id().to_owned(),
+    );
+    let anchor = row.position_1based();
+    if row.kind() == MatrixVariantKind::Insertion {
+        DeclaredSmallEvent::Insertion(TargetedCurrentInsertion::new(
+            row.contig().clone(),
+            phase,
+            anchor,
+            row.alternate().as_bytes()[1..].to_vec(),
+            provenance,
+        ))
+    } else {
+        DeclaredSmallEvent::Deletion(TargetedCurrentDeletion::new(
+            row.contig().clone(),
+            phase,
+            anchor,
+            anchor + row.indel_length(),
+            provenance,
+        ))
+    }
 }
 
 fn validate_phased_locus(
@@ -444,12 +531,12 @@ fn rows_for_locus<'a>(
                 variant_id: dosage.variant_id().clone(),
                 population_id: composition.population_id().as_str().to_owned(),
             })?;
-        // Solo filas de SNV: un *indel* de la matriz no llega aquí (la
-        // ejecución lo rechaza antes de sortear hasta la entrega 2 del plan de
-        // indels poblacionales), y si llegara, no casaría con ningún SNV.
+        // La fila tiene que estar dentro del tramo del locus y dar, sobre él,
+        // el alelo que la composición dice.
         if row.contig() != composition.contig()
-            || row.position_1based() != composition.position_1based()
-            || row.snv_bases() != Some((composition.reference(), dosage.alternate()))
+            || allele_over_span(composition.position_1based(), composition.reference(), row)
+                .as_deref()
+                != Some(dosage.alternate())
         {
             return Err(
                 InitialIndividualIntegrationError::InconsistentMatrixAllele {

@@ -373,6 +373,7 @@ fn positive_probability_multiallelic_hwe_constraint_needs_no_authorization() {
             (allele.allele_index() > 0).then(|| {
                 locus.composition().alternate_dosages()[usize::from(allele.allele_index() - 1)]
                     .alternate()
+                    .as_bytes()[0]
             })
         })
         .expect("all copies sample one of the two ALT alleles");

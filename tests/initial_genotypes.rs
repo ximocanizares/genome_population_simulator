@@ -168,7 +168,7 @@ fn alternate_dosage(
     value
         .alternate_dosages()
         .iter()
-        .find(|dose| dose.alternate() == allele)
+        .find(|dose| dose.alternate().as_bytes() == [allele])
         .expect("ALT present")
         .dosage()
 }
@@ -493,14 +493,14 @@ fn multiallelic_f_uses_one_canonical_locus_key_and_preserves_all_doses() {
     let sampled =
         sample_initial_genotypes(&effective, &reference, &prepared).expect("multiallelic F");
     let locus = sampled.loci().first().expect("one locus");
-    assert_eq!(locus.reference(), b'C');
+    assert_eq!(locus.reference(), "C");
     assert_eq!(
         locus
             .alternate_dosages()
             .iter()
             .map(|dose| dose.alternate())
             .collect::<Vec<_>>(),
-        vec![b'A', b'G'],
+        vec!["A", "G"],
         "ALT list is canonical rather than input order"
     );
     assert_eq!(
@@ -853,7 +853,7 @@ fn phase_assignment_retains_complete_composition_and_is_reproducible_and_rng_iso
             individual_id: locus.individual_id().as_str(),
             sequence_id: locus.contig().as_str(),
             position_1based: locus.position_1based(),
-            reference_base: std::str::from_utf8(&[locus.reference()]).expect("ASCII REF"),
+            reference_base: locus.reference(),
             alternate_alleles: "C",
         },
     )
@@ -867,7 +867,7 @@ fn phase_assignment_retains_complete_composition_and_is_reproducible_and_rng_iso
             individual_id: locus.individual_id().as_str(),
             sequence_id: locus.contig().as_str(),
             position_1based: locus.position_1based(),
-            reference_base: std::str::from_utf8(&[locus.reference()]).expect("ASCII REF"),
+            reference_base: locus.reference(),
             alternate_alleles: "C",
         },
     )

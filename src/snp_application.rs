@@ -52,7 +52,11 @@ impl ApplicableSnp {
         event_id: EventId,
     ) -> Result<Self, SnpApplicationError> {
         // Un *indel* de la matriz no es un cambio de base y no puede pasar
-        // por aquí como si lo fuera.
+        // por aquí como si lo fuera. **Ninguna ejecución llega a este
+        // rechazo**: desde la entrega 2 del plan de indels poblacionales, la
+        // integración manda cada fila *indel* a su evento de inserción o de
+        // deleción y solo trae aquí las filas SNV. Se conserva porque esta
+        // función es pública y acepta cualquier fila.
         let (reference_byte, alternate_byte) =
             row.snv_bases()
                 .ok_or_else(|| SnpApplicationError::IndelMatrixRow {
@@ -214,6 +218,7 @@ pub enum SnpApplicationError {
         allele: u8,
     },
     /// La fila de la matriz es un *indel*: no se aplica como un cambio de base.
+    /// Inalcanzable desde una ejecución (ver `from_population_matrix`).
     IndelMatrixRow {
         variant_id: crate::identity::VariantId,
     },

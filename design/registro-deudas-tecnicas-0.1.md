@@ -99,6 +99,7 @@ convivir con ella y **qué condición** obligaría a reconsiderarla.
 | DT-063 | Varias pruebas dejan sus directorios en `/tmp` al terminar: una pasada de la batería entera dejó unos 2 300 `/tmp/gps-*` (171 MB) | Baja | 01/11/2026 | Abierta |
 | DT-064 | Ningún juez independiente compara la frecuencia efectiva de un abanico generado con la declarada: la ata solo la reconstrucción con el productor | Baja | 01/11/2026 | Abierta |
 | DT-065 | Las inserciones y deleciones **escritas a mano** no se comparan con el umbral de 50 pb: una inserción directa de 60 bases y una deleción directa de 80 se publican como *indels* pequeños | Media | 03/11/2026 | Abierta |
+| DT-066 | Una inserción justo antes del ancla de una deleción, en la misma copia, sale en el VCF fundida en un único registro complejo (`400 TACGGA>CCAT`) en vez de en los dos que la letra de DTC-064 sugiere | Baja | 03/11/2026 | Abierta |
 
 ---
 
@@ -5844,3 +5845,29 @@ umbral efectivo, nombrando el evento, su longitud y el umbral —o, si el
 responsable lo prefiere, que la reclasifique como estructural cuando F6 tenga
 esa clase—; con una prueba que falle contra el código de hoy con el documento de
 arriba.
+
+## DT-066. Una inserción justo antes del ancla de una deleción sale fundida con ella en el VCF
+
+**Gravedad: baja.** Encontrada por la revisión adversarial de la entrega 2 del
+plan de *indels* poblacionales el 03/11/2026 y **reproducida ejecutando** con
+eventos escritos a mano, con el binario de antes de la entrega (`621221f`) y
+con el de después: es anterior a los *indels* de la matriz.
+
+**Qué pasa.** Una copia lleva una inserción anclada en la base 399 (`CCA`
+detrás de ella) y una deleción anclada en la 400 que borra `ACGGA`. El VCF
+publica un solo registro, `400 TACGGA>CCAT`. DTC-064 dice que una inserción
+situada antes del ancla de una deleción «solo es adyacente» y que, al anclar
+la deleción, su ventana no gana «la inserción que la copia tenga en ese
+punto»; por su letra se esperarían dos registros, `399 G>GCCA` y
+`400 TACGGA>T`.
+
+**Por qué es baja.** No se pierde información: la reconstrucción de cada copia
+desde el `GT` es exacta, el oráculo semántico acepta el registro y `bcftools
+norm` 1.24 no lo altera. Lo que no se cumple es la representación mínima que
+la norma describe, y el productor y el oráculo semántico coinciden en fundir,
+de modo que puede ser la norma la que necesite precisarse.
+
+**Cómo se cierra.** Decidir si la norma quiere dos registros en ese caso. Si
+los quiere, cambiar a la vez el productor y el oráculo semántico, con una
+prueba que falle con el código de hoy. Si no, precisar DTC-064 con este
+ejemplo.

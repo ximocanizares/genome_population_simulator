@@ -1451,11 +1451,21 @@ fn the_statistics_loci_are_judged() {
             l0("/ref"),
             json!("a"),
         ),
+        // Desde la entrega 2 del plan de indels poblacionales (03/11/2026), el
+        // `ref` de un locus es el de su tramo compuesto (DTC-105) y puede
+        // tener varias bases: `AC` ya no es inválido por su forma, y lo que lo
+        // rechaza es que no sea el alelo de referencia publicado.
         set(
             "base de referencia de dos letras",
-            LOCUS_INVALID,
+            "alelo estadístico duplicado o referencia incoherente",
             l0("/ref"),
             json!("AC"),
+        ),
+        set(
+            "tramo de referencia vacío",
+            LOCUS_INVALID,
+            l0("/ref"),
+            json!(""),
         ),
         set(
             "base de referencia numérica",
@@ -1590,11 +1600,16 @@ fn the_statistics_loci_are_judged() {
             l0("/alleles/1/allele"),
             json!("N"),
         ),
+        // Desde la entrega 2 del plan de indels poblacionales (03/11/2026),
+        // cada alelo se expresa sobre el tramo del locus compuesto (DTC-105) y
+        // puede tener varias bases: «un alelo alterno de dos letras» dejó de
+        // ser inválido por su forma (lo ata la reconstrucción física de las
+        // estadísticas). Lo que sigue sin forma es el alelo vacío.
         set(
-            "un alelo alterno de dos letras",
+            "un alelo alterno vacío",
             ALLELE_INVALID,
             l0("/alleles/1/allele"),
-            json!("GG"),
+            json!(""),
         ),
         set(
             "un alelo alterno en minúscula",

@@ -8686,10 +8686,12 @@ fn validate_initial_population_statistics_locus(
             locus.get("position_1based").and_then(Value::as_u64),
             Some(1..)
         )
+        // El `ref` es el del tramo entero del locus compuesto (REQ-IND-65,
+        // DTC-105): una base en un locus de SNV.
         || !locus
             .get("ref")
             .and_then(Value::as_str)
-            .is_some_and(is_canonical_base_text)
+            .is_some_and(canonical_bases)
     {
         return Err(reason("locus estadístico inválido"));
     }
@@ -8755,10 +8757,11 @@ fn validate_initial_population_statistics_locus(
         {
             return Err(reason("alelo estadístico inválido"));
         }
+        // Cada alelo, expresado sobre el tramo del locus (DTC-105).
         let allele_text = allele
             .get("allele")
             .and_then(Value::as_str)
-            .filter(|value| is_canonical_base_text(value))
+            .filter(|value| canonical_bases(value))
             .ok_or_else(|| reason("alelo estadístico inválido"))?;
         if !allele_texts.insert(allele_text) || (index == 0 && allele_text != reference) {
             return Err(reason(

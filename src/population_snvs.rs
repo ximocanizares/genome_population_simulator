@@ -554,7 +554,12 @@ impl PreparedPopulationSnvs {
         &self.normalization_audit
     }
 
-    /// Frecuencias alélicas preparadas para una única población×locus.
+    /// Frecuencias alélicas preparadas para una única población×locus
+    /// compuesto (REQ-IND-60): la de la referencia y, después, la de cada fila
+    /// en el orden canónico de [`canonical_row_order`]. `rows` son **todas**
+    /// las filas del locus para esa población; su tramo —de la primera base a
+    /// la última de sus `REF` con ancla— es la clave del grupo de la
+    /// auditoría.
     ///
     /// La frecuencia REF procede de la decisión de normalización ya retenida:
     /// en particular, una decisión `normalized` conserva REF exactamente a
@@ -562,20 +567,13 @@ impl PreparedPopulationSnvs {
     #[must_use]
     pub fn allele_frequencies_for_rows(&self, rows: &[&PreparedPopulationSnv]) -> Option<Vec<f64>> {
         let first = *rows.first()?;
-        // Solo loci de SNV: el locus compuesto con *indels* llega en la
-        // entrega 2 del plan de indels poblacionales, y aquí no puede pasar
-        // por un SNV.
         if rows.iter().any(|row| {
-            row.population_id() != first.population_id()
-                || row.contig() != first.contig()
-                || row.position_1based() != first.position_1based()
-                || row.reference() != first.reference()
-                || row.kind() != MatrixVariantKind::Snv
+            row.population_id() != first.population_id() || row.contig() != first.contig()
         }) {
             return None;
         }
-        let position = first.position_1based().to_string();
-        let reference = first.reference().to_owned();
+        let (start, reference) = composite_span(rows)?;
+        let position = start.to_string();
         let group = self.normalization_audit.iter().find(|group| {
             group.population_id() == first.population_id().as_str()
                 && group.contig() == first.contig().as_str()
@@ -583,11 +581,7 @@ impl PreparedPopulationSnvs {
                 && group.reference() == reference
         })?;
         let mut expected = rows.to_vec();
-        expected.sort_by(|left, right| {
-            left.alternate()
-                .cmp(right.alternate())
-                .then(left.variant_id().cmp(right.variant_id()))
-        });
+        expected.sort_by(|left, right| canonical_row_order(left, right));
         let active_variants = expected
             .iter()
             .map(|row| (row.variant_id().as_str(), (row.alternate(), row.alt_af())))
@@ -799,6 +793,78 @@ impl<'a> MatrixLocus<'a> {
     pub fn has_indel(&self) -> bool {
         self.variants.iter().any(|row| row.kind().is_indel())
     }
+    /// **El alelo de una fila expresado sobre el tramo** (DTC-105): la
+    /// referencia del tramo con el `ref` de la fila sustituido por su `alt`.
+    /// Es el texto de los ámbitos `initial_genotype` e `initial_phase_locus`
+    /// y el de las estadísticas; en un locus de SNV es el `alt` de la fila.
+    /// `None` si la fila no está dentro del tramo.
+    #[must_use]
+    pub fn allele_over_span(&self, row: &PreparedPopulationSnv) -> Option<String> {
+        allele_over_span(self.start_1based, &self.reference, row)
+    }
+}
+
+/// La referencia del tramo `reference`, que empieza en la base
+/// `start_1based`, con el `ref` de `row` sustituido por su `alt`.
+#[must_use]
+pub fn allele_over_span(
+    start_1based: u64,
+    reference: &str,
+    row: &PreparedPopulationSnv,
+) -> Option<String> {
+    let offset = usize::try_from(row.position_1based().checked_sub(start_1based)?).ok()?;
+    let tail = offset.checked_add(row.reference().len())?;
+    if reference.get(offset..tail)? != row.reference() {
+        return None;
+    }
+    let mut allele = String::with_capacity(reference.len() + row.alternate().len());
+    allele.push_str(&reference[..offset]);
+    allele.push_str(row.alternate());
+    allele.push_str(&reference[tail..]);
+    Some(allele)
+}
+
+/// **El orden canónico de las filas de un locus compuesto** (DTC-105):
+/// posición, `ref` y `alt` comparados como cadenas byte a byte y, al final, el
+/// identificador de variante. En un locus de SNV, posición y `ref` empatan y
+/// queda el orden A/C/G/T de siempre. Lo usan el sorteo, las frecuencias, las
+/// estadísticas y la verdad, para que todos numeren los alelos igual.
+#[must_use]
+pub fn canonical_row_order(
+    left: &PreparedPopulationSnv,
+    right: &PreparedPopulationSnv,
+) -> Ordering {
+    left.position_1based()
+        .cmp(&right.position_1based())
+        .then_with(|| left.reference().cmp(right.reference()))
+        .then_with(|| left.alternate().cmp(right.alternate()))
+        .then_with(|| left.variant_id().cmp(right.variant_id()))
+}
+
+/// El tramo de unas filas que se solapan: la primera base y la referencia de
+/// la primera a la última base de sus `REF` con ancla. `None` si las filas no
+/// cubren el tramo sin huecos o discrepan en una base, que en un locus
+/// compuesto preparado no ocurre.
+fn composite_span(rows: &[&PreparedPopulationSnv]) -> Option<(u64, String)> {
+    let start = rows.iter().map(|row| row.position_1based()).min()?;
+    let end = rows.iter().map(|row| row.reference_end_1based()).max()?;
+    let width = usize::try_from(end - start + 1).ok()?;
+    let mut bases = vec![0_u8; width];
+    for row in rows {
+        let offset = usize::try_from(row.position_1based() - start).ok()?;
+        for (slot, base) in bases[offset..].iter_mut().zip(row.reference().bytes()) {
+            if *slot != 0 && *slot != base {
+                return None;
+            }
+            *slot = base;
+        }
+    }
+    if bases.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bases)
+        .ok()
+        .map(|reference| (start, reference))
 }
 
 /// `C(n + P − 1, P)`: los genotipos no ordenados de `P` copias con `n`

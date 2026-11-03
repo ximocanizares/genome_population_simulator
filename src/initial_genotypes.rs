@@ -15,7 +15,7 @@ use crate::application::{
 use crate::haplotype::HaplotypePhase;
 use crate::identity::{IndividualId, PopulationId, SequenceId, VariantId};
 use crate::population_snvs::{
-    PreparedPopulationSnv, PreparedPopulationSnvs, PreparedReferenceIdentity,
+    PreparedPopulationSnv, PreparedPopulationSnvs, PreparedReferenceIdentity, canonical_row_order,
 };
 use crate::randomness::{
     F_DIPLOID_GENOTYPE_ALGORITHM, HWE_COMPOSITION_ALGORITHM, PHASE_PERMUTATION_ALGORITHM,
@@ -39,7 +39,7 @@ pub const INITIAL_PHASE_ALGORITHM: &str = PHASE_PERMUTATION_ALGORITHM;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitialAlternateDosage {
     variant_id: VariantId,
-    alternate: u8,
+    alternate: String,
     dosage: u8,
 }
 
@@ -49,9 +49,12 @@ impl InitialAlternateDosage {
         &self.variant_id
     }
 
+    /// El alelo **expresado sobre el tramo del locus** (DTC-105): la
+    /// referencia del tramo con la fila aplicada. En un locus de SNV es la
+    /// base alternativa.
     #[must_use]
-    pub const fn alternate(&self) -> u8 {
-        self.alternate
+    pub fn alternate(&self) -> &str {
+        &self.alternate
     }
 
     #[must_use]
@@ -60,18 +63,22 @@ impl InitialAlternateDosage {
     }
 }
 
-/// Composición no faseada de un locus en un individuo.
+/// Composición no faseada de un locus compuesto (REQ-IND-60) en un individuo.
 ///
-/// El orden de ALT es ASCII ascendente A/C/G/T y forma parte de la clave RNG
-/// multialélica. La dosis REF más las ALT suma siempre la ploidía de la cohorte.
+/// El orden de ALT es el canónico de las filas —posición, `ref` y `alt` como
+/// cadenas— y forma parte de la clave RNG multialélica; en un locus de SNV es
+/// el ASCII ascendente A/C/G/T de siempre. La dosis REF más las ALT suma
+/// siempre la ploidía de la cohorte.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitialLocusComposition {
     reference_id: String,
     population_id: PopulationId,
     individual_id: IndividualId,
     contig: SequenceId,
+    /// Primera base del tramo del locus compuesto.
     position_1based: u64,
-    reference: u8,
+    /// Referencia del tramo entero.
+    reference: String,
     reference_dosage: u8,
     alternate_dosages: Vec<InitialAlternateDosage>,
 }
@@ -102,9 +109,10 @@ impl InitialLocusComposition {
         self.position_1based
     }
 
+    /// La referencia del tramo entero del locus; una base en un locus de SNV.
     #[must_use]
-    pub const fn reference(&self) -> u8 {
-        self.reference
+    pub fn reference(&self) -> &str {
+        &self.reference
     }
 
     #[must_use]
@@ -245,13 +253,6 @@ pub enum InitialGenotypeSamplingError {
         contig: String,
         position_1based: u64,
     },
-    /// Una fila *indel* de la matriz. Su sorteo llega en la entrega 2 del plan
-    /// de *indels* poblacionales; hasta entonces la ejecución la rechaza antes
-    /// de sortear, y esto es la red por si alguien llama aquí directamente.
-    IndelRowNotYetSampled {
-        contig: String,
-        position_1based: u64,
-    },
     Random(RandomSamplingError),
     Derivation(crate::diagnostics::Diagnostic),
 }
@@ -294,15 +295,6 @@ impl fmt::Display for InitialGenotypeSamplingError {
             } => write!(
                 formatter,
                 "locus inconsistente en {contig}:{position_1based}"
-            ),
-            Self::IndelRowNotYetSampled {
-                contig,
-                position_1based,
-            } => write!(
-                formatter,
-                "la fila de la matriz en {contig}:{position_1based} es un indel: el sorteo de \
-                 genotipos de los indels de la matriz todavía no existe (llega en la entrega 2 \
-                 del plan de indels poblacionales)"
             ),
             Self::Random(error) => write!(formatter, "error RNG al muestrear genotipo: {error:?}"),
             Self::Derivation(error) => {
@@ -400,9 +392,7 @@ pub fn assign_initial_phases(
                 .map(InitialAlternateDosage::dosage),
         );
         let alternate_alleles = canonical_alternate_alleles(composition);
-        let reference_bytes = [composition.reference];
-        let reference_base =
-            std::str::from_utf8(&reference_bytes).map_err(|_| invalid_composition(composition))?;
+        let reference_base = composition.reference();
         let mut rng = derive_subseed(
             root_seed,
             RuntimeSubseedScope::InitialPhaseLocus {
@@ -448,7 +438,7 @@ fn canonical_alternate_alleles(composition: &InitialLocusComposition) -> String 
     composition
         .alternate_dosages
         .iter()
-        .map(|alternate| char::from(alternate.alternate()).to_string())
+        .map(InitialAlternateDosage::alternate)
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -501,8 +491,7 @@ pub fn sample_initial_genotype_compositions(
                         individual_id: individual_id.as_str(),
                         sequence_id: locus.contig.as_str(),
                         position_1based: locus.position_1based,
-                        reference_base: std::str::from_utf8(&[locus.reference])
-                            .expect("prepared SNV reference is ASCII"),
+                        reference_base: &locus.reference,
                         alternate_alleles: &locus.alternate_alleles,
                     },
                 )
@@ -531,15 +520,15 @@ pub fn sample_initial_genotype_compositions(
                     individual_id: individual_id.clone(),
                     contig: locus.contig.clone(),
                     position_1based: locus.position_1based,
-                    reference: locus.reference,
+                    reference: locus.reference.clone(),
                     reference_dosage: dosage[0],
                     alternate_dosages: rows
                         .iter()
+                        .zip(&locus.alleles_over_span)
                         .zip(dosage.iter().copied().skip(1))
-                        .map(|(row, dosage)| InitialAlternateDosage {
+                        .map(|((row, alternate), dosage)| InitialAlternateDosage {
                             variant_id: row.variant_id().clone(),
-                            // `canonical_loci` solo deja pasar filas de SNV.
-                            alternate: row.alternate().as_bytes()[0],
+                            alternate: alternate.clone(),
                             dosage,
                         })
                         .collect(),
@@ -591,80 +580,71 @@ fn preflight_populations(
     Ok(())
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct LocusIdentity {
-    contig: SequenceId,
-    position_1based: u64,
-    reference: u8,
-}
-
+/// Un locus compuesto de la matriz listo para sortear: su tramo, el texto
+/// de sus alelos sobre el tramo y sus filas por población, en el orden
+/// canónico.
 struct CanonicalLocus<'a> {
     contig: SequenceId,
     position_1based: u64,
-    reference: u8,
+    reference: String,
+    /// El alelo de cada fila sobre el tramo, en el orden de las filas.
+    alleles_over_span: Vec<String>,
+    /// `alleles_over_span` unidos por comas: el componente del ámbito.
     alternate_alleles: String,
     rows_by_population: BTreeMap<PopulationId, Vec<&'a PreparedPopulationSnv>>,
 }
 
+/// **Los loci compuestos de la matriz** (REQ-IND-60, DTC-105), en el orden de
+/// las filas, que es el del FASTA: cada uno con su tramo, sus alelos sobre el
+/// tramo y sus filas por población en el orden canónico. Un locus de SNV es
+/// un locus de una sola posición y conserva sus componentes de ámbito de
+/// siempre: posición, la base de referencia y las alternativas A/C/G/T.
 fn canonical_loci(
     matrix: &PreparedPopulationSnvs,
 ) -> Result<Vec<CanonicalLocus<'_>>, InitialGenotypeSamplingError> {
     // PreparedPopulationSnvs ya usa el orden del FASTA. Lo conservamos en el
     // resultado en lugar de ordenar contigs lexicográficamente, que alteraría
     // el orden observable de una referencia con IDs no lexicográficos.
-    let mut locus_indices = BTreeMap::<LocusIdentity, usize>::new();
-    let mut grouped = Vec::<(
-        LocusIdentity,
-        BTreeMap<PopulationId, Vec<&PreparedPopulationSnv>>,
-    )>::new();
+    let composite = matrix.composite_loci();
+    let mut locus_of_variant = BTreeMap::<&VariantId, usize>::new();
+    for (index, locus) in composite.iter().enumerate() {
+        for row in locus.variants() {
+            locus_of_variant.insert(row.variant_id(), index);
+        }
+    }
+    let mut grouped =
+        vec![BTreeMap::<PopulationId, Vec<&PreparedPopulationSnv>>::new(); composite.len()];
     for row in matrix.rows() {
-        let Some((reference, _)) = row.snv_bases() else {
-            return Err(InitialGenotypeSamplingError::IndelRowNotYetSampled {
+        let index = *locus_of_variant.get(row.variant_id()).ok_or_else(|| {
+            InitialGenotypeSamplingError::InconsistentLocus {
                 contig: row.contig().as_str().to_owned(),
                 position_1based: row.position_1based(),
-            });
-        };
-        let identity = LocusIdentity {
-            contig: row.contig().clone(),
-            position_1based: row.position_1based(),
-            reference,
-        };
-        let index = match locus_indices.get(&identity) {
-            Some(index) => *index,
-            None => {
-                let index = grouped.len();
-                locus_indices.insert(identity.clone(), index);
-                grouped.push((identity, BTreeMap::new()));
-                index
             }
-        };
+        })?;
         grouped[index]
-            .1
             .entry(row.population_id().clone())
             .or_default()
             .push(row);
     }
-    grouped
-        .into_iter()
-        .map(|(identity, mut rows_by_population)| {
+    composite
+        .iter()
+        .zip(grouped)
+        .map(|(locus, mut rows_by_population)| {
+            let inconsistent = || InitialGenotypeSamplingError::InconsistentLocus {
+                contig: locus.contig().as_str().to_owned(),
+                position_1based: locus.start_1based(),
+            };
             for rows in rows_by_population.values_mut() {
-                rows.sort_by(|left, right| {
-                    left.alternate()
-                        .cmp(right.alternate())
-                        .then(left.variant_id().cmp(right.variant_id()))
-                });
+                rows.sort_by(|left, right| canonical_row_order(left, right));
             }
             let Some(reference_rows) = rows_by_population.values().next() else {
-                return Err(InitialGenotypeSamplingError::InconsistentLocus {
-                    contig: identity.contig.as_str().to_owned(),
-                    position_1based: identity.position_1based,
-                });
+                return Err(inconsistent());
             };
-            let alternate_alleles = reference_rows
+            let alleles_over_span = reference_rows
                 .iter()
-                .map(|row| row.alternate().to_owned())
-                .collect::<Vec<_>>()
-                .join(",");
+                .map(|row| locus.allele_over_span(row).ok_or_else(inconsistent))
+                .collect::<Result<Vec<_>, _>>()?;
+            let alternate_alleles = alleles_over_span.join(",");
             if alternate_alleles.is_empty()
                 || rows_by_population.values().any(|rows| {
                     rows.len() != reference_rows.len()
@@ -674,15 +654,13 @@ fn canonical_loci(
                         })
                 })
             {
-                return Err(InitialGenotypeSamplingError::InconsistentLocus {
-                    contig: identity.contig.as_str().to_owned(),
-                    position_1based: identity.position_1based,
-                });
+                return Err(inconsistent());
             }
             Ok(CanonicalLocus {
-                contig: identity.contig,
-                position_1based: identity.position_1based,
-                reference: identity.reference,
+                contig: locus.contig().clone(),
+                position_1based: locus.start_1based(),
+                reference: locus.reference().to_owned(),
+                alleles_over_span,
                 alternate_alleles,
                 rows_by_population,
             })

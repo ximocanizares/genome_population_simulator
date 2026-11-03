@@ -28,11 +28,12 @@
 //!   toca; un SNV en esa base no toca y no retira nada.
 //! - **F2.2.19, los eventos directos.** Una inserción o una deleción escrita a
 //!   mano en una secuencia con una fila *indel* se rechaza con dos semillas; en
-//!   otra secuencia pasa esa admisión. Un cambio de base escrito a mano dentro
-//!   del `REF` de un locus compuesto con *indel* se rechaza; fuera, pasa.
-//! - **El estado intermedio.** Una ejecución con filas *indel* y con individuos
-//!   se rechaza antes de sortear, diciendo que su aplicación llega en la
-//!   entrega 2, y no deja nada publicado.
+//!   otra secuencia se admite. Un cambio de base escrito a mano dentro del
+//!   `REF` de un locus compuesto con *indel* se rechaza; fuera, se admite.
+//! - **El estado intermedio** (hasta la entrega 2). Una ejecución con filas
+//!   *indel* y con individuos se rechazaba antes de sortear. *La entrega 2
+//!   (03/11/2026) retiró ese rechazo y su prueba; la aplicación de los indels a
+//!   las copias la prueba `tests/population_indel_genotypes.rs`.*
 //!
 //! Las referencias se escriben aquí, base a base donde importa, y los valores
 //! esperados (formas normalizadas, tramos, grupos, recuentos de genotipos)
@@ -1012,35 +1013,17 @@ fn published_json(destination: &Path, name: &str) -> Value {
     serde_json::from_slice(&fs::read(destination.join(name)).expect(name)).expect("JSON")
 }
 
-// --- El estado intermedio ---------------------------------------------------
+// --- La cota con individuos ------------------------------------------------
+//
+// *Hasta la entrega 2 (03/11/2026) aquí estaba también
+// `a_matrix_with_indels_and_individuals_is_rejected_before_sampling`, que
+// fijaba el rechazo del estado intermedio: una matriz con indels y con
+// individuos se rechazaba antes de sortear. La entrega 2 retiró ese rechazo y
+// la prueba con él; lo que lo sustituye está en
+// `tests/population_indel_genotypes.rs`.*
 
-/// **Una matriz con *indels* y con individuos se rechaza antes de sortear**,
-/// con un diagnóstico que dice que su aplicación llega en la entrega 2, el
-/// mismo con dos semillas, y sin publicar nada.
-#[test]
-fn a_matrix_with_indels_and_individuals_is_rejected_before_sampling() {
-    let sequences = planted_sequences();
-    let mut diagnostics = Vec::new();
-    for seed in [SEED_A, SEED_B] {
-        let root = Root::new("intermediate");
-        let config = document(
-            &root.0,
-            seed,
-            &sequences,
-            &["chr2 500 TCG T P1 0.3", "chr2 300 A C P1 0.2"],
-            "",
-            INDIVIDUALS,
-        );
-        let diagnostic = rejection(&config, &root.0.join("published"));
-        assert!(diagnostic.contains("entrega 2"), "{diagnostic}");
-        assert!(diagnostic.contains("chr2:500 TCG>T"), "{diagnostic}");
-        diagnostics.push(diagnostic);
-    }
-    assert_eq!(diagnostics[0], diagnostics[1]);
-}
-
-/// La cota de genotipos se juzga con la ploidía de los individuos, antes del
-/// rechazo del estado intermedio: 140 inserciones en un locus diploide.
+/// La cota de genotipos se juzga con la ploidía de los individuos, antes de
+/// sortear: 140 inserciones en un locus diploide.
 #[test]
 fn the_genotype_bound_is_judged_with_the_ploidy_of_the_individuals() {
     let (_, rows) = many_insertions(140);
@@ -1288,23 +1271,22 @@ fn a_reused_pair_with_a_misaligned_or_split_indel_is_rejected() {
 ///
 /// # Por qué por la biblioteca y no por una ejecución
 ///
-/// En esta entrega no hay ninguna ejecución que publique una retirada por un
-/// *indel*: sin individuos, los detectados se descartan por no tener copias
-/// (`without_haplotype_copies`), y con individuos la matriz con *indels* se
-/// rechaza antes de sortear (el estado intermedio). Por eso la prueba recorre
-/// las mismas dos etapas que `run` —detectar sobre la referencia y retirar con
-/// las filas de la matriz preparada— llamando a las mismas funciones, y la
-/// prueba siguiente comprueba que `run` llega a ellas: el declarado se rechaza
-/// antes del estado intermedio.
+/// En la entrega 1 no había ninguna ejecución que publicara una retirada por
+/// un *indel*: sin individuos, los detectados se descartan por no tener
+/// copias (`without_haplotype_copies`), y con individuos la matriz con
+/// *indels* se rechazaba antes de sortear (el estado intermedio). Por eso la
+/// prueba recorre las mismas dos etapas que `run` —detectar sobre la
+/// referencia y retirar con las filas de la matriz preparada— llamando a las
+/// mismas funciones. *Desde la entrega 2 (03/11/2026) sí la hay:
+/// `a_retirement_by_a_matrix_indel_is_rebuilt_by_the_published_resources_judge`
+/// (`tests/population_indel_genotypes.rs`) la publica y la juzga entera.*
 ///
 /// El juez del catálogo frente a una retirada por *indel* sí se ejercita, con
 /// el paquete publicado alterado a mano, en
 /// `the_catalog_judge_applies_the_touch_rule_to_an_indel_retirement`
-/// (`tests/repeat_catalog_validation.rs`). Lo que **no** ejercita ninguna
-/// prueba de esta entrega es la reconstrucción de la retirada en el juez de
-/// los recursos publicados (`src/results.rs`): necesita un paquete publicado
-/// con una retirada por *indel*, y ninguna ejecución lo produce hasta la
-/// entrega 2.
+/// (`tests/repeat_catalog_validation.rs`). La reconstrucción de la retirada
+/// en el juez de los recursos publicados (`src/results.rs`), que la entrega 1
+/// no alcanzaba, la ejercita desde la entrega 2 la prueba citada arriba.
 #[test]
 fn an_indel_anchored_before_a_detected_tract_retires_it_and_an_snv_there_does_not() {
     let sequences = planted_sequences();
@@ -1370,9 +1352,8 @@ fn an_indel_anchored_before_a_detected_tract_retires_it_and_an_snv_there_does_no
 }
 
 /// La misma deleción frente a un **declarado** rechaza el escenario (S-32),
-/// con el mismo diagnóstico con dos semillas, nombrando el locus y la fila, y
-/// **antes** del rechazo del estado intermedio: con individuos, como pide el
-/// deslizamiento del declarado.
+/// con el mismo diagnóstico con dos semillas, nombrando el locus y la fila:
+/// con individuos, como pide el deslizamiento del declarado.
 #[test]
 fn an_indel_anchored_before_a_declared_tract_is_rejected_with_two_seeds() {
     let sequences = planted_sequences();
@@ -1412,8 +1393,10 @@ fn direct_event(kind: &str, sequence: &str, fields: &str) -> String {
 }
 
 /// Una inserción o una deleción escrita a mano en una secuencia con una fila
-/// *indel* se rechaza con dos semillas (REQ-IND-69); en otra secuencia pasa
-/// esa admisión y la ejecución se rechaza solo por el estado intermedio.
+/// *indel* se rechaza con dos semillas (REQ-IND-69); en otra secuencia se
+/// admite y la ejecución termina. *Hasta la entrega 2 (03/11/2026), «se
+/// admite» se comprobaba como que el rechazo que llegaba después era el del
+/// estado intermedio; desde que ese rechazo no existe, la ejecución publica.*
 #[test]
 fn a_direct_indel_is_rejected_on_a_sequence_with_matrix_indels_only() {
     let sequences = planted_sequences();
@@ -1452,21 +1435,33 @@ fn a_direct_indel_is_rejected_on_a_sequence_with_matrix_indels_only() {
             "",
             &format!("{INDIVIDUALS}{}", direct_event(kind, "chr1", fields)),
         );
-        let diagnostic = rejection(&config, &root.0.join("published"));
-        assert!(diagnostic.contains("entrega 2"), "{kind}: {diagnostic}");
+        admitted(&config, &root.0.join("published"), kind);
     }
+}
+
+/// `validate` y `run` admiten el documento, y la ejecución publica.
+fn admitted(config: &Path, destination: &Path, label: &str) {
+    validate(config).unwrap_or_else(|error| panic!("{label}: {}", error.render_human()));
+    run(config, destination).unwrap_or_else(|error| panic!("{label}: {}", error.render_human()));
+    assert!(destination.join("manifest.json").exists(), "{label}");
 }
 
 /// Un cambio de base escrito a mano dentro del `REF` del locus compuesto
 /// 500-502 (que tiene una deleción) se rechaza; en la base 503, fuera de todo
-/// locus, pasa la admisión; y en la 300, **sobre el SNV de la matriz** —un
-/// locus de la misma secuencia, pero sin *indel*—, también pasa: REQ-IND-69
-/// solo rechaza dentro de los loci con *indel*.
+/// locus, se admite; y en la 300, **sobre el SNV de la matriz** —un locus de
+/// la misma secuencia, pero sin *indel*—, también: REQ-IND-69 solo rechaza
+/// dentro de los loci con *indel*. En la 300 el cambio escrito es el alelo
+/// `C` de la matriz, para que la restricción sea compatible con el genotipo
+/// (REQ-IND-62) y la ejecución publique.
 #[test]
 fn a_direct_snp_inside_a_composite_locus_with_an_indel_is_rejected() {
     let sequences = planted_sequences();
     let base = |position: usize| char::from(sequences[1].1[position - 1]);
-    let alternate = |position: usize| if base(position) == 'A' { 'G' } else { 'A' };
+    let alternate = |position: usize| match (position, base(position)) {
+        (300, _) => 'C',
+        (_, 'A') => 'G',
+        _ => 'A',
+    };
     for (position, rejected) in [(500, true), (502, true), (503, false), (300, false)] {
         let mut diagnostics = Vec::new();
         for seed in [SEED_A, SEED_B] {
@@ -1494,18 +1489,20 @@ fn a_direct_snp_inside_a_composite_locus_with_an_indel_is_rejected() {
                     )
                 ),
             );
-            let diagnostic = rejection(&config, &root.0.join("published"));
-            if rejected {
-                assert!(
-                    diagnostic.contains(&format!("e-snp en chr2:{position}"))
-                        && diagnostic.contains("locus compuesto chr2:500-502"),
-                    "{position}: {diagnostic}"
-                );
-            } else {
-                assert!(diagnostic.contains("entrega 2"), "{position}: {diagnostic}");
+            if !rejected {
+                admitted(&config, &root.0.join("published"), &position.to_string());
+                continue;
             }
+            let diagnostic = rejection(&config, &root.0.join("published"));
+            assert!(
+                diagnostic.contains(&format!("e-snp en chr2:{position}"))
+                    && diagnostic.contains("locus compuesto chr2:500-502"),
+                "{position}: {diagnostic}"
+            );
             diagnostics.push(diagnostic);
         }
-        assert_eq!(diagnostics[0], diagnostics[1], "{position}");
+        if rejected {
+            assert_eq!(diagnostics[0], diagnostics[1], "{position}");
+        }
     }
 }
