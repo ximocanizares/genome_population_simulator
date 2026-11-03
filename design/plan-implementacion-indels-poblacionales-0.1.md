@@ -386,6 +386,26 @@ Cada afirmación cita el sitio leído. Lo que no se ha ejecutado se dice.
 >   contaría dos veces el deslizamiento ya contenido en el dato.
 > - **DP-IND-15 — aceptada (a)**, después de la objeción del responsable y de
 >   la comprobación con `bcftools norm` que recoge la nota en DP-IND-15.
+>
+> **Decisiones del responsable tras la revisión adversarial de la entrega 0,
+> 3 de noviembre de 2026:**
+>
+> - **DP-IND-06 — valores por omisión de Montgomery 2013.** Fracción de
+>   inserciones **0,34** y `length_geometric_p` **0,30**, publicados con la cita
+>   literal y con el aviso de que son de humano, de todos los contextos, y de
+>   que la razón está polarizada respecto del estado ancestral mientras la
+>   matriz cuenta respecto de la referencia. **Dejan de llamarse
+>   convencionales.** Sustituye el «aceptada con el aviso» de arriba.
+> - **DP-IND-16 — un microsatélite declarado tocado por una fila que no cabe
+>   en él rechaza el escenario** (era la lectura literal de la regla
+>   provisional; queda decidida).
+> - **DP-IND-18 — si el abanico se queda vacío** porque todos sus alelos
+>   coinciden con alelos absorbidos que suman menos de 1, **lo completa el
+>   alelo de la referencia**. Ya no es tarea del paso F2.2.25.
+> - **DP-IND-03 frente a DP-IND-19 (b) — manda REQ-IND-69:** un SNP escrito a
+>   mano dentro de un microsatélite que ha absorbido un *indel* de la matriz
+>   **se rechaza**; la regla del alelo de la referencia con el SNP aplicado
+>   queda para los microsatélites que no contienen ningún *indel* de la matriz.
 
 **Estado de cada decisión el 03/11/2026:**
 
@@ -396,7 +416,7 @@ Cada afirmación cita el sitio leído. Lo que no se ha ejecutado se dice.
 | DP-IND-03 | *Indels* de la matriz y eventos directos en la misma secuencia | Aceptada (28/10) |
 | DP-IND-04 | Representación y normalización de una fila *indel* | Aceptada (03/11) |
 | DP-IND-05 | Relación con el umbral configurable | Aceptada (03/11) |
-| DP-IND-06 | Parámetros del generador | Aceptada con aviso de valores convencionales (03/11) |
+| DP-IND-06 | Parámetros del generador | Aceptada (03/11); valores por omisión de Montgomery 2013, 0,34 y 0,30 (03/11, tras la revisión) |
 | DP-IND-07 | Normalización en el generador, sin preferencia por repeticiones | Aceptada (28/10) |
 | DP-IND-08 | Solapes en la matriz generada | Aceptada (03/11) |
 | DP-IND-09 | Versiones de los documentos | Resuelta por la regla alfa (28/10); detalle aquí |
@@ -406,10 +426,10 @@ Cada afirmación cita el sitio leído. Lo que no se ha ejecutado se dice.
 | DP-IND-13 | *Indel* que toca un microsatélite | Sustituida (28/10): forma un solo locus; se desarrolla en DP-IND-15 a 20 |
 | DP-IND-14 | Catálogo de ámbitos de azar | Resuelta por la regla alfa (28/10); detalle aquí |
 | DP-IND-15 | Qué es «tocar» un microsatélite | Aceptada (a) (03/11) |
-| DP-IND-16 | Variantes de la matriz frente a decenas de miles de microsatélites: qué pasa en cada caso | Aceptada (03/11) |
+| DP-IND-16 | Variantes de la matriz frente a decenas de miles de microsatélites: qué pasa en cada caso | Aceptada (03/11); un declarado tocado que no cabe rechaza (03/11, tras la revisión) |
 | DP-IND-17 | Frecuencias y sorteo del locus absorbido | Aceptada (a) (03/11) |
-| DP-IND-18 | Alelo de la matriz idéntico a uno del deslizamiento | Aceptada (b) (03/11) |
-| DP-IND-19 | Qué loci absorben, y el SNP escrito a mano | Aceptada (03/11) |
+| DP-IND-18 | Alelo de la matriz idéntico a uno del deslizamiento | Aceptada (b) (03/11); abanico vacío, lo completa la referencia (03/11, tras la revisión) |
+| DP-IND-19 | Qué loci absorben, y el SNP escrito a mano | Aceptada (03/11); dentro de un microsatélite con un *indel* absorbido, el SNP escrito a mano se rechaza (03/11, tras la revisión) |
 | DP-IND-20 | Publicación y jueces del locus absorbido | Aceptada (03/11) |
 
 Cada una con opciones, consecuencias y una recomendación. Se identifican como
@@ -510,8 +530,9 @@ punto:
   mínima—, y una fila que no lo esté se rechaza con un diagnóstico que
   **muestra su forma normalizada**. La alternativa, normalizar al preparar,
   podría fundir en silencio dos filas distintas de la entrada en la misma
-  variante. Las herramientas habituales (`bcftools norm -m-`) ya producen esa
-  forma.
+  variante. Las herramientas habituales (`bcftools norm -f ref.fa`, que alinea
+  a la izquierda contra la referencia; `-m-` solo separa alelos) ya producen
+  esa forma.
 - **Criterio de normalización, el mismo en todo el proyecto:** una deleción
   de `D` tras el ancla `a` está alineada si `a ≠ último(D)`; una inserción de
   `I` tras el ancla `a`, si `último(I) ≠ a`.
@@ -562,8 +583,8 @@ Propuesta de tabla opcional `[population_snvs.generate.indels]`:
 |---|---|---|---|
 | Cantidad | El mismo campo que la matriz usa según su `count_mode`: `locus_count` (exacto) o `mean_loci` / `mean_density_per_base` (Poisson). Se hereda `count_mode` del padre | **Sin valor por omisión**: si la tabla existe, el usuario declara la cantidad, como para los SNV | Referencia documental, no valor por omisión: 1000 Genomas fase 3 publicó 84,7 millones de SNP y 3,6 millones de indels cortos ([Nature 2015](https://doi.org/10.1038/nature15393); comprobado en el resumen), unos 4 indels por cada 100 SNV, **infraestimado** porque la sensibilidad para indels de ese proyecto era menor |
 | Distribución espacial | Se hereda la del padre (`uniform` o `weighted_regions`, con sus regiones y pesos), **menos los tramos de DP-IND-15** | — | Una sola declaración espacial; separar las dos es ampliación posterior |
-| `insertion_fraction` | Probabilidad de que un indel sea inserción | 0,5 | **Sin preferencia, y es una elección, no una medida.** Ver la nota sobre fuentes, abajo |
-| Longitud | Geométrica truncada en `[1, max_length]` con parámetro `length_geometric_p` | `p = 0,5` | **Forma convencional, no estimación.** Reproduce el rasgo cualitativo pedido —la masa se concentra en 1–2 pb (P(1)=0,5, P(2)=0,25)—. No he podido verificar una cifra publicada de la proporción de indels de 1 pb |
+| `insertion_fraction` | Probabilidad de que un indel sea inserción | **0,34** (decidido el 03/11; hasta entonces 0,5) | Montgomery 2013, tabla 3: razón deleción:inserción 1,96 → ≈ 0,34. Ver la nota de lectura, abajo |
+| Longitud | Geométrica truncada en `[1, max_length]` con parámetro `length_geometric_p` | **`p = 0,30`** (decidido el 03/11; hasta entonces 0,5) | Montgomery 2013, tabla 3: longitud media 3,3 pb → p ≈ 0,30 (P(1)=0,30, P(2)=0,21). El texto no da la proporción de indels de 1 pb |
 | `max_length` | Longitud máxima de secuencia nueva | umbral − 1 (49) | REQ-CONF-55 |
 | Contenido de la inserción | A/C/G/T uniformes por base; la última, entre las tres distintas del ancla (DP-IND-07) | — | REQ-IND-59 ya exige solo A/C/G/T en inserciones aleatorias |
 | Espectro de frecuencias | **El mismo de cada población que usan los SNV** | — | Separarlo no aporta nada que el usuario haya pedido |
@@ -582,6 +603,25 @@ defecto»).
 **Recomendación:** la tabla anterior. Alternativa más estricta: sin valores
 por omisión para `insertion_fraction` ni `length_geometric_p`, obligando a
 declararlos. Es más honesta y menos cómoda; la decisión es del responsable.
+
+> **Lectura del texto completo de Montgomery 2013 (03/11/2026, entrega 0).**
+> Leído en PMC3638132 (acceso abierto; *Genome Research* 23(5):749–761). Lo que
+> da: «Among polarized indels, deletions outnumber insertions by about 2:1
+> (r_DI = 1.96 in CEU) (Table 3)» (apartado «Metastable evolutionary dynamics
+> of variable homopolymers and tandem repeats»); la tabla 3, solo CEU, da la
+> razón deleción:inserción por contexto —1,96 en total, 0,64 en homopolímeros,
+> 1,25 en repeticiones en tándem, 2,06 en *hotspots*, 1,39 y 8,44 en las dos
+> clases no repetitivas— y la longitud media —3,3 pb en total, 1,6 en
+> homopolímeros, 2,2 y 4,5 en las no repetitivas—; y la discusión: «Among indels
+> in NR regions, ∼90% are deletions». **Lo que no da: la proporción de indels
+> de 1 pb**, que solo aparece como histograma en escala logarítmica (figura 1B),
+> sin cifra legible. Las razones son de *indels* **polarizados** respecto del
+> estado ancestral (el 49,7 % de los llamados), no respecto de la referencia.
+> **Si se tomaran como guía cambiarían los dos valores por omisión:** 1,96
+> equivale a una fracción de inserciones de ≈ 0,34, no 0,5, y una media de 3,3
+> pb pediría `p ≈ 0,30`, no 0,5 (cuya media es de unas 2 bases). El responsable decidió el 03/11/2026, tras la revisión de la entrega 0,
+> **adoptar 0,34 y 0,30** con esos avisos (bloque de decisiones de la sección
+> 3); el detalle, con la cita literal, está en DTC-106.
 
 ### DP-IND-07. Normalización en el generador y preferencia por homopolímeros
 
@@ -668,7 +708,8 @@ paridad.*
 Propuesta común a las dos opciones: un objeto cerrado **opcional**
 `indel_sites` en los metadatos del perfil (fracción de sitios *indel*,
 `insertion_fraction`, `length_geometric_p`, `max_length`); sin él, F5 hace
-exactamente lo de hoy. Los metadatos v1 y v2, la verdad F5 v2, el contrato
+exactamente lo de hoy, salvo la huella publicada del catálogo de azar que
+explica la tabla siguiente. Los metadatos v1 y v2, la verdad F5 v2, el contrato
 `f5-02-sites-v1` (`ref`/`alt` como cadenas) y el documento F5 v5 se retocan
 in situ; la verdad F5 admite `case_kind` `indel` además de `snp`.
 
@@ -677,7 +718,7 @@ esquemas** y cuyo retoque mueve bytes de toda ejecución F5:
 
 | Opción | Consecuencias |
 |---|---|
-| **(a) Todo in situ.** Las filas de azar nuevas entran en `f5-rng-catalog-v1` y `v2`; la admisión de recursos sigue llamándose `f5-resource-accounting-v9` y gana un término que vale cero sin `indel_sites` | Lo que pide la regla alfa. Cambia la huella del catálogo publicada en **toda** ejecución F5 (`catalog_json`), así que `FROZEN_V1_CATALOG` y su par v2 se reescriben tras decidirlo por escrito; las ocho huellas de los TSV y la verdad no se mueven. Un mismo nombre de algoritmo, `v9`, designa dos fórmulas que coinciden sin *indels* |
+| **(a) Todo in situ.** Las filas de azar nuevas entran en `f5-rng-catalog-v1` y `v2`; la admisión de recursos sigue llamándose `f5-resource-accounting-v9` y gana un término que vale cero sin `indel_sites` | Lo que pide la regla alfa. Cambia la huella del catálogo publicada en **toda** ejecución F5 (`catalog_json`), así que `FROZEN_V1_CATALOG` y las huellas de los dos catálogos en `tests/normative_catalogs.rs` se reescriben tras decidirlo por escrito; las ocho huellas de los TSV y la verdad no se mueven. Un mismo nombre de algoritmo, `v9`, designa dos fórmulas que coinciden sin *indels* |
 | (b) Catálogo y admisión nuevos solo con `indel_sites` | Ningún byte F5 se mueve sin *indels*; es lo que se hizo con H. Contradice la letra de la regla alfa y añade una tercera rama a `f5_rng_catalog_for` y otra constante al oráculo |
 
 **Recomendación: (a)**, porque la regla del responsable es retocar en vez de
@@ -1033,7 +1074,7 @@ dirá una vez que «la matriz SNV» contiene también indels pequeños.
   orden decreciente, restricción con eventos directos, cota, documentos
   retocados in situ. Enmienda DTC-052 y DTC-054.
 - **DTC-106 (nueva). Generador de indels de la matriz:** parámetros, valores
-  por omisión con su fuente o su etiqueta de convencionales, normalización por
+  por omisión con su fuente (Montgomery 2013, decidido el 03/11/2026), normalización por
   construcción, exclusión de los microsatélites con la regla de tocar, reparto
   por el resto, ámbitos de azar (filas añadidas a v10), limitación declarada.
   Enmienda DTC-071 (filas en v10, nota del README) y DTC-072 (consumidores).
@@ -1090,7 +1131,10 @@ perfil de F5— y en la que **ninguna fila suministrada caiga dentro de un
 microsatélite** publica los mismos bytes que el **commit base**: el que cierre
 la entrega 6 del plan de detección (pendiente de commit el 02/11/2026). Lo
 que cambia a propósito se anota y se recongela solo tras decidirlo por
-escrito.
+escrito. **Excepción ya decidida:** la huella publicada del catálogo de azar de
+F5, que gana filas (DP-IND-10 (a), DTC-107; recongelada a propósito en
+F2.2.34), cambia en **toda** ejecución F5, con o sin *indels*, y con ella el
+documento F5, la configuración efectiva y el manifiesto de F5.
 
 **Por qué no basta comparar dos ejecuciones del binario nuevo:** esa
 comparación es circular. Las huellas nuevas se toman con el binario del commit
@@ -1105,8 +1149,9 @@ directorio de compilación.
 2. *(existe)* Los de `tests/repeat_scale_frozen_identity.rs`, con muchos
    microsatélites detectados.
 3. *(existen)* F5 con perfil v1 y v2: las ocho huellas y `FROZEN_V1_CATALOG`
-   de `tests/f5_publication.rs`. Con DP-IND-10 (a), `FROZEN_V1_CATALOG` y su
-   par v2 cambian a propósito en el paso F2.2.34.
+   de `tests/f5_publication.rs`. Con DP-IND-10 (a), `FROZEN_V1_CATALOG` y las
+   huellas de los ficheros `f5-rng-catalog-v1.tsv` y `-v2.tsv` que fija
+   `tests/normative_catalogs.rs` cambian a propósito en el paso F2.2.34.
 4. *(existe)* `tests/pcr_frozen_identity.rs`.
 5. **Nuevo:** matriz suministrada con un locus bialélico, uno multialélico y
    uno todo-REF, con VCF.
@@ -1124,6 +1169,28 @@ configuración efectiva, manifiesto, verdad, VCF e índice, catálogo y alelos d
 microsatélites). La prueba se verifica fallando: se muta el orden de las filas
 de la matriz en una copia de trabajo y la huella del escenario 5 tiene que
 morir.
+
+9. **Nuevo, añadido tras la revisión de la entrega 0:** matriz **reutilizada**
+   (`mode = "reuse"`), porque la entrega 1 toca su lector. Una primera
+   ejecución prepara un par suministrado con un locus multialélico normalizado
+   dentro de la tolerancia; la ejecución congelada lo reutiliza.
+
+*Hecho el 03/11/2026 (entrega 0):* los escenarios 5 a 9 están en
+`tests/indel_baseline_frozen_identity.rs`, con VCF comprimido e índice en los
+cuatro; el 5 usa además el documento general v2 (efectiva y manifiesto v4) y
+ploidía 4, y el 6, recuento Poisson y un espectro suministrado con componente
+fijo e intervalos logarítmico y lineal. Literales obtenidos ejecutando el mismo
+fichero en un árbol `git archive db96283` con su propio directorio de
+compilación. Invertir el orden de las filas mata los cuatro; ignorar `F` mata
+solo el 6; quitar la exclusión del catálogo en el generador mata solo el 7
+(en su control positivo: se retiran tractos), y cambiar el texto de la causa de
+una retirada mata solo el 8. En el 9, invertir el orden de las filas lo mata en
+la comparación de huellas (hizo falta poner tres loci en la misma secuencia:
+con uno por secuencia sobrevivía); publicar el modo `reused` en vez de `reuse`
+lo mata porque la ejecución falla; y saltarse la restauración de las
+frecuencias publicadas **no lo mata**, de modo que esa restauración queda sin
+vigilar por esta huella. Las huellas SHA-256 de cada mutación están en la
+cabecera de la prueba.
 
 ## 6. Entregas y pasos
 
@@ -1147,8 +1214,14 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
 
 ### Entrega 0 — Documentos y línea base
 
-- ☐ **F2.2.13.** Documentos normativos aprobados y huellas de la línea base
-  congeladas.
+- ☑ **F2.2.13.** Documentos normativos aprobados y huellas de la línea base
+  congeladas. *Redactado y congelado el 03/11/2026; falta la aprobación del
+  responsable.* Texto normativo escrito (REQ-IND-69 a 71 y DTC-105 a 107
+  nuevos, enmiendas con nota fechada; ACE-122 **no** añadido, por opcional);
+  Montgomery 2013 leído (nota en DP-IND-06); DT-065 confirmada ejecutando; las
+  huellas de los escenarios 5 a 9 están en `tests/indel_baseline_frozen_identity.rs`,
+  obtenidas con `db96283` en un árbol aparte y verificadas mutando (tabla de
+  SHA en la cabecera de la prueba).
   - Depende de: cierre de las decisiones de la sección 3; commit de la entrega
     6 del plan de detección.
   - Procede de: decisiones 1–5 del responsable y las del 28/10/2026; sección 4.
@@ -1156,7 +1229,7 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     `design/arquitectura-0.1.md`, `design/hoja-de-ruta-0.1.md`,
     `design/registro-ampliaciones-futuras-0.1.md`,
     `design/trazabilidad-requisitos-0.1.md`, `design/registro-deudas-tecnicas-0.1.md`;
-    pruebas nuevas de huella (escenarios 5 a 8 de la sección 5) con su
+    pruebas nuevas de huella (escenarios 5 a 9 de la sección 5; el 9, añadido tras la revisión) con su
     variante defectuosa. Incluye la lectura del texto completo de Montgomery
     2013 que pide DP-IND-06.
   - Se comprueba con: `cargo test --workspace --all-targets --locked` en verde
@@ -1164,8 +1237,9 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
     (SHA del fichero mutado antes y después anotados); las huellas se
     obtuvieron con el binario del commit base en un árbol aparte.
 
-> Revisión de la entrega 0: el responsable aprueba el texto normativo. Sin
-> esto no se escribe código.
+> Revisión de la entrega 0: el responsable aprueba el texto normativo.
+> **Aprobado el 03/11/2026**, tras una revisión adversarial con dos hallazgos
+> medios de texto, ya corregidos, y la verificación del agente raíz.
 
 ### Entrega 1 — La matriz admite indels (suministrada y reutilizada)
 
@@ -1324,11 +1398,13 @@ que la entrega 1 dejó como estado intermedio.*
   - Depende de: F2.2.18, F2.2.20.
   - Procede de: decisión del 28/10 sobre DP-IND-13; DTF-066; DP-IND-16, 17, 18
     y 19 (primera parte) (según).
-  - Cambia: la clasificación de F2.2.18 distingue «cabe» de «no cabe»; un
-    paso nuevo en `resolve_repeat_catalog` (`src/execution.rs`) entre la
-    retirada y la generación de abanicos que añade a cada locus absorbente sus
-    alelos (tracto de la referencia con la variante aplicada), quita del
-    abanico el de igual secuencia y fija las frecuencias por población;
+  - Cambia: la clasificación de F2.2.18 distingue «cabe» de «no cabe» y va
+    junto a la retirada, **antes** de generar los abanicos; un paso nuevo en
+    `resolve_repeat_catalog` (`src/execution.rs`), **después** de generarlos
+    —quitar el duplicado exige que el abanico exista—, que añade a cada locus
+    absorbente sus alelos (tracto de la referencia con la variante aplicada),
+    quita del abanico el de igual secuencia y fija las frecuencias por población,
+    con la referencia completando lo que falte si el abanico queda vacío;
     `src/application.rs` (alelos con origen `population_snvs`),
     `src/repeat_genotypes.rs` (vector por población), la preparación de la
     matriz (las filas absorbidas no se sortean como loci de la matriz).
@@ -1458,8 +1534,9 @@ activa solo con `indel_sites` en el perfil.
     `src/randomness.rs`, `src/f5_publication.rs`.
   - Se comprueba con: un perfil con `indel_sites` mal formado se rechaza; las
     ocho huellas de los TSV y la verdad de `tests/f5_publication.rs` no se
-    mueven; con (a), `FROZEN_V1_CATALOG` y su par cambian **solo** en la huella
-    y el tamaño del catálogo, comprobado comparando el documento antes y
+    mueven; con (a), `FROZEN_V1_CATALOG` (`tests/f5_publication.rs`) y las
+    huellas de los dos catálogos en `tests/normative_catalogs.rs` cambian
+    **solo** en la huella y el tamaño del catálogo, comprobado comparando el documento antes y
     después.
 - ☐ **F2.2.35.** Clase de sitio y forma del *indel*.
   - Depende de: F2.2.34.

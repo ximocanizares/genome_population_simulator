@@ -51,6 +51,29 @@ Internet únicamente para descargar las dependencias exactas resueltas por
 del simulador no consultan la red ni dependen de servicios remotos. La
 instalación distribuible sin descarga previa sigue reservada a F9.
 
+**Indels pequeños con frecuencia poblacional (3 de noviembre de 2026).** Por
+decisión del responsable del 27/10/2026, la matriz poblacional de F2.2 admite,
+además de SNV, *indels* pequeños compartidos por la población —en la matriz
+suministrada, en la reutilizada y en la generada—, y la población fundadora de
+F5 admite sitios *indel* cuando su perfil los declara. Las decisiones se
+cerraron el 28/10 y el 3/11/2026 y están registradas en la sección 3 de
+[plan-implementacion-indels-poblacionales-0.1.md](./plan-implementacion-indels-poblacionales-0.1.md).
+Cambian ACE-10, ACE-116, ACE-121 (una nota), REQ-IND-04, REQ-IND-09, REQ-IND-60 a REQ-IND-66,
+REQ-CONF-128, REQ-CONF-129, REQ-CONF-143, REQ-MAN-91, REQ-MAN-95, REQ-MAN-98,
+REQ-VAL-55, REQ-VAL-60, REQ-VAL-64, REQ-UI-14, REQ-EVO-42, REQ-EVO-74,
+REQ-EVO-75 y REQ-EVO-77, y se añaden REQ-IND-69 a REQ-IND-71; cada requisito
+cambiado lleva una nota fechada con lo que decía antes o con lo que se le
+añadió. **El nombre `population_snvs`** —de la tabla
+del documento general, de los ficheros publicados y de los identificadores—
+**se conserva**, porque cambiarlo movería los bytes de toda ejecución: desde
+esta fecha, «matriz SNV» o «matriz de frecuencias SNV» designa la **matriz de
+variantes pequeñas**, que contiene SNV e *indels* pequeños. Estos requisitos se
+redactaron en la entrega 0 del plan, **los aprobó el responsable el 03/11/2026 en
+la revisión de esa entrega** y no están implementados: los implementan los pasos
+F2.2.14 a F2.2.40 del plan. No se añade un criterio de aceptación propio
+(el ACE-122 que el plan proponía como opcional): la ampliación se acepta con los
+ACE que modifica.
+
 **Comparación pareja a pareja de las lecturas finales (27 de octubre de
 2026).** REQ-VAL-03 pedía que cada ejecución reconstruyera de forma
 independiente cada pareja final del FASTQ y la comparara con la esperada antes
@@ -1056,6 +1079,20 @@ su asignación por fase está en la matriz de trazabilidad.
   microsatélite formará **un solo locus con él** y pasará a ser un alelo más,
   sustituyendo esta retirada (DTF-066). Los *indels* quedan fuera de este
   requisito: los trata ese plan.
+
+  **Desde el 03/11/2026 la retirada queda solo para lo que no cabe.** Con los
+  loci compuestos de REQ-IND-70, una fila de la matriz que toca un microsatélite
+  y cabe en él **se absorbe** como alelo del locus, y un SNP escrito a mano
+  dentro de un detectado o de un declarado con deslizamiento da a su copia el
+  alelo de la referencia con el SNP aplicado; ninguno de los dos retira el
+  tracto. La retirada de este requisito, con su publicación, rige solo para un
+  locus de la matriz que toca un detectado y **no cabe** en él (REQ-IND-70) y,
+  como **estado intermedio**, mientras la absorción no esté implementada
+  (entregas 1 y 2 del plan de *indels*): en ese intervalo retira también los
+  detectados que toca una fila *indel*, con la regla de tocar de REQ-IND-70 en
+  vez de la posición de la fila. El generador excluye las bases que tocarían un
+  microsatélite con esa misma regla. *Párrafo añadido el 03/11/2026; el
+  anterior se conserva como historia de la regla provisional.*
 - **REQ-IND-66.** El abanico de alelos generado debe simular **tantos linajes
   independientes como copias haplotípicas** tenga la población: una copia, un
   linaje. Cada linaje parte del alelo de la referencia y recibe un número de
@@ -1063,7 +1100,18 @@ su asignación por fase está en la matriz de trazabilidad.
   **una unidad completa** según el sesgo. **La frecuencia de cada alelo debe ser
   la proporción de linajes que terminan en él.** El alelo de la referencia entra
   en el abanico **si algún linaje termina en él**, y su presencia **no se
-  fuerza**: que desaparezca depende de los parámetros, no del modelo.
+  fuerza**: que desaparezca depende de los parámetros, no del modelo. En un
+  locus que **absorbe** filas de la matriz (REQ-IND-70), el abanico **pierde el
+  alelo cuya secuencia coincide con la de un alelo absorbido** —en esa secuencia
+  manda la matriz— y, en cada población, los alelos que le quedan **llenan lo
+  que dejan los absorbidos**: en la población `P`, cada alelo absorbido conserva
+  su frecuencia de la matriz y cada alelo `j` que queda en el abanico recibe su
+  proporción del abanico restante multiplicada por uno menos la suma de las
+  frecuencias absorbidas en `P`. Si los absorbidos suman 1 en una población, el
+  abanico, incluida la referencia, tiene peso cero en ella. *Nota del 03/11/2026 (indels poblacionales): se añadieron las dos últimas frases y la siguiente.* Si el
+  abanico se queda **sin ningún alelo** porque todos coinciden con alelos
+  absorbidos y estos suman menos de 1 en una población, **lo que falta lo
+  completa el alelo de la referencia** (decisión del responsable, 03/11/2026).
 - **REQ-IND-67.** Un linaje que llegue a un **borde** —el mínimo de una unidad
   completa en la tirada más larga, o el tope de unidades del locus— debe
   **detenerse ahí**. Los eventos que le quedaban **no se aplican**, no consumen
@@ -1079,7 +1127,15 @@ su asignación por fase está en la matriz de trazabilidad.
   por deslizamiento. Los alelos de un locus **declarado** se publican en la
   configuración efectiva y en el manifiesto general; los de un locus
   **detectado**, en la tabla de alelos de REQ-MAN-98, y no en esos dos
-  documentos. El origen del alelo y el del locus deben concordar.
+  documentos. El origen del alelo y el del locus deben concordar. Desde el
+  03/11/2026 hay dos orígenes más: `population_snvs`, para un alelo absorbido
+  de la matriz (REQ-IND-70), que publica además el identificador de variante de
+  su fila, y uno propio para el alelo de la referencia con un SNP escrito a mano
+  aplicado, cuyo nombre fija el paso F2.2.28 del plan de *indels*. Un locus
+  detectado o declarado puede llevar alelos de esos orígenes sin cambiar el
+  suyo. *Nota del 03/11/2026 (indels poblacionales): se añadieron las tres
+  últimas frases; hasta esta fecha solo había dos orígenes, declarado por el
+  usuario o generado por deslizamiento.*
   *Nota del 01/11/2026 (entrega 4 bis del plan de detección, decisión del
   responsable): hasta esta fecha decía «La configuración efectiva y el
   manifiesto general deben publicar, por alelo y no por locus, el origen de
@@ -1123,7 +1179,25 @@ su asignación por fase está en la matriz de trazabilidad.
   efectiva y el manifiesto general no publican nada propio de cada locus
   detectado, de modo que no crecen con su número; los loci declarados siguen
   publicándose enteros en ellos (entrega 4 bis, decisión del responsable del
-  01/11/2026). La verdad y el VCF no cambian de formato.
+  01/11/2026). La verdad y el VCF no cambian de formato. **Las absorciones**
+  (REQ-IND-70) se publican así: la fila absorbida sigue en el TSV de la matriz,
+  tal como se suministró; su alelo es una fila más de la tabla de alelos (un
+  detectado) o de `repeat_loci` de la configuración efectiva (un declarado),
+  con origen `population_snvs` y el identificador de variante, y con `.` en las
+  frecuencias declarada y efectiva, porque son por población; el metadato del
+  catálogo lleva una lista de absorciones con el identificador de variante, el
+  locus y la causa, como la de retirados. Las frecuencias por población **no se
+  publican** como números nuevos: se derivan de la auditoría de normalización de
+  la matriz y del abanico publicado con la fórmula de REQ-IND-66. En la verdad,
+  la fila absorbida no tiene caso propio: sus copias aparecen en el caso del
+  microsatélite, con su secuencia; en el VCF, la variante sale en el registro
+  del microsatélite como un alelo más. Se publican también, como limitaciones
+  del modelo, que el haplotipo que lleva una variante absorbida **no desliza**
+  (tiene una sola longitud; DTF-069) y que, con una matriz sacada de un VCF
+  real, el deslizamiento sigue añadiendo longitudes que el dato no trae. *Nota del 03/11/2026 (indels poblacionales): se añadieron las absorciones; los tramos retirados quedan solo para lo
+  que no cabe (REQ-CONF-143). La segunda limitación, la del VCF real, es un
+  añadido del implementador de la entrega 0, derivado de la discusión de
+  DP-IND-18 en el plan (riesgo de la sección 7); ninguna decisión la pedía.*
 - **REQ-VAL-60.** Un juez independiente debe **rehacer el abanico publicado** —
   desde la referencia publicada, los parámetros publicados y la semilla
   publicada— y contrastarlo con el escrito, alelo a alelo. El de un locus
@@ -1132,7 +1206,9 @@ su asignación por fase está en la matriz de trazabilidad.
   de alelos, incluida en cada fila la contabilidad del locus (frase añadida el
   01/11/2026, entrega 4 bis). No basta con reconstruir la configuración
   llamando al productor: eso compara el abanico consigo mismo y no puede
-  fallar.
+  fallar. En un locus que absorbe filas de la matriz, el juez quita él mismo el
+  alelo duplicado y rehace con aritmética propia el reparto por población de
+  REQ-IND-66. *Nota del 03/11/2026 (indels poblacionales): se añadió la última frase.*
 - **REQ-VAL-61.** Al publicar, el juez de los recursos publicados debe atar a la
   calibración y a lo declarado las fracciones de entrada del tartamudeo clonal,
   en los **dos** documentos que las publican. En la configuración efectiva, el
@@ -1206,7 +1282,13 @@ su asignación por fase está en la matriz de trazabilidad.
   frecuencia realizada sale de sus copias y que los pasos aplicados y no
   aplicados suman los sorteados. *Nota del 01/11/2026 (entrega 4 bis): hasta
   esta fecha exigía «que la tabla dice lo mismo que `repeat_loci` de la
-  configuración efectiva», cuando esa lista llevaba todos los loci.*
+  configuración efectiva», cuando esa lista llevaba todos los loci.* Desde el
+  03/11/2026 exige además, con la regla de tocar de REQ-IND-70 reescrita en el
+  juez, que **cada absorción toca de verdad su locus y cabe en él** y que cada
+  tramo retirado por un locus de la matriz lo toca y no cabe, contra el FASTA
+  final y sin llamar al productor. *(Frase añadida el 03/11/2026, indels
+  poblacionales; antes exigía que cada tramo retirado contuviera la posición de
+  la variante.)*
 - **REQ-UI-16.** La interfaz debe ofrecer un **control para elegir** entre
   declarar los alelos de un locus y generarlos, y **enseñar solo la tabla que
   corresponda**: con «declarar», las de alelos e interrupciones; con «generar»,
@@ -1437,7 +1519,9 @@ su asignación por fase está en la matriz de trazabilidad.
   individuo debe seleccionar exactamente una de ellas; sus IDs deben coincidir
   literalmente y no se admite mezcla de ancestrías en F2. Varias referencias
   exigen matrices independientes y una población no seleccionada puede
-  conservarse como disponible sin intervenir en los cálculos realizados.
+  conservarse como disponible sin intervenir en los cálculos realizados. La
+  «matriz de frecuencias SNV» es, desde el 03/11/2026, la matriz de variantes
+  pequeñas de REQ-IND-60, con SNV e *indels*; su nombre no cambia. *Nota del 03/11/2026 (indels poblacionales): se añadió la última frase.*
 - **REQ-CONF-129.** La generación de una matriz de frecuencias SNV debe poder
   configurar exactamente uno de: número exacto de loci candidatos, media
   Poisson o densidad por Mb convertida a media sobre las bases elegibles; además
@@ -1457,7 +1541,22 @@ su asignación por fase está en la matriz de trazabilidad.
   SHA-256. No constituye perfiles exactos por superpoblación. Es solo un ejemplo
   seleccionable: nunca se carga por defecto. La persona usuaria debe elegir
   expresamente ese perfil o suministrar un perfil válido, que puede ser distinto
-  para cada población.
+  para cada población. La generación puede pedir además ***indels* pequeños**
+  con la tabla opcional `[population_snvs.generate.indels]` (§4.3.1): su
+  cantidad, con el mismo campo que el padre según su `count_mode` y **sin valor
+  por omisión**; la proporción de inserciones (`insertion_fraction`, 0,34 por
+  omisión); el parámetro de la longitud geométrica truncada
+  (`length_geometric_p`, 0,30 por omisión) y la longitud máxima (`max_length`,
+  umbral efectivo menos 1 por omisión, rechazada si lo iguala o lo supera). La
+  distribución espacial y el espectro de frecuencias son los del padre. Los dos
+  primeros valores por omisión salen de **Montgomery y col. (2013)** —razón
+  deleción:inserción 1,96 y longitud media 3,3 pb— y se publican con la cita y
+  con el aviso de que son de genomas humanos, de todos los contextos de
+  secuencia, y de que la razón está polarizada respecto del estado ancestral
+  mientras la matriz cuenta respecto de la referencia (decisión del
+  responsable, 03/11/2026; DTC-106). Un campo
+  desconocido dentro de la tabla se rechaza. Sin la tabla, la matriz generada es
+  la de hoy. *Nota del 03/11/2026 (indels poblacionales): se añadió la tabla de indels.*
 - **REQ-CONF-130.** Al convertir una matriz de frecuencias en genotipos, cada
   población de origen debe elegir entre Hardy-Weinberg, que es el modo
   predeterminado, y un coeficiente de endogamia `F`. El coeficiente `F` solo se
@@ -1874,11 +1973,15 @@ expansión frente a contracción, pero no el tamaño del salto.
   cualquiera de las referencias disponibles.
 - **REQ-IND-03.** El sistema debe conservar qué referencia disponible describe
   la estructura de cada muestra.
-- **REQ-IND-04.** Los cambios deben poder crearse al azar. Los SNV heredables de
-  la población inicial usan la matriz de frecuencias de REQ-IND-60 a REQ-IND-65.
-  Las demás clases y las mutaciones *de novo* posteriores pueden configurar, por
-  clase, una cantidad media esperada de eventos o una densidad por base,
-  kilobase o megabase.
+- **REQ-IND-04.** Los cambios deben poder crearse al azar. Los SNV y los
+  *indels* pequeños heredables de la población inicial **compartidos por la
+  población** usan la matriz de variantes pequeñas de REQ-IND-60 a REQ-IND-65 y
+  REQ-IND-69 a REQ-IND-71. Las demás clases —incluidos los *indels* **privados
+  de un individuo**— y las mutaciones *de novo* posteriores pueden configurar,
+  por clase, una cantidad media esperada de eventos o una densidad por base,
+  kilobase o megabase. *Nota del 03/11/2026 (indels poblacionales): hasta esta fecha decía «Los SNV heredables de la población inicial
+  usan la matriz de frecuencias de REQ-IND-60 a REQ-IND-65. Las demás clases y
+  las mutaciones de novo posteriores pueden configurar…».*
 - **REQ-IND-05.** Los cambios también deben poder definirse de forma concreta en
   el fichero general de configuración.
 - **REQ-IND-06.** El sistema debe poder simular ploidías enteras de 1 a 10
@@ -1887,10 +1990,12 @@ expansión frente a contracción, pero no el tamaño del salto.
   misma ploidía efectiva para un cromosoma o *scaffold* dado.
 - **REQ-IND-08.** En esta primera aproximación, no se deben permitir cambios de
   ploidía entre individuos de una misma ejecución.
-- **REQ-IND-09.** La cantidad media esperada o densidad de *indels*, variantes
-  estructurales y mutaciones *de novo* debe poder tener un valor global y valores
-  específicos para los individuos que se indiquen. Los SNV iniciales usan una
-  frecuencia por población y solo admiten restricciones genotípicas por individuo.
+- **REQ-IND-09.** La cantidad media esperada o densidad de *indels* privados de
+  un individuo, variantes estructurales y mutaciones *de novo* debe poder tener
+  un valor global y valores específicos para los individuos que se indiquen. Los
+  SNV y los *indels* pequeños poblacionales iniciales usan una frecuencia por
+  población y solo admiten restricciones genotípicas por individuo. *Nota del 03/11/2026 (indels poblacionales): decía «de indels, variantes estructurales y mutaciones de novo» y
+  «Los SNV iniciales usan una frecuencia por población».*
 - **REQ-IND-10.** Un valor específico de cantidad media esperada o densidad debe
   sustituir al valor global únicamente para el individuo correspondiente.
 - **REQ-IND-11.** La frecuencia alélica debe representar la proporción de copias
@@ -2122,32 +2227,78 @@ expansión frente a contracción, pero no el tamaño del salto.
 - **REQ-IND-59.** Una inserción aleatoria nueva debe contener solo A, C, G y T.
   Una inserción configurada explícitamente o copiada desde una secuencia
   existente puede contener `N` y debe conservarla exactamente.
-- **REQ-IND-60.** Cada fila de una matriz de frecuencias SNV debe identificar un
-  alelo `ALT` A, C, G o T distinto del `REF` A, C, G o T de la referencia exacta,
-  con `contig`, `position`, `ref`, `alt`, `population_id` y `alt_af`. La única
-  semántica aceptada es la frecuencia ALT; no se aceptan ni convierten MAF, DAF,
-  `AC/AN` o valores ausentes. `position` usa base 1 cerrada y el nombre de
-  secuencia debe coincidir literalmente con el FASTA. Un locus multialélico
-  suministrado puede ocupar varias filas, pero no puede repetir un alelo ni
-  discrepar en `REF`; se exige una fila por combinación `ALT`×población. Cada
-  `alt_af` debe ser un `f64` finito en `[0,1]` y puede usar notación decimal o
-  científica. Para cada población, la suma ALT no debe superar 1 fuera de la
-  tolerancia general; el resto es la frecuencia de referencia. Un exceso dentro
-  de la tolerancia se normaliza y registra; uno mayor se rechaza.
+- **REQ-IND-60.** Cada fila de la matriz de variantes pequeñas debe identificar
+  un alelo `ALT` de un **SNV** o de un ***indel* pequeño anclado** respecto de la
+  referencia exacta, con `contig`, `position`, `ref`, `alt`, `population_id` y
+  `alt_af`. Un SNV tiene `REF` y `ALT` de una sola base A, C, G o T, distintas.
+  Un *indel* usa la **forma VCF anclada**, en coordenadas de la referencia de la
+  matriz: `position` es la base de anclaje; una deleción tiene `REF` = ancla
+  seguida de las bases borradas y `ALT` = ancla, y una inserción `REF` = ancla y
+  `ALT` = ancla seguida de las bases nuevas. Cualquier otra forma —alelo
+  complejo, sustitución de varias bases, ancla a la derecha— se rechaza. `REF` y
+  `ALT` solo admiten A, C, G y T, sin `N` ni otra letra, aunque REQ-IND-58
+  tolere `N` dentro de una deleción directa: el ancla y la comparación de
+  normalización necesitan bases concretas. `REF` debe coincidir literalmente con
+  la referencia. Una fila *indel* debe llegar **normalizada** —alineada a la
+  izquierda y mínima—: la deleción de las bases `D` tras el ancla `a` lo está
+  si `a` es distinta de la última base de `D`, y la inserción de las bases `I`
+  tras `a`, si la última base de `I` es distinta de `a`. Una fila sin normalizar
+  se rechaza con un diagnóstico que **muestra su forma normalizada**; la matriz
+  nunca se normaliza en silencio, porque podría fundir dos filas distintas de la
+  entrada en una sola variante. La **secuencia nueva** —las bases borradas o
+  insertadas— mide entre 1 y el umbral efectivo de REQ-CONF-55 menos 1 (49 con
+  el umbral por omisión). Cada ejecución valida las filas contra su propio
+  umbral efectivo y la matriz no guarda umbral: una fila igual o mayor se
+  rechaza, no se reclasifica como estructural. La inserción no puede ir tras la
+  última base y la deleción deja al menos una base a cada lado (REQ-IND-40/41).
+  La única semántica aceptada es la frecuencia ALT; no se aceptan ni convierten
+  MAF, DAF, `AC/AN` o valores ausentes. `position` usa base 1 cerrada y el
+  nombre de secuencia debe coincidir literalmente con el FASTA. **Las filas
+  cuyos intervalos `REF` —contando la base de anclaje— comparten alguna base
+  forman, de forma transitiva, un locus compuesto**; dos filas solo adyacentes,
+  sin base común, quedan separadas. Un locus de SNV de hoy es un locus compuesto
+  de una sola posición. Un locus compuesto no puede repetir un alelo y exige una
+  fila por combinación `ALT`×población. Cada `alt_af` debe ser un `f64` finito
+  en `[0,1]` y puede usar notación decimal o científica. Para cada población, la
+  suma de los ALT del locus compuesto no debe superar 1 fuera de la tolerancia
+  general; el resto es la frecuencia de referencia. Un exceso dentro de la
+  tolerancia se normaliza y registra; uno mayor se rechaza. *Nota del 03/11/2026 (indels poblacionales): hasta esta fecha cada fila identificaba «un alelo `ALT` A, C, G o T
+  distinto del `REF` A, C, G o T de la referencia exacta», y «Un locus
+  multialélico suministrado puede ocupar varias filas, pero no puede repetir un
+  alelo ni discrepar en `REF`»; la suma se hacía por `(población, contig,
+  posición, ref)`.*
 - **REQ-IND-61.** Al generar la matriz, el sistema debe seleccionar loci válidos
   sin reemplazo conforme al número de candidatos y a la distribución espacial,
   obtener `REF` de la referencia, elegir un único `ALT` mediante el espectro de
   sustituciones y asignar frecuencias por población mediante el espectro
-  alélico efectivo. F2 genera solo loci bialélicos. `uniform` es el único perfil
+  alélico efectivo. Genera **SNV bialélicos** y, si se declara la tabla de
+  *indels* de REQ-CONF-129, ***indels* pequeños normalizados por construcción**,
+  bialélicos cada uno. Los SNV y los *indels* se eligen con selecciones
+  independientes: cuando un *indel* y un SNV generados se solapan forman un locus
+  compuesto (REQ-IND-60) cuyas frecuencias se reparten **por el resto** —
+  recorriendo sus alelos en orden canónico, la frecuencia efectiva de cada uno
+  es la sorteada multiplicada por uno menos la suma de las efectivas de los
+  anteriores—, de modo que la suma nunca pasa de 1 y nada se reintenta ni falla;
+  se publican la frecuencia sorteada y la efectiva. Un locus de SNV solo no se
+  toca. **Ninguna fila generada toca un microsatélite del catálogo** con la regla
+  de REQ-IND-70. `uniform` es el único perfil
   espacial incorporado; `weighted_regions` usa intervalos base 1 cerrados no
   solapados, pesos finitos no negativos y un `outside_weight` explícito. La
   probabilidad por base es proporcional a su peso, peso cero la excluye y debe
   quedar espacio positivo. En modo `exact`, cada población realiza una
   permutación independiente del conjunto completo de `variant_id` canónicos
-  antes de asociar las cuotas del espectro. No debe situar SNV sobre `N`.
+  antes de asociar las cuotas del espectro. No debe situar SNV sobre `N` ni
+  generar un *indel* cuyo `REF` o cuyo `ALT` contenga `N`. *Nota del 03/11/2026 (indels poblacionales): hasta esta fecha decía «F2 genera solo loci bialélicos» y no
+  mencionaba los indels ni los microsatélites.*
 - **REQ-IND-62.** Para crear individuos desde una matriz de frecuencias, el
-  sistema debe muestrear en cada locus los alelos de sus copias conforme a la
-  población de origen y al modelo genotípico efectivo. Con Hardy-Weinberg, las
+  sistema debe muestrear en cada locus —el locus compuesto de REQ-IND-60— los
+  alelos de sus copias conforme a la población de origen y al modelo genotípico
+  efectivo. **Cada copia recibe uno solo de los alelos del locus o la
+  referencia.** Los *indels* de la matriz se aplican a las copias como eventos
+  por copia, **después** de los SNV de la matriz —que conservan su orden de
+  hoy— y antes de los eventos directos, en **orden decreciente de posición de
+  referencia**, de modo que cada uno encuentra sus coordenadas vigentes iguales
+  a las de la referencia. Con Hardy-Weinberg, las
   copias se muestrean de forma independiente; en diploides con `F`, deben usarse
   las fórmulas bialélicas o multialélicas ya fijadas en REQ-EVO-47/48. La
   composición obtenida debe permutarse reproduciblemente entre copias y
@@ -2156,7 +2307,8 @@ expansión frente a contracción, pero no el tamaño del salto.
   explícito incompatible bloquea por defecto; la opción específica
   `--allow-incompatible-genotypes` puede conservarlo como restricción forzada y
   trazada sin modificar la matriz, pero nunca relaja referencia, coordenadas,
-  alelos, ploidía, dosis, formato, sumas o publicación segura.
+  alelos, ploidía, dosis, formato, sumas o publicación segura. *Nota del 03/11/2026 (indels poblacionales): se añadieron el locus compuesto, la regla de un alelo por copia y el
+  orden de aplicación de los indels.*
 - **REQ-IND-63.** La misma matriz o sus mismos parámetros generadores, la misma
   semilla, los mismos IDs de población e individuo y la misma versión deben
   reproducir matriz, genotipos y fase. Añadir individuos no debe cambiar la
@@ -2164,20 +2316,27 @@ expansión frente a contracción, pero no el tamaño del salto.
   cambiar posiciones, alelos ni frecuencias preexistentes y reordenar filas no
   debe cambiar ningún resultado. Deben existir subsemillas separadas para
   selección de loci, `ALT` por variante, frecuencia por población/variante,
-  genotipo por población/individuo/variante y fase por individuo/variante. Sus
+  genotipo por población/individuo/variante y fase por individuo/variante, y,
+  en el generador de *indels*, para su recuento, la selección de sus anclas, la
+  clase y la longitud de cada uno y el contenido de cada inserción. Sus
   nombres, versión y algoritmo consumidor deben registrarse. El sorteo de ALT
   debe identificarse solo mediante datos ya conocidos antes de obtener ALT. El
   modo `exact` debe separar también el
   flujo que asigna filas a variantes del que sortea el valor dentro del
   intervalo por población y variante. No se promete estabilidad de prefijo al
-  cambiar el número o la distribución espacial de loci.
+  cambiar el número o la distribución espacial de loci. *Nota del 03/11/2026 (indels poblacionales): se añadieron las subsemillas del generador de indels.*
 - **REQ-IND-64.** En una misma población inicial, el modo de matriz de frecuencias
   SNV y la generación inicial de SNP por cantidad o densidad individual son
   mutuamente excluyentes. Los SNV explícitos pueden actuar como restricciones
   individuales, pero una contradicción con la matriz o el modelo genotípico debe
   rechazarse antes de crear individuos. Las mutaciones *de novo* posteriores
   conservan sus propias tasas y no modifican retroactivamente la matriz inicial.
-- **REQ-IND-65.** Para cada población y locus, el sistema debe conservar las
+  La relación entre los *indels* de la matriz y los *indels* privados de un
+  individuo generados por cantidad o densidad queda para la planificación de
+  F6.5.a, donde nacen estos últimos. *Nota del 03/11/2026 (indels poblacionales): se añadió la última frase.*
+- **REQ-IND-65.** Para cada población y locus —el locus compuesto de
+  REQ-IND-60, con su tramo y sus alelos expresados como cadenas—, el sistema
+  debe conservar las
   frecuencias objetivo de la matriz, el modelo Hardy-Weinberg o `F`, el número de
   copias observadas, los recuentos y frecuencias realizados y, cuando proceda,
   los genotipos esperados y realizados. La variación por tamaño finito debe
@@ -2187,6 +2346,102 @@ expansión frente a contracción, pero no el tamaño del salto.
   separadamente como ausente por deleción. Los recuentos y frecuencias REF/ALT
   realizadas usan solo las copias que conservan la coordenada; el resumen debe
   declarar tanto el denominador efectivo como el número total de copias.
+
+  Las filas de la matriz que un microsatélite **absorbe** (REQ-IND-70) no
+  figuran en estas estadísticas: sus copias se cuentan con las del
+  microsatélite. *Nota del 03/11/2026 (indels poblacionales): se añadieron el locus compuesto y la exclusión de las filas absorbidas.*
+
+- **REQ-IND-69.** En una secuencia en la que la matriz activa tenga **alguna
+  fila *indel***, absorbida o no por un microsatélite, las **inserciones y
+  deleciones escritas a mano** (`[[direct_events]]`) deben rechazarse antes de
+  sortear, nombrando el evento y la fila. También debe rechazarse un **SNP
+  escrito a mano dentro del intervalo `REF`** de un locus compuesto que contenga
+  un *indel*, y un **SNP escrito a mano dentro de un microsatélite que haya
+  absorbido un *indel* de la matriz** (REQ-IND-70): esta regla **manda** sobre
+  la del alelo de la referencia con el SNP aplicado (decisión del responsable,
+  03/11/2026). Los SNP escritos a mano fuera de esos loci se admiten, porque se
+  anclan a la referencia. La regla se decide solo con lo que el usuario escribió
+  y la matriz, sin semilla, de modo que el significado de un documento no
+  depende del sorteo. En las secuencias sin filas *indel* sigue rigiendo
+  DTC-080 (un SNV de la matriz borrado por una deleción directa). *Nuevo el
+  03/11/2026 (decisión DP-IND-03 del responsable, 28/10/2026).*
+- **REQ-IND-70.** Las variantes de la matriz y los **microsatélites del
+  catálogo** (REQ-REF-38) se relacionan así:
+
+  - **Qué es tocar un microsatélite.** Con el tracto en las bases `S` a `E`
+    (base 1, cerrado) y una fila anclada en la base `p`: un SNV lo toca si
+    `S ≤ p ≤ E`; una deleción de `k` bases, que borra de `p+1` a `p+k`, lo toca
+    si ese tramo comparte alguna base con `S..E`; una inserción, que va entre
+    `p` y `p+1`, lo toca si `S−1 ≤ p ≤ E`, es decir, si inserta dentro del tracto
+    o en uno de sus bordes. Un locus compuesto toca un microsatélite si lo toca
+    alguna de sus filas. Una variante en la base anterior que no cambia el
+    tracto —un SNV en `S−1`— no lo toca. La regla se enuncia una sola vez y la
+    usan todos: la absorción, la retirada, el rechazo frente a un declarado con
+    alelos escritos y la exclusión del generador. Existe porque, al alinear a la
+    izquierda, la deleción o la inserción de una unidad entera queda anclada
+    **fuera** del tracto, en la base anterior, y la posición de la fila no la ve.
+  - **Absorción.** Un locus compuesto que toca **exactamente un**
+    microsatélite y cuyas filas **caben todas** en él —cada SNV cambia una base
+    del tracto, cada inserción va dentro o en un borde y cada deleción borra solo
+    bases del tracto— deja de ser un locus de la matriz y **pasa a ser parte del
+    locus del microsatélite**: cada fila aporta un alelo más, cuya secuencia es
+    el tracto de la referencia con la variante aplicada, y cada copia lleva uno
+    solo de los alelos del locus —una longitud del abanico o un alelo
+    absorbido—. Absorben los **detectados** y los **declarados que generan sus
+    alelos por deslizamiento**, propio o heredado de la sección de
+    microsatélites. Las frecuencias son las de REQ-IND-66; el sorteo es el del
+    microsatélite (DTC-100), con el vector de la población del individuo; las
+    filas absorbidas no se sortean además como loci de la matriz.
+  - **Lo que no cabe.** Una deleción que borra bases a los dos lados de un
+    borde, un locus compuesto con alguna fila que no toca el tracto o un locus
+    compuesto que toca dos microsatélites **no se absorben**: los detectados
+    tocados se **retiran** del catálogo con la regla y la publicación de
+    REQ-CONF-143, y las filas siguen como variantes ordinarias de la matriz. Si
+    uno de los tocados es un declarado, el escenario se rechaza como hoy
+    (decisión S-32), nombrando el locus y la fila (decidido por el responsable
+    el 03/11/2026).
+  - **Declarado con alelos escritos a mano.** Una fila que lo toca rechaza el
+    escenario como hoy (S-32), nombrando el locus y la fila: absorberla obligaría
+    a rebajar frecuencias que el usuario escribió, y la vía para él es escribir la
+    variante dentro de un alelo.
+  - **SNP escrito a mano dentro de un microsatélite.** Dentro de un detectado o
+    de un declarado con deslizamiento, el SNP no retira ni rechaza nada: la
+    copia que lo lleva **toma el alelo de la referencia con los SNP escritos a
+    mano en esa copia aplicados**. El sorteo de esa copia se hace igual —no mueve
+    el azar de nadie más— y su resultado se sustituye; el alelo se publica con un
+    origen propio (REQ-MAN-95) y se cuenta. Distorsiona la frecuencia realizada
+    en tantas copias como SNP escritos haya, y eso se publica. Dentro de un
+    declarado con alelos escritos a mano, el rechazo de hoy (S-32). **Esta regla
+    vale solo para un microsatélite que no contenga ningún *indel* de la
+    matriz:** dentro de uno que haya absorbido un *indel*, el SNP escrito a mano
+    se rechaza, porque manda REQ-IND-69 (decisión del responsable, 03/11/2026).
+  - **Lo que no cambia.** Las inserciones y deleciones escritas a mano dentro de
+    un microsatélite se siguen rechazando en la cadena de segmentos (S-32), porque
+    se declaran en coordenadas vigentes; REQ-IND-69 impide mezclarlas con
+    *indels* de la matriz en la misma secuencia.
+
+  La clasificación de las filas frente al catálogo recorre a la vez las dos
+  listas ordenadas, en tiempo lineal, nunca cada fila contra cada locus. Como
+  ninguna fila generada toca un microsatélite (REQ-IND-61), la absorción y la
+  retirada solo las provocan filas suministradas o reutilizadas, y no dependen
+  de la semilla. *Nuevo el 03/11/2026 (decisión del responsable del 28/10/2026
+  que sustituyó DP-IND-13, tarea DTF-066 y decisiones DP-IND-15, 16, 17, 18 y
+  19 del 03/11/2026). Las limitaciones que conlleva se publican con REQ-MAN-98.*
+- **REQ-IND-71.** Antes de sortear, debe rechazarse un locus compuesto de la
+  matriz cuya enumeración de genotipos —`C(n+P−1, P)` con `n` alelos, contando
+  la referencia, y ploidía `P`— **supere 10 000**, con un diagnóstico que nombre
+  el locus, su número de alelos, la ploidía y la cuenta. Debe rechazarse
+  igualmente un locus con **más de 255 alelos alternativos**, porque el índice
+  de alelo ocupa un byte (256 valores contando la referencia): sin este segundo
+  límite, un haploide, en el que `n` alelos dan solo `n` genotipos, pasaría la
+  cota y fallaría después. La cota es una
+  **constante del programa**, no un parámetro, y alcanza solo a los loci que
+  siguen en la matriz: uno absorbido por un microsatélite no enumera genotipos.
+  Razón de la cifra: el mayor caso de hoy, un SNV de cuatro alelos con ploidía
+  10, da 286; con 10 000, un diploide admite unos 140 alelos, un tetraploide unos
+  20 y una ploidía 10, unos 7. Sin cota, una cadena de filas solapadas podría
+  pedir millones de filas en la configuración efectiva. *Nuevo el 03/11/2026
+  (decisión DP-IND-12 del responsable).*
 
 El espectro de frecuencias alélicas es una tabla versionada de componentes no
 solapados. Cada componente es un valor `fixed` de `[0,1]` o un intervalo
@@ -2245,7 +2500,8 @@ canónico tiene exactamente la cabecera `variant_id`, `contig`, `position`, `ref
 `contig`, `position`, `ref` y `alt`, por lo que es común a todas las poblaciones;
 `source_id` es opcional en la entrada y se publica vacío cuando no existe. Las
 filas se ordenan por el orden de secuencias del FASTA, posición ascendente,
-`ref`, `alt` y `population_id` léxico. El JSON declara versión, la identidad
+`ref`, `alt` y `population_id` léxico; `ref` y `alt` se comparan como cadenas,
+byte a byte, de modo que con filas de una base el orden es el de siempre. El JSON declara versión, la identidad
 preparada de referencia (`reference_id` y huella canónica de
 ID+secuencias+bases) y, por separado, el SHA-256 físico observado del FASTA,
 además de coordenadas y poblaciones,
@@ -2270,6 +2526,13 @@ obligatorios
 las filas TSV. Los campos adicionales se rechazan hasta que una fase posterior
 los necesite.
 
+*Nota del 03/11/2026 (indels poblacionales).* Con filas *indel*, el TSV
+conserva sus ocho columnas y el JSON sigue declarando `schema_version = "1"`:
+por la regla de la etapa alfa (nota del 28/10/2026 de DTC-036), lo que la
+entrega 1 del plan de *indels* necesite añadirle se retoca en esa misma versión.
+La gramática de una fila *indel* es la de REQ-IND-60; la agrupación en loci
+compuestos se deriva de las filas y no se escribe en el TSV.
+
 La configuración general usa una única tabla `[population_snvs]` con
 `mode = "supplied"`, `"reuse"` o `"generate"`. El modo `supplied` exige
 `input_path`; `reuse` exige `metadata_path`; `generate` no admite rutas y sus
@@ -2290,6 +2553,21 @@ el intervalo semiabierto `[min_alt_af,max_alt_af)`, sin producir 0 ni 1.
 `end` y `weight`, en coordenadas base 1 cerradas. F2.2.5 no admite otros
 perfiles de frecuencia o sustitución: los espectros fijo, lineal, logarítmico y
 los perfiles humanos pertenecen a F2.2.6.
+
+La tabla opcional `[population_snvs.generate.indels]` (REQ-CONF-129) pide
+además *indels*; sin ella, el generador produce exactamente lo de hoy. Hereda
+del padre el `count_mode` —y declara el mismo campo de cantidad que el padre
+según ese modo: `locus_count` o `mean_loci` / `mean_density_per_base`—, la
+distribución espacial con sus regiones y pesos, menos las bases que tocarían un
+microsatélite (REQ-IND-70), y el espectro de frecuencias de cada población.
+Declara `insertion_fraction` (probabilidad de que un *indel* sea inserción, 0,34
+por omisión), `length_geometric_p` (parámetro de la geométrica truncada en
+`[1, max_length]` de la longitud de la secuencia nueva, 0,30 por omisión) y
+`max_length` (umbral efectivo menos 1 por omisión, y nunca mayor). **Los dos
+primeros valores por omisión son los de Montgomery y col. (2013)** y se
+publican con su cita y sus avisos (REQ-CONF-129, DTC-106). El contenido de una inserción son bases A, C, G y T
+uniformes, salvo la última, que se elige entre las tres distintas del ancla para
+que la fila salga normalizada.
 
 El identificador de individuo distingue a una entidad biológica simulada. Es
 distinto del identificador de un evento de muestreo, que distingue una
@@ -2724,12 +3002,22 @@ muestra. Estos ámbitos deben identificarse siempre de forma explícita.
   cualquier variante. F5 no genera variantes fuera de sus bloques ni absorbe
   los SNP independientes de fases anteriores: estos conservan su procedencia y
   no participan en H×S, q o LD F5.
-- **REQ-EVO-42.** Los bloques F5 contienen exclusivamente SNP bialélicos. F6
-  puede asociar *indels*, microsatélites, otras repeticiones en tándem o
-  variantes estructurales con esa verdad fundadora según su contrato propio,
+- **REQ-EVO-42.** Los bloques F5 contienen SNP bialélicos y, si el perfil lo
+  declara (`indel_sites`, DTC-107), ***indels* pequeños bialélicos no
+  solapados** entre sí ni con los SNP del bloque. Esa limitación —ningún SNP
+  dentro de una deleción en la población fundadora, y deleciones acortadas o
+  convertidas en SNP cuando los sitios están muy juntos— **se avisa** en la
+  documentación, en la configuración efectiva y en el manifiesto de toda
+  ejecución F5 con *indels*, junto con el recuento de sitios que quedaron como
+  SNP por no caber la deleción. F6 puede asociar microsatélites, otras
+  repeticiones en tándem o variantes estructurales con esa verdad fundadora
+  según su contrato propio,
   conservando reglas de solapamiento, puntos de ruptura y compatibilidad
   estructural. Esa extensión no modifica los haplotipos SNP, perfiles ni
   tolerancias de F5 y no introduce elementos transponibles como clase funcional.
+  *Nota del 03/11/2026 (indels poblacionales): decía «Los bloques F5 contienen exclusivamente SNP bialélicos. F6
+  puede asociar indels, microsatélites…» (decisión 3 del responsable,
+  27/10/2026, y DP-IND-11, 28/10/2026).*
 - **REQ-EVO-43.** Los bloques F5 definen exclusivamente la asociación
   haplotípica inicial intrabloque. F5 no impone continuidad de donante ni LD
   objetivo entre bloques y no rompe los haplotipos fundadores. F7.1 introduce la
@@ -2922,13 +3210,14 @@ muestra. Estos ámbitos deben identificarse siempre de forma explícita.
   aparece como `f5.seed` en ambos JSON, es una cadena de exactamente 64
   hexadecimales minúsculos y coincide con la semilla efectiva del general. F5 usa configuración general
   v3, escenario F5 v1, configuración efectiva v5 y manifiesto general v5; las
-  versiones general v2, efectiva v4 y manifiesto v4 permanecen inmutables y no
-  pueden representar F5. El enlace ausente, repetido o expresado como lista se
+  versiones general v2, efectiva v4 y manifiesto v4 no se amplían para
+  representar F5 y no pueden representarlo. El enlace ausente, repetido o expresado como lista se
   rechaza. Los bloques y
   posiciones son comunes a las subpoblaciones; cada bloque contiene al menos dos
-  SNP bialélicos A/C/G/T y cada subpoblación genera sus propios haplotipos y
-  frecuencias. F5 no admite panel externo, SV, indels, recombinación, mosaicos,
-  genealogía ni continuidad de donante entre bloques. F6 incorpora SV y F7.1 la
+  sitios bialélicos —SNP A/C/G/T o, si el perfil declara `indel_sites`,
+  *indels* pequeños (REQ-EVO-42)— y cada subpoblación genera sus propios
+  haplotipos y frecuencias. F5 no admite panel externo, SV, recombinación,
+  mosaicos, genealogía ni continuidad de donante entre bloques. F6 incorpora SV y F7.1 la
   primera meiosis. Los bloques pueden ser adyacentes, pero no solapar ni cruzar
   N o exclusiones. Tamaño y gaps SNP proceden de perfiles versionados. La
   extensión exige exactamente uno de `block_count`, `covered_bases` o
@@ -2939,9 +3228,15 @@ muestra. Estos ámbitos deben identificarse siempre de forma explícita.
   longitudes debe ser exactamente `target_bases` en los dos modos de bases; en
   `block_count`, el número de bloques debe ser exactamente el solicitado y la
   cobertura realizada se informa. Ningún objetivo se reduce. F5 no consume la
-  matriz SNV independiente ni un panel o haplotipo suministrado.
-- **REQ-EVO-75.** Por bloque y subpoblación, F5 obtiene marginales SNP desde un
-  espectro configurable y una distribución finita de haplotipos desde un perfil
+  matriz SNV independiente ni un panel o haplotipo suministrado. *Nota del 03/11/2026 (indels poblacionales): decía «las versiones general v2, efectiva v4 y manifiesto v4
+  permanecen inmutables y no pueden representar F5», «al menos dos SNP
+  bialélicos A/C/G/T» y «F5 no admite panel externo, SV, indels, …». La
+  inmutabilidad se escribió para separar F5 de esas versiones; por la regla de
+  la etapa alfa (nota del 28/10/2026 de DTC-036), la efectiva v4 y el
+  manifiesto v4 sí se retocan in situ para la matriz con indels, que no es
+  F5.*
+- **REQ-EVO-75.** Por bloque y subpoblación, F5 obtiene marginales por sitio
+  —SNP o *indel*, del mismo espectro— desde un espectro configurable y una distribución finita de haplotipos desde un perfil
   independiente. El perfil `r2(d)` usa intervalos físicos cerrados, disjuntos y
   sin huecos que cubren todas las distancias enteras de `1` a la longitud máxima
   admitida menos uno; cada fila fija media objetivo y tolerancia absoluta `0,05`.
@@ -2954,7 +3249,10 @@ muestra. Estos ámbitos deben identificarse siempre de forma explícita.
   coinciden y negativo en otro caso; el equilibrio de signos es esperado, no una
   cuota. Las filas `weight` de los cuatro perfiles probabilísticos son
   probabilidades en orden canónico: suman 1 conforme a DTC-049 o se rechazan;
-  no se interpretan como pesos relativos sin normalización trazada.
+  no se interpretan como pesos relativos sin normalización trazada. Un sitio
+  *indel* es bialélico como un SNP y entra igual en marginales, polaridades, D y
+  `r²(d)`, con la distancia medida entre anclas; donde este requisito dice SNP
+  se entiende sitio. *Nota del 03/11/2026 (indels poblacionales): decía «marginales SNP» y no mencionaba los sitios indel.*
 - **REQ-EVO-76.** La búsqueda satisface marginales y LD con límites, tolerancia,
   orden de desempate y mejor intento definidos en DTC-089. Al agotar el límite
   configurable falla sin relajación y conserva diagnóstico completo. Fundadores
@@ -2998,6 +3296,16 @@ muestra. Estos ámbitos deben identificarse siempre de forma explícita.
   perfiles externos, RAM detectada ni DTPD-115 para admitir. El éxito incluye,
   además de los siete TSV, la proyección fundadora obligatoria
   `outputs/truth.jsonl` v2 con enlace, tamaño, SHA-256 y versión de proyección.
+  Con `indel_sites` (DTC-107) siguen siendo siete TSV y se **retocan in situ**,
+  por la regla de la etapa alfa, los metadatos de perfil v1 y v2, el contrato
+  de sitios `f5-02-sites-v1` (`ref` y `alt` como cadenas), la verdad F5 v2
+  (`case_kind` `indel` además de `snp`) y el documento F5 v5. Las filas de azar
+  nuevas entran en los catálogos `f5-rng-catalog-v1` y `v2`, lo que cambia la
+  huella del catálogo que publica **toda** ejecución F5, con o sin *indels*
+  (decisión DP-IND-10 (a) del responsable, 03/11/2026); la admisión de recursos
+  sigue llamándose `f5-resource-accounting-v9` y gana un término que vale cero
+  sin `indel_sites`. Sin `indel_sites`, los siete TSV y la verdad publican los
+  bytes de hoy. *Nota del 03/11/2026 (indels poblacionales): se añadió el párrafo sobre `indel_sites`.*
   `truth.jsonl` v1 permanece histórico e inmutable y no puede publicarse como
   verdad F5. Todos los escalares del preflight conservados en configuración
   efectiva y manifiesto deben coincidir exactamente entre ambas copias.
@@ -5131,7 +5439,12 @@ comparten una política de aceptación.
   valor. Debe rechazar VCF y semánticas de frecuencia
   alternativas. Sobre corpus y generador independientes debe comparar matriz,
   frecuencias y genotipos esperados y realizados sin exigir que una muestra
-  finita reproduzca exactamente las frecuencias objetivo.
+  finita reproduzca exactamente las frecuencias objetivo. Con *indels* debe
+  comprobar además la forma anclada, las bases, la normalización, los bordes y
+  el umbral de cada fila *indel*; la agrupación en loci compuestos —con
+  transitividad y sin contar como solape la mera adyacencia—; la suma por locus
+  compuesto; el reparto por el resto de la matriz generada; la cota de
+  REQ-IND-71 y la regla de tocar de REQ-IND-70. *Nota del 03/11/2026 (indels poblacionales): se añadió la última frase.*
 - **REQ-VAL-56.** La validación F5 debe usar un oráculo independiente del
   constructor. Debe releer los siete TSV y reconstruir layout, elegibilidad,
   objetivo racional exacto, H×S, q, marginales, polaridades, D y `r²`; comprobar
@@ -5677,7 +5990,17 @@ VCF y no constituya un experimento de secuenciación.
   algoritmo consumidor; modelo Hardy-Weinberg o `F`; loci sorteados, descartes
   globales, loci activos y repartos antes/después; frecuencias y genotipos
   esperados y realizados; y toda autorización de genotipo incompatible o matriz
-  vacía.
+  vacía. Con *indels*, registra además el tramo de cada locus compuesto, la
+  auditoría del reparto por el resto (frecuencias sorteada y efectiva de cada
+  alelo), los parámetros declarados y efectivos de la tabla de *indels* con la
+  **cita y los avisos** de la fuente de sus valores por omisión (REQ-CONF-129), las filas que
+  absorbió un microsatélite (que salen de las estadísticas por locus) y las
+  **limitaciones declaradas** del generador: no da preferencia a homopolímeros
+  ni repeticiones porque esa variación pertenece al modelo de microsatélites; en
+  un genoma simulado solo varían los tractos plantados; y los tramos repetidos
+  por debajo del suelo de copias de la detección (REQ-REF-39) no varían por
+  deslizamiento ni reciben preferencia, aunque en datos reales concentran buena
+  parte de los *indels* de 1 pb (Montgomery y col., 2013). *Nota del 03/11/2026 (indels poblacionales): se añadió la frase sobre los indels.*
 - **REQ-MAN-92.** F5 debe registrar escenario, referencia, subpoblaciones,
   la semilla como `f5.seed` hex64 idéntica a la raíz efectiva/general, los cinco
   perfiles, máscara, elegibles, objetivo racional/layout, marginales,
@@ -5958,7 +6281,10 @@ decisión y versión, no una elección durante la implementación.
   descartes y distribuciones sin crear individuos. Las confirmaciones de
   genotipos incompatibles y matriz vacía deben mostrar individuos/loci o el
   resumen afectado y traducirse a los argumentos específicos, nunca a un
-  `--force` general.
+  `--force` general. Con *indels*, Marimo debe ofrecer los controles de la tabla
+  `[population_snvs.generate.indels]` y previsualizar una matriz suministrada
+  con filas *indel* y sus sumas por locus compuesto; la versión del documento la
+  sigue decidiendo solo la sección de microsatélites. *Nota del 03/11/2026 (indels poblacionales): se añadió la frase sobre los indels.*
 - **REQ-UI-15.** En F5, Marimo debe editar todos los campos del escenario
   poblacional sintético: referencia, subpoblaciones, perfiles versionados y sus
   hashes, máscara, objetivo exclusivo de bloques, límites y presupuestos,
@@ -5986,7 +6312,7 @@ observará el resultado, sin crear obligaciones adicionales.
 |---|---|---|---|
 | Admisión | ¿La petición y sus ficheros forman una ejecución inequívoca? | REQ-CONF-01 a REQ-CONF-130, REQ-FMT-01 a REQ-FMT-07 y REQ-NOF-01 a REQ-NOF-08 | ACE-01, ACE-23, ACE-35, ACE-36, ACE-105, ACE-111, ACE-112 y ACE-116 |
 | Referencias | ¿Qué secuencias y sistemas de coordenadas sostienen la verdad? | REQ-REF-01 a REQ-REF-40 | ACE-02 a ACE-08, ACE-95, ACE-110, ACE-112, ACE-113 y ACE-121 |
-| Construcción de individuos | ¿Qué genomas faseados existen antes de observarlos? | REQ-IND-01 a REQ-IND-65, REQ-DIR-01 a REQ-DIR-05 y REQ-MUT-01 a REQ-MUT-15 | ACE-09 a ACE-12, ACE-28 a ACE-32, ACE-79 a ACE-81, ACE-95, ACE-96, ACE-103, ACE-107, ACE-109 a ACE-111 y ACE-116/117 |
+| Construcción de individuos | ¿Qué genomas faseados existen antes de observarlos? | REQ-IND-01 a REQ-IND-65, REQ-IND-69 a REQ-IND-71, REQ-DIR-01 a REQ-DIR-05 y REQ-MUT-01 a REQ-MUT-15 | ACE-09 a ACE-12, ACE-28 a ACE-32, ACE-79 a ACE-81, ACE-95, ACE-96, ACE-103, ACE-107, ACE-109 a ACE-111 y ACE-116/117 |
 | Inicialización poblacional | ¿Qué población inicial se deriva de las frecuencias y restricciones declaradas? | REQ-EVO-01 a REQ-EVO-52 y REQ-POB-01 a REQ-POB-03 | ACE-11, ACE-13, ACE-26, ACE-88 a ACE-90, ACE-104 y ACE-105 |
 | Evolución | ¿Cómo cambia el estado poblacional entre generaciones? | REQ-EVO-53 a REQ-EVO-78, REQ-REP-01 a REQ-REP-26, REQ-MIG-01 a REQ-MIG-09, REQ-SEL-01 a REQ-SEL-17 y REQ-REC-01 a REQ-REC-29 | ACE-13, ACE-24 a ACE-28, ACE-76 a ACE-87 y ACE-117 |
 | Familias y cruces | ¿Qué individuos intermedios y descendientes forman cada familia? | REQ-CRU-01 a REQ-CRU-45, junto con las reglas aplicables de REQ-REP-01 a REQ-REP-26 y REQ-REC-01 a REQ-REC-29 | ACE-14, ACE-27, ACE-75, ACE-85, ACE-87, ACE-97, ACE-98 y ACE-106 |
@@ -6056,7 +6382,7 @@ pendientes.
 | **ACE-07. Diferencias entre referencias** | Cada nueva referencia estructural difiere de su referencia de origen solo por las duplicaciones, deleciones, inversiones y translocaciones solicitadas | Casos de prueba y comprobación de cada cambio |
 | **ACE-08. Origen de las referencias** | Para cada referencia estructural se pueden conocer su referencia de origen y los cambios que las distinguen | Forma de representar y consultar la relación |
 | **ACE-09. Clases de variante** | Se pueden crear individuos con SNP, *indels*, variantes estructurales y repeticiones en tándem respecto a cualquiera de las referencias disponibles | Casos de prueba por clase |
-| **ACE-10. Creación de cambios** | Los SNV heredables iniciales proceden de una matriz poblacional suministrada o generada; su aleatoriedad está en las frecuencias y genotipos, no en una densidad independiente por individuo. *Indels*, variantes estructurales y mutaciones *de novo* pueden indicar cantidad media o densidad; la densidad se convierte usando longitud válida y el recuento usa Poisson. Los valores espaciales e individuales se resuelven mediante ACE-111. Una sustitución individual solo admite entidades preexistentes, no se hereda ni se aplica retroactivamente, y un valor alélico fijado es una restricción obligatoria | Matriz SNV y corpus poblacional; coordenadas; pruebas estadísticas de Poisson y de frecuencias; reproducibilidad |
+| **ACE-10. Creación de cambios** | Los SNV y los *indels* pequeños heredables iniciales compartidos por la población proceden de una matriz poblacional suministrada o generada; su aleatoriedad está en las frecuencias y genotipos, no en una densidad independiente por individuo. Los *indels* privados de un individuo, las variantes estructurales y las mutaciones *de novo* pueden indicar cantidad media o densidad; la densidad se convierte usando longitud válida y el recuento usa Poisson. Los valores espaciales e individuales se resuelven mediante ACE-111. Una sustitución individual solo admite entidades preexistentes, no se hereda ni se aplica retroactivamente, y un valor alélico fijado es una restricción obligatoria. *Nota del 03/11/2026 (indels poblacionales): decía «Los SNV heredables iniciales proceden de una matriz…; Indels, variantes estructurales y mutaciones de novo pueden indicar cantidad media o densidad».* | Matriz SNV y corpus poblacional; coordenadas; pruebas estadísticas de Poisson y de frecuencias; reproducibilidad |
 | **ACE-11. Ploidía** | La configuración admite un valor global y sustituciones por cromosoma o *scaffold*, cada uno entero de 1 a 10. Toda secuencia tiene un valor efectivo idéntico en todos los individuos. Los valores no enteros, fuera de rango o ausentes se rechazan antes de simular. Estado genotípico y VCF representan exactamente sus haplotipos y dosis | Casos de prueba de límites y sustituciones |
 | **ACE-12. Creación directa** | Se pueden crear directamente individuos con cambios concretos o aleatorios indicados en la configuración | Casos de prueba |
 | **ACE-13. Vía evolutiva** | Cada escenario usa fases ordenadas y generaciones discretas no solapadas. N objetivo fija los intentos reproductivos y N realizado registra los descendientes creados; una desviación aleatoria advierte sin detener. Ne objetivo se rechaza y Ne realizado se calcula como Ne reproductivo cuando es evaluable. El orden único es demografía/N objetivo, migración, viabilidad, elección parental/reproducción, segregación/recombinación, mutación de novo, cálculo y registro de N/Ne/frecuencias, y muestreo/salidas. La deriva surge del muestreo finito | Casos de las ocho etapas, etapa opcional omitida y registro efectivo |
@@ -6137,7 +6463,7 @@ pendientes.
 | **ACE-88. Modelos de población inicial** | Cada locus o bloque y subpoblación usa modo probabilístico predeterminado o controlado explícito sin mezclarlos dentro de la unidad. Admite Hardy-Weinberg en ploidías 1–10: binomial por dosis en loci bialélicos y multinomial por composición en multialélicos. También admite frecuencias explícitas de genotipo o dosis y genotipos multilocus faseados. En Hardy-Weinberg controlado se fijan recuentos alélicos, pero los genotipos se distribuyen aleatoriamente condicionados al modelo, sin exigir recuentos genotípicos exactos salvo configuración explícita. Frecuencias y recuentos suman, respectivamente, 1 y el total aplicable; los datos incompatibles se rechazan | Casos HWE haploide, diploide y poliploide, bialélico y multialélico, por modo |
 | **ACE-119. Preparación amplificada por PCR** | Con `pcr`, las parejas de una biblioteca se organizan en familias de amplificación; los duplicados nacen antes de los errores y de las calidades; la composición actúa al elegir la molécula original y además en la media del tamaño de familia; la verdad del individuo, su VCF y el manifiesto de verdad quedan intactos; con todos los parámetros neutros los FASTQ son byte a byte los de `pcr_free`; y el manifiesto publica la cota de operaciones y memoria como valor calculado sin ejecutar. Con loci de repetición declarados, la combinación exige el tartamudeo de base activo y añade el tartamudeo heredable por linaje (REQ-CONF-138, REQ-DAT-82) | Huella congelada del FASTQ sin PCR, oráculo de duplicados sobre los bytes, par de ejecuciones que aísla la desigualdad de los primeros ciclos y validador independiente que rederiva desde la semilla |
 | **ACE-120. Multiplicador de la PCR en homopolímeros** | Sin multiplicador, una ejecución amplificada con microsatélites publica los mismos bytes que antes de existir el campo. Con 2,5, la fracción de lecturas con tartamudeo que un oráculo cuenta sobre los FASTQ en un homopolímero a su longitud de referencia reproduce 0,0675 en vez de 0,17, y la de un dinucleótido sigue en 0,038; la probabilidad por ciclo se modula con la longitud del tracto igual que la derivada; un valor fuera de [1, 37] o junto a una sustitución directa del homopolímero se rechaza antes de simular | Huella congelada de un escenario amplificado con microsatélites medida antes del cambio; prueba de composición sobre los FASTQ con tamaño muestral calculado; vectores calculados a mano a la longitud de referencia y en un tracto corto; rechazos de admisión; manipulaciones rechazadas por el juez |
-| **ACE-121. Detección de microsatélites sobre la referencia final** | Sin la sección de microsatélites no hay loci y los bytes publicados de los escenarios sin microsatélites son los de antes (huella congelada). Con ella, una referencia con tractos plantados en posiciones escritas en la prueba da exactamente esos loci, en las tres clases de referencia —suministrada, con tractos insertados, simulada— y siempre en coordenadas de la referencia final; el deslizamiento común es obligatorio y su ausencia se rechaza nombrando el campo; un locus declarado o insertado sin tracto detectado se rechaza nombrando el locus y el criterio que no alcanza, y uno de 7 o más pb queda exento; un SNV dentro de un tracto detectado retira el tracto y se publica la causa, y la matriz generada no cae en ninguno con dos semillas distintas; la reducción en la misma ejecución se rechaza indicando el camino en dos ejecuciones; el catálogo y sus recuentos de descarte se publican y un juez que no llama al detector rechaza cada alteración hecha a mano; la batería de parejas finales ejercita al menos un locus detectado en cada escenario. **Los criterios finos y la forma de publicar son provisionales hasta la pausa de la entrega 1** | Verdad plantada con tractos escritos a mano en la prueba; buscador de tiradas exactas por fuerza bruta como segundo oráculo; fixtures saturados por criterio; huella congelada de escenarios sin microsatélites; juez con cada comprobación disparada y prueba de independencia mutando la medida de pureza; batería de DTC-101 con detectados; puerta externa del VCF | Criterios definitivos, forma del catálogo publicado, tope de unidades, regiones y regla exacta de coincidencia (pausa de la entrega 1) |
+| **ACE-121. Detección de microsatélites sobre la referencia final** | Sin la sección de microsatélites no hay loci y los bytes publicados de los escenarios sin microsatélites son los de antes (huella congelada). Con ella, una referencia con tractos plantados en posiciones escritas en la prueba da exactamente esos loci, en las tres clases de referencia —suministrada, con tractos insertados, simulada— y siempre en coordenadas de la referencia final; el deslizamiento común es obligatorio y su ausencia se rechaza nombrando el campo; un locus declarado o insertado sin tracto detectado se rechaza nombrando el locus y el criterio que no alcanza, y uno de 7 o más pb queda exento; un SNV dentro de un tracto detectado retira el tracto y se publica la causa (*nota del 03/11/2026: desde la entrega 3 del plan de indels poblacionales ese SNV pasa a ser un alelo del locus, REQ-IND-70, y la retirada queda para lo que no cabe*), y la matriz generada no cae en ninguno con dos semillas distintas; la reducción en la misma ejecución se rechaza indicando el camino en dos ejecuciones; el catálogo y sus recuentos de descarte se publican y un juez que no llama al detector rechaza cada alteración hecha a mano; la batería de parejas finales ejercita al menos un locus detectado en cada escenario. **Los criterios finos y la forma de publicar son provisionales hasta la pausa de la entrega 1** | Verdad plantada con tractos escritos a mano en la prueba; buscador de tiradas exactas por fuerza bruta como segundo oráculo; fixtures saturados por criterio; huella congelada de escenarios sin microsatélites; juez con cada comprobación disparada y prueba de independencia mutando la medida de pureza; batería de DTC-101 con detectados; puerta externa del VCF | Criterios definitivos, forma del catálogo publicado, tope de unidades, regiones y regla exacta de coincidencia (pausa de la entrega 1) |
 | **ACE-89. LD y fase iniciales** | F5 genera por bloque×subpoblación una distribución haplotípica SNP-only desde marginales y un perfil de media `r²(d)`, sin panel ni haplotipos aportados. La tabla H×S y q son la fuente de verdad; desde ellas se reconstruyen marginales, D, `r²`, signos y frecuencias. El probabilístico muestrea q y el controlado usa únicamente cuotas enteras factibles que suman C. Los bloques conservan fase e identidad y permanecen intactos hasta la primera meiosis de F7.1 | Oráculo H×S/q/D/`r²`, fijos, bins, signos, cuotas y ausencia de panel/recombinación |
 | **ACE-90. Endogamia inicial** | F automático se configura para la población completa o se sustituye por subpoblación exclusivamente diploide, siempre entre 0 y 1 y nunca por locus, región o bloque. Usa las fórmulas bialélica o multialélica de REQ-EVO-47/48: F=0 coincide con Hardy-Weinberg, un valor intermedio modifica las probabilidades según esas fórmulas y F=1 produce homocigosis completa. F en ploidía 1 o mayor que 2 se rechaza antes de simular con ámbito y ploidía. En poliploides se usa HWE sin F o una distribución explícita local, que prevalece. F realizado se calcula solo en diploides, puede ser negativo sin constituir error y figura como «no aplicable» en las demás ploidías | Casos F=0, intermedio y 1; rechazo P=1 y P>2; distribución explícita poliploide; F realizado no aplicable |
 | **ACE-91. Fundadores trazables** | Todos los individuos de la población inicial son fundadores con identificadores estables propios. Cada copia haplotípica también tiene identificador propio aunque su secuencia coincida con otra, y toda traza posterior alcanza una copia fundadora concreta | Formato de identificadores y casos de reconstrucción |
@@ -6165,6 +6491,6 @@ pendientes.
 | **ACE-113. Procedencia y reconstrucción de referencia reducida** | Los intervalos se ordenan por secuencia y coordenada, se concatenan en orientación directa, omiten secuencias sin selección y no crean secuencias vacías. Cada cromosoma o *scaffold* conserva `sequence_id` y clase. `N` se copia y cuenta. FASTA canónico, mapa derivada↔origen, SHA-256, configuración efectiva y manifiesto permiten reconstruir exactamente cada base y explican secuencias omitidas y residual | Reconstrucción con lector independiente, mapa con bordes base 1 cerrados y vectores base 0 semiabiertos, `sha256sum`, FASTA mixto con `N` y corrupción deliberada de cada enlace |
 | **ACE-114. Equivalencia de autoría Marimo** | Todas las opciones implementadas están en una de las nueve pestañas mínimas. Escalares usan controles tipados; listas y reglas, tablas con alta/baja/reordenación y selectores visibles. Importar, editar, previsualizar y exportar como unidad conserva significado, IDs, orden y enlaces/rutas relativas. F2–F4 mantienen su único TOML general; F5 usa exactamente un general v3 y un escenario F5 v1 enlazado. Cero o varios escenarios F5, un enlace duplicado o una versión v2/v4 presentada como F5 se rechazan. El binario Rust valida y resuelve, y cualquier cambio invalida la validación previa | Matriz opción→pestaña/control; F5 con una pareja general+escenario válida y casos ausente/duplicado/múltiple/versiones antiguas; comparación UI→conjunto TOML→`EffectiveConfig` o diagnóstico con conjunto manual equivalente |
 | **ACE-115. Ejecución segura y accesible desde Marimo** | La aplicación nunca ejecuta automáticamente ni usa shell. Una acción explícita tras validación vigente lanza `run` con argumentos separados y destino no-clobber revisado. Muestra estado, código, logs, diagnósticos y enlaces/resúmenes sin cargar artefactos genómicos grandes. Funciona localmente en Ubuntu/WSL2 Linux y ofrece teclado, foco, etiquetas, ayuda y estados no basados solo en color. Cada capacidad F2–F9 añade controles antes de cerrar | Proceso falso y binario real; cambio posterior a validar; destino existente; logs grandes y artefacto grande; revisión de teclado/foco/color; puerta transversal por hito |
-| **ACE-116. Población inicial desde frecuencias SNV** | La ejecución prepara, genera o reutiliza el par canónico TSV+JSON enlazado a una referencia exacta. Solo admite `alt_af`; genera loci bialélicos candidatos sin reemplazo mediante espacio, sustituciones y espectro explícitos y acepta multialelia suministrada. Las poblaciones asignan frecuencias independientemente, permiten 0/1 solo mediante `fixed`, usan siempre intervalos continuos `[min,max)` que no producen esos extremos, eliminan `ALT` globalmente ausentes sin reemplazo y conservan fijados. En modo `exact`, mayores restos fija las cuotas y una permutación reproducible independiente por población asocia las filas a todos los `variant_id`; el valor usa otro flujo, sin consumo para `fixed` ni cuotas cero, y nunca se asigna por coordenada. HWE es predeterminado y `F` solo diploide; cada individuo pertenece a una población y recibe genotipo/fase reproducibles sin LD ni corrección por muestra finita. Los dos perfiles humanos incorporados son aproximaciones descriptivas explícitas, nunca predeterminadas, exactas por superpoblación ni tasas universales; los perfiles suministrados pueden diferir por población. Las dos excepciones de ejecución son específicas, visibles y trazadas | Preparación y hashes; tabla y VCF rechazado; modos exacto con cuotas, permutación y flujo de valor separados, y estocástico; fronteras 0/1; ausencia de correlación espacial; aislamiento poblacional; consumo cero `fixed`/cuota cero; regiones/pesos; 12 sustituciones y Ti/Tv; perfiles uniforme/SFS 1000G aproximado/SNV12 Harris aproximado; receta compacta, fuente CC BY y SHA-256; ceros/fijados; matriz vacía; multialélico; HWE/F; subsemillas y reordenación; flags limitados; errores de suma, duplicado, referencia y `N` |
+| **ACE-116. Población inicial desde frecuencias SNV** | La ejecución prepara, genera o reutiliza el par canónico TSV+JSON enlazado a una referencia exacta. Solo admite `alt_af`; genera loci bialélicos candidatos sin reemplazo mediante espacio, sustituciones y espectro explícitos y acepta multialelia suministrada. Desde el 03/11/2026 admite también *indels* pequeños anclados y normalizados, suministrados o generados: las filas solapadas forman un locus compuesto en el que cada copia lleva un solo alelo, la matriz generada reparte por el resto las frecuencias de sus solapes, un *indel* fijado se aplica en la copia exactamente donde dice su fila y ninguna fila generada toca un microsatélite; una matriz sin *indels* publica los bytes de antes (huella congelada). *Nota del 03/11/2026 (indels poblacionales): se añadió la frase que empieza «Desde el 03/11/2026»; el criterio anterior solo hablaba de loci SNV.* Las poblaciones asignan frecuencias independientemente, permiten 0/1 solo mediante `fixed`, usan siempre intervalos continuos `[min,max)` que no producen esos extremos, eliminan `ALT` globalmente ausentes sin reemplazo y conservan fijados. En modo `exact`, mayores restos fija las cuotas y una permutación reproducible independiente por población asocia las filas a todos los `variant_id`; el valor usa otro flujo, sin consumo para `fixed` ni cuotas cero, y nunca se asigna por coordenada. HWE es predeterminado y `F` solo diploide; cada individuo pertenece a una población y recibe genotipo/fase reproducibles sin LD ni corrección por muestra finita. Los dos perfiles humanos incorporados son aproximaciones descriptivas explícitas, nunca predeterminadas, exactas por superpoblación ni tasas universales; los perfiles suministrados pueden diferir por población. Las dos excepciones de ejecución son específicas, visibles y trazadas | Preparación y hashes; tabla y VCF rechazado; modos exacto con cuotas, permutación y flujo de valor separados, y estocástico; fronteras 0/1; ausencia de correlación espacial; aislamiento poblacional; consumo cero `fixed`/cuota cero; regiones/pesos; 12 sustituciones y Ti/Tv; perfiles uniforme/SFS 1000G aproximado/SNV12 Harris aproximado; receta compacta, fuente CC BY y SHA-256; ceros/fijados; matriz vacía; multialélico; HWE/F; subsemillas y reordenación; flags limitados; errores de suma, duplicado, referencia y `N` |
 | **ACE-117. Haplotipos sintéticos y LD F5** | Un lector independiente valida el único general v3+escenario F5 v1, los cinco perfiles y sus hashes, el decimal racional de cobertura, elegibilidad A/C/G/T, factibilidad exacta y límites. Reconstruye los siete TSV y `truth.jsonl` v2: H×S, q, marginales, D/`r²`, bins, signos, propuestas, mejor intento, cuotas, F, copias, pertenencia, fase, genotipos y fundadores. Recuenta MAN-70 solo desde la verdad estructurada por locus×subpoblación, recalcula las auditorías DTC-049 y las cotas deterministas de operaciones/memoria/bytes 2^32/2^33/2^31, incluidas filas de perfil/normalización, bins y la cota de sitios previa al RNG; comprueba la igualdad de `f5.seed`, modo/tolerancia por bloque×subpoblación, coste acotado sin `2^H`, BLAKE3, RNG, enlaces/versiones/hashes y paridad Marimo→TOML→Rust. No acepta panel externo, SV, repeticiones, mosaicos ni recombinación F5 | Fixtures de cardinalidad/versiones, decimal extremo, objetivo no representable, perfiles/hash, H/S/celdas, D/`r²` degenerado, modos/tolerancias, fronteras de recursos, DTC-049, MAN-70 solo desde verdad v2, `f5.seed`, empate/agote, cuota imposible, F/P, cada artefacto/hashes, vectores ID/RNG y fallo sin artefactos biológicos |
 | **ACE-118. Tartamudeo de repeticiones en tándem** | El tartamudeo se aplica **por molécula y tracto declarado, nunca por lectura**: las dos lecturas de una pareja que cubren el mismo tracto muestran el mismo número de unidades. Está desactivado de forma predeterminada y, desactivado, un escenario **sin loci declarados** publica los mismos bytes que antes de que la capacidad existiera. La probabilidad de resbalón por ciclo depende de la **tirada ininterrumpida más larga** del motivo contenida en la molécula y de la **longitud del motivo**, no del número total de unidades; las contracciones y la expansión se ponderan por configuración, con la estructura `{−3,−2,−1,+1}` fijada por el algoritmo y los pesos obligatorios. Los pasos inviables se excluyen **antes** de sortear y con un solo candidato no se consume aleatoriedad. La molécula cambia de longitud y con ella el inserto observado, sin compensar ni descartar. **La verdad, el VCF y sus manifiestos no cambian con la tasa.** Cada decisión se deriva de un ámbito propio indexado por identificador de locus, y el tartamudeo **no es una preparación amplificada**: no introduce duplicados y el perfil se sigue registrando como sin PCR | Vectores congelados de la etapa nueva y los heredados intactos; fixture impuro con el total de unidades igualado; mononucleótido contra tetranucleótido de igual longitud en pares de base; generador instrumentado sobre el candidato único; tracto impuro con la tirada corta a la derecha; quimera y tartamudeo a la vez sin descuadre de origen; dos loci del mismo motivo con sustituciones opuestas; identidad byte a byte con tasa cero y sin loci; comparación de verdad y VCF entre tasas; validador independiente que rederiva desde la semilla y ata cada paso a las unidades escritas |

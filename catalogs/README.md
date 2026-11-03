@@ -53,6 +53,15 @@ un individuo al principio de la lista, reordenarla o añadir un locus en un
 cromosoma que ordene antes que los existentes no cambie ningún genotipo ya
 sorteado.
 
+**Nota del 03/11/2026 (regla de la etapa alfa; plan de *indels* poblacionales,
+DTC-071 y DTC-106).** La frase de arriba, «cambiar un ámbito, nombre, orden,
+prefijo, causa, material o resultado requiere otra versión de derivación», rige
+desde que el responsable declare una publicación (nota del 28/10/2026 de
+DTC-036). Hasta entonces, el catálogo vigente se amplía **en su versión**: los
+ámbitos del generador de *indels* de la matriz se añadirán como filas nuevas de
+`subseed-scopes-v10.tsv` (paso F2.2.29), sin modificar ninguna fila existente ni
+ninguna subsemilla ya derivada, y la versión publicada sigue siendo `"10"`.
+
 Cada entero es `u32` big-endian. Los nombres de campo son ASCII y sus valores
 son UTF-8; ambos llevan delante su longitud en bytes. Las rutas, el reloj, los
 hilos, el orden de iteración, la planificación y cualquier posición accidental

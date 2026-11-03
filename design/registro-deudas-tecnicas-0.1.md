@@ -98,6 +98,7 @@ convivir con ella y **qué condición** obligaría a reconsiderarla.
 | DT-062 | El código copiado de `pop_var_caller` no lleva el aviso completo de su licencia MIT: falta el texto del permiso, y `LICENSE` no nombra a sus autores | Baja | 31/10/2026 | **Cerrada (01/11/2026)** |
 | DT-063 | Varias pruebas dejan sus directorios en `/tmp` al terminar: una pasada de la batería entera dejó unos 2 300 `/tmp/gps-*` (171 MB) | Baja | 01/11/2026 | Abierta |
 | DT-064 | Ningún juez independiente compara la frecuencia efectiva de un abanico generado con la declarada: la ata solo la reconstrucción con el productor | Baja | 01/11/2026 | Abierta |
+| DT-065 | Las inserciones y deleciones **escritas a mano** no se comparan con el umbral de 50 pb: una inserción directa de 60 bases y una deleción directa de 80 se publican como *indels* pequeños | Media | 03/11/2026 | Abierta |
 
 ---
 
@@ -5806,3 +5807,40 @@ los declarados con generador (configuración efectiva). Es previo a la entrega
 frecuencia efectiva desde la declarada con las constantes de normalización
 publicadas, con aritmética propia, y la compare; con una prueba que falle
 contra la inversión de la efectiva.
+
+## DT-065. Las inserciones y deleciones escritas a mano no se comparan con el umbral de 50 pb
+
+**Gravedad: media.** Sospechada al poner al día el plan de *indels*
+poblacionales (DP-IND-05, 02/11/2026) y **confirmada ejecutando** el
+03/11/2026 por el implementador de su entrega 0.
+
+**Qué pasa.** REQ-IND-31 exige aplicar el umbral efectivo de longitud
+—50 pb, REQ-CONF-55— de forma coherente al generar y al **clasificar**
+inserciones y deleciones: una de 50 pb o más es estructural, no pequeña. La
+única comprobación del umbral está en `SmallIndelLengths`
+(`src/indel_application.rs`), que solo usa el generador aleatorio de *indels*
+pequeños. Las inserciones y deleciones de `[[direct_events]]` pasan por
+`apply_current_insertion` y `apply_current_deletion`
+(`src/small_event_composition.rs`, `compose_declared_small_events`) sin
+mirar la longitud, y ni el lector del documento ni la admisión la comprueban.
+
+**Cómo se reprodujo.** Con el binario del commit `db96283`, un documento
+general v2 con una referencia suministrada de 1000 bases, una matriz de un SNV,
+un individuo diploide y dos eventos directos —una inserción de 60 bases
+(`ACGT` × 15) en el punto 400 de la fase 0 y una deleción con `start = 600` y
+`end = 680`, que borra **80 bases**, en la fase 1 (su registro lleva una
+referencia de 81 bases: el ancla más las 80 borradas)— **se ejecuta con éxito** y la verdad publica los dos
+como casos `indel`, es decir, como variantes pequeñas. Con el umbral, los dos
+tendrían que haberse rechazado o clasificado como estructurales.
+
+**Por qué importa.** La verdad y el VCF clasifican mal lo que el usuario
+escribió, y REQ-IND-31 no se cumple. No es de este plan arreglarlo: la
+entrega 1 del plan de *indels* valida **las filas de la matriz** contra el umbral
+(REQ-IND-60), y con eso las dos vías quedarían con reglas distintas.
+
+**Cómo se cierra.** Que la admisión de `[[direct_events]]` rechace, antes de
+simular, una inserción o deleción cuya secuencia nueva iguale o supere el
+umbral efectivo, nombrando el evento, su longitud y el umbral —o, si el
+responsable lo prefiere, que la reclasifique como estructural cuando F6 tenga
+esa clase—; con una prueba que falle contra el código de hoy con el documento de
+arriba.

@@ -32,3 +32,15 @@ en el orden de la tabla; un fallo no contiene ninguno de ellos.
 `negative`; `status` es `evaluated` o `not_applicable`, único caso en que
 `mean_r2` y `abs_error` son `NA`; `selected_best` es `true`/`false` y hay uno
 solo `true` por bloque×población.
+
+## Cambio previsto, sin implementar: sitios *indel* (03/11/2026)
+
+Por la decisión 3 del responsable (27/10/2026) y DTC-107, un perfil podrá
+declarar `indel_sites` y una fracción de los sitios de cada bloque serán
+*indels* pequeños bialélicos no solapados. Cuando se implemente (pasos F2.2.34
+a F2.2.36 del plan de *indels* poblacionales), estos contratos **se retocarán en
+esta misma versión**, por la regla de la etapa alfa (nota del 28/10/2026 de
+DTC-036): `ref` y `alt` del contrato de sitios pasarán a ser cadenas de A/C/G/T,
+con la forma VCF anclada, y se publicará el recuento de sitios que quedaron como
+SNP por no caber la deleción. Sin `indel_sites`, los siete TSV no cambian en un
+solo byte. Hasta entonces rige lo que dice este documento.

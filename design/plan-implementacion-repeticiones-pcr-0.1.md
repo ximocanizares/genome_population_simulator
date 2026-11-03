@@ -3329,6 +3329,13 @@ que es la autoridad, y la cláusula queda acotada por esta sección.
   publicado.** El ámbito nuevo nace en la versión 10 del catálogo de ámbitos,
   que conserva literalmente las filas de la 9, y la versión del catálogo **no se
   publica en ningún documento**: solo la comparan dos aserciones de prueba.
+  *Corrección del 03/11/2026 (contradicción C-1 del plan de indels
+  poblacionales): la última frase es inexacta. La configuración efectiva y el
+  manifiesto de todo escenario con microsatélites publican esa versión como
+  `rng_scope_catalog_version`, en el deslizamiento común de los detectados y en
+  el de cada declarado que genera sus alelos (`src/results.rs`), y el esquema
+  efectivo v6 la exige. Lo que sí es cierto es que la versión del catálogo no
+  entra en la derivación de ninguna subsemilla.*
 - **Las huellas congeladas de `tests/pcr_frozen_identity.rs` no se mueven.** Son
   el ancla absoluta de la reproducibilidad del recorrido técnico y siguen
   valiendo lo que valían.

@@ -908,6 +908,28 @@ conserva. V1 solo genera loci bialélicos, aunque el lector canónico admite
 multialelia suministrada con suma ALT validada mediante la tolerancia efectiva
 de DTC-049, no mediante su valor predeterminado fijo.
 
+*Ampliación de indels poblacionales (03/11/2026, DTC-105 y DTC-106; aprobada
+el 03/11/2026 y sin implementar).* La misma fuente admite filas *indel* en forma
+VCF anclada y normalizada. **El locus deja de ser una posición**: la fuente
+agrupa las filas cuyos `REF` con ancla comparten una base, de forma transitiva,
+en **loci compuestos**, y esa es la unidad que consumen la suma y la
+normalización de DTC-049, el inicializador, las estadísticas por locus y la
+cota de genotipos. Un locus de SNV es un locus compuesto de una posición, con
+los mismos componentes de ámbito que hoy. El generador añade un segundo
+planificador de anclas, con la misma selección estática
+`weighted-without-replacement-v1` y la misma distribución espacial, que produce
+filas normalizadas por construcción; SNV e *indels* se eligen por separado y sus
+solapes se reparten por el resto. La reserva de esa selección a los loci de la
+matriz sigue en pie: los *indels* privados de un individuo conservan su
+selección dinámica propia. El inicializador entrega los alelos *indel* al
+compositor de eventos pequeños como eventos por copia, después de los SNV de la
+matriz y en orden decreciente de posición de referencia, antes de los eventos
+directos. La relación con los microsatélites se decide con **una sola** función
+de clasificación frente al catálogo (la regla de tocar de REQ-IND-70), que
+recorre a la vez filas y catálogo ordenados y que comparten la retirada, la
+absorción, la admisión frente a los declarados y la exclusión del generador;
+hoy hay tres recorridos propios del catálogo y no se añade un cuarto.
+
 Las inserciones y deleciones aleatorias no reutilizan ámbitos ni selectores de
 la matriz. Cada clase separa por referencia, individuo y región el sorteo del
 recuento, la selección espacial y, solo para inserciones, el contenido de bases;
@@ -1131,6 +1153,7 @@ configuración efectiva `"4"`, manifiesto general `"4"` y manifiesto de evento
 TOML y fixtures de prueba se actualizan o eliminan una vez, y el runtime rechaza
 otra versión. F5 crea general `"3"`, efectivo `"5"` y manifiesto general `"5"`
 como contratos nuevos; los tres contratos F4 anteriores permanecen inmutables.
+*Nota del 03/11/2026: por la regla de la etapa alfa (DTC-036, nota del 28/10/2026), el general v2, la efectiva v4 y el manifiesto v4 no se amplían para representar F5, pero sí se retocan in situ para la matriz con indels (DTC-105).*
 
 ### 9.4. Entregas del programa
 
@@ -1490,7 +1513,7 @@ efectiva y verdad; no depende de F6 ni F7.
 | Dispatcher y bootstrap F5 | bytes completos del TOML general y del escenario, versión/clase, rutas de origen, tamaño observado y SHA-256 | documentos de autoría acotados y sus identidades físicas | no usa una sonda parcial para clasificar, no llama a una lectura completa sin cota y no abre perfil, referencia, máscara, destino ni RNG |
 | Admisión F5 | presupuestos efectivos, contabilidad acumulativa por fase, identidades semánticas y físicas y orden de apertura | un único `SealedF5Admission` consumible por geometría y procedencia | no usa `metadata` como autorización de lectura, no cruza preflights entre bytes distintos y no admite una fase cuyo pico o coste acumulado exceda el restante |
 | Escenario F5 | `reference_path`+SHA en general v3, único enlace `[f5_scenario]`, escenario v1 exacto, IDs, perfiles/hash, ploidía efectiva homogénea, límites y sustituciones de modo/tolerancia por bloque×subpoblación | una referencia verificada y un solo `EffectiveF5Scenario` dentro de efectivo v5 | rechaza cero/varios escenarios y general v2; resuelve cada ruta desde su documento origen; no abre un workspace ni consume RNG durante la admisión |
-| Contratos F5 | esquemas completos general v3, escenario v1, efectivo v5 y manifiesto v5 con admisión v8, perfil, siete TSV, fallo v1 y verdad v2 | contratos cerrados que consumen todos los hitos posteriores | tras incorporar v8 de forma atómica, F5.4 solo instancia y valida esos contratos; no añade campos ni reabre esquemas; general v2, efectivo/manifiesto v4 y verdad v1 permanecen inmutables |
+| Contratos F5 | esquemas completos general v3, escenario v1, efectivo v5 y manifiesto v5 con admisión v8, perfil, siete TSV, fallo v1 y verdad v2 | contratos cerrados que consumen todos los hitos posteriores | tras incorporar v8 de forma atómica, F5.4 solo instancia y valida esos contratos; no añade campos ni reabre esquemas; general v2, efectivo/manifiesto v4 y verdad v1 permanecen inmutables. *Nota del 03/11/2026: por la regla de la etapa alfa, la reapertura de los indels poblacionales retoca in situ los contratos F5 que enumera DTC-107 cuando un perfil declara `indel_sites`, y el general v2, la efectiva v4 y el manifiesto v4 para la matriz con indels (DTC-105); ninguno se amplía para representar F5 de otro modo, y la verdad v1 no se toca.* |
 | Geometría F5 | elegibilidad, máscara, layout y sitios | `f5-block-layout.tsv`, `f5-sites.tsv` | no crea frecuencias ni fundadores |
 | Constructor F5 | H, q, p, prefijos ponderados, matriz H×S, polaridades, propuestas e intentos | haplotipos, frecuencias y diagnóstico de intento | no enumera `2^H`, no lee panel, no segmenta ni recombina |
 | Evaluador LD | p_hat, D, r², bins y puntuación | evaluación LD y veredicto | no reutiliza estado mutable del constructor en el oráculo |
@@ -1586,7 +1609,9 @@ La frontera física no inventa nombres: consume el general v3, el único escenar
 v1 y los cinco perfiles y publica exactamente los siete TSV, la proyección
 fundadora `outputs/truth.jsonl` v2, `effective-config.json` v5 y manifiesto v5,
 o el fallo definido en DTC-089. Los contratos general v2, efectivo v4 y
-manifiesto v4 permanecen byte a byte inmutables. Procedencia es el único escritor
+manifiesto v4 permanecen byte a byte inmutables (*nota del 03/11/2026: como
+contratos de F5; por la regla de la etapa alfa se retocan in situ para la matriz
+con indels, DTC-105*). Procedencia es el único escritor
 de enlaces, IDs, clases, versiones, tamaños y SHA-256. Escribe la raíz efectiva
 en `effective-config.json#/seed`, su copia F5 en
 `effective-config.json#/f5/seed` y la copia manifiesta en
@@ -1681,7 +1706,21 @@ byte escrito.
   los generales—, y dos loci solapados se rechazan.
 - **Frontera con las variantes pequeñas:** hoy un cambio de base o una fila de
   la matriz que cae dentro de un tracto declarado rechaza el escenario (S-32);
-  con detección esa regla cambia (REQ-CONF-143).
+  con detección esa regla cambia (REQ-CONF-143). **Desde el plan de *indels*
+  poblacionales (03/11/2026, DTC-105; sin implementar)** la frontera la decide la
+  regla de tocar de REQ-IND-70, no la posición de la fila. Un locus compuesto de
+  la matriz que toca un solo microsatélite y cabe en él **se absorbe**, en dos
+  tiempos dentro de `resolve_repeat_catalog`: la **clasificación** (absorber o
+  retirar) va junto a la retirada, **antes** de generar los abanicos, y el
+  **reparto** —añadir a cada locus sus alelos absorbidos, quitar del abanico el
+  de igual secuencia y fijar las frecuencias **por población**— va **después**
+  de generarlos, porque quitar el duplicado exige que el abanico exista; el sorteo de alelos de repetición recibe entonces un vector por
+  población en vez de uno común, y la preparación de la matriz deja de sortear
+  esas filas como loci propios. Lo que no cabe retira el detectado tocado como
+  hoy (o rechaza, si es un declarado). Un SNP escrito a mano dentro de un
+  detectado o de un declarado con deslizamiento da a su copia el alelo de la
+  referencia con el SNP aplicado. *Hasta el 03/11/2026 esta línea terminaba en
+  «con detección esa regla cambia (REQ-CONF-143)».*
 - **Lo publicado:** los loci declarados con sus alelos y su origen por alelo
   (REQ-MAN-95, REQ-MAN-96) en la configuración efectiva y el manifiesto
   general; el catálogo de todos los loci y los alelos de los detectados en
@@ -1733,5 +1772,9 @@ byte escrito.
 - Un locus detectado se identifica por su propio tramo, de modo que añadir uno
   no mueve el azar de los demás.
 - La detección **no** alcanza a la población fundadora de F5 (REQ-EVO-74).
+- Una copia haplotípica lleva **un solo** alelo de cada locus, sea de la matriz
+  o de un microsatélite que absorbió filas de ella (DTC-105). Ninguna fila
+  generada de la matriz toca un microsatélite, de modo que lo absorbido o
+  retirado nunca depende de la semilla.
 - El juez que relee lo publicado no llama al productor ni al detector; su límite
   conocido es que no prueba la exhaustividad (REQ-VAL-64).

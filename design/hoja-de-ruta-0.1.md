@@ -189,6 +189,23 @@ genotípica faseada respecto a una única referencia.
 **Alcance inicial deliberado:** referencia pequeña, una ploidía uniforme,
 individuos directos, SNP e inserciones o deleciones pequeñas no ambiguas.
 
+> **Reapertura acotada, 03/11/2026 (en curso).** Esta fase está cerrada y se le
+> añade capacidad, por decisión del responsable del 27/10/2026: la **matriz
+> poblacional de F2.2** admite, además de SNV, ***indels* pequeños compartidos
+> por la población**, suministrados, reutilizados o generados; las filas que se
+> solapan forman un locus compuesto en el que cada copia lleva un solo alelo, y
+> una variante de la matriz que toca un microsatélite pasa a ser un alelo más de
+> él. Los pasos continúan la numeración de F2.2 (F2.2.13 a F2.2.40) y viven en
+> [plan-implementacion-indels-poblacionales-0.1.md](./plan-implementacion-indels-poblacionales-0.1.md);
+> las normas, en REQ-IND-60 a REQ-IND-71 y DTC-105 y DTC-106. Lo que **no** se
+> reabre: ningún nombre de tabla, fichero o identificador (`population_snvs` se
+> conserva), ninguna versión de esquema —se retocan in situ por la regla de la
+> etapa alfa— y ningún byte de una ejecución sin *indels* de matriz y sin filas
+> suministradas dentro de un microsatélite, anclado por huellas congeladas con
+> el binario del commit `db96283`. El registro completo, con la forma de las
+> reaperturas de F1 y F4, irá en una sección 13 nueva de
+> `design/plan-implementacion-f2-0.1.md` al cerrar (paso F2.2.39).
+
 **Hitos:**
 
 - **F2.0. Aplicación Marimo base.** Exponer a Marimo únicamente la configuración
@@ -492,6 +509,20 @@ inicia meiosis.
 
 No hay panel suministrado, construcción recombinante fundadora ni dependencia
 F5→F6; la trazabilidad antigua se migra por REQ-EVO-74–77 y ACE-117.
+
+> **Reapertura acotada, 03/11/2026 (en curso).** Esta fase está cerrada y se le
+> añade capacidad, por la decisión 3 del responsable del 27/10/2026: un perfil
+> puede declarar **sitios *indel*** (`indel_sites`), *indels* pequeños
+> bialélicos no solapados dentro de los bloques, con aviso obligatorio de su
+> limitación. Es trabajo de la reapertura de F2.2 (pasos F2.2.34 a F2.2.38 del
+> plan de *indels* poblacionales), que cita en cada paso el hito F5 cuyo
+> contrato modifica (F5.1, F5.2, F5.4 y F5.5); la norma es DTC-107. Lo que **no**
+> se reabre: las posiciones del layout, la búsqueda de DTC-089, ninguna versión
+> de esquema y ningún byte de los siete TSV ni de la verdad de una ejecución sin
+> `indel_sites`. **Lo que cambia a propósito en toda ejecución F5:** la huella
+> publicada del catálogo de azar F5, que gana filas (decisión DP-IND-10 (a)).
+> El registro completo irá en una sección nueva de
+> `design/plan-implementacion-f5-0.1.md` al cerrar (paso F2.2.39).
 
 ### F6. Referencias y variación complejas
 

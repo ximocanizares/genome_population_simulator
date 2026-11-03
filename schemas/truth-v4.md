@@ -231,6 +231,18 @@ posición de un caso SNP, el evento de un caso *indel*, el intervalo de un caso
 de repetición. Dos casos con la misma fuente son el mismo caso publicado dos
 veces, aunque lleven `case_id` distintos, y se rechazan.
 
+> **Cambio previsto, sin implementar (03/11/2026, plan de *indels*
+> poblacionales, DTC-105; lo implementa el paso F2.2.22).** Cuando la matriz
+> admita *indels*, el conjunto cambia en tres puntos y la forma de la verdad no,
+> si lo confirma el paso F2.2.14: (1) una fila *indel* de la matriz **no tiene
+> caso SNP**; sus copias portadoras publican un caso *indel* por copia, cada uno
+> con su evento, por la regla de las deleciones e inserciones de arriba; (2) un
+> caso SNP en una posición que comparte con una fila *indel* toma solo los
+> alternativos de las filas SNV; (3) una fila **absorbida** por un microsatélite
+> no tiene caso propio: sus copias aparecen en el caso de repetición del
+> microsatélite, con su secuencia (paso F2.2.26). Hasta que esos pasos se
+> cierren, rige lo que dice este apartado.
+
 **Los alelos de un caso SNP** son exactamente estos y en este orden: la
 referencia; después, si el locus es una fila de la matriz de la población del
 individuo, los alternativos de esa fila en orden de base, seguidos de los que

@@ -11,7 +11,10 @@
   DTC-103 y DTC-104 fijan la detección de microsatélites sobre la referencia
   final y la publicación y el juez de su catálogo (partes provisionales hasta la
   pausa de la entrega 1 del plan de detección); la nota del 28/10/2026 de
-  DTC-036 declara que la etapa alfa retoca los esquemas en su versión actual
+  DTC-036 declara que la etapa alfa retoca los esquemas en su versión actual;
+  DTC-105 a DTC-107 (03/11/2026, pendientes de aprobación en la revisión de la
+  entrega 0 del plan de *indels* poblacionales) fijan los *indels* de la matriz
+  poblacional, su generador y los sitios *indel* de F5
 - **Fecha:** 1 de septiembre de 2026
 - **Especificación de origen:**
   [especificaciones-0.1.md](./especificaciones-0.1.md)
@@ -113,16 +116,16 @@ planificación; ya no existe una discrepancia entre fuentes.
 
 | <a id="dtc-050"></a>DTC-050 | V1 incorpora en F1.6 una referencia reducida derivada de un FASTA real ya admitido por F1.5. Usa exactamente un objetivo por bases o porcentaje, selección reproducible sin reemplazo ni solapamiento, orden relativo/orientación conservados, como máximo un residual, `N` literal y publicación conjunta de FASTA canónico, mapa completo, SHA-256 y manifiesto. REQ-CONF-124 a REQ-CONF-127, REQ-REF-24 a REQ-REF-36, REQ-VAL-52/53, REQ-MAN-89/90 y REQ-SAL-27 | Decisión funcional explícita del 10 de agosto de 2026, completada el 14 de agosto de 2026 | `reduction_percent` expresa el porcentaje eliminado, pertenece a `(0,100)` y retiene `floor(S × (100 − p) / 100)`. El parser conserva el literal decimal TOML y efectúa el cálculo racional con aritmética comprobada; convertir antes a `f64` está prohibido. Todo objetivo debe ser menor que `S`. Cromosomas y *scaffolds* son elegibles, conservan ID y clase y nunca se mezclan. DTC-056/DTC-057 resuelven coordenadas y selección. La reducción no es captura dirigida ni variante estructural biológica |
 | <a id="dtc-051"></a>DTC-051 | Toda capacidad configurable de v1 debe estar disponible en Marimo además de TOML/CLI. La aplicación invoca `validate`/`run` sin shell; Rust, esquemas, `EffectiveConfig` y manifiestos conservan autoridad. F2 usa un TOML general y cada fase añade los controles de sus capacidades reales; los escenarios aparecen con su primer consumidor. REQ-UI-01 a REQ-UI-15 y REQ-VAL-54 a REQ-VAL-56 | Decisión funcional explícita del 10 de agosto de 2026, simplificada por DTC-079 | No autoriza Python dentro del núcleo, ejecución automática, reglas duplicadas, paquetes de resultados ni carga completa de artefactos grandes. DTC-079 concreta la interfaz local proporcional y F9 conserva distribución/endurecimiento. |
-| <a id="dtc-052"></a>DTC-052 | Los SNV heredables iniciales de F2 proceden de una matriz de frecuencias común a la población, suministrada o generada desde número/densidad, espacio, sustituciones y un espectro alélico explícito. Los loci son marginalmente independientes; Hardy-Weinberg es el modelo predeterminado y `F` solo se admite en diploides. REQ-CONF-128 a REQ-CONF-130, REQ-IND-60 a REQ-IND-65, REQ-VAL-55, REQ-MAN-91 y REQ-UI-14 | Decisión funcional explícita del 10 de agosto de 2026, ampliada tras revisar espectros empíricos | Separa creación de la matriz y muestreo de genotipos; no usa densidades SNP independientes por individuo, no inventa LD y no convierte 1000 Genomes o ExAC en un perfil universal. En F2, HWE cubre P=1..10 y F solo P=2; una distribución genotípica explícita no tiene esquema/controles y cierra REQ-CONF-130 en F6.2. DTC-054 resuelve los formatos, algoritmos y perfiles de DTPD-118 |
+| <a id="dtc-052"></a>DTC-052 | Los SNV heredables iniciales de F2 proceden de una matriz de frecuencias común a la población, suministrada o generada desde número/densidad, espacio, sustituciones y un espectro alélico explícito. Los loci son marginalmente independientes; Hardy-Weinberg es el modelo predeterminado y `F` solo se admite en diploides. REQ-CONF-128 a REQ-CONF-130, REQ-IND-60 a REQ-IND-65, REQ-VAL-55, REQ-MAN-91 y REQ-UI-14 | Decisión funcional explícita del 10 de agosto de 2026, ampliada tras revisar espectros empíricos | Separa creación de la matriz y muestreo de genotipos; no usa densidades SNP independientes por individuo, no inventa LD y no convierte 1000 Genomes o ExAC en un perfil universal. En F2, HWE cubre P=1..10 y F solo P=2; una distribución genotípica explícita no tiene esquema/controles y cierra REQ-CONF-130 en F6.2. DTC-054 resuelve los formatos, algoritmos y perfiles de DTPD-118 **Nota fechada, 03/11/2026 (*indels* poblacionales).** La matriz común contiene también *indels* pequeños poblacionales, suministrados o generados, y sus filas solapadas forman loci compuestos (DTC-105, DTC-106; REQ-IND-60 a REQ-IND-62 y REQ-IND-69 a REQ-IND-71). Los loci siguen siendo marginalmente independientes entre sí; dentro de un locus compuesto cada copia lleva un solo alelo. El modelo genotípico no cambia. |
 | <a id="dtc-053"></a>DTC-053 | **Superada por DTC-089 para F5.** Conserva solo historia documental del panel externo; no es contrato ni entrada vigente. | Evitar retorno del modelo retirado | F5 sintético; F6 SV; F7.1 meiosis. |
-| <a id="dtc-054"></a>DTC-054 | DTPD-118 se resuelve con una matriz canónica `population_snvs.tsv` + `population_snvs.metadata.json`, ligada por SHA-256 a una referencia y con `alt_af` como única frecuencia. Una orden prepara entradas tabulares y otra genera el mismo recurso reutilizable. La generación produce candidatos bialélicos sin reemplazo; usa espacio uniforme o regiones no solapadas ponderadas, 12 sustituciones dirigidas y un espectro no solapado fijo/lineal/logarítmico en modo estocástico o exacto por mayores restos. REQ-CONF-128/129, REQ-IND-60 a REQ-IND-65, REQ-VAL-55, REQ-MAN-91, REQ-UI-14 y ACE-116 | Decisiones explícitas aprobadas el 12 de agosto de 2026 | Poblaciones y subsemillas son independientes; 0 y 1 son válidos, se eliminan sin reemplazo los `ALT` globalmente ausentes y se conservan los fijados; una suma ALT menor o igual que 1 conserva `REF=1-suma`, un exceso dentro de tolerancia se normaliza a 1 y otro mayor se rechaza. La multialelia aleatoria y conversión VCF se aplazan a DTF-039/038. `uniform_snv12_v1` es el valor de sustitución predeterminado; los perfiles humanos aproximados de DTC-068 son ejemplos explícitos, nunca implícitos ni tasas universales. Genotipos incompatibles y matriz vacía solo pueden continuar mediante autorizaciones específicas trazadas, no `--force` general. DTC-049 rige `f64`, Neumaier y tolerancia |
+| <a id="dtc-054"></a>DTC-054 | DTPD-118 se resuelve con una matriz canónica `population_snvs.tsv` + `population_snvs.metadata.json`, ligada por SHA-256 a una referencia y con `alt_af` como única frecuencia. Una orden prepara entradas tabulares y otra genera el mismo recurso reutilizable. La generación produce candidatos bialélicos sin reemplazo; usa espacio uniforme o regiones no solapadas ponderadas, 12 sustituciones dirigidas y un espectro no solapado fijo/lineal/logarítmico en modo estocástico o exacto por mayores restos. REQ-CONF-128/129, REQ-IND-60 a REQ-IND-65, REQ-VAL-55, REQ-MAN-91, REQ-UI-14 y ACE-116 | Decisiones explícitas aprobadas el 12 de agosto de 2026 | Poblaciones y subsemillas son independientes; 0 y 1 son válidos, se eliminan sin reemplazo los `ALT` globalmente ausentes y se conservan los fijados; una suma ALT menor o igual que 1 conserva `REF=1-suma`, un exceso dentro de tolerancia se normaliza a 1 y otro mayor se rechaza. La multialelia aleatoria y conversión VCF se aplazan a DTF-039/038. `uniform_snv12_v1` es el valor de sustitución predeterminado; los perfiles humanos aproximados de DTC-068 son ejemplos explícitos, nunca implícitos ni tasas universales. Genotipos incompatibles y matriz vacía solo pueden continuar mediante autorizaciones específicas trazadas, no `--force` general. DTC-049 rige `f64`, Neumaier y tolerancia **Nota fechada, 03/11/2026 (*indels* poblacionales).** El par canónico admite filas *indel* en forma VCF anclada y normalizada (DTC-105); el TSV conserva sus ocho columnas, `ref` y `alt` se ordenan como cadenas byte a byte y el JSON sigue en `schema_version = "1"`, retocado in situ por la regla de la etapa alfa. La generación ya no produce solo candidatos bialélicos de SNV: con la tabla de *indels* añade *indels* bialélicos y sus solapes con SNV forman loci compuestos con reparto por el resto, de modo que DTF-039 pierde ese caso (DTC-106). Sin *indels*, los bytes son los de antes. |
 | <a id="dtc-055"></a>DTC-055 | **Superada por DTC-089 para F5.** Paquete y recombinación fundadora retirados. | Evitar dos contratos F5 | DTC-089 rige; F7.1 define meiosis. |
 | <a id="dtc-056"></a>DTC-056 | DTPD-101 se resuelve con una única representación interna base 0 semiabierta. Una posición de base, un punto interbase y un intervalo no son intercambiables; cada valor viaja etiquetado por `reference_id` y `sequence_id`. Configuración, mapa de reducción y demás contratos propios externos conservan base 1 cerrada, y cada formato ajeno mantiene su convenio oficial. REQ-REF-29/35/36, REQ-IND-38 a REQ-IND-40, REQ-VAL-53 y ACE-113 | Evitar desplazamientos silenciosos y disponer de un contrato común para reducción, variantes, segmentos, anclas y composición | Las magnitudes usan `u64` y aritmética comprobada. Un intervalo interno `[start,end)` exige `start < end` y longitud `end-start`; un punto interbase admite `0..=sequence_length`. La conversión externa `[s,e]`↔interna `[s−1,e)` es exclusiva de las fronteras, exacta y reversible; desbordamiento, referencia/secuencia incompatible o valor fuera de rango se rechaza sin recorte. Los DTO externos no atraviesan el dominio y F2 extiende el mismo servicio sin crear otra convención |
 | <a id="dtc-057"></a>DTC-057 | DTPD-116 usa un selector directo proporcional. Reparte las regiones completas entre secuencias según longitud, con desempate FASTA y capacidad comprobada, y sitúa bloques no solapados por composición directa de huecos; el residual se reserva en una secuencia factible y queda último en el orden de selección. REQ-CONF-126/127, REQ-REF-24 a REQ-REF-36, REQ-VAL-52/53, REQ-MAN-89/90 y ACE-112/113 | Obtener tamaño exacto, coste proporcional al número de bloques y azar reproducible sin reintentos | Preflight rechaza una disposición inviable antes de consumir RNG. El mapa conserva intervalos, clase y orden; materialización y mapa se ordenan por FASTA/coordenada. Un vector congelado y reconstrucción independiente verifican el contrato. |
 | <a id="dtc-058"></a>DTC-058 | **Superada para F2 por DTC-079.** Conserva la historia de la concreción inicial de Marimo, pero sus protocolos, almacén de sesión, endurecimiento y puertas experimentales no son obligaciones de F2. | Evitar que una decisión técnica histórica mantenga infraestructura sin consumidor | Las versiones efectivas quedan fijadas por `pyproject.toml` y `uv.lock`; F2 prueba instalación desde el repositorio, arranque local y recorrido con el binario. Distribución, plataforma oficial y endurecimiento se verifican en F9. |
 | <a id="dtc-059"></a>DTC-059 | En F2 la longitud de cada inserción aleatoria y la de cada deleción aleatoria son parámetros exactos, independientes y configurables, con 1 pb como valor predeterminado para ambas. Cada valor debe cumplir `1 <= longitud < umbral_indel_estructural_efectivo`; no se sortea una longitud ni se introduce una distribución de longitudes. REQ-CONF-55, REQ-IND-40/41 y ACE-29 | Formalizar la simplificación funcional aprobada sin convertir el valor predeterminado en una longitud fija obligatoria | Configuración efectiva y manifiesto conservan cada longitud y su procedencia. Cero, un valor igual o superior al umbral o una distribución solicitada se rechazan antes de simular. Una ampliación probabilística queda fuera de F2 |
 | <a id="dtc-060"></a>DTC-060 | `prepare-snv-matrix` obtiene la identidad y los bytes autoritativos de referencia desde un manifiesto general F1 validado: recibe `--reference-manifest <manifest.json>` y `--reference-id <id>`, resuelve exactamente la entrada `references[]` indicada y verifica su ruta, tamaño y SHA-256 antes de preparar la matriz. RAF2-019; REQ-CONF-128, REQ-IND-60, REQ-VAL-55 y REQ-MAN-91 | Evitar deducir una identidad estable desde una ruta FASTA o aceptar ID y bytes desacoplados | No admite un `--reference-id` aislado ni un FASTA alternativo. Rechaza ID ausente/distinto, mismos bytes bajo otro ID, mismo ID con otros bytes, manifiesto no válido y referencia derivada incoherente; una referencia derivada válida conserva su propio ID y procedencia F1 |
-| <a id="dtc-061"></a>DTC-061 | DTPD-102 se resuelve con un estado interno híbrido y un fichero externo obligatorio `truth.jsonl` independiente de los tipos Rust. Cada copia interna mantiene una cadena ordenada, lógicamente inmutable y compartible de segmentos: los ordinarios referencian intervalos de referencia/fundador sin copiar bases; SNP e *indels* pequeños son modificaciones tipadas, y solo una inserción sin fuente almacena sus propios bytes. Segmentos/modificaciones conservan procedencia, copia/fase y coordenadas DTC-056; la secuencia completa se materializa solo bajo demanda. `truth.jsonl` —v4, o v5 cuando publica algún alelo de repetición; las v1 y v3 son históricas— usa UTF-8 sin compresión y JSON Lines versionado. La primera línea separa el SHA-256 de bytes del artefacto fuente en `source_digests` de `reference_content_sha256`, huella canónica de la referencia materializada. Cada copia conserva segmentos heredados que forman el estado inicial, los fragmentos vigentes tipados (`source` o `inserted`) y el historial cronológico de eventos activos en coordenadas vigentes; un indel estructural activo no duplica obligatoriamente una modificación heredada. Esta ampliación representa inserciones anidadas, deleciones que atraviesan bases insertadas y SNP eliminados sin forzar una coordenada de fuente inexistente. La matriz canónica es obligatoria y conserva también loci todo-REF; los genotipos SNP e indel se emiten por caso/locus con alelos tipados, dosis y copias; **desde el 2 de octubre de 2026 el locus de un caso indel está en coordenadas de la referencia** aunque su evento se declarase en coordenadas vigentes, con la regla de anclaje que fija `schemas/truth-v4.md`, y el validador semántico lo recalcula al replicar el historial. Una deleción es un alelo estructural `deletion`, nunca el texto centinela `<deleted>` dentro de un SNP. **Desde el 30 de septiembre de 2026 el alelo estructural enlaza su evento fuente y sus fragmentos vigentes y no copia la secuencia final de la copia portadora**, que se reconstruye desde `current_pieces` y la referencia: las versiones `"1"` y `"3"` la copiaban en `final_haplotype_bases`, lo que hacía crecer el fichero como *indels* × longitud del genoma, y pasan a ser históricas, sin lector; las vigentes son `"4"` (sin alelos de repetición) y `"5"` (con alguno publicado), descritas en `schemas/truth-v4.md`, con la misma regla de promoción por contenido. Lo que aquel campo contrastaba de rebote se conserva en memoria: al publicar, el productor compara para cada copia la huella SHA-256 de su materialización con la de la reconstrucción independiente, sin escribir nada en la verdad; **desde el 3 de octubre de 2026 el juez semántico de los casos genotípicos corre además siempre al publicar, con VCF o sin él**, en esa misma pasada (DT-019). **Desde ese mismo día exige además el conjunto completo de casos, y ninguno más**: por individuo, uno por fila de la matriz de su población aunque sea todo-REF, uno por cambio de base vigente de sus copias, uno por deleción del historial y por inserción que conserve bases, y uno por tracto de repetición realizado; dos casos con la misma fuente son un duplicado. El juez exige además los alelos exactos y en orden de cada caso SNP y de repetición, la población de cada copia y el identificador de cada caso, y que el estado heredado de las copias conserve la referencia entera. **Desde el 9 de octubre de 2026 la conserva una sola vez y en orden** (DT-048): en las versiones `"4"` y `"5"` los segmentos de cada copia, en su orden, recorren su secuencia de la referencia de principio a fin sin huecos, solapes ni saltos atrás; el productor nunca escribió otra cosa y la versión no cambia. Una versión futura con variantes estructurales (duplicaciones, inversiones, translocaciones; REQ-IND-46 a 49 y REQ-REC-20) tendrá que sustituir esa regla. `truth.jsonl` no lleva las filas de la matriz —van en su propio artefacto, ligado por SHA-256—, así que el juez las recibe al proyectar, de la matriz en memoria, y en el juez de los recursos publicados, que juzga los bytes del paquete con la matriz publicada y la población de la configuración efectiva, y exige ahí exactamente las copias de la simulación (individuos × secuencias × ploidía); un lector de solo `truth.jsonl` comprueba el resto sin ellas. Un documento recién proyectado que incumple el contrato estructural es defecto interno, no error de formato (DT-020, DT-021; el conjunto, en `schemas/truth-v4.md`). La verdad F5 `"2"` no cambia: nunca publica alelos estructurales (DT-014). REQ-IND-28/29, REQ-VER-27/31, REQ-SAL-02 y ACE-10/11/28/34/62 | Evitar duplicar genomas, mantener una verdad reconstruible e interoperable y escalar por flujo sin acoplar el contrato externo al contenedor interno | Los esquemas por tipo fijan claves y dominios; el orden canónico es referencia, individuo, secuencia y copia, seguido por las claves internas acordadas. La cabecera declara recuentos, digests de fuentes/grupos y la huella de contenido de referencia; el manifiesto conserva longitud y SHA-256 del fichero completo. Escritura/lectura son por flujo. Faltas, duplicados, desorden, recuentos/digests discordantes o relaciones rotas fallan. Un validador semántico/reconstructor independiente materializa secuencias y exige que cada genotipo coincida exactamente con sus haplotipos. VCF deriva de `truth.jsonl`, nunca al contrario. Recombinación/SV futuras componen el mismo modelo, con un contrato de la verdad que sustituya la colinealidad de los segmentos; compresión queda fuera de F2 y no cambia su lógica |
+| <a id="dtc-061"></a>DTC-061 | DTPD-102 se resuelve con un estado interno híbrido y un fichero externo obligatorio `truth.jsonl` independiente de los tipos Rust. Cada copia interna mantiene una cadena ordenada, lógicamente inmutable y compartible de segmentos: los ordinarios referencian intervalos de referencia/fundador sin copiar bases; SNP e *indels* pequeños son modificaciones tipadas, y solo una inserción sin fuente almacena sus propios bytes. Segmentos/modificaciones conservan procedencia, copia/fase y coordenadas DTC-056; la secuencia completa se materializa solo bajo demanda. `truth.jsonl` —v4, o v5 cuando publica algún alelo de repetición; las v1 y v3 son históricas— usa UTF-8 sin compresión y JSON Lines versionado. La primera línea separa el SHA-256 de bytes del artefacto fuente en `source_digests` de `reference_content_sha256`, huella canónica de la referencia materializada. Cada copia conserva segmentos heredados que forman el estado inicial, los fragmentos vigentes tipados (`source` o `inserted`) y el historial cronológico de eventos activos en coordenadas vigentes; un indel estructural activo no duplica obligatoriamente una modificación heredada. Esta ampliación representa inserciones anidadas, deleciones que atraviesan bases insertadas y SNP eliminados sin forzar una coordenada de fuente inexistente. La matriz canónica es obligatoria y conserva también loci todo-REF; los genotipos SNP e indel se emiten por caso/locus con alelos tipados, dosis y copias; **desde el 2 de octubre de 2026 el locus de un caso indel está en coordenadas de la referencia** aunque su evento se declarase en coordenadas vigentes, con la regla de anclaje que fija `schemas/truth-v4.md`, y el validador semántico lo recalcula al replicar el historial. Una deleción es un alelo estructural `deletion`, nunca el texto centinela `<deleted>` dentro de un SNP. **Desde el 30 de septiembre de 2026 el alelo estructural enlaza su evento fuente y sus fragmentos vigentes y no copia la secuencia final de la copia portadora**, que se reconstruye desde `current_pieces` y la referencia: las versiones `"1"` y `"3"` la copiaban en `final_haplotype_bases`, lo que hacía crecer el fichero como *indels* × longitud del genoma, y pasan a ser históricas, sin lector; las vigentes son `"4"` (sin alelos de repetición) y `"5"` (con alguno publicado), descritas en `schemas/truth-v4.md`, con la misma regla de promoción por contenido. Lo que aquel campo contrastaba de rebote se conserva en memoria: al publicar, el productor compara para cada copia la huella SHA-256 de su materialización con la de la reconstrucción independiente, sin escribir nada en la verdad; **desde el 3 de octubre de 2026 el juez semántico de los casos genotípicos corre además siempre al publicar, con VCF o sin él**, en esa misma pasada (DT-019). **Desde ese mismo día exige además el conjunto completo de casos, y ninguno más**: por individuo, uno por fila de la matriz de su población aunque sea todo-REF, uno por cambio de base vigente de sus copias, uno por deleción del historial y por inserción que conserve bases, y uno por tracto de repetición realizado; dos casos con la misma fuente son un duplicado. El juez exige además los alelos exactos y en orden de cada caso SNP y de repetición, la población de cada copia y el identificador de cada caso, y que el estado heredado de las copias conserve la referencia entera. **Desde el 9 de octubre de 2026 la conserva una sola vez y en orden** (DT-048): en las versiones `"4"` y `"5"` los segmentos de cada copia, en su orden, recorren su secuencia de la referencia de principio a fin sin huecos, solapes ni saltos atrás; el productor nunca escribió otra cosa y la versión no cambia. Una versión futura con variantes estructurales (duplicaciones, inversiones, translocaciones; REQ-IND-46 a 49 y REQ-REC-20) tendrá que sustituir esa regla. `truth.jsonl` no lleva las filas de la matriz —van en su propio artefacto, ligado por SHA-256—, así que el juez las recibe al proyectar, de la matriz en memoria, y en el juez de los recursos publicados, que juzga los bytes del paquete con la matriz publicada y la población de la configuración efectiva, y exige ahí exactamente las copias de la simulación (individuos × secuencias × ploidía); un lector de solo `truth.jsonl` comprueba el resto sin ellas. Un documento recién proyectado que incumple el contrato estructural es defecto interno, no error de formato (DT-020, DT-021; el conjunto, en `schemas/truth-v4.md`). La verdad F5 `"2"` no cambia: nunca publica alelos estructurales (DT-014). REQ-IND-28/29, REQ-VER-27/31, REQ-SAL-02 y ACE-10/11/28/34/62 | Evitar duplicar genomas, mantener una verdad reconstruible e interoperable y escalar por flujo sin acoplar el contrato externo al contenedor interno | Los esquemas por tipo fijan claves y dominios; el orden canónico es referencia, individuo, secuencia y copia, seguido por las claves internas acordadas. La cabecera declara recuentos, digests de fuentes/grupos y la huella de contenido de referencia; el manifiesto conserva longitud y SHA-256 del fichero completo. Escritura/lectura son por flujo. Faltas, duplicados, desorden, recuentos/digests discordantes o relaciones rotas fallan. Un validador semántico/reconstructor independiente materializa secuencias y exige que cada genotipo coincida exactamente con sus haplotipos. VCF deriva de `truth.jsonl`, nunca al contrario. Recombinación/SV futuras componen el mismo modelo, con un contrato de la verdad que sustituya la colinealidad de los segmentos; compresión queda fuera de F2 y no cambia su lógica **Nota fechada, 03/11/2026 (*indels* poblacionales).** El conjunto de casos cambia en dos puntos y la forma de la verdad no (si lo confirma el paso F2.2.14 del plan; si no, se para y se decide): una fila *indel* de la matriz no tiene caso SNP, y sus copias portadoras publican un caso *indel* por copia, cada uno con su evento —un homocigoto, dos—; un caso SNP en una posición que comparte con una fila *indel* toma solo los alternativos de las filas SNV. Una fila absorbida por un microsatélite no tiene caso propio: sus copias aparecen en el caso del microsatélite con su secuencia (DTC-105). La verdad sigue exigiendo un caso SNP por cada fila SNV, aunque sea todo referencia. |
 | <a id="dtc-062"></a>DTC-062 | La única versión VCF de salida de v1 es VCF 4.5 y su primera línea de cabecera es exactamente `##fileformat=VCFv4.5`. Se usan campos y representaciones estándar de VCF 4.5; cuando varias formas sean válidas se evita una novedad innecesaria si existe una representación ampliamente interoperable. No se producen alternativas VCF 4.2, 4.3 o 4.4. Una herramienta externa basada en htslib forma parte de la validación. Resuelve la versión dentro de DTPD-103; REQ-FMT-05/06, REQ-VER-06 y ACE-19 | Ofrecer un solo contrato de salida moderno sin multiplicar variantes de compatibilidad y conservar validación independiente | La preferencia interoperable no autoriza apartarse de VCF 4.5 ni inventar campos no documentados. DTC-066 integra esta decisión en el cierre de DTPD-103 |
 | <a id="dtc-063"></a>DTC-063 | La salida VCF predeterminada es `.vcf.gz` comprimida con BGZF y lleva exactamente un índice: TBI si todas las secuencias y posiciones caben en su límite normativo, aproximadamente 2^29 bases por secuencia, o CSI si alguna lo supera. Nunca se publican ambos índices. Como alternativa explícita se admite `.vcf` de texto sin compresión y sin índice. Resuelve compresión e índice dentro de DTPD-103; REQ-FMT-05/06, REQ-SAL-12, REQ-MAN-58 y ACE-61 | Entregar una salida consultable e interoperable por defecto, sin imponer el límite de TBI a referencias grandes ni crear combinaciones ambiguas de artefactos | `EffectiveConfig` y el manifiesto registran modo, tipo de índice y rutas efectivas. VCF BGZF e índice se validan antes de hacerse visibles y se publican como una unidad atómica; el fallo de cualquiera impide publicar el conjunto. En modo texto se registra la ausencia deliberada de índice. DTC-066 integra esta decisión en el cierre de DTPD-103 |
 
@@ -132,15 +135,15 @@ REQ-SAL-06. Cuando se activa, `mode = "bgzf"` o `mode = "text"` es explícito;
 la configuración efectiva conserva esa elección y el manifiesto enlaza el VCF
 único, la referencia, muestras, modo y el único índice aplicable. Tamaño y
 SHA-256 de VCF e índice se conservan exclusivamente en el catálogo físico.
-| <a id="dtc-064"></a>DTC-064 | La proyección VCF aplica una normalización interna determinista y versionada a partir de los haplotipos finales de `truth.jsonl`: recorte de prefijo/sufijo común sin perder el anclaje requerido, alineamiento a la izquierda contra la referencia y orden por catálogo de referencia y coordenada. **Excepción, decidida el 23 de septiembre de 2026: los registros de repetición en tándem no se recortan ni se alinean.** La decisión S-09 exige publicarlos «con la secuencia completa en `REF` y `ALT`», y las dos reglas no pueden cumplirse a la vez sobre el mismo registro: recortarlos dejaba un `ALT` de una base anotado con los campos del estándar como si contuviera noventa, es decir, una anotación falsa. La excepción alcanza solo a esos registros; todos los demás siguen recortándose y alineándose igual. Consecuencia sobre el oráculo externo: `bcftools norm` **sí** recorta los registros de repetición, de modo que la comprobación «el normalizador externo no altera el fichero» los excluye, porque la representación buscada no es la canónica, y en su lugar una prueba propia comprueba tres cosas: que el juez externo **acepta** el registro, que lo **recorta de verdad**, y que recortarlo **no cambia ninguna secuencia de alelo**, reconstruyéndolas contra la referencia y comparándolas como multiconjunto. Esa prueba no afirma —ni puede afirmar, porque su única entrada es el fichero ya publicado— que los alelos publicados sean los que declara la verdad: **esa igualdad la garantiza el oráculo semántico**, que reconstruye los alelos desde `truth.jsonl` y los compara uno a uno. `bcftools norm` es solo un oráculo externo de prueba, no una dependencia de ejecución. En F2 existe como máximo un registro por `CHROM+POS`; todos los alelos finales compatibles se integran como `ALT` de un único registro multialélico y no se descomponen automáticamente. **Fusión de variantes solapadas entre copias, decidida el 30 de septiembre de 2026 y precisada el 2 de octubre.** Dos variantes **se solapan** si sus intervalos de `REF` en el VCF, `[POS, POS+len(REF))` con la base de ancla de los *indels* incluida, comparten al menos una base de referencia; la relación se cierra por transitividad —si A pisa a B y B pisa a C, sale un solo registro aunque A y C no se toquen— y lo que solo es adyacente no se funde. Las variantes solapadas de copias distintas forman **un único registro complejo** que cubre la unión de sus intervalos: cada `ALT` es el alelo final completo de una copia sobre ese tramo, obtenido aplicando a la referencia los alelos ya normalizados de esa copia, y cada copia recibe en `GT` el índice de su alelo, de modo que ninguna copia queda anotada con un alelo que no tiene y no hace falta el alelo `*`. Consecuencias de la definición: una inserción dentro del tramo borrado de una deleción, o en su borde derecho —su ancla es la última base borrada—, se funde con ella; una en el borde izquierdo comparte ancla y `POS` y ya era el mismo registro multialélico; una situada antes del ancla de la deleción solo es adyacente. Un registro fundido se recorta y alinea a la izquierda **entero**, como un registro multialélico de `bcftools norm`: mientras todos sus alelos acaben en la misma base se quita esa base, si alguno se vacía se antepone a todos la base anterior de la referencia, y al final se quita el prefijo común mientras todos conserven dos bases; si al alinearse pisa otro registro, ambos se funden y se reconstruyen hasta que ninguno pisa a otro. Un grupo sin tracto cuyos alelos comparten `POS` no cambia. **Antes de fundir, la normalización de cada copia** recompone en un solo alelo los componentes de esa copia que chocan: si el `REF` normalizado de un alelo pisa el de otro alelo de la copia, si pisa un componente en el que **esa misma copia** tiene alelo —un tramo que la copia conserva como la referencia no la obliga a nada—, o si al alinearlo atraviesa entero otro componente. Y **cada inserción pertenece a una sola ventana**: al anclar un *indel* la ventana gana una base por la izquierda, pero no la inserción que la copia tenga en ese punto, que es de la ventana de su propio componente; hasta el 2 de octubre de 2026 esa inserción salía dos veces. **Con un microsatélite**, decidido el 2 de octubre de 2026: las variantes que pisan un registro de repetición se funden en él y el registro fundido **hereda la excepción** de arriba —tracto entero, sin recortar ni alinear—; un grupo con tracto se construye así aunque sus alelos compartan `POS`, y entonces sale el mismo registro que el agrupador construía. **Un alelo cuya alineación libre acabaría dentro de un tracto que alguna copia realiza** se alinea de nuevo con el límite en la última base del tracto, y así se funde con su registro; **uno que cruza el tracto entero lo cruza**, y conserva la representación de siempre. Pero si ese alelo, escrito delante de un tracto del registro, tenía su tramo original detrás de él, **el registro de repetición llega hasta el final de ese tramo** (añadido el 2 de octubre de 2026 tras la exploración final): sin eso, el registro acababa con el tracto, el alelo quedaba escrito dentro de él y el `ALT` de la copia que conserva el tracto llevaba menos bases de repetición de las que su anotación, por posición, cuenta —un `(CA)7` anotado con 14 bases en un `ALT` que solo llevaba 10—. Si el ancla de un *indel* es una base de un tracto que la propia copia realiza, la ventana arranca en el inicio del tracto, porque esa base no es la de la referencia. **Anotación de repetición de cada `ALT`**, corregida el 2 de octubre de 2026 tras la segunda revisión adversarial: se anota **por posición, tracto a tracto**. Por cada tracto del registro, la copia que lo realiza lleva los bloques que la verdad declara, y la que conserva el de la referencia —que le llega intacto, por la regla del microsatélite invadido— lleva **la estructura en bloques del tracto de la referencia**, con todas sus bases. Se anota lo que la copia lleva en el sitio del tracto, nunca lo que sobra del `ALT`: un cambio de base o una inserción en el flanco no son repetición. La versión anterior derivaba el bloque de las bases sobrantes del `ALT` y contaba en él el flanco y la variante: un `(CA)9` con un cambio de base al lado se anotaba con 19 bases en vez de 18, y un `(CA)15` con otro, con 32 en vez de 30. **Solo se deriva de las bases** cuando dos copias tienen **las mismas bases y anotaciones distintas**; entonces las dos llevan la derivada, porque una anotación describe lo que está escrito. Derivar es quitar del `ALT` lo que coincide con el `REF` por delante —como mucho las bases del registro anteriores al tracto— y por detrás —como mucho las posteriores—, y en lo que queda contar, con el modelo de las repeticiones, solo las bases que de verdad repiten el motivo: un bloque **de la primera a la última copia completa del motivo**, con sus interrupciones interiores, o ninguno si no hay ni una copia completa. Con un locus **compuesto** —cuya estructura en bloques no se conoce de un solo motivo—, o con varios tractos en un registro donde haya que derivar, la ejecución se rechaza con un diagnóstico de configuración que nombra el locus. La regla la aplican el productor y el oráculo semántico por separado; el oráculo rechaza además dos registros cuyos intervalos se pisan, igual que dos con el mismo `CHROM+POS`, y **reconstruye cada copia** aplicando el `GT` de los registros a la referencia para compararla con la que describen las piezas de `truth.jsonl`. **Para descomponer un registro fundido** en registros simples hay que usar `bcftools norm -a`, que escribe el alelo `*` donde una copia no tiene la base; `-m-` separa los `ALT` en registros bialélicos y vuelve a dar `0` a la copia que no lleva ese `ALT` aunque no tenga la base, que es justo la anotación falsa que la fusión evita. Resuelve normalización/agrupación dentro de DTPD-103; REQ-FMT-05/06, REQ-VER-15/16/17/30/44 y ACE-25/29/30 | Derivar una representación canónica repetible de la verdad haplotípica sin introducir una segunda autoridad ni perder la relación entre alelos del mismo sitio | Ante cambios solapados se reconstruye primero el alelo final de cada haplotipo y se usa un intervalo `REF` común suficiente para representar alelos de longitudes distintas antes de recortar y alinear. La configuración efectiva v6 (`vcf_output.normalization_version`) y el manifiesto general v6 (`vcf_outputs[].normalization_version`) registran la versión del algoritmo, `vcf-small-allele-normalization-v2` desde la fusión del 2 de octubre de 2026, y sus lectores rechazan cualquier otra; las versiones 4 de ambos documentos, ya cerradas, no la llevan. Un escenario sin microsatélites publica la configuración efectiva v6, si su documento general es v4, pero el manifiesto **sigue en v4**: la versión del algoritmo va entonces solo en la configuración efectiva. Hasta esa fecha la versión existía como constante del código y **no se publicaba en ningún documento**, contra lo que esta celda decía. La restricción de un registro por posición se limita a SNP e *indels* pequeños de F2: SV/translocaciones futuras podrán requerir varios BND relacionados, incluso en una misma posición, conforme al estándar. DTC-066 integra esta decisión en el cierre de DTPD-103 |
-| <a id="dtc-065"></a>DTC-065 | Todo registro VCF declara y usa `INFO/GPS_CASE` con `Number=.` y `Type=String`. Contiene los `case_id` originales únicos, en orden canónico, de todos los casos de `truth.jsonl` que aportan algún ALT; no se crea un caso compuesto y un caso aparece una sola vez aunque aporte varios ALT. `truth.jsonl` conserva para cada alelo final la relación ALT↔lista ordenada de casos fuente; si un ALT procede de varios casos, conserva todos. Un caso que abarca varios registros repite su ID en cada uno. **Desde el 3 de octubre de 2026, un caso que no aporta ningún ALT porque en cada copia portadora su efecto neto es nulo —la copia es la referencia alrededor de su locus— no tiene registro propio** (excepción de REQ-VER-25): la verdad, que registra eventos, lo conserva, y el VCF, que registra secuencia, no tiene nada que publicar por él. Normalmente no aparece en ningún registro; **sí aparece** en el `GPS_CASE` de un registro en que su copia lleva otro ALT cuyo tramo compuesto o fundido contiene el locus, porque la relación ALT↔casos se establece por tramo. El agrupador y el oráculo independiente solo admiten un caso sin ALT tras comprobar que su copia es la referencia ahí: una ventana compuesta en que esa copia queda igual a la referencia contiene el locus entero, o ningún cambio de la copia, leído de sus piezas finales, toca el locus, extremos incluidos. Un caso cuya copia difiere y no tiene ALT sigue siendo un defecto interno. Un registro fundido por solapamiento entre copias (DTC-064) lleva los `case_id` de todos los casos de todas las copias cuyos alelos contiene. Solo si el VCF pierde detalle añade `INFO/GPS_LOSS`, código cerrado/versionado y nunca texto libre, e `INFO/GPS_COMPLEMENT`, ID de la entrada enlazada. Resuelve RAF2-030 y `INFO`/complemento dentro de DTPD-103; REQ-VER-19/23 a REQ-VER-26, REQ-MAN-27/31, REQ-SAL-12 y ACE-33/108 | Mantener un VCF válido y una trazabilidad muchos-a-muchos explícita sin perder identidades originales, duplicarlas ni fabricar un caso compuesto | La cabecera declara los tres campos con número, tipo y descripción conformes a VCF 4.5. F2 prueba dos ALT/dos casos, un ALT/dos casos, un caso/varios registros, reordenación de entrada, duplicados e ID inexistente; como todos sus casos son representables, `GPS_LOSS`, `GPS_COMPLEMENT`, entradas y fichero permanecen ausentes. Cada conjunto genera como máximo un `vcf-complement.jsonl` versionado y solo ante pérdida real. La primera prueba positiva corresponde a F6.5 con un caso complejo/SV/BND real; allí se fijará la cardinalidad positiva multicaso del complemento sin alterar la lista `GPS_CASE`. Una pérdida literal descubierta en F2 puede probarse sin convertirse en puerta. DTC-066 integra esta decisión en el cierre de DTPD-103 |
+| <a id="dtc-064"></a>DTC-064 | La proyección VCF aplica una normalización interna determinista y versionada a partir de los haplotipos finales de `truth.jsonl`: recorte de prefijo/sufijo común sin perder el anclaje requerido, alineamiento a la izquierda contra la referencia y orden por catálogo de referencia y coordenada. **Excepción, decidida el 23 de septiembre de 2026: los registros de repetición en tándem no se recortan ni se alinean.** La decisión S-09 exige publicarlos «con la secuencia completa en `REF` y `ALT`», y las dos reglas no pueden cumplirse a la vez sobre el mismo registro: recortarlos dejaba un `ALT` de una base anotado con los campos del estándar como si contuviera noventa, es decir, una anotación falsa. La excepción alcanza solo a esos registros; todos los demás siguen recortándose y alineándose igual. Consecuencia sobre el oráculo externo: `bcftools norm` **sí** recorta los registros de repetición, de modo que la comprobación «el normalizador externo no altera el fichero» los excluye, porque la representación buscada no es la canónica, y en su lugar una prueba propia comprueba tres cosas: que el juez externo **acepta** el registro, que lo **recorta de verdad**, y que recortarlo **no cambia ninguna secuencia de alelo**, reconstruyéndolas contra la referencia y comparándolas como multiconjunto. Esa prueba no afirma —ni puede afirmar, porque su única entrada es el fichero ya publicado— que los alelos publicados sean los que declara la verdad: **esa igualdad la garantiza el oráculo semántico**, que reconstruye los alelos desde `truth.jsonl` y los compara uno a uno. `bcftools norm` es solo un oráculo externo de prueba, no una dependencia de ejecución. En F2 existe como máximo un registro por `CHROM+POS`; todos los alelos finales compatibles se integran como `ALT` de un único registro multialélico y no se descomponen automáticamente. **Fusión de variantes solapadas entre copias, decidida el 30 de septiembre de 2026 y precisada el 2 de octubre.** Dos variantes **se solapan** si sus intervalos de `REF` en el VCF, `[POS, POS+len(REF))` con la base de ancla de los *indels* incluida, comparten al menos una base de referencia; la relación se cierra por transitividad —si A pisa a B y B pisa a C, sale un solo registro aunque A y C no se toquen— y lo que solo es adyacente no se funde. Las variantes solapadas de copias distintas forman **un único registro complejo** que cubre la unión de sus intervalos: cada `ALT` es el alelo final completo de una copia sobre ese tramo, obtenido aplicando a la referencia los alelos ya normalizados de esa copia, y cada copia recibe en `GT` el índice de su alelo, de modo que ninguna copia queda anotada con un alelo que no tiene y no hace falta el alelo `*`. Consecuencias de la definición: una inserción dentro del tramo borrado de una deleción, o en su borde derecho —su ancla es la última base borrada—, se funde con ella; una en el borde izquierdo comparte ancla y `POS` y ya era el mismo registro multialélico; una situada antes del ancla de la deleción solo es adyacente. Un registro fundido se recorta y alinea a la izquierda **entero**, como un registro multialélico de `bcftools norm`: mientras todos sus alelos acaben en la misma base se quita esa base, si alguno se vacía se antepone a todos la base anterior de la referencia, y al final se quita el prefijo común mientras todos conserven dos bases; si al alinearse pisa otro registro, ambos se funden y se reconstruyen hasta que ninguno pisa a otro. Un grupo sin tracto cuyos alelos comparten `POS` no cambia. **Antes de fundir, la normalización de cada copia** recompone en un solo alelo los componentes de esa copia que chocan: si el `REF` normalizado de un alelo pisa el de otro alelo de la copia, si pisa un componente en el que **esa misma copia** tiene alelo —un tramo que la copia conserva como la referencia no la obliga a nada—, o si al alinearlo atraviesa entero otro componente. Y **cada inserción pertenece a una sola ventana**: al anclar un *indel* la ventana gana una base por la izquierda, pero no la inserción que la copia tenga en ese punto, que es de la ventana de su propio componente; hasta el 2 de octubre de 2026 esa inserción salía dos veces. **Con un microsatélite**, decidido el 2 de octubre de 2026: las variantes que pisan un registro de repetición se funden en él y el registro fundido **hereda la excepción** de arriba —tracto entero, sin recortar ni alinear—; un grupo con tracto se construye así aunque sus alelos compartan `POS`, y entonces sale el mismo registro que el agrupador construía. **Un alelo cuya alineación libre acabaría dentro de un tracto que alguna copia realiza** se alinea de nuevo con el límite en la última base del tracto, y así se funde con su registro; **uno que cruza el tracto entero lo cruza**, y conserva la representación de siempre. Pero si ese alelo, escrito delante de un tracto del registro, tenía su tramo original detrás de él, **el registro de repetición llega hasta el final de ese tramo** (añadido el 2 de octubre de 2026 tras la exploración final): sin eso, el registro acababa con el tracto, el alelo quedaba escrito dentro de él y el `ALT` de la copia que conserva el tracto llevaba menos bases de repetición de las que su anotación, por posición, cuenta —un `(CA)7` anotado con 14 bases en un `ALT` que solo llevaba 10—. Si el ancla de un *indel* es una base de un tracto que la propia copia realiza, la ventana arranca en el inicio del tracto, porque esa base no es la de la referencia. **Anotación de repetición de cada `ALT`**, corregida el 2 de octubre de 2026 tras la segunda revisión adversarial: se anota **por posición, tracto a tracto**. Por cada tracto del registro, la copia que lo realiza lleva los bloques que la verdad declara, y la que conserva el de la referencia —que le llega intacto, por la regla del microsatélite invadido— lleva **la estructura en bloques del tracto de la referencia**, con todas sus bases. Se anota lo que la copia lleva en el sitio del tracto, nunca lo que sobra del `ALT`: un cambio de base o una inserción en el flanco no son repetición. La versión anterior derivaba el bloque de las bases sobrantes del `ALT` y contaba en él el flanco y la variante: un `(CA)9` con un cambio de base al lado se anotaba con 19 bases en vez de 18, y un `(CA)15` con otro, con 32 en vez de 30. **Solo se deriva de las bases** cuando dos copias tienen **las mismas bases y anotaciones distintas**; entonces las dos llevan la derivada, porque una anotación describe lo que está escrito. Derivar es quitar del `ALT` lo que coincide con el `REF` por delante —como mucho las bases del registro anteriores al tracto— y por detrás —como mucho las posteriores—, y en lo que queda contar, con el modelo de las repeticiones, solo las bases que de verdad repiten el motivo: un bloque **de la primera a la última copia completa del motivo**, con sus interrupciones interiores, o ninguno si no hay ni una copia completa. Con un locus **compuesto** —cuya estructura en bloques no se conoce de un solo motivo—, o con varios tractos en un registro donde haya que derivar, la ejecución se rechaza con un diagnóstico de configuración que nombra el locus. La regla la aplican el productor y el oráculo semántico por separado; el oráculo rechaza además dos registros cuyos intervalos se pisan, igual que dos con el mismo `CHROM+POS`, y **reconstruye cada copia** aplicando el `GT` de los registros a la referencia para compararla con la que describen las piezas de `truth.jsonl`. **Para descomponer un registro fundido** en registros simples hay que usar `bcftools norm -a`, que escribe el alelo `*` donde una copia no tiene la base; `-m-` separa los `ALT` en registros bialélicos y vuelve a dar `0` a la copia que no lleva ese `ALT` aunque no tenga la base, que es justo la anotación falsa que la fusión evita. Resuelve normalización/agrupación dentro de DTPD-103; REQ-FMT-05/06, REQ-VER-15/16/17/30/44 y ACE-25/29/30 | Derivar una representación canónica repetible de la verdad haplotípica sin introducir una segunda autoridad ni perder la relación entre alelos del mismo sitio | Ante cambios solapados se reconstruye primero el alelo final de cada haplotipo y se usa un intervalo `REF` común suficiente para representar alelos de longitudes distintas antes de recortar y alinear. La configuración efectiva v6 (`vcf_output.normalization_version`) y el manifiesto general v6 (`vcf_outputs[].normalization_version`) registran la versión del algoritmo, `vcf-small-allele-normalization-v2` desde la fusión del 2 de octubre de 2026, y sus lectores rechazan cualquier otra; las versiones 4 de ambos documentos, ya cerradas, no la llevan. Un escenario sin microsatélites publica la configuración efectiva v6, si su documento general es v4, pero el manifiesto **sigue en v4**: la versión del algoritmo va entonces solo en la configuración efectiva. Hasta esa fecha la versión existía como constante del código y **no se publicaba en ningún documento**, contra lo que esta celda decía. La restricción de un registro por posición se limita a SNP e *indels* pequeños de F2: SV/translocaciones futuras podrán requerir varios BND relacionados, incluso en una misma posición, conforme al estándar. DTC-066 integra esta decisión en el cierre de DTPD-103 **Nota fechada, 03/11/2026 (*indels* poblacionales).** Ninguna regla cambia con los *indels* de la matriz ni con los loci absorbidos. El corpus de la puerta externa con `bcftools` 1.24 gana un *indel* de matriz aislado, cuyo registro esperado se escribe a mano desde su fila, un locus compuesto fundido en un registro y un alelo absorbido en el registro de su microsatélite (pasos F2.2.23 y F2.2.27). |
+| <a id="dtc-065"></a>DTC-065 | Todo registro VCF declara y usa `INFO/GPS_CASE` con `Number=.` y `Type=String`. Contiene los `case_id` originales únicos, en orden canónico, de todos los casos de `truth.jsonl` que aportan algún ALT; no se crea un caso compuesto y un caso aparece una sola vez aunque aporte varios ALT. `truth.jsonl` conserva para cada alelo final la relación ALT↔lista ordenada de casos fuente; si un ALT procede de varios casos, conserva todos. Un caso que abarca varios registros repite su ID en cada uno. **Desde el 3 de octubre de 2026, un caso que no aporta ningún ALT porque en cada copia portadora su efecto neto es nulo —la copia es la referencia alrededor de su locus— no tiene registro propio** (excepción de REQ-VER-25): la verdad, que registra eventos, lo conserva, y el VCF, que registra secuencia, no tiene nada que publicar por él. Normalmente no aparece en ningún registro; **sí aparece** en el `GPS_CASE` de un registro en que su copia lleva otro ALT cuyo tramo compuesto o fundido contiene el locus, porque la relación ALT↔casos se establece por tramo. El agrupador y el oráculo independiente solo admiten un caso sin ALT tras comprobar que su copia es la referencia ahí: una ventana compuesta en que esa copia queda igual a la referencia contiene el locus entero, o ningún cambio de la copia, leído de sus piezas finales, toca el locus, extremos incluidos. Un caso cuya copia difiere y no tiene ALT sigue siendo un defecto interno. Un registro fundido por solapamiento entre copias (DTC-064) lleva los `case_id` de todos los casos de todas las copias cuyos alelos contiene. Solo si el VCF pierde detalle añade `INFO/GPS_LOSS`, código cerrado/versionado y nunca texto libre, e `INFO/GPS_COMPLEMENT`, ID de la entrada enlazada. Resuelve RAF2-030 y `INFO`/complemento dentro de DTPD-103; REQ-VER-19/23 a REQ-VER-26, REQ-MAN-27/31, REQ-SAL-12 y ACE-33/108 | Mantener un VCF válido y una trazabilidad muchos-a-muchos explícita sin perder identidades originales, duplicarlas ni fabricar un caso compuesto | La cabecera declara los tres campos con número, tipo y descripción conformes a VCF 4.5. F2 prueba dos ALT/dos casos, un ALT/dos casos, un caso/varios registros, reordenación de entrada, duplicados e ID inexistente; como todos sus casos son representables, `GPS_LOSS`, `GPS_COMPLEMENT`, entradas y fichero permanecen ausentes. Cada conjunto genera como máximo un `vcf-complement.jsonl` versionado y solo ante pérdida real. La primera prueba positiva corresponde a F6.5 con un caso complejo/SV/BND real; allí se fijará la cardinalidad positiva multicaso del complemento sin alterar la lista `GPS_CASE`. Una pérdida literal descubierta en F2 puede probarse sin convertirse en puerta. DTC-066 integra esta decisión en el cierre de DTPD-103 **Nota fechada, 03/11/2026 (*indels* poblacionales).** Sin cambio de regla; los casos de los *indels* de la matriz y de los alelos absorbidos entran en `GPS_CASE` como los demás (DTC-105). |
 | <a id="dtc-066"></a>DTC-066 | DTPD-103 queda resuelta integrando DTC-062 a DTC-065 con una puerta externa de aceptación/CI fijada a `bcftools` 1.24 y `tabix`/HTSlib 1.24. Estas herramientas nunca son dependencia de ejecución del simulador. VCF de texto y BGZF deben superar lectura completa, comprobación de normalización contra el FASTA autoritativo y, para BGZF, apertura/consulta regional del único TBI o CSI exigido por DTC-063. EBI `vcf-validator` no es autoridad porque su soporte publicado no cubre VCF 4.5. REQ-FMT-05 a REQ-FMT-07, REQ-VER-06/15 a 17/23 a 26/44, REQ-VAL-28, REQ-SAL-12 y ACE-19/25/30/33/61 | Cerrar un contrato VCF único con aceptación reproducible y dos validaciones independientes, sin convertir herramientas externas en productoras o reparadoras de la salida | Un oráculo semántico independiente, sin llamar ni compartir la proyección productora, lee FASTA, `truth.jsonl`, VCF y el `vcf-complement.jsonl` opcional; comprueba REF/ALT/GT, dosis, fase, muestras, orden, unicidad `CHROM+POS` en F2, ausencia de registros cuyos intervalos `REF` se pisen (DTC-064), que cada copia reconstruida desde el `GT` de los registros sea exactamente la de `truth.jsonl` (DTC-064), lista `GPS_CASE` canónica/sin duplicados y relaciones ALT↔casos existentes, ausencia F2 de `GPS_LOSS/GPS_COMPLEMENT`, cardinalidad caso↔registros y campos prohibidos. El corpus incluye dos ALT/dos casos, un ALT/dos casos, un caso/varios registros, orden de entrada, duplicado e ID inexistente, además de positivos texto, BGZF+TBI/BGZF+CSI y mutaciones individuales de cada invariante. La cardinalidad positiva del complemento se valida en F6.5, su primer caso complejo/SV/BND real. Las invocaciones exactas y la comparación sin reparación quedan fijadas en la resolución de DTPD-103 |
 | <a id="dtc-067"></a>DTC-067 | DTPD-120 se resuelve mediante el algoritmo normativo `poisson-count-v1`. Admite `lambda` `f64` finita en `0.0..=2^52` (`4_503_599_627_370_496`), derivada conforme a DTC-022/026. `lambda=0` devuelve 0 sin consumir RNG; `0<lambda<10` usa inversión/Knuth y `lambda>=10` PTRS de Hörmann, con frontera inclusiva exacta. Cada uniforme abierto usa exactamente un `RngCore::next_u64()` del ChaCha12 local DTC-037 y `u = (((x >> 12) as f64) + 0.5) × 2^-52`. `exp`, `log`, `lgamma`, `floor` y `sqrt` proceden exclusivamente de `libm = =0.2.16`, nunca de matemática estándar. REQ-CONF-23 a REQ-CONF-25, REQ-IND-16 a REQ-IND-18, REQ-CONF-129 y ACE-10/109 | Obtener recuentos Poisson reproducibles entre Linux y WSL2, con consumo RNG y límites explícitos, sin hacer de la media un límite biológico | `lambda>2^52` se rechaza antes de consumir RNG con valor/límite/ámbito. Todo candidato fuera de `0..=2^53-1` o no representable exactamente como entero falla numéricamente; no hay cast saturante, recorte ni resorteo. Un recuento mayor que las oportunidades falla por la política existente, sin cambiar `lambda`. Se registran `algorithm_version`, `lambda`, ámbito/subsemilla y `sampled_count`. Vectores congelados cubren cero, subnormales, ambos lados de 10, medias representativas, *next-down*/2^52/*next-up* y máximo; un *hook* de prueba fuerza la rama rara fuera de rango. Oráculo ajeno y pruebas PMF/media/varianza —con `rand_distr` solo opcional/test-only— no reutilizan el productor. `libm` debe superar DTC-043, incluida licencia, auditoría y `build.rs` |
 | <a id="dtc-068"></a>DTC-068 | DTPD-121 se resuelve con dos perfiles humanos compactos, aproximados, explícitos y nunca predeterminados. `human_1000g_global_sfs_approx_v1` resume los recuentos publicados finales de 1000 Genomes con pesos 64:12:8 para `[1/5008,0.005)`, `[0.005,0.05)` y `[0.05,1)`; los dos primeros usan `log_uniform`, el tercero `linear_uniform` y DTC-049 normaliza. El límite superior 1 pertenece a la cobertura, pero el muestreo continuo nunca lo devuelve; `alt_af=1` exige `fixed=1`. `1/5008` procede de una copia entre las 5.008 copias autosómicas de 2.504 muestras y pertenece a esta receta, no es un límite universal. `human_harris2017_snv12_approx_v1` deriva de los 96 contextos de Harris y Pritchard (2017): normaliza por separado AFR/AMR/EUR/EAS/SAS, promedia las cinco filas con el mismo peso, agrega contextos a seis clases colapsadas por hebra, refleja cada clase a su sustitución complemento inversa con mitad del peso y normaliza los 12 cambios dirigidos. REQ-CONF-129, REQ-IND-61, REQ-VAL-55, REQ-MAN-91 y ACE-116 | Ofrecer dos ejemplos pequeños, reproducibles y descriptivos sin descargar ni procesar el VCF poblacional, inventar perfiles exactos por superpoblación o presentar una aproximación como tasa humana universal | Fuentes fijadas: artículo final 1000 Genomes `https://www.nature.com/articles/nature15393`; artículo eLife `https://elifesciences.org/articles/24284`; datos fuente DOI `https://doi.org/10.7554/eLife.24284.004`; fichero `https://cdn.elifesciences.org/articles/24284/elife-24284-fig1-data1-v2.txt`, 3.644 bytes, SHA-256 `970cc71578fc008ef4e0d75c7c460ab874073da7c5b5226c526b387627c97a7f`. Artículo y datos eLife se atribuyen bajo CC BY. La receta pequeña versiona literales, parser, orden, normalizaciones, complementos inversos y SHA-256 de los recursos incorporados; F2.2.6 la regenera y contrasta con un oráculo independiente. F2 no depende de `bcftools` para estos perfiles ni descarga/procesa el VCF Phase 3. Perfiles suministrados por población siguen admitidos. Materialización exacta del VCF y perfiles empíricos exactos pasan a DTF-016/post-v1 |
 | <a id="dtc-069"></a>DTC-069 | **Aplazada por DTC-079.** El conjunto multidocumento autocontenido se implementará cuando exista el primer consumidor real de escenarios. En F2, Marimo importa y exporta un único TOML general de la vía directa. | No anticipar un grafo de documentos, copias privadas y defensas TOCTOU que F2 no utiliza | El TOML debe seguir siendo válido para el binario, conservar IDs, orden y rutas relativas existentes y no sobrescribirse accidentalmente. La fase consumidora de escenarios recuperará los requisitos multidocumento que sigan siendo necesarios. |
 | <a id="dtc-070"></a>DTC-070 | RAF2-029 se resuelve para el modo `exact` calculando primero las cuotas enteras por fila mediante mayores restos y desempate por el orden estable del espectro. Después, cada población permuta reproduciblemente el conjunto completo de `variant_id` canónicos con una subsemilla exclusiva de asignación y aplica las cuotas siguiendo esa permutación. Las poblaciones permutan independientemente y se prohíbe asociar filas por coordenada u orden canónico de variante. REQ-CONF-129, REQ-IND-61, REQ-IND-63, REQ-VAL-55 y ACE-116 | Conservar las cantidades exactas sin crear correlación espacial artificial ni acoplar poblaciones o el valor sorteado a la asignación de intervalos | El valor dentro del intervalo se obtiene después con un flujo RNG separado por población×`variant_id`. Una fila `fixed` participa en la asignación pero no consume RNG para el valor; una fila con cuota cero no consume RNG. Los oráculos demuestran cuotas exactas, estabilidad ante reordenación de entrada, ausencia de asociación con coordenadas, aislamiento entre poblaciones, consumo cero en ambos casos y separación asignación/valor. DTC-071 fija los nombres, componentes, orden y versión concretos de ambos ámbitos sin alterar esta semántica |
-| <a id="dtc-071"></a>DTC-071 | RAF2-028 se resuelve con `subseed-scopes-v4.tsv`, catálogo normativo v4 y superconjunto estricto de v3. Conserva BLAKE3 y las seis filas/vectores v3 literalmente con derivación 1; añade once ámbitos F2 con derivación 2 y `scope_name` antes del número de componentes. `scope_derivation_versions` registra por fila, de forma legible por máquina, cuál de ambos materiales aplica. El sorteo de ALT usa `scenario_id`, `reference_id`, `sequence_id`, `position_1based` y `ref`, todos conocidos antes de ALT; `variant_id` solo se deriva después. En la vía directa sin documento de escenario, `scenario_id` es el literal interno reservado `"direct"`: no representa biología, no lo escribe la persona usuaria y ningún escenario real puede usarlo; queda registrado en `EffectiveConfig`, manifiesto y contexto RNG. REQ-CONF-111 a REQ-CONF-115, REQ-IND-63, REQ-VAL-55 y ACE-23/116 | Eliminar la dependencia circular de ALT y hacer que todo consumidor F2 tenga identidad estable, componentes ordenados y aislamiento verificable sin cambiar resultados F1 | Ruta, reloj, hilo, orden de iteración y posición accidental siguen prohibidos. Valores enteros de componentes usan decimal ASCII canónico sin signo ni ceros iniciales salvo `0`; IDs usan su forma validada. El catálogo y el manifiesto registran catálogo 4 y el conjunto de derivaciones `[1,2]`; cada ámbito enlaza algoritmo consumidor. Vectores BLAKE3 con raíz común y mutación aislada de cada componente demuestran que v1–v3 permanecen byte a byte inmutables |
-| <a id="dtc-072"></a>DTC-072 | RAF2-033 se resuelve con la familia normativa de consumidores RNG v1 de §3.2: `open-unit-f64-v1`, `uniform-u64-below-v1`, `categorical-f64-v1`, `fisher-yates-v1`, `weighted-without-replacement-v1`, `dynamic-indel-selection-v1`, `linear-uniform-v1`, `log-uniform-v1`, `hwe-composition-v1`, `f-diploid-genotype-v1` y `phase-permutation-v1`. DTC-067 continúa siendo el único Poisson. REQ-CONF-111 a REQ-CONF-115, REQ-CONF-129, REQ-IND-16 a REQ-IND-18, REQ-IND-61 a REQ-IND-63 y ACE-23/107/116 | Fijar transformaciones, fronteras y consumo RNG para que cambiar una utilidad o la plataforma no altere silenciosamente matriz, indels, genotipo o fase | Cada algoritmo declara preflight, orden canónico y consumo cero; registra versión y ámbito. Todo intervalo es `[min,max)`: puede declarar `max=1`, pero nunca produce 1, y la corrección de redondeo lineal impide producir 0; solo `fixed` produce exactamente 0 o 1. La selección SNV es estática; la de indels reenumera el estado vigente después de cada evento aceptado. `log`/`exp` usan exclusivamente `libm = =0.2.16` ya sometido a DTC-043. Vectores literales, RNG instrumentado, enumeración exhaustiva pequeña y oráculos independientes preceden a todo consumidor |
+| <a id="dtc-071"></a>DTC-071 | RAF2-028 se resuelve con `subseed-scopes-v4.tsv`, catálogo normativo v4 y superconjunto estricto de v3. Conserva BLAKE3 y las seis filas/vectores v3 literalmente con derivación 1; añade once ámbitos F2 con derivación 2 y `scope_name` antes del número de componentes. `scope_derivation_versions` registra por fila, de forma legible por máquina, cuál de ambos materiales aplica. El sorteo de ALT usa `scenario_id`, `reference_id`, `sequence_id`, `position_1based` y `ref`, todos conocidos antes de ALT; `variant_id` solo se deriva después. En la vía directa sin documento de escenario, `scenario_id` es el literal interno reservado `"direct"`: no representa biología, no lo escribe la persona usuaria y ningún escenario real puede usarlo; queda registrado en `EffectiveConfig`, manifiesto y contexto RNG. REQ-CONF-111 a REQ-CONF-115, REQ-IND-63, REQ-VAL-55 y ACE-23/116 | Eliminar la dependencia circular de ALT y hacer que todo consumidor F2 tenga identidad estable, componentes ordenados y aislamiento verificable sin cambiar resultados F1 | Ruta, reloj, hilo, orden de iteración y posición accidental siguen prohibidos. Valores enteros de componentes usan decimal ASCII canónico sin signo ni ceros iniciales salvo `0`; IDs usan su forma validada. El catálogo y el manifiesto registran catálogo 4 y el conjunto de derivaciones `[1,2]`; cada ámbito enlaza algoritmo consumidor. Vectores BLAKE3 con raíz común y mutación aislada de cada componente demuestran que v1–v3 permanecen byte a byte inmutables **Nota fechada, 03/11/2026 (*indels* poblacionales).** Los ámbitos del generador de *indels* de la matriz (recuento, selección de anclas, clase y longitud, contenido de la inserción) se **añaden como filas** al catálogo vigente `subseed-scopes-v10.tsv` y `SUBSEED_CATALOG_VERSION` sigue en `"10"`, por la regla de la etapa alfa (DTC-036, nota del 28/10/2026). Ninguna fila existente cambia, ninguna subsemilla existente se mueve y la versión publicada por el deslizamiento sigue siendo `"10"`; cambia solo la huella del fichero, fijada en `tests/subseed_derivation.rs`, que se reescribe con esta decisión escrita. `catalogs/README.md` gana una nota fechada que remite a la regla alfa (paso F2.2.29; DTC-106). |
+| <a id="dtc-072"></a>DTC-072 | RAF2-033 se resuelve con la familia normativa de consumidores RNG v1 de §3.2: `open-unit-f64-v1`, `uniform-u64-below-v1`, `categorical-f64-v1`, `fisher-yates-v1`, `weighted-without-replacement-v1`, `dynamic-indel-selection-v1`, `linear-uniform-v1`, `log-uniform-v1`, `hwe-composition-v1`, `f-diploid-genotype-v1` y `phase-permutation-v1`. DTC-067 continúa siendo el único Poisson. REQ-CONF-111 a REQ-CONF-115, REQ-CONF-129, REQ-IND-16 a REQ-IND-18, REQ-IND-61 a REQ-IND-63 y ACE-23/107/116 | Fijar transformaciones, fronteras y consumo RNG para que cambiar una utilidad o la plataforma no altere silenciosamente matriz, indels, genotipo o fase | Cada algoritmo declara preflight, orden canónico y consumo cero; registra versión y ámbito. Todo intervalo es `[min,max)`: puede declarar `max=1`, pero nunca produce 1, y la corrección de redondeo lineal impide producir 0; solo `fixed` produce exactamente 0 o 1. La selección SNV es estática; la de indels reenumera el estado vigente después de cada evento aceptado. `log`/`exp` usan exclusivamente `libm = =0.2.16` ya sometido a DTC-043. Vectores literales, RNG instrumentado, enumeración exhaustiva pequeña y oráculos independientes preceden a todo consumidor **Nota fechada, 03/11/2026 (*indels* poblacionales).** El generador de *indels* de la matriz usa la selección estática `weighted-without-replacement-v1` para sus anclas —como los SNV de la matriz, no como los *indels* privados de un individuo, que siguen con `dynamic-indel-selection-v1`— y consumidores de esta misma familia para la clase, la longitud y el contenido. Si el paso F2.2.30 necesitara un consumidor nuevo, se para y se decide antes de añadirlo (DTC-106). |
 
 **Concreción F2.3.4 de DTC-072 (23 de agosto de 2026).** La compatibilidad de
 un SNP explícito no se compara con la realización RNG: se admite sin
@@ -896,6 +899,15 @@ haplotipos suministrados, `alt_af` intrabloque, *indels*, repeticiones, SV,
 mosaicos, recombinación, mapas, genealogía y `HaplotypeProcess`. F6 añade
 variación compleja y F7.1 define por primera vez la meiosis.
 
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** Por la decisión 3 del
+responsable (27/10/2026), F5 deja de rechazar los *indels*: un perfil puede
+declarar `indel_sites` y entonces una fracción de los sitios del bloque son
+*indels* pequeños bialélicos no solapados. Lo fija **DTC-107**, que modifica
+esta decisión en lo que allí se dice y en nada más; sin `indel_sites`, todo lo
+de esta sección sigue igual **salvo la huella publicada del catálogo de azar de F5, que gana filas (DP-IND-10 (a), DTC-107; recongelada a propósito en F2.2.34)**, que cambia en toda
+ejecución F5, con o sin *indels*. La frase anterior «Rechaza … *indels* …» se
+conserva como historia.
+
 Revisión de admisión aprobada el 4 de septiembre de 2026: el algoritmo v7
 reemplazó los intermedios v5/v6 y pasó a ser la única autoridad de recursos y
 binding para F5.1.2. La revisión F5.3, del 12 de septiembre de 2026, lo
@@ -989,6 +1001,18 @@ extiende, reescribe ni acepta como documentos F5. `truth-v1.schema.json` y su
 contrato textual también son históricos e inmutables; F5 usa exclusivamente la
 nueva v2 descrita en «IDs, RNG y formatos de salida».
 
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** Las dos frases de
+inmutabilidad de este párrafo se escribieron para separar F5 de las versiones
+anteriores, y en ese sentido siguen valiendo: el general v2, la efectiva v4 y el
+manifiesto v4 **no se amplían para representar F5**. Pero, por la regla de la
+etapa alfa (nota del 28/10/2026 de DTC-036), **sí se retocan in situ** para la
+matriz con *indels*, que no es F5 (DTC-105). Del mismo modo, «ninguna etapa
+posterior añade campos ni extiende esos esquemas» rige para las etapas de F5;
+la reapertura del 03/11/2026 retoca in situ los contratos F5 que enumera
+DTC-107 —metadatos de perfil v1 y v2, sitios `f5-02-sites-v1`, verdad F5 v2 y
+documento F5 v5— cuando un perfil declara `indel_sites`. La verdad v1 no se
+toca.
+
 **Excepción expresa del 12/10/2026 (decisión del responsable, DT-041).** El
 esquema del manifiesto general v4 se amplió **una vez** para admitir, en cada
 evento técnico, el perfil con PCR (`gps-hiseqx-pcr-pe150-v1`, con su huella)
@@ -1000,6 +1024,10 @@ el contrato v4 la rechazaba. Ampliarlo **no mueve ningún byte publicado**; la
 alternativa —que esas ejecuciones publicaran otra versión— sí los movía. La
 excepción se limita a eso: no reabre el manifiesto general v4 para nada más, ni
 toca el general v2, el efectivo v4 ni la verdad v1, que siguen inmutables.
+*Nota del 03/11/2026: por la regla de la etapa alfa, el general v2, la efectiva v4
+y el manifiesto v4 se retocan in situ para la matriz con indels (DTC-105, nota de
+esta fecha en el párrafo de versiones de esta decisión); siguen sin ampliarse
+para F5. La verdad v1 sigue inmutable.*
 
 `scenario_id`, `population_id` y los elementos de `founder_ids`/`founder_keys`
 cumplen DTC-039. La ploidía efectiva del general pertenece a `1..=10`,
@@ -1910,6 +1938,17 @@ recuento haplotípico no puede abrir `block_haplotype_count` y publica
 mantiene byte a byte el `manifest.json` y el `effective-config.json` de todos
 los paquetes anteriores a esa ampliación.
 
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** Por la decisión
+DP-IND-10 (a) del responsable, las filas de azar de los sitios *indel* se
+**añaden** a `f5-rng-catalog-v1` y a `f5-rng-catalog-v2`, que dejan de tener
+«exactamente estos ámbitos». La regla de este párrafo —cada ejecución publica
+el catálogo del que salen sus decisiones— no cambia, pero su consecuencia sí:
+**la huella y el tamaño publicados del catálogo cambian en toda ejecución F5**,
+con o sin `indel_sites`, y el `manifest.json` y el `effective-config.json` de
+F5 ya no son byte a byte los de antes; los siete TSV y la verdad sí lo son
+sin `indel_sites` (DTC-107). Las huellas que lo fijan se recongelan a propósito
+en el paso F2.2.34.
+
 `stage` es literalmente el nombre de decisión de la primera columna. Los
 enteros de componente y sal son decimales canónicos UTF-8 dentro de DTC-037.
 Una sal no vacía se codifica como el último componente DTC-037, con nombre ASCII
@@ -2318,6 +2357,17 @@ declarado que genera sus alelos las sigue llevando en su bloque. *(Hasta el
 01/11/2026 esta frase decía que «se publicarían una sola vez si el catálogo se
 publica aparte»; lo fijó la entrega 4 bis del plan de detección.)*
 
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** En un locus que
+absorbe filas de la matriz (DTC-105, REQ-IND-70), el abanico que genera esta
+decisión **pierde el alelo cuya secuencia coincide con uno absorbido** y, en
+cada población, sus alelos restantes llenan lo que dejan los absorbidos
+(REQ-IND-66). El generador en sí no cambia: el abanico se genera igual y el
+reparto se aplica después. El orden es: **clasificar** las filas frente al
+catálogo (absorber o retirar) junto a la retirada, antes de generar los
+abanicos; **generar** los abanicos; y **repartir** —quitar el alelo duplicado y
+fijar las frecuencias por población— después, porque quitar el duplicado exige
+que el abanico exista.
+
 <a id="dtc-096"></a>
 
 ## DTC-096 — Ámbito de azar propio del deslizamiento biológico
@@ -2461,6 +2511,13 @@ bloque —modelo, tamaño de paso, media, sesgo, versiones, ámbito, versión de
 catálogo de ámbitos y limitaciones— y los linajes, una vez en
 `repeat_detection.slippage`. Lo que esta decisión exige de cada locus,
 incluida la parte VCF locus a locus, vale igual en la tabla.
+
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** Hay dos orígenes de
+alelo más (REQ-MAN-95): `population_snvs`, para un alelo absorbido de la matriz,
+que publica además el identificador de variante de su fila y `.` en las
+frecuencias declarada y efectiva, porque las suyas son por población (DTC-105);
+y uno propio para el alelo de la referencia con un SNP escrito a mano aplicado,
+cuyo nombre fija el paso F2.2.28. El origen del locus no cambia.
 
 ## DTC-098 — La referencia derivada por inserción es la de la simulación
 
@@ -2666,6 +2723,13 @@ antes (desde el 01/11/2026, las de los loci detectados van en la tabla de
 alelos y no en el manifiesto; DTC-104). Solo cambian los bytes de las ejecuciones con `f_diploid`, F > 0 y loci
 de repetición.
 
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** En un locus que
+absorbe filas de la matriz, el sorteo de esta decisión se hace con el **vector
+de frecuencias de la población del individuo** (REQ-IND-66), no con el vector
+común: es la primera vez que un locus de repetición tiene frecuencias por
+población. La forma condicional, el ámbito y la identidad del sorteo no cambian;
+con F, cambia solo el vector de entrada.
+
 ## DTC-101 — La comparación pareja a pareja del FASTQ final es una prueba del proyecto
 
 Decisión del responsable del 27/10/2026, que concreta REQ-VAL-03 y cierra el
@@ -2734,6 +2798,13 @@ oráculo con bases de su tracto muestreadas», esté en la verdad o completado
 desde el catálogo, y la batería incluye un escenario con detectados que no
 varían y tartamudean.
 
+
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** La batería gana dos
+escenarios con *indels* de matriz —un diploide con *indels* suministrados y
+errores de secuenciación, y un tetraploide con un locus compuesto saturado— y
+uno con un alelo absorbido por un microsatélite (pasos F2.2.24 y F2.2.27). Cada
+uno exige que el oráculo **haya visto** una pareja que cruza la variante que
+dice cubrir.
 
 ## DTC-102 — El tartamudeo de una molécula quimérica, tramo a tramo
 
@@ -2874,6 +2945,17 @@ del 28/10/2026).
 microsatélites (REQ-EVO-74). No cambia el modelo de deslizamiento (DTC-094 a
 DTC-097) ni el de tartamudeo (DTC-102).
 
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** La retirada por una
+variante (REQ-CONF-143) queda **solo para lo que no cabe** en un microsatélite
+y como estado intermedio hasta la entrega 3 del plan de *indels*; lo que cabe se
+absorbe como alelo del locus (DTC-105). La relación entre una variante y un
+locus deja de mirar solo la **posición** de la fila: la decide la **regla de
+tocar** de REQ-IND-70, la única, que usan la retirada, la absorción, el rechazo
+frente a un declarado con alelos escritos y la exclusión del generador. La
+consulta por intervalo que anunciaba el apartado «El catálogo que deja» se
+escribe una vez con esa regla (paso F2.2.18) y no se añade un cuarto recorrido a
+los tres que hay.
+
 <a id="dtc-104"></a>
 
 ## DTC-104 — Publicación y juez del catálogo de microsatélites
@@ -2942,3 +3024,379 @@ Corre dentro del juez de los recursos publicados, después de atar los loci de
 la efectiva al TOML y antes de la reconstrucción del catálogo con el productor,
 que es lo que ata los descartes por etapa y la exhaustividad que el juez
 independiente no puede ver.
+
+**Nota fechada, 03/11/2026 (*indels* poblacionales).** El metadato del catálogo
+gana la lista de **absorciones** —identificador de variante, locus y causa—,
+con la misma forma que la de retirados, que queda solo para lo que no cabe. La
+tabla de alelos y `repeat_loci` de la efectiva ganan los alelos absorbidos, con
+origen `population_snvs` y el identificador de variante (DTC-097, nota de esta
+fecha). El juez exige además, con la regla de tocar reescrita en el juez y
+contra el FASTA final, que cada absorción toca su locus y cabe en él, y que
+cada retirada por un locus de la matriz lo toca y no cabe (REQ-VAL-64). Todo
+se retoca in situ por la regla de la etapa alfa (paso F2.2.26).
+
+<a id="dtc-105"></a>
+
+## DTC-105 — *Indels* pequeños en la matriz poblacional
+
+Decisiones del responsable del 27/10, 28/10 y 3/11/2026, registradas en la
+sección 3 de
+[plan-implementacion-indels-poblacionales-0.1.md](./plan-implementacion-indels-poblacionales-0.1.md)
+(DP-IND-01 a 05, 09, 12, 13 sustituida, 15 a 20, y la tarea DTF-066). Concreta
+REQ-IND-60 a REQ-IND-66 y REQ-IND-69 a REQ-IND-71. **Aprobada por el
+responsable el 03/11/2026 en la revisión de la entrega 0 de ese plan; sin implementar.** Enmienda DTC-052 y
+DTC-054 (notas de esta fecha).
+
+**Qué se decide.** La matriz poblacional, que hasta ahora solo tenía SNV, admite
+***indels* pequeños compartidos por la población**, con frecuencia por
+población como los SNV, en la matriz suministrada, en la reutilizada y en la
+generada (DTC-106). El nombre `population_snvs` se conserva en todo.
+
+**Representación (DP-IND-04).** Forma VCF anclada en coordenadas de la
+referencia final de la matriz (DTC-103): `position` es la base de anclaje; una
+deleción es ancla + bases borradas → ancla, y una inserción, ancla → ancla +
+bases nuevas. Solo SNV, inserción pura y deleción pura; cualquier otra forma se
+rechaza. Bases A/C/G/T, sin `N`, en `ref` y en `alt`, más estricto que
+REQ-IND-58 y a propósito. La matriz suministrada **se exige ya normalizada**
+(alineada a la izquierda y mínima) y una fila que no lo esté se rechaza con un
+diagnóstico que muestra su forma normalizada; normalizar al preparar podría
+fundir en silencio dos filas distintas. El criterio es el de todo el proyecto:
+una deleción de `D` tras el ancla `a` está alineada si `a ≠ último(D)`, y una
+inserción de `I` tras `a`, si `último(I) ≠ a`. `bcftools norm -f ref.fa` produce esa
+forma (`-f` alinea a la izquierda contra la referencia; `-m-` solo separa los
+alelos de un registro multialélico). Bordes de REQ-IND-40/41.
+
+**Umbral (DP-IND-05).** La secuencia nueva mide de 1 a umbral efectivo − 1. Cada
+ejecución valida contra su umbral efectivo, que hoy es la constante 50
+(`DEFAULT_STRUCTURAL_INDEL_THRESHOLD`) y se lee del mismo sitio que ya usa el
+código para los *indels* pequeños; la matriz no guarda umbral, y una fila igual
+o mayor se rechaza, no se reclasifica. Cuando F6.2 haga configurable el umbral,
+una matriz reutilizada con un umbral menor puede dejar de admitirse.
+
+**Locus compuesto (DP-IND-01, opción A1).** Dos filas pertenecen al mismo locus
+si sus intervalos `REF` —el del VCF, con la base de anclaje— comparten alguna
+base; la relación se cierra de forma transitiva y la adyacencia sin base común
+no une. Es la misma regla con que el VCF ya funde registros (commit `6bef50e`)
+y la de DTC-064 de que ningún `REF` pise a otro. El locus se identifica por la
+primera base de su tramo; su `REF` es la referencia del tramo entero y cada
+alelo se expresa sobre ese tramo para los ámbitos `initial_genotype` e
+`initial_phase_locus`. Los alelos siguen el orden canónico de las filas
+(posición, `ref`, `alt`, comparados como cadenas byte a byte), que en un locus
+de SNV coincide con el A/C/G/T de hoy, de modo que un locus de SNV conserva sus
+componentes de ámbito, su identificador de variante y sus bytes. La suma por
+población de sus alelos se valida y normaliza con DTC-049 sobre el locus
+compuesto. Consecuencia declarada: un SNV en la base de anclaje de una deleción
+no puede ir en la misma copia que la deleción, aunque biológicamente podría.
+
+**Sorteo y aplicación (DP-IND-02).** El genotipo se sortea por locus compuesto
+con el sorteo multialélico que ya existe (HWE para P = 1–10, `F` diploide), y
+cada copia recibe uno solo de sus alelos. Los alelos *indel* se aplican como
+**eventos por copia**, con identificador derivado como los SNV de la matriz,
+**después de los SNV de la matriz** —que se aplican como hoy, en el mismo orden,
+para no mover bytes— y **antes de los eventos directos**, en **orden decreciente
+de posición de referencia**: así cada uno encuentra sus coordenadas vigentes
+iguales a las de referencia, porque nada a su izquierda ha cambiado de longitud,
+y no hace falta una segunda aritmética de coordenadas (descartada por S-32). Los
+alelos de microsatélite siguen colocándose los últimos, por coordenadas de
+referencia. Igual que los SNV, el muestreo desde la matriz no es un evento de
+la secuencia de DTC-020. En la verdad, un homocigoto para una deleción de la
+matriz publica dos casos *indel*, uno por copia.
+
+**Eventos directos (DP-IND-03, REQ-IND-69).** En una secuencia con alguna fila
+*indel* en la matriz activa —absorbida o no—, las inserciones y deleciones
+directas se rechazan antes de sortear, y también un SNP directo dentro del
+`REF` de un locus compuesto con *indel*, y un SNP directo dentro de un
+microsatélite que haya absorbido un *indel* de la matriz (precedencia decidida
+por el responsable el 03/11/2026: manda esta regla sobre la del alelo de la
+referencia con el SNP aplicado). Se decide sin semilla. Fuera de esas
+secuencias, DTC-080 sigue rigiendo.
+
+**Cota (DP-IND-12, REQ-IND-71).** Se rechaza antes de sortear un locus
+compuesto de más de **10 000 genotipos** enumerados, constante del programa. El
+índice de alelo es `u8`: 256 índices contando la referencia, es decir, **como
+mucho 255 alelos alternativos**, y un locus que los supere se rechaza también,
+aunque pase la cota de genotipos: en un haploide, `n` alelos dan solo `n`
+genotipos, y sin este segundo límite un locus de miles de alelos pasaría la cota
+y fallaría después al convertir el índice.
+
+**Frontera con los microsatélites (DP-IND-13 sustituida, DTF-066, DP-IND-15 a
+19; REQ-IND-70).**
+
+- *Tocar.* Con el tracto `[s, e)` en base cero y semiabierto, y una fila con
+  ancla `a`: un SNV toca si `a ∈ [s, e)`; una deleción de `k`, si
+  `[a+1, a+k] ∩ [s, e) ≠ ∅`; una inserción, si `a ∈ [s−1, e−1]`. Se comprobó
+  con `bcftools norm` 1.24 sobre `G(CA)×12T` que quitar o insertar una `CA`
+  entera, o quitar la primera `C`, queda anclado fuera del tracto, en la base
+  anterior (tabla de DP-IND-15 del plan): por eso no basta la posición. Una sola
+  implementación, recorriendo a la vez filas y catálogo ordenados (paso
+  F2.2.18).
+- *Absorber cuando cabe.* Un locus compuesto que toca un solo microsatélite y
+  cabe entero en él pasa a ese locus: cada fila aporta un alelo, el tracto de la
+  referencia con la variante aplicada. Absorben los detectados y los declarados
+  con deslizamiento, propio o heredado. La anotación de un alelo absorbido se
+  deriva de su secuencia, que ya contiene la variante, así que es verdadera por
+  construcción: es lo que S-32 quería proteger.
+- *Retirar cuando no cabe* (DP-IND-16 (a)). Una deleción que cruza un borde, un
+  locus con una fila fuera del tracto o uno que toca dos microsatélites retira
+  los detectados tocados con la regla y la publicación de REQ-CONF-143, y la fila
+  sigue como variante ordinaria. Esa regla provisional rechazaba —y rechaza— la
+  variante dentro de un **declarado**, de modo que un declarado tocado por un
+  locus que no cabe rechaza el escenario. **Decidido por el responsable el
+  03/11/2026**, tras la revisión de la entrega 0.
+- *Declarado con alelos escritos* (DP-IND-19, primera parte): rechazo de S-32.
+- *Frecuencias* (DP-IND-17 (a)): en la población `P`, cada alelo absorbido
+  conserva su frecuencia de la matriz (ya normalizada por DTC-049) y el abanico
+  llena el resto, `1 − Σ f_i,P`, en proporción a sus frecuencias. Si los
+  absorbidos suman 1 en `P`, el abanico y la referencia tienen peso cero allí.
+- *Alelo idéntico a uno del abanico* (DP-IND-18 (b)): manda la matriz; el alelo
+  del abanico con la misma secuencia se quita y los demás se reparten el resto.
+  El responsable descartó dejar que el deslizamiento actuara también sobre ese
+  alelo porque haría que la frecuencia de la matriz significara cosas distintas
+  en un SNV y en un microsatélite, y con un VCF real contaría dos veces el
+  deslizamiento ya contenido en el dato. **Precisión de redacción:** quitado ese
+  alelo, los que quedan se renormalizan entre sí antes de llenar el resto, porque
+  de otro modo el locus no sumaría 1. **Si el abanico se queda vacío**
+  —todos sus alelos coinciden con alelos absorbidos— y estos suman menos de 1 en
+  alguna población, **lo que falta lo completa el alelo de la referencia**
+  (decisión del responsable, 03/11/2026).
+- *Sorteo* (DP-IND-17): el del microsatélite (`draw_repeat_allele_index`,
+  ámbito `initial_repeat_allele` por identificador del locus y copia, HWE o `F`
+  diploide de DTC-100) con el vector de la población del individuo. Las filas
+  absorbidas no consumen el ámbito `initial_genotype`. Añadir un locus o una
+  fila en otro sitio no mueve a los demás, porque la identidad del sorteo sigue
+  siendo el identificador del locus (DTC-096).
+- *SNP escrito a mano* (DP-IND-19 (b)): dentro de un detectado o de un declarado
+  con deslizamiento, la copia que lo lleva toma el alelo de la referencia con
+  los SNP escritos en esa copia aplicados; su sorteo se hace igual y se
+  sustituye; el alelo se publica con origen propio y se cuenta. Va en un paso
+  propio y último (F2.2.28). **Precedencia (decisión del responsable,
+  03/11/2026):** si ese microsatélite ha absorbido un *indel* de la matriz, el
+  SNP escrito a mano **se rechaza**, porque manda REQ-IND-69; la regla del alelo
+  de la referencia con el SNP aplicado queda solo para los microsatélites que
+  no contienen ningún *indel* de la matriz.
+- *Publicación y jueces* (DP-IND-20): ver REQ-MAN-98, REQ-VAL-60, REQ-VAL-64 y
+  las notas de esta fecha de DTC-097 y DTC-104. Las estadísticas de la matriz no
+  llevan las filas absorbidas, para no publicar dos verdades sobre las mismas
+  copias.
+- *Estado intermedio.* Mientras la absorción no exista (entregas 1 y 2 del
+  plan), rige la retirada de REQ-CONF-143 extendida a las filas *indel* con la
+  regla de tocar, de modo que cada entrega deja un programa coherente y ninguna
+  depende de la semilla.
+
+**Limitaciones que se declaran y se publican.** El haplotipo que lleva una
+variante absorbida no desliza (DTF-069). Con una matriz sacada de un VCF real,
+el deslizamiento sigue añadiendo longitudes que el dato no trae: quien use la
+matriz para evaluar genotipado de microsatélites debe saberlo.
+
+**Documentos que se retocan in situ (DP-IND-09, regla alfa).** El JSON de la
+matriz (`schema_version = "1"`); la efectiva v4 y v6 y el manifiesto general v4
+y v6 —los enumerados A/C/G/T de las estadísticas por locus y de la auditoría de
+normalización pasan a cadenas de A/C/G/T; se añaden el tramo del locus
+compuesto, la auditoría del reparto por el resto y las limitaciones del
+generador—, las dos versiones porque un documento general v2 también puede
+llevar una matriz con *indels*; el documento general v2 y v4, que admiten
+`[population_snvs.generate.indels]`; `repeat_alleles.tsv`, el metadato del
+catálogo y la efectiva v6 para las absorciones. La verdad no cambia de forma si
+lo confirma el paso F2.2.14. Un documento retocado deja de ser legible por el
+binario de `v0.2.0-test`, que es lo que la regla acepta.
+
+**Garantía de bytes.** Una ejecución sin *indels* de matriz —ni filas *indel*,
+ni `generate.indels`, ni `indel_sites`— y sin filas suministradas dentro de un
+microsatélite publica los mismos bytes que el commit `db96283`, **salvo la huella publicada del catálogo de azar de F5, que gana filas (DP-IND-10 (a), DTC-107; recongelada a propósito en F2.2.34)**,
+que cambia en toda ejecución F5 y con ella el documento F5, la configuración
+efectiva y el manifiesto de F5. Lo vigilan las
+huellas congeladas existentes y `tests/indel_baseline_frozen_identity.rs`
+(escenarios 5 a 9 de la sección 5 del plan),
+obtenidas con el binario de ese commit compilado en un árbol aparte. Es una
+comprobación de cambios **involuntarios** (DTC-036, nota del 28/10/2026). El
+escenario 8 de esa prueba —un SNV suministrado dentro de un detectado— cambia a
+propósito en la entrega 3, cuando el SNV pase a ser un alelo del locus.
+
+<a id="dtc-106"></a>
+
+## DTC-106 — Generador de *indels* de la matriz poblacional
+
+Decisiones del responsable del 28/10/2026 (DP-IND-07, aceptada con su razón
+biológica) y del 3/11/2026 (DP-IND-06, aceptada; sus valores por omisión,
+fijados por el responsable tras la revisión de la entrega 0, son los de
+Montgomery y col. (2013); DP-IND-08; DP-IND-14 resuelta por la regla alfa). Concreta
+REQ-IND-61, REQ-IND-63 y REQ-CONF-129. **Aprobada por el responsable el
+03/11/2026 en la revisión de la entrega 0 del plan de *indels* poblacionales; sin implementar.** Enmienda
+DTC-071 y DTC-072 (notas de esta fecha).
+
+**Principio.** Lo mínimo útil, y que una configuración sin la tabla nueva genere
+exactamente lo de hoy.
+
+**Parámetros** (tabla opcional `[population_snvs.generate.indels]`):
+
+| Parámetro | Valor | Por omisión | Fuente o justificación |
+|---|---|---|---|
+| Cantidad | El mismo campo que la matriz según su `count_mode`: `locus_count` (exacto) o `mean_loci` / `mean_density_per_base` (Poisson) | **Ninguno**: con la tabla, se declara | Referencia documental, no valor por omisión: 1000 Genomas fase 3 publicó 84,7 millones de SNP y 3,6 millones de *indels* cortos (Nature 2015, doi 10.1038/nature15393), unos 4 por cada 100 SNV, infraestimado |
+| Distribución espacial | La del padre (`uniform` o `weighted_regions`), menos las bases que tocarían un microsatélite | — | Una sola declaración espacial |
+| `insertion_fraction` | Probabilidad de que un *indel* sea inserción | **0,34** | Montgomery y col. (2013), tabla 3: razón deleción:inserción 1,96 → 1/2,96 ≈ 0,34 (con los avisos de abajo) |
+| `length_geometric_p` | Longitud de la secuencia nueva: geométrica truncada en `[1, max_length]` | **0,30** | Montgomery y col. (2013), tabla 3: longitud media 3,3 pb; una geométrica de media 1/p ≈ 3,3 da p ≈ 0,30 (P(1) = 0,30, P(2) = 0,21) |
+| `max_length` | Longitud máxima de la secuencia nueva | umbral − 1 (49) | REQ-CONF-55; se valida contra el umbral efectivo |
+| Contenido de la inserción | A/C/G/T uniformes; la última, entre las tres distintas del ancla | — | REQ-IND-59; normalización por construcción |
+| Espectro de frecuencias | El de cada población, el mismo que usan sus SNV | — | Separarlo no aporta nada pedido |
+
+**Decisión del responsable, 03/11/2026:** los valores por omisión son los de
+Montgomery y col. (2013) y **dejan de llamarse convencionales**. Se publican en
+la configuración efectiva **con la cita literal** de la fuente y con el
+**aviso** de sus tres límites: son de genomas **humanos**; mezclan **todos los
+contextos** de secuencia, incluidos homopolímeros y repeticiones que el
+generador no favorece; y la razón está **polarizada respecto del estado
+ancestral**, mientras la matriz cuenta inserción y deleción respecto de la
+**referencia**. *Hasta esta decisión, la tabla daba 0,5 y 0,5 como
+convencionales, no medidos.*
+
+**Lo que dice Montgomery y col. (2013), leído el 03/11/2026.** «The origin,
+evolution, and functional impact of short insertion–deletion variants identified
+in 179 human genomes», *Genome Research* 23:749–761, doi
+10.1101/gr.148718.112, texto completo de PMC3638132 (acceso abierto, licencia
+CC BY-NC). Lo que da y lo que no:
+
+- **Inserciones frente a deleciones.** «Among polarized indels, deletions
+  outnumber insertions by about 2:1 (r_DI = 1.96 in CEU) (Table 3), an excess
+  driven largely by the strong deletion bias within NR non-CCC indels»
+  (apartado «Metastable evolutionary dynamics of variable homopolymers and tandem
+  repeats»). La tabla 3 («Characteristics of indels», solo CEU) da la razón
+  deleción:inserción por clase de contexto: 1,96 en total, 0,64 en homopolímeros,
+  1,25 en repeticiones en tándem, 2,06 en «hotspots» predichos, 1,39 en regiones
+  no repetitivas con cambio de número de copias y 8,44 en las no repetitivas sin
+  él; y en la discusión: «Among indels in NR regions, ∼90% are deletions». **Son
+  razones de *indels* polarizados** —inserción o deleción respecto del estado
+  ancestral, inferido con cuatro primates—, y solo se pudo polarizar el 49,7 %;
+  la matriz, en cambio, mide inserción y deleción respecto de la referencia.
+  Una razón 1,96 equivale a una fracción de inserciones de 1/2,96 ≈ 0,34; en
+  las dos clases no repetitivas, de ≈ 0,42 y ≈ 0,11.
+- **Proporción de *indels* de 1 pb.** **El texto no la da.** La figura 1B es un
+  histograma de recuentos por longitud en escala logarítmica, del que no se
+  puede leer una proporción con precisión, y la tabla 3 solo da la **longitud
+  media**: 3,3 pb en total, 1,6 en homopolímeros, 4,9 en repeticiones en tándem,
+  6,6 en «hotspots», 2,2 y 4,5 en las dos clases no repetitivas. El estudio
+  excluye además alelos de más de 50 pb, homopolímeros de más de 10 pb y
+  repeticiones muy polimórficas, y su sensibilidad cae con la longitud.
+- **¿Cambiarían los valores por omisión?** Si se tomaran como guía,
+  **sí, los dos**: una fracción de inserciones de 0,5 está por encima de lo que
+  el estudio mide en cualquier clase salvo los homopolímeros, que el generador
+  no favorece (alrededor de 0,34 en conjunto); y la geométrica con `p = 0,5`
+  tiene media de unas 2 bases, por debajo de las 3,3 medias del estudio (una
+  media de 3,3 pediría `p ≈ 0,30`). Pero ninguna de las dos cifras mide lo que
+  significa el parámetro —respecto de la referencia y fuera de los
+  microsatélites detectados—. *Esto se escribió antes de que el responsable
+  decidiera (03/11/2026) adoptar 0,34 y 0,30 con los avisos de arriba.*
+
+**Normalizado por construcción (DP-IND-07).** Las anclas se eligen sin
+reemplazo con la selección estática de la matriz; cada ancla da a lo sumo un
+*indel*. La clase se sortea con `insertion_fraction`. La inserción sortea su
+contenido y su última base entre las tres distintas del ancla. La deleción
+sortea su longitud **condicionada** a `ref[a] ≠ ref[a+k]`, a no contener `N`, a
+dejar una base al final de la secuencia y a no alcanzar un microsatélite
+(abajo), renormalizando los pesos de las longitudes posibles; si ninguna
+longitud lo cumple, el *indel* es inserción. Cada fila sale ya alineada y, como
+la forma alineada es única, no puede haber dos filas iguales y el modo exacto
+sigue siendo exacto, sin desplazamientos ni reintentos (REQ-IND-56). **Sin
+preferencia por homopolímeros ni repeticiones**: esa variación pertenece al
+modelo de microsatélites (DTC-094 a DTC-097) y se contaría dos veces. Sesgo leve
+y declarado en la última base de una inserción.
+
+**Exclusión de los microsatélites (DP-IND-15).** Con la regla de tocar de
+DTC-105, ninguna fila generada toca un locus del catálogo: un ancla no puede
+estar en `[s−1, e)` de ningún tracto, y la longitud de una deleción se
+condiciona a no alcanzar `s`. El generador de SNV ya excluye `[s, e)`, que es la
+misma regla para un SNV. Así la absorción nunca depende de la semilla. No se
+añade un recorrido nuevo del catálogo: se usa la consulta única del paso
+F2.2.18.
+
+**Solapes (DP-IND-08).** SNV e *indels* se eligen con selecciones
+independientes; cuando caen solapados, forman un locus compuesto que reparte
+sus frecuencias **por el resto**, en orden canónico: `af_efectiva_i =
+af_sorteada_i × (1 − Σ af_efectiva_j, j < i)`. La suma nunca pasa de 1, no se
+reintenta ni falla, el primer alelo no se toca y se publican la sorteada y la
+efectiva. Un locus de SNV solo no se toca. **DTF-039 pierde este caso**; la
+generación de loci multialélicos de SNV sigue aplazada.
+
+**Ámbitos de azar (DP-IND-14).** Filas nuevas en `subseed-scopes-v10.tsv`, sin
+cambiar la versión (nota de esta fecha de DTC-071): recuento, selección de
+anclas, clase y longitud, y contenido de la inserción, cada uno con su
+consumidor de la familia de DTC-072. Los nombres se fijan en el paso F2.2.29
+con vectores de oráculo independiente.
+
+**Limitación declarada, publicada en la configuración efectiva.** En un genoma
+simulado solo varían los tractos plantados, porque la generación al azar de
+microsatélites (F6.4.6) no existe. Los tramos repetidos por debajo del suelo de
+copias de la detección —por omisión, homopolímeros de menos de 8 bases y
+repeticiones de 2 a 4 pb de menos de 6 copias (REQ-REF-39)— no varían por
+deslizamiento y el generador no les da preferencia, aunque en datos reales
+concentran buena parte de los *indels* de 1 pb (Montgomery y col., 2013, hallan
+entre el 43 % y el 48 % de los *indels* en el 4,03 % repetitivo del genoma). Un
+conjunto usado para evaluar detectores de *indels* en homopolímeros cortos
+saldría optimista. Ampliación futura: DTF-068.
+
+<a id="dtc-107"></a>
+
+## DTC-107 — Sitios *indel* en la población fundadora F5
+
+Decisión 3 del responsable (27/10/2026), DP-IND-11 (28/10/2026, aceptada con
+aviso obligatorio) y DP-IND-10 (a) (3/11/2026). Concreta REQ-EVO-42 y
+REQ-EVO-74 a REQ-EVO-77 enmendados. **Aprobada por el responsable el 03/11/2026
+en la revisión de la entrega 0 del plan de *indels* poblacionales; sin implementar.** Enmienda
+DTC-089 (nota de esta fecha). F5 no tiene microsatélites (REQ-EVO-74), así que
+nada de la frontera con ellos de DTC-105 le alcanza.
+
+**Dónde se declara.** En el **perfil**, no en el escenario: el perfil ya
+contiene la forma estadística (bloques, gaps, espectro, H) y no se edita en
+Marimo. Un objeto cerrado y **opcional** `indel_sites` en los metadatos del
+perfil, con la fracción de sitios *indel*, `insertion_fraction`,
+`length_geometric_p` y `max_length`. **Sin él, F5 hace exactamente lo de hoy**,
+salvo la huella publicada del catálogo de azar de F5, que gana filas (ver
+«Catálogo de azar y admisión», abajo; recongelada a propósito en F2.2.34).
+*(Qué campos son obligatorios dentro del objeto y si alguno tiene valor por
+omisión no lo fija ninguna decisión; lo propone el paso F2.2.34 y se aprueba
+en la revisión de la entrega 5.)*
+
+**Clase por sitio.** El layout y los gaps se sortean exactamente como hoy y las
+posiciones no cambian. Después, cada sitio decide su clase con un sorteo propio
+(Bernoulli de la fracción) en un ámbito nuevo, por sitio. **Sin solapes dentro
+de un bloque**: la matriz de haplotipos de F5 es binaria sitio a sitio y dos
+sitios solapados exigirían prohibir haplotipos con los dos alelos, que cambia la
+búsqueda de DTC-089.
+
+**Forma.** Una deleción sortea su longitud truncada a lo que cabe sin tocar el
+`REF` del sitio siguiente ni salirse del bloque, y condicionada a la
+normalización de DTC-106; si no cabe ninguna longitud, el sitio queda como SNP y
+**se cuenta**. Con un perfil de gaps de 1 no hay deleciones, y se publica. Una
+inserción se ancla en el sitio, con el contenido de DTC-106. Las marginales son
+las del mismo `snp_spectrum.tsv` para los dos tipos de sitio; `r²(d)` no cambia,
+con la distancia medida entre anclas, porque un sitio *indel* es bialélico como
+un SNP.
+
+**Aviso obligatorio.** La limitación —ningún SNP dentro de una deleción en la
+población fundadora; deleciones acortadas o convertidas en SNP cuando los
+sitios están muy juntos— se avisa en la documentación, en la configuración
+efectiva y en el manifiesto de toda ejecución F5 con *indels*, con el recuento
+de sitios que quedaron como SNP por no caber la deleción.
+
+**Contratos que se retocan in situ (regla alfa).** Los metadatos de perfil v1 y
+v2, la verdad F5 v2 (`case_kind` admite `indel` además de `snp`), el contrato de
+sitios `f5-02-sites-v1` (`ref` y `alt` como cadenas), `schemas/f5-tsv-v1.md` y
+el documento F5 v5.
+
+**Catálogo de azar y admisión (DP-IND-10 (a)).** Las filas de azar nuevas entran
+en `f5-rng-catalog-v1` y `v2`. Como el documento F5 publica la huella y el
+tamaño del catálogo, **cambia la huella publicada en toda ejecución F5**, con o
+sin *indels*. Se reescriben con esta decisión escrita, en el paso F2.2.34, el
+catálogo publicado congelado `FROZEN_V1_CATALOG` de `tests/f5_publication.rs`
+y las huellas de los ficheros `f5-rng-catalog-v1.tsv` y `f5-rng-catalog-v2.tsv`
+que fija `tests/normative_catalogs.rs` (prueba
+`published_contracts_match_their_reviewed_content`); las ocho huellas de los
+TSV y la verdad de F5 no se mueven. La
+admisión de recursos sigue llamándose `f5-resource-accounting-v9` y gana un
+término que vale cero sin `indel_sites`; un mismo nombre de algoritmo designa
+así dos fórmulas que coinciden sin *indels*, que es lo que la regla alfa
+acepta. La cota de bytes publicados se calcula con la longitud máxima de alelo,
+no con alelos de una base.
+
+**Oráculo.** El oráculo de F5 reimplementa la clase, la longitud y el contenido;
+es una transcripción, con la misma salvedad de independencia que DTC-089 ya
+declara para H.
