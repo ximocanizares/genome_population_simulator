@@ -53,6 +53,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Filas de la matriz escritas tal cual (`contig pos ref alt pop af`) que
+    /// el siguiente paquete publicado de este hilo añade a las de siempre.
+    static RAW_ROWS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 const SEED: &str = "00000000000000000000000000000000000000000000000000000000000000d1";
 
 fn temporary(label: &str) -> PathBuf {
@@ -183,21 +189,53 @@ fn publish(label: &str, detection: bool) -> PathBuf {
 /// Lo mismo que [`publish`], con `extra` añadido al final del TOML (el VCF,
 /// por ejemplo).
 fn publish_with(label: &str, detection: bool, extra: &str) -> PathBuf {
+    publish_rows(label, detection, extra, &[])
+}
+
+/// Lo mismo que [`publish_with`], con filas de la matriz añadidas
+/// (`(posición en chr1, frecuencia)`, un SNV a la primera base de `ACGT`
+/// distinta de la de la referencia).
+fn publish_rows(
+    label: &str,
+    detection: bool,
+    extra: &str,
+    extra_rows: &[(usize, &str)],
+) -> PathBuf {
     let root = temporary(label);
     let sequences = reference();
     write_fasta(&root.join("reference.fa"), &sequences);
     let mut matrix = String::from("contig\tposition\tref\talt\tpopulation_id\talt_af\n");
-    for position in [810_usize, 2000, 2622] {
+    // **Desde la entrega 3 del plan de *indels*** un SNV dentro de un tracto
+    // cabe en él y se absorbe (REQ-IND-70). Para que el `(CA)×10` y el de las
+    // `A` sigan **retirados** —que es lo que este juez necesita ejercitar—,
+    // cada uno lleva además un segundo SNV de frecuencia 0,6: los dos que
+    // caben suman 1,1 en P1, pasada la tolerancia, y el caso no cabe
+    // (decisión del 03/11/2026). La causa nombra el primero por ancla, de
+    // modo que los retiros siguen nombrando las filas de la 810 y la 2622.
+    for (position, frequency) in [
+        (810_usize, "0.5"),
+        (815, "0.6"),
+        (2000, "0.5"),
+        (2622, "0.5"),
+        (2625, "0.6"),
+    ]
+    .into_iter()
+    .chain(extra_rows.iter().copied())
+    {
         let reference = sequences[0].1[position - 1];
         let alternate = *b"ACGT"
             .iter()
             .find(|base| **base != reference)
             .expect("alt");
         matrix.push_str(&format!(
-            "chr1\t{position}\t{}\t{}\tP1\t0.5\n",
+            "chr1\t{position}\t{}\t{}\tP1\t{frequency}\n",
             char::from(reference),
             char::from(alternate)
         ));
+    }
+    for row in RAW_ROWS.with(|rows| rows.borrow().clone()) {
+        matrix.push_str(&row.replace(' ', "\t"));
+        matrix.push('\n');
     }
     fs::write(root.join("snvs.tsv"), matrix).expect("matriz");
     let section = if detection {
@@ -251,6 +289,45 @@ impl Drop for Package {
 impl Package {
     fn copy() -> Self {
         Self::copy_with("")
+    }
+
+    /// Un paquete con **una absorción**: el SNV de la 305 (`A>C`, 0,5) cae
+    /// en el `A×12` detectado de 301..312 y es un alelo más de él (entrega 3
+    /// del plan de *indels*). La tabla de alelos gana la columna `variant_id`
+    /// y el metadato, `absorbed_variants`.
+    fn copy_absorbing() -> Self {
+        let destination = publish_rows("absorbing", true, "", &[(305, "0.5")]);
+        Self {
+            root: destination.parent().expect("raíz").to_path_buf(),
+        }
+    }
+
+    /// Un paquete con una absorción en el detectado `A×12` (la 305) y otra en
+    /// el declarado `STR-AAAG` de 1801..1824, que hereda el deslizamiento
+    /// común (la 1803, `A>C`, 0,5).
+    fn copy_absorbing_declared() -> Self {
+        let destination = publish_rows(
+            "absorbing-declared",
+            true,
+            "",
+            &[(305, "0.5"), (1803, "0.5")],
+        );
+        Self {
+            root: destination.parent().expect("raíz").to_path_buf(),
+        }
+    }
+
+    /// Un paquete con la inserción `2616 A>AT` entre el `(CA)×8` de
+    /// 2601..2616 y el `A×11` de 2617..2627: cabe en cada uno por separado y
+    /// toca los dos, de modo que no cabe y los retira a los dos, nombrándose
+    /// a sí misma (es la primera, por ancla, de las que no caben).
+    fn copy_two_tract_insertion() -> Self {
+        RAW_ROWS.with(|rows| *rows.borrow_mut() = vec!["chr1 2616 A AT P1 0.5".to_owned()]);
+        let destination = publish_rows("two-tracts", true, "", &[]);
+        RAW_ROWS.with(|rows| rows.borrow_mut().clear());
+        Self {
+            root: destination.parent().expect("raíz").to_path_buf(),
+        }
     }
 
     /// Un paquete con `extra` añadido al TOML (ver [`publish_with`]).
@@ -392,6 +469,8 @@ impl Package {
                     variant_id: fields[0],
                     reference: fields[3],
                     alternate: fields[4],
+                    population_id: fields[5],
+                    alt_af: fields[6].parse().expect("frecuencia"),
                 }
             })
             .collect();
@@ -2113,7 +2192,7 @@ fn the_alleles_table_arithmetic_is_judged() {
         },
         AllelesCase {
             label: "un alelo declarado",
-            expected: "SSR-1-301-312-A: un alelo de un detectado no es generated",
+            expected: "SSR-1-301-312-A: un alelo de un detectado no es generated, population_snvs ni direct_event",
             alleles: |a| alter_rows(a, |rows| rows[0][3] = "declared".to_owned()),
             effective: untouched,
         },
@@ -2804,4 +2883,634 @@ fn the_catalog_judge_applies_the_touch_rule_to_an_indel_retirement() {
         };
         assert_eq!(verdict, expected, "{position} {reference}>{alternate}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Entrega 3 del plan de indels poblacionales: absorciones y retiradas frente
+// al FASTA final y la matriz publicada (REQ-VAL-64, nota del 03/11/2026).
+// ---------------------------------------------------------------------------
+
+/// Los identificadores de las filas de la matriz que nombran los casos:
+/// la absorbida (305), una lejos de todo tracto (2000) y la que retira el
+/// `(CA)×10` (810).
+struct Ids {
+    absorbed: String,
+    far: String,
+    retiring: String,
+}
+
+impl Ids {
+    fn read(package: &Package) -> Self {
+        let matrix = package.text("population_snvs.tsv");
+        let id = |position: &str| {
+            matrix_line(&matrix, position)
+                .split('\t')
+                .next()
+                .expect("id")
+                .to_owned()
+        };
+        Self {
+            absorbed: if matrix
+                .lines()
+                .any(|line| line.split('\t').nth(2) == Some("305"))
+            {
+                id("305")
+            } else {
+                String::new()
+            },
+            far: id("2000"),
+            retiring: id("810"),
+        }
+    }
+}
+
+/// Un caso: altera el metadato, la tabla de alelos y la matriz publicados y
+/// exige el motivo exacto, que puede nombrar las filas.
+struct AbsorptionCase {
+    label: &'static str,
+    metadata: fn(&mut Value, &Ids),
+    alleles: fn(&str) -> String,
+    matrix: fn(&str) -> String,
+    expected: fn(&Ids) -> String,
+}
+
+fn unchanged(text: &str) -> String {
+    text.to_owned()
+}
+
+fn keep(_: &mut Value, _: &Ids) {}
+
+/// La línea de la matriz publicada de `chr1` en `position`.
+fn matrix_line(matrix: &str, position: &str) -> String {
+    matrix
+        .lines()
+        .find(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            fields.len() > 4 && fields[1] == "chr1" && fields[2] == position
+        })
+        .unwrap_or_else(|| panic!("la fila de chr1:{position}"))
+        .to_owned()
+}
+
+/// Cambia la frecuencia de la fila de `position`.
+fn with_frequency(matrix: &str, position: &str, frequency: &str) -> String {
+    let line = matrix_line(matrix, position);
+    let mut fields: Vec<&str> = line.split('\t').collect();
+    fields[6] = frequency;
+    matrix.replace(&line, &fields.join("\t"))
+}
+
+fn run_absorption_cases(package: fn() -> Package, cases: &[AbsorptionCase]) {
+    for case in cases {
+        let package = package();
+        let ids = Ids::read(&package);
+        let table = package.text("repeat_catalog.tsv");
+        let alleles = package.text("repeat_alleles.tsv");
+        let mut metadata = package.json("repeat_catalog.metadata.json");
+        let before = metadata.clone();
+        (case.metadata)(&mut metadata, &ids);
+        let altered_alleles = (case.alleles)(&alleles);
+        let matrix = package.text("population_snvs.tsv");
+        let altered_matrix = (case.matrix)(&matrix);
+        assert!(
+            before != metadata || altered_alleles != alleles || altered_matrix != matrix,
+            "«{}»: la alteración no alteró nada",
+            case.label
+        );
+        fs::write(package.dir().join("population_snvs.tsv"), &altered_matrix).expect("matriz");
+        package.republish_with_alleles(
+            &table,
+            &altered_alleles,
+            &metadata,
+            &package.json("effective-config.json"),
+        );
+        assert_eq!(
+            detail(package.judge()),
+            (case.expected)(&ids),
+            "«{}»",
+            case.label
+        );
+    }
+}
+
+/// **El juez rehace cada absorción contra el FASTA final y la matriz
+/// publicada, sin el productor.** Control: el paquete con la absorción de la
+/// 305 se acepta tal cual. Después, cada caso altera lo publicado en un punto
+/// y exige el motivo exacto:
+///
+/// - **una absorción de una fila que no toca** el tracto (la de la 2000, lejos
+///   de todo): es el «productor que publique una absorción de una fila que no
+///   toca» del plan, escrito a mano;
+/// - una fila absorbida que toca y **no cabe**: la de la 305 reescrita como la
+///   deleción `311 AAC>A`, que borra la 312 (dentro) y la 313 (fuera);
+/// - una fila que toca un locus publicado y **no está absorbida**;
+/// - un alelo `population_snvs` que **no es el tracto con su fila aplicada**;
+/// - una absorción cuya frecuencia en la matriz pasa de 1;
+/// - la lista de absorciones sin sus limitaciones, unas limitaciones con otro
+///   texto y una lista vacía.
+#[test]
+fn each_absorption_is_rebuilt_against_the_final_fasta_and_the_matrix() {
+    let control = Package::copy_absorbing();
+    assert_eq!(detail(control.judge()), "aceptado");
+    let metadata = control.json("repeat_catalog.metadata.json");
+    assert_eq!(
+        metadata["absorbed_variants"][0]["variant"]["position"], 305,
+        "{metadata}"
+    );
+    assert!(
+        control
+            .text("repeat_alleles.tsv")
+            .lines()
+            .next()
+            .is_some_and(|header| header.ends_with("\tvariant_id"))
+    );
+    drop(control);
+    run_absorption_cases(
+        Package::copy_absorbing,
+        &[
+            AbsorptionCase {
+                label: "absorción de una fila que no toca",
+                metadata: |metadata, ids| {
+                    metadata["absorbed_variants"][0]["variant"]["id"] = json!(ids.far);
+                    metadata["absorbed_variants"][0]["variant"]["position"] = json!(2000);
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |ids| {
+                    format!(
+                        "SSR-1-301-312-A: la fila absorbida {} no toca el tracto",
+                        ids.far
+                    )
+                },
+            },
+            AbsorptionCase {
+                label: "fila absorbida que no cabe",
+                metadata: |metadata, _| {
+                    metadata["absorbed_variants"][0]["variant"]["position"] = json!(311);
+                },
+                alleles: unchanged,
+                matrix: |matrix| {
+                    let line = matrix_line(matrix, "305");
+                    let mut fields: Vec<&str> = line.split('\t').collect();
+                    let bases = &reference()[0].1;
+                    let deleted = String::from_utf8(bases[310..313].to_vec()).expect("ASCII");
+                    assert_eq!(&deleted[..2], "AA");
+                    let anchor = deleted[..1].to_owned();
+                    fields[2] = "311";
+                    fields[3] = &deleted;
+                    fields[4] = &anchor;
+                    let rewritten = fields.join("\t");
+                    matrix.replace(&line, &rewritten)
+                },
+                expected: |ids| {
+                    format!(
+                        "SSR-1-301-312-A: la fila absorbida {} no cabe en el tracto: su locus \
+                         compuesto toca otro tracto o tiene una fila que no cabe",
+                        ids.absorbed
+                    )
+                },
+            },
+            AbsorptionCase {
+                label: "fila que toca sin estar absorbida",
+                metadata: |metadata, _| {
+                    let object = metadata.as_object_mut().expect("metadato");
+                    object.remove("absorbed_variants");
+                    object.remove("absorption_limitations");
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |ids| {
+                    format!(
+                        "SSR-1-301-312-A: la fila {} de la matriz toca el locus publicado y no está \
+                         absorbida en él",
+                        ids.absorbed
+                    )
+                },
+            },
+            AbsorptionCase {
+                label: "alelo absorbido que no es el tracto con su fila",
+                metadata: keep,
+                alleles: |alleles| alleles.replace("\tAAAACAAAAAAA\t", "\tAAAAGAAAAAAA\t"),
+                matrix: unchanged,
+                expected: |ids| {
+                    format!(
+                        "SSR-1-301-312-A: el alelo population_snvs {} no es el tracto del FASTA \
+                         final con su variante aplicada",
+                        ids.absorbed
+                    )
+                },
+            },
+            AbsorptionCase {
+                label: "absorbidos que pasan de 1",
+                metadata: keep,
+                alleles: unchanged,
+                matrix: |matrix| with_frequency(matrix, "305", "1.5"),
+                expected: |_| {
+                    "SSR-1-301-312-A: los absorbidos suman 1.5 en la población P1, más que 1 más \
+                     la tolerancia"
+                        .to_owned()
+                },
+            },
+            AbsorptionCase {
+                label: "absorciones sin sus limitaciones",
+                metadata: |metadata, _| {
+                    metadata
+                        .as_object_mut()
+                        .expect("metadato")
+                        .remove("absorption_limitations");
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |_| {
+                    "absorbed_variants y absorption_limitations no aparecen juntas".to_owned()
+                },
+            },
+            AbsorptionCase {
+                label: "limitaciones con otro texto",
+                metadata: |metadata, _| {
+                    metadata["absorption_limitations"][0] = json!("otra cosa");
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |_| {
+                    "las limitaciones de la absorción no son las del contrato, palabra por palabra"
+                        .to_owned()
+                },
+            },
+            AbsorptionCase {
+                label: "lista de absorciones vacía",
+                metadata: |metadata, _| {
+                    metadata["absorbed_variants"] = json!([]);
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |_| {
+                    "absorbed_variants aparece vacía: sin absorciones no se publica".to_owned()
+                },
+            },
+        ],
+    );
+}
+
+/// **Cada tramo retirado por una fila de la matriz lo toca y no cabe**
+/// (REQ-VAL-64, nota del 03/11/2026). En el paquete de siempre el `(CA)×10`
+/// se retira porque los SNV de la 810 (0,5) y la 815 (0,6) caben y suman 1,1.
+/// Con la de la 815 a 0,4 suman 0,9: la retirada ya no tiene motivo y el juez
+/// la rechaza. Con la de la 815 convertida en una deleción que cruza el borde
+/// (no cabe), la retirada sí tiene motivo, pero la causa nombra la fila de la
+/// 810, que cabe, en vez de la que no cabe: también se rechaza. Y la columna
+/// `variant_id` sin ninguna absorción.
+#[test]
+fn a_retirement_by_rows_that_fit_and_add_up_is_rejected() {
+    run_absorption_cases(
+        Package::copy,
+        &[
+            AbsorptionCase {
+                label: "retirada por filas que caben y no pasan de 1",
+                metadata: keep,
+                alleles: unchanged,
+                matrix: |matrix| with_frequency(matrix, "815", "0.4"),
+                expected: |ids| {
+                    format!(
+                        "el tramo chr1:801..820 se retiró por la fila {}, que cabe en él: o algo no \
+                         cabe y la causa tenía que nombrarlo, o todo cabe sin pasar de 1 y tenía \
+                         que absorberse",
+                        ids.retiring
+                    )
+                },
+            },
+            AbsorptionCase {
+                label: "retirada que nombra una fila que cabe cuando otra no cabe",
+                metadata: keep,
+                alleles: unchanged,
+                // La fila de la 815 pasa a ser la deleción `819 CA·>C`, que
+                // borra la 820 (dentro) y la 821 (fuera): no cabe. El tramo
+                // sigue retirado, pero la causa tenía que nombrarla a ella y
+                // nombra la de la 810, que cabe.
+                matrix: |matrix| {
+                    let line = matrix_line(matrix, "815");
+                    let mut fields: Vec<&str> = line.split('\t').collect();
+                    let bases = &reference()[0].1;
+                    let deleted = String::from_utf8(bases[818..821].to_vec()).expect("ASCII");
+                    assert_eq!(&deleted[..2], "CA");
+                    let anchor = deleted[..1].to_owned();
+                    fields[2] = "819";
+                    fields[3] = &deleted;
+                    fields[4] = &anchor;
+                    let rewritten = fields.join("\t");
+                    matrix.replace(&line, &rewritten)
+                },
+                expected: |ids| {
+                    format!(
+                        "el tramo chr1:801..820 se retiró por la fila {}, que cabe en él: o algo no \
+                         cabe y la causa tenía que nombrarlo, o todo cabe sin pasar de 1 y tenía \
+                         que absorberse",
+                        ids.retiring
+                    )
+                },
+            },
+            AbsorptionCase {
+                label: "columna variant_id sin absorciones",
+                metadata: keep,
+                alleles: |alleles| {
+                    let mut lines = alleles.lines();
+                    let mut text = format!("{}\tvariant_id\n", lines.next().expect("cabecera"));
+                    for line in lines {
+                        text.push_str(line);
+                        text.push_str("\t.\n");
+                    }
+                    text
+                },
+                matrix: unchanged,
+                expected: |_| {
+                    "la tabla de alelos tiene la columna variant_id y ningún alelo absorbido ni \
+                     direct_event"
+                        .to_owned()
+                },
+            },
+        ],
+    );
+}
+
+/// Las filas de la tabla de alelos con su cabecera de catorce columnas.
+fn alleles_text_with_variant_ids(rows: &[Vec<String>]) -> String {
+    let mut text = format!("{ALLELES_HEADER}\tvariant_id\n");
+    for row in rows {
+        text.push_str(&row.join("\t"));
+        text.push('\n');
+    }
+    text
+}
+
+/// **El abanico de un locus que absorbe lo rehace el juez quitando él mismo
+/// el duplicado** (REQ-VAL-60, nota del 03/11/2026), en el juez completo:
+/// los alelos de un locus van en el orden abanico, absorbidos y
+/// `direct_event`, y los recuentos del generador de una fila absorbida son
+/// los del locus. Lo mismo en un **declarado** que absorbe (la efectiva), y el
+/// manifiesto exige `null` en las frecuencias de su alelo absorbido (sin el
+/// `variant_id`, el alelo ya no tiene sus campos y lo rechaza antes la forma).
+#[test]
+fn the_fan_of_an_absorbing_locus_is_rebuilt_from_what_is_published() {
+    let judged = |package: Package, alter: &dyn Fn(&mut Vec<Vec<String>>)| {
+        let mut rows = allele_rows(&package.text("repeat_alleles.tsv"));
+        let before = rows.clone();
+        alter(&mut rows);
+        assert_ne!(rows, before, "la alteración no alteró");
+        package.republish_with_alleles(
+            TABLE,
+            alleles_text_with_variant_ids(&rows),
+            &package.json("repeat_catalog.metadata.json"),
+            &package.json("effective-config.json"),
+        );
+        detail(package.judge_resources())
+    };
+    let absorbed_index = |rows: &Vec<Vec<String>>| {
+        rows.iter()
+            .position(|row| row[3] == "population_snvs")
+            .expect("fila absorbida")
+    };
+    assert_eq!(
+        judged(Package::copy_absorbing(), &|rows| {
+            let index = absorbed_index(rows);
+            let row = rows.remove(index);
+            let first = rows
+                .iter()
+                .position(|other| other[0] == row[0])
+                .expect("el locus");
+            rows.insert(first, row);
+        }),
+        "abanico del detectado SSR-1-301-312-A: los alelos del locus no van en el orden \
+         abanico, absorbidos y direct_event"
+    );
+    assert_eq!(
+        judged(Package::copy_absorbing(), &|rows| {
+            let index = absorbed_index(rows);
+            let drawn: u64 = rows[index][8].parse().expect("entero");
+            rows[index][8] = (drawn + 1).to_string();
+            let applied: u64 = rows[index][9].parse().expect("entero");
+            rows[index][9] = (applied + 1).to_string();
+        }),
+        "abanico del detectado SSR-1-301-312-A: la contabilidad publicada del generador en una \
+         fila del locus no es la que el modelo produce"
+    );
+
+    // El declarado que absorbe: control, el orden en la efectiva y el
+    // manifiesto.
+    let control = Package::copy_absorbing_declared();
+    assert_eq!(detail(control.judge_resources()), "aceptado");
+    let effective = control.json("effective-config.json");
+    let declared = effective["repeat_loci"]
+        .as_array()
+        .expect("loci")
+        .iter()
+        .position(|locus| locus["id"] == "STR-AAAG")
+        .expect("STR-AAAG");
+    let alleles = effective["repeat_loci"][declared]["alleles"]
+        .as_array()
+        .expect("alelos")
+        .clone();
+    let absorbed = alleles
+        .iter()
+        .position(|allele| allele["origin"] == "population_snvs")
+        .expect("el declarado absorbe");
+    drop(control);
+    let package = Package::copy_absorbing_declared();
+    let mut effective = package.json("effective-config.json");
+    let mut reordered = alleles.clone();
+    let moved = reordered.remove(absorbed);
+    reordered.insert(0, moved);
+    effective["repeat_loci"][declared]["alleles"] = Value::Array(reordered);
+    package.republish(
+        TABLE,
+        &package.json("repeat_catalog.metadata.json"),
+        &effective,
+    );
+    let verdict = detail(package.judge_resources());
+    assert!(
+        verdict.ends_with(
+            "abanico generado de STR-AAAG: los alelos del locus no van en el orden abanico, \
+             absorbidos y direct_event"
+        ),
+        "{verdict}"
+    );
+    drop(package);
+    let package = Package::copy_absorbing_declared();
+    let mut manifest = package.json("manifest.json");
+    let loci = manifest["repeat_loci"]["loci"]
+        .as_array_mut()
+        .expect("loci");
+    let locus = loci
+        .iter_mut()
+        .find(|locus| locus["id"] == "STR-AAAG")
+        .expect("STR-AAAG");
+    locus["alleles"][absorbed]["declared_frequency"] = json!(0.5);
+    package.write_json("manifest.json", &manifest);
+    let verdict = detail(package.judge_resources());
+    assert!(
+        verdict.contains(
+            "un alelo absorbido o direct_event no lleva su variant_id o no lleva null en sus \
+             frecuencias"
+        ),
+        "{verdict}"
+    );
+}
+
+/// **La forma de la tabla de alelos con la columna `variant_id`**, en el
+/// juez del catálogo llamado directamente: una fila con trece columnas en
+/// una tabla de catorce; un absorbido con frecuencias numéricas; un alelo del
+/// abanico con identificador; y la efectiva sin la tolerancia que el juez
+/// necesita para la suma de los absorbidos. Y las absorciones del metadato
+/// frente a lo demás: una que no viene de la matriz, una que nombra una fila
+/// que no existe, una que nombra un locus que no está publicado y una lista
+/// que repite una absorción (la tabla de alelos solo tiene una fila suya).
+#[test]
+fn the_shape_of_an_alleles_table_with_absorptions_is_judged() {
+    let alter_alleles = |alter: &dyn Fn(&mut Vec<Vec<String>>)| {
+        let package = Package::copy_absorbing();
+        let mut rows = allele_rows(&package.text("repeat_alleles.tsv"));
+        alter(&mut rows);
+        let text = alleles_text_with_variant_ids(&rows);
+        package.republish_with_alleles(
+            TABLE,
+            text,
+            &package.json("repeat_catalog.metadata.json"),
+            &package.json("effective-config.json"),
+        );
+        detail(package.judge())
+    };
+    let absorbed_index = |rows: &Vec<Vec<String>>| {
+        rows.iter()
+            .position(|row| row[3] == "population_snvs")
+            .expect("fila absorbida")
+    };
+    assert_eq!(
+        alter_alleles(&|rows| {
+            rows[0].pop();
+        }),
+        "SSR-1-301-312-A: una fila de la tabla de alelos no tiene catorce columnas"
+    );
+    assert_eq!(
+        alter_alleles(&|rows| {
+            let index = absorbed_index(rows);
+            rows[index][4] = "0.5".to_owned();
+            rows[index][5] = "0.5".to_owned();
+        }),
+        "SSR-1-301-312-A: un alelo de origen population_snvs no lleva «.» en sus frecuencias o \
+         no lleva identificador de variante"
+    );
+    assert_eq!(
+        alter_alleles(&|rows| {
+            rows[0][13] = "VAR-INVENTADA".to_owned();
+        }),
+        "SSR-1-301-312-A: un alelo de origen generated lleva identificador de variante"
+    );
+    // La efectiva sin tolerancia.
+    let package = Package::copy_absorbing();
+    let mut effective = package.json("effective-config.json");
+    effective["normalization"]
+        .as_object_mut()
+        .expect("normalization")
+        .remove("tolerance");
+    package.republish(
+        TABLE,
+        &package.json("repeat_catalog.metadata.json"),
+        &effective,
+    );
+    assert_eq!(
+        detail(package.judge()),
+        "la efectiva no publica la tolerancia de la normalización"
+    );
+    drop(package);
+    run_absorption_cases(
+        Package::copy_absorbing,
+        &[
+            AbsorptionCase {
+                label: "absorción que no viene de la matriz",
+                metadata: |metadata, _| {
+                    metadata["absorbed_variants"][0]["variant"]["source"] = json!("direct_event");
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |_| "SSR-1-301-312-A: una absorción no viene de la matriz".to_owned(),
+            },
+            AbsorptionCase {
+                label: "absorción de una fila inexistente",
+                metadata: |metadata, _| {
+                    metadata["absorbed_variants"][0]["variant"]["id"] = json!("VAR-INVENTADA");
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |_| {
+                    "SSR-1-301-312-A: no hay ninguna fila VAR-INVENTADA de la matriz en chr1:305"
+                        .to_owned()
+                },
+            },
+            AbsorptionCase {
+                label: "absorción en un locus no publicado",
+                metadata: |metadata, _| {
+                    metadata["absorbed_variants"][0]["locus_id"] = json!("SSR-1-1301-1321-GAT");
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |ids| {
+                    format!(
+                        "SSR-1-1301-1321-GAT: la absorción de {} no nombra un locus publicado",
+                        ids.absorbed
+                    )
+                },
+            },
+            AbsorptionCase {
+                label: "absorción repetida",
+                metadata: |metadata, _| {
+                    let entry = metadata["absorbed_variants"][0].clone();
+                    metadata["absorbed_variants"]
+                        .as_array_mut()
+                        .expect("lista")
+                        .push(entry);
+                },
+                alleles: unchanged,
+                matrix: unchanged,
+                expected: |_| {
+                    "los alelos population_snvs no son, uno a uno, las absorciones del metadato"
+                        .to_owned()
+                },
+            },
+        ],
+    );
+}
+
+/// **Un locus compuesto que toca dos tractos no cabe en ninguno**, aunque
+/// quepa en cada uno por separado, y el juez lo rehace con su propia regla
+/// (REQ-VAL-64; hallazgo de la revisión de la entrega 3). La inserción
+/// `2616 A>AT` retira el `(CA)×8` y el `A×11` nombrándose a sí misma, y el
+/// juez acepta el paquete.
+///
+/// **Debe fallar contra** un juez sin «toca exactamente un tracto» en caber:
+/// sin esa regla la inserción cabría en el `(CA)×8`, y la retirada que nombra
+/// una fila que cabe y no pasa de 1 se rechazaría en este paquete bueno. Es
+/// un control de aceptación: la guarda del juez se ejercita porque, sin ella,
+/// el juez rechaza lo correcto. Retocar el metadato para afirmar la absorción
+/// no la alcanzaría, porque el locus retirado no está en la tabla y otra
+/// comprobación (la del locus publicado) lo caza antes.
+#[test]
+fn a_composite_locus_touching_two_tracts_fits_neither() {
+    let control = Package::copy_two_tract_insertion();
+    assert_eq!(detail(control.judge()), "aceptado");
+    let metadata = control.json("repeat_catalog.metadata.json");
+    let retired: Vec<(String, u64)> = metadata["retired_tracts"]
+        .as_array()
+        .expect("retirados")
+        .iter()
+        .map(|entry| {
+            (
+                entry["locus_id"].as_str().expect("locus").to_owned(),
+                entry["variant"]["position"].as_u64().expect("posición"),
+            )
+        })
+        .collect();
+    assert!(
+        retired.contains(&("SSR-1-2601-2616-CA".to_owned(), 2616))
+            && retired.contains(&("SSR-1-2617-2627-A".to_owned(), 2616)),
+        "{retired:?}"
+    );
 }

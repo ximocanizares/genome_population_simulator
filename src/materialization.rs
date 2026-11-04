@@ -477,14 +477,15 @@ pub struct ObservedReferenceSpan {
 /// `anchor_in_repeat_allele`. Es la única forma de que un locus de la matriz
 /// que no toca un microsatélite comparta una base con él: un SNV o una
 /// inserción en la última base, o una deleción que borre una base del
-/// tracto, lo tocan y lo retiran (detectado) o rechazan el escenario
-/// (declarado) antes de sortear.
+/// tracto, lo tocan: se absorben si caben (y entonces no son loci de la
+/// matriz, de modo que esta función no los observa) o, si no, retiran el
+/// detectado o rechazan el escenario (declarado) antes de sortear.
 ///
 /// Un alelo de repetición que solape el tramo **más allá** de su primera base
 /// lo hace ambiguo, porque sus bases no proceden de coordenadas de la
 /// referencia, y se rechaza. Por lo dicho arriba, ninguna ejecución llega hoy
-/// a ese rechazo (REQ-IND-70, estado intermedio hasta la absorción de la
-/// entrega 3).
+/// a ese rechazo (REQ-IND-70; desde la entrega 3, lo que toca y cabe se
+/// absorbe y lo que no cabe retira o rechaza).
 pub fn observed_reference_span(
     copy: &HaplotypeCopy,
     reference: &Reference,

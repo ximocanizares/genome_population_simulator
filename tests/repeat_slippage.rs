@@ -1009,7 +1009,7 @@ fn the_rust_reader_rejects_every_corruption_of_the_generated_section() {
         ),
         (
             "origen inventado",
-            "el origen del alelo no es declarado ni generado",
+            "el origen del alelo no es declarado, generado, population_snvs ni direct_event",
             corrupt(&|document| {
                 document["repeat_loci"]["loci"][0]["alleles"][0]["origin"] =
                     serde_json::json!("inventado");

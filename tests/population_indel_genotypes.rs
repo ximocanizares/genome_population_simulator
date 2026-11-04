@@ -996,15 +996,16 @@ fn a_fixed_indel_left_of_a_detected_tract_does_not_stop_its_alleles() {
 // La retirada por *indel* frente al juez de los recursos publicados.
 // ---------------------------------------------------------------------------
 
-/// **Una deleción de una unidad anclada en la base anterior al `(CA)10`
-/// detectado lo retira en una ejecución con individuos, y el juez completo del
-/// paquete lo reconstruye.** La deleción `800 GCA>G` borra 801-802, dentro del
-/// tracto, aunque su ancla quede fuera. Se publica la retirada con su causa,
-/// ninguna copia lleva alelos de repetición, y el juez de los recursos
+/// **Una deleción que cruza el borde derecho del `(CA)10` detectado lo retira
+/// en una ejecución con individuos, y el juez completo del paquete lo
+/// reconstruye.** La deleción `819 CAG>C` borra la 820, dentro del tracto, y
+/// la 821, fuera: toca y no cabe (REQ-IND-70). Se publica la retirada con su
+/// causa, ninguna copia lleva alelos de repetición, y el juez de los recursos
 /// publicados acepta el paquete: rehace la retirada desde la matriz publicada
-/// con la regla de tocar de las filas *indel*. Si la rehiciera tratando las
-/// filas como SNV —por su posición—, no retiraría nada y la configuración
-/// efectiva publicada no sería la reconstruida.
+/// con la regla de tocar y la de caber. Si la rehiciera absorbiendo lo que no
+/// cabe, la configuración efectiva publicada no sería la reconstruida. *Hasta
+/// la entrega 3 (03/11/2026) usaba `800 GCA>G`, que desde entonces cabe y se
+/// absorbe.*
 #[test]
 fn a_retirement_by_a_matrix_indel_is_rebuilt_by_the_published_resources_judge() {
     let reference = planted_reference();
@@ -1012,7 +1013,7 @@ fn a_retirement_by_a_matrix_indel_is_rebuilt_by_the_published_resources_judge() 
     run_scenario(
         &root,
         &reference,
-        &["chr1 800 GCA G P1 0.5", "chr1 300 C A P1 0.5"],
+        &["chr1 819 CAG C P1 0.5", "chr1 300 C A P1 0.5"],
         SLIPPAGE,
         &population("P1", 2, 4, HWE),
     )
@@ -1025,9 +1026,12 @@ fn a_retirement_by_a_matrix_indel_is_rebuilt_by_the_published_resources_judge() 
     assert_eq!(retired[0]["locus_id"], "SSR-1-801-820-CA");
     let cause = retired[0]["cause"].as_str().expect("cause");
     assert!(
-        cause.starts_with("la deleción") && cause.contains("anclada en chr1:800"),
+        cause.starts_with("la deleción")
+            && cause.contains("anclada en chr1:819")
+            && cause.ends_with("no cabe en él"),
         "{cause}"
     );
+    assert!(catalog.get("absorbed_variants").is_none(), "{catalog}");
     assert!(
         truth_lines(&root).iter().all(|record| {
             record["current_pieces"]
@@ -1037,12 +1041,12 @@ fn a_retirement_by_a_matrix_indel_is_rebuilt_by_the_published_resources_judge() 
         "un tracto retirado no lleva alelos"
     );
     // Algún individuo lleva la deleción: la retirada no se publica en vano.
-    let deleted = edited(&reference, &[edit(800, "GCA", "G")]);
+    let deleted = edited(&reference, &[edit(819, "CAG", "C")]);
     assert!(
         copies_from_truth(&root, &reference)
             .values()
             .any(|sequence| *sequence == deleted
-                || *sequence == edited(&reference, &[edit(800, "GCA", "G"), edit(300, "C", "A")])),
+                || *sequence == edited(&reference, &[edit(819, "CAG", "C"), edit(300, "C", "A")])),
         "ninguna copia lleva la deleción"
     );
     resolve_manifest_reference(

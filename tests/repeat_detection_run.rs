@@ -874,13 +874,16 @@ fn a_declared_locus_with_a_seven_base_motif_is_exempt() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// **Una fila suministrada dentro de un detectado lo retira** y la causa se
-/// publica (REQ-CONF-143); la misma fila dentro de un **declarado** se
-/// rechaza como siempre (S-32).
+/// **Una fila suministrada dentro de un detectado se absorbe** como alelo
+/// del locus (REQ-IND-70, entrega 3 del plan de *indels*): el tracto sigue en
+/// el catálogo, no se retira nada y el metadato publica la absorción. *Hasta
+/// el 03/11/2026 esta fila lo retiraba (REQ-CONF-143, estado intermedio); la
+/// retirada queda para lo que no cabe, que prueba
+/// `with_pcr_an_empty_final_catalog_publishes_what_a_run_without_the_section_does`.*
 #[test]
-fn a_supplied_row_inside_a_detected_tract_retires_it_and_inside_a_declared_one_is_rejected() {
+fn a_supplied_row_inside_a_detected_tract_is_absorbed() {
     let sequences = planted_reference();
-    let root = temporary("retire");
+    let root = temporary("absorb");
     let config = write_config(
         &root,
         SEED_A,
@@ -889,48 +892,15 @@ fn a_supplied_row_inside_a_detected_tract_retires_it_and_inside_a_declared_one_i
         &format!("[reference.repeat_detection]\n\n{SLIPPAGE}"),
         "",
     );
-    let effective = run(&root, &config).expect("la fila retira el tracto");
-    let mut expected = planted_catalog();
-    expected.remove(1);
-    assert_eq!(catalog(&effective), expected);
+    let effective = run(&root, &config).expect("la fila se absorbe");
+    assert_eq!(catalog(&effective), planted_catalog());
     let metadata = catalog_metadata(&root);
     let retired = &metadata["retired_tracts"];
-    assert_eq!(retired.as_array().map(Vec::len), Some(1), "{retired}");
-    assert_eq!(retired[0]["locus_id"], "SSR-1-801-820-CA");
-    assert_eq!(
-        retired[0]["variant"]["source"], "population_snvs",
-        "{retired}"
-    );
-    assert_eq!(retired[0]["variant"]["position"], 810, "{retired}");
-    assert_eq!(retired[0]["start"], 801);
-    assert_eq!(retired[0]["end"], 820);
-    assert!(
-        retired[0]["cause"]
-            .as_str()
-            .is_some_and(|cause| cause.contains("chr1:810")),
-        "{retired}"
-    );
-    let _ = fs::remove_dir_all(&root);
-
-    let root = temporary("retire-declared");
-    let config = write_config(
-        &root,
-        SEED_A,
-        &sequences,
-        &[("chr1", 2000), ("chr1", 810)],
-        &format!(
-            "[reference.repeat_detection]\n\n{SLIPPAGE}\
-             [[reference.repeat_loci]]\nid = \"STR-CA\"\nsequence = \"chr1\"\nstart = 801\n\
-             end = 820\nmotif = \"CA\"\n\n"
-        ),
-        "",
-    );
-    let error = run(&root, &config).expect_err("dentro de un declarado se rechaza");
-    assert!(
-        detail(&error).contains("STR-CA") && detail(&error).contains("chr1:810"),
-        "{}",
-        detail(&error)
-    );
+    assert_eq!(retired.as_array().map(Vec::len), Some(0), "{retired}");
+    let absorbed = &metadata["absorbed_variants"];
+    assert_eq!(absorbed.as_array().map(Vec::len), Some(1), "{absorbed}");
+    assert_eq!(absorbed[0]["locus_id"], "SSR-1-801-820-CA");
+    assert_eq!(absorbed[0]["variant"]["position"], 810, "{absorbed}");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1240,9 +1210,10 @@ fn published_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 
 /// **Con PCR y el catálogo final vacío, `run` publica lo mismo que sin la
 /// sección** (DTC-092; decisión del responsable del 30/10/2026). Dos maneras
-/// de quedarse sin loci: una región en la que no se detecta nada, y una fila
-/// de la matriz que retira el único detectado, el `(CA)×10` de 801..820
-/// (REQ-CONF-143). En las dos la ejecución se publica, el evento técnico lleva
+/// de quedarse sin loci: una región en la que no se detecta nada, y filas
+/// de la matriz que retiran el único detectado, el `(CA)×10` de 801..820
+/// (REQ-CONF-143; desde la entrega 3 del plan de *indels*, tres SNV que suman
+/// más de 1 y no caben). En las dos la ejecución se publica, el evento técnico lleva
 /// el catálogo de azar `f4-technical-v5` de la amplificación sin
 /// microsatélites, y los FASTQ y el manifiesto de evento son, byte a byte, los
 /// de la misma ejecución sin la sección.
@@ -1261,12 +1232,16 @@ fn with_pcr_an_empty_final_catalog_publishes_what_a_run_without_the_section_does
              sequence = \"chr1\"\nstart = {start}\nend = {end}\n\n"
         )
     };
-    for (label, region, row) in [
-        ("empty-region", (2, 100), ("chr1", 2500)),
-        ("retired", (790, 830), ("chr1", 810)),
+    // **Desde la entrega 3 del plan de *indels*** un SNV dentro del tracto
+    // cabe y se absorbe: para retirarlo hacen falta tres SNV de 0,5 dentro,
+    // que suman 1,5 en P1 y no caben (decisión del 03/11/2026).
+    let retiring: &[(&str, usize)] = &[("chr1", 810), ("chr1", 812), ("chr1", 814)];
+    for (label, region, rows) in [
+        ("empty-region", (2, 100), &[("chr1", 2500)][..]),
+        ("retired", (790, 830), retiring),
     ] {
         let without = temporary(&format!("pcr-{label}-without"));
-        let config = write_config(&without, SEED_A, &sequences, &[row], "", AMPLIFIED);
+        let config = write_config(&without, SEED_A, &sequences, rows, "", AMPLIFIED);
         run(&without, &config)
             .unwrap_or_else(|error| panic!("{label}, sin la sección: {}", detail(&error)));
         let with = temporary(&format!("pcr-{label}-with"));
@@ -1274,7 +1249,7 @@ fn with_pcr_an_empty_final_catalog_publishes_what_a_run_without_the_section_does
             &with,
             SEED_A,
             &sequences,
-            &[row],
+            rows,
             &section(region.0, region.1),
             AMPLIFIED,
         );
@@ -1592,15 +1567,17 @@ fn with_insertion_the_regions_are_in_final_coordinates() {
     );
 }
 
-/// **Un cambio de base escrito a mano dentro de un detectado lo retira**
-/// (REQ-CONF-143), igual que una fila de la matriz: el SNV `snp-direct` en
-/// chr1:810 cae en el `(CA)×10` de 801..820, que sale del catálogo y se
-/// publica entre los retirados con su causa. **Debe fallar contra** mirar
-/// solo la matriz: el locus quedaría con una variante dentro y la ejecución se
-/// rechazaría.
+/// **Un cambio de base escrito a mano dentro de un detectado ya no lo
+/// retira** (REQ-IND-70, paso F2.2.28 del plan de *indels*): el SNV
+/// `snp-direct` en chr1:810 cae en el `(CA)×10` de 801..820, que sigue en el
+/// catálogo; la tabla de alelos gana un alelo `direct_event` con el
+/// identificador del evento, que es el tracto de la referencia con la base
+/// cambiada, y la copia 0 de `I1` lo lleva. *Hasta el 03/11/2026 lo retiraba
+/// (REQ-CONF-143).* La batería completa del paso, con dos semillas, un
+/// declarado y el VCF, está en `tests/population_indel_absorption.rs`.
 #[test]
-fn a_direct_base_change_inside_a_detected_tract_retires_it() {
-    let root = temporary("direct-retire");
+fn a_direct_base_change_inside_a_detected_tract_gives_its_copy_the_reference_allele_with_it() {
+    let root = temporary("direct-allele");
     let sequences = planted_reference();
     let reference_base = char::from(sequences[0].1[809]);
     let alternate = if reference_base == 'T' { 'G' } else { 'T' };
@@ -1618,21 +1595,29 @@ fn a_direct_base_change_inside_a_detected_tract_retires_it() {
         &tail,
     );
     let effective = run(&root, &config)
-        .unwrap_or_else(|error| panic!("el cambio directo retira: {}", detail(&error)));
-    let mut expected = planted_catalog();
-    expected.remove(1);
-    assert_eq!(catalog(&effective), expected);
+        .unwrap_or_else(|error| panic!("el cambio directo no retira: {}", detail(&error)));
+    assert_eq!(catalog(&effective), planted_catalog());
     let metadata = catalog_metadata(&root);
-    let retired = &metadata["retired_tracts"];
-    assert_eq!(retired.as_array().map(Vec::len), Some(1), "{retired}");
-    assert_eq!(retired[0]["locus_id"], "SSR-1-801-820-CA", "{retired}");
-    assert_eq!(retired[0]["variant"]["source"], "direct_event", "{retired}");
-    assert_eq!(retired[0]["variant"]["id"], "snp-direct", "{retired}");
-    assert!(
-        retired[0]["cause"]
-            .as_str()
-            .is_some_and(|cause| cause.contains("snp-direct") && cause.contains("chr1:810")),
-        "{retired}"
+    assert_eq!(
+        metadata["retired_tracts"].as_array().map(Vec::len),
+        Some(0),
+        "{metadata}"
+    );
+    let mut expected = sequences[0].1[800..820].to_vec();
+    expected[9] = alternate as u8;
+    let alleles = fs::read_to_string(root.join("published/repeat_alleles.tsv")).expect("alelos");
+    let direct = alleles
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|fields| fields[3] == "direct_event")
+        .collect::<Vec<_>>();
+    assert_eq!(direct.len(), 1, "{alleles}");
+    assert_eq!(direct[0][0], "SSR-1-801-820-CA", "{alleles}");
+    assert_eq!(direct[0][2].as_bytes(), expected.as_slice(), "{alleles}");
+    assert_eq!(direct[0][13], "snp-direct", "{alleles}");
+    assert_eq!(
+        direct[0][6], "1",
+        "una sola copia lleva el cambio: {alleles}"
     );
     let _ = fs::remove_dir_all(&root);
 }

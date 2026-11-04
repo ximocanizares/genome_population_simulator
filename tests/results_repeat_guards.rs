@@ -1255,7 +1255,7 @@ fn the_allele_fields_are_judged() {
         ),
         case(
             "un origen inventado",
-            "el origen del alelo no es declarado ni generado",
+            "el origen del alelo no es declarado, generado, population_snvs ni direct_event",
             |d| allele0(d)["origin"] = json!("inventado"),
         ),
         case(

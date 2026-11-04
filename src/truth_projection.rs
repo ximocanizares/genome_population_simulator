@@ -707,7 +707,9 @@ fn project_matrix_genotypes(
     matrix: &PreparedPopulationSnvs,
 ) -> Result<(), TruthProjectionError> {
     let mut loci = BTreeMap::<(String, String, u64, u8), Vec<_>>::new();
-    for row in matrix.rows() {
+    // Una fila absorbida por un microsatélite no tiene caso propio: sus copias
+    // aparecen en el caso del microsatélite (DTC-061, nota del 03/11/2026).
+    for row in matrix.sampled_rows() {
         // **Una fila *indel* no tiene caso SNP** (DTC-105, nota del 03/11/2026
         // de DTC-061): el caso SNP de una posición toma solo los alternativos
         // de las filas SNV. Sus copias portadoras llevan el evento de la fila

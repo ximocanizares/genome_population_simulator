@@ -947,6 +947,23 @@ referencia también.
 desliza; tiene una sola longitud. Propuesta de DTF-069 para el deslizamiento
 sobre ese fondo.
 
+**Nota del 03/11/2026 (entrega 3), decidido por el responsable el
+03/11/2026.** (1) **Absorbidos que suman más de 1.** Dos loci compuestos
+distintos que caben en el mismo microsatélite se absorben los dos, y sus
+frecuencias, normalizadas cada una en su locus, pueden sumar más de 1 en una
+población. Los absorbidos de un mismo microsatélite se suman por población con
+la regla de DTC-049 (suma compensada y tolerancia efectiva): si la suma cabe en
+la tolerancia, se normalizan a 1; si la pasa, el caso cuenta como **«no
+cabe»** (DP-IND-16): se retira el detectado y, si el microsatélite es
+declarado, se rechaza el escenario con un mensaje que nombra el locus y las
+filas. (2) **Abanico vacío** (DP-IND-18): el alelo de la referencia que
+completa lo que falta se publica con origen `generated` y frecuencias
+declarada y efectiva 0, que es lo que le da el abanico (ningún linaje terminó
+en él); el juez que rehace el abanico lo reproduce igual. (3) **Retirada
+antes que absorción:** si a un detectado lo tocan a la vez un locus que cabe y
+otro que no, se retira, y el que cabía queda como fila ordinaria de la
+matriz; la causa publicada nombra la primera fila, por ancla, que no cabe.
+
 ### DP-IND-18. Alelo de la matriz idéntico a uno del deslizamiento
 
 **El problema.** Con datos reales es lo normal: la deleción `CA` de un
@@ -1027,6 +1044,28 @@ cobertura.
 
 **Recomendación:** la columna de propuestas. La regla alfa permite retocar
 `repeat_alleles.tsv`, el metadato del catálogo y la efectiva in situ.
+
+**Nota del 04/11/2026, decidido por el responsable el 04/11/2026:** ya no
+hay fusión de varios SNP escritos de una copia en un alelo: una copia admite
+uno por microsatélite (F2.2.28). El `variant_id` de una fila `direct_event`
+nombra un evento por copia que la comparte.
+
+**Nota del 03/11/2026 (entrega 3), decidido por el responsable el
+03/11/2026.** (1) **El identificador de variante va en una columna
+`variant_id` de `repeat_alleles.tsv` solo cuando la ejecución absorbe algo**
+(o publica un alelo del SNP escrito a mano, DP-IND-19), con `.` en las filas
+que no lo tienen; sin absorción la tabla conserva sus trece columnas y sus
+bytes. El juez del catálogo acepta las dos formas y exige que la columna
+aparezca exactamente cuando hay alelos de esos orígenes. (2) **En el JSON**
+(`repeat_loci` de la efectiva y del manifiesto general), las frecuencias
+declarada y efectiva de un alelo absorbido van como `null`, y en el TSV como
+`.`; un campo `variant_id` aparece solo en los alelos absorbidos y en los del
+SNP escrito a mano. (3) **El origen del alelo de la referencia con un SNP
+escrito a mano** (F2.2.28) se llama `direct_event`, como la fuente de ese
+cambio en los tramos retirados. *Consecuencia de la garantía de bytes, anotada
+por el implementador:* `absorbed_variants` y las dos limitaciones de la
+absorción aparecen en el metadato del catálogo solo cuando hay absorciones,
+igual que la columna.
 
 ## 4. Cambios previos en los documentos normativos
 
@@ -1600,7 +1639,7 @@ mutando una copia fuera del árbol real**, con SHA antes y después.
 *Nueva el 02/11/2026. Sustituye, para lo que cabe, la retirada provisional
 que la entrega 1 dejó como estado intermedio.*
 
-- ☐ **F2.2.25.** Locus absorbido: alelos, frecuencias y sorteo.
+- ☑ **F2.2.25.** Locus absorbido: alelos, frecuencias y sorteo.
   - Depende de: F2.2.18, F2.2.20.
   - Procede de: decisión del 28/10 sobre DP-IND-13; DTF-066; DP-IND-16, 17, 18
     y 19 (primera parte) (según).
@@ -1624,7 +1663,25 @@ que la entrega 1 dejó como estado intermedio.*
     locus de la matriz. (b) Una deleción que borra a los dos lados del borde y
     un locus compuesto que toca dos tractos **retiran**, con dos semillas.
     (c) La huella 8 cambia y la 7 no.
-- ☐ **F2.2.26.** Publicación y jueces del locus absorbido.
+  - *Hecho el 03/11/2026.* La clasificación es `with_retired_repeat_loci`
+    (`src/application.rs`), que ahora recibe la matriz entera y juzga por
+    locus compuesto (`CatalogVariant::fits`, nuevo junto a `touches`); el
+    reparto, `with_absorbed_repeat_alleles`, entre generar y la regla final de
+    la PCR, en `resolve_repeat_catalog` y en la reconstrucción del juez de los
+    recursos publicados. Los absorbidos van **detrás** del abanico, en el orden
+    canónico de la matriz; el locus guarda un vector por población que usa el
+    sorteo del microsatélite (`allele_weights`), y la matriz marca las filas
+    absorbidas (`with_absorbed`), que no se sortean, no tienen caso propio en
+    la verdad y no entran en las estadísticas; su TSV, su JSON y su huella
+    canónica no cambian. Pruebas: `tests/population_indel_absorption.rs`.
+    *Nota (implementador):* la cota de 10 000 genotipos (REQ-IND-71) se mira
+    ya sin los loci absorbidos, como pide la norma; y lo que la entrega 1
+    probaba como retirada por `800 GCA>G` (`tests/population_indel_matrix.rs`,
+    `tests/population_indel_genotypes.rs`, `tests/repeat_detection_run.rs`,
+    `tests/repeat_catalog_validation.rs`) pasa a absorberse, y las retiradas se
+    prueban con lo que no cabe (una deleción que cruza el borde, o SNV que
+    caben y suman más de 1).
+- ☑ **F2.2.26.** Publicación y jueces del locus absorbido.
   - Depende de: F2.2.25, F2.2.22.
   - Procede de: DP-IND-20 (según), REQ-MAN-95, REQ-MAN-98, REQ-VAL-60,
     REQ-VAL-64, DTC-061.
@@ -1641,7 +1698,22 @@ que la entrega 1 dejó como estado intermedio.*
     contra:** un productor que publique una absorción de una fila que no
     toca; un juez de la verdad que exija caso SNP a la fila absorbida (la
     batería lo rechaza); `check-guard-coverage.sh` sin regresión.
-- ☐ **F2.2.27.** VCF y parejas finales con un locus absorbido.
+  - *Hecho el 03/11/2026.* `repeat_alleles.tsv` con la columna `variant_id`
+    solo cuando hay alelos absorbidos o `direct_event`; `absorbed_variants` y
+    `absorption_limitations` en el metadato solo con absorciones (nota del
+    03/11 en DP-IND-20). El juez del catálogo
+    (`check_matrix_against_catalog`) rehace con aritmética propia los loci
+    compuestos, la regla de tocar y la de caber, la suma por población con
+    Neumaier escrita allí y el alelo de cada absorción contra el FASTA final;
+    exige además que toda fila que toca un locus publicado esté absorbida en
+    él, y que una retirada por una fila que cabe solo pueda deberse a que lo
+    que cabe pasa de 1. El juez del abanico (detectados y declarados) quita él
+    mismo el duplicado (`fan_after_absorption`). *Nota (implementador):* el
+    juez de la verdad no lee el metadato: el conjunto de filas absorbidas lo
+    rehace la reconstrucción del juez de los recursos publicados con la
+    clasificación del productor, como el resto del catálogo; el juez
+    independiente del catálogo es el que no llama al productor.
+- ☑ **F2.2.27.** VCF y parejas finales con un locus absorbido.
   - Depende de: F2.2.26, F2.2.24.
   - Procede de: DTC-064/065/066, DTC-101.
   - Cambia: corpus del juez semántico del VCF y de la puerta externa;
@@ -1649,7 +1721,15 @@ que la entrega 1 dejó como estado intermedio.*
   - Se comprueba con: el registro del microsatélite lleva el alelo absorbido
     y `bcftools` 1.24 lo da por bueno; un escenario de la batería exige que el
     oráculo haya visto una pareja sobre un tracto con un alelo absorbido.
-- ☐ **F2.2.28.** SNP escrito a mano dentro de un microsatélite.
+  - *Hecho el 03/11/2026.* El VCF y su juez semántico no necesitaron código:
+    el alelo absorbido es un alelo de repetición más. *Nota (implementador):*
+    `bcftools norm` recorta lo común con la referencia, de modo que un
+    registro bialélico del microsatélite con el SNV absorbido sale como el SNV
+    de la 810; la prueba acepta las dos formas. El oráculo de la batería gana
+    `repeat_bases_by_allele`, y el escenario
+    `absorbed_and_direct_event_microsatellite_alleles_match_the_truth` exige
+    haber leído un alelo absorbido y uno `direct_event`.
+- ☑ **F2.2.28.** SNP escrito a mano dentro de un microsatélite.
   - Depende de: F2.2.26.
   - Procede de: DTF-066 (registro); DP-IND-19, segunda parte (según).
   - Cambia: con la opción (b), la colocación del alelo de esa copia y su
@@ -1660,10 +1740,87 @@ que la entrega 1 dejó como estado intermedio.*
     cambiada en la verdad, el VCF y las lecturas; el escenario no se rechaza
     con ninguna de dos semillas; en un declarado con alelos escritos, el
     rechazo de hoy.
+  - *Hecho el 03/11/2026 con la opción (b).* `with_direct_event_repeat_alleles`
+    añade al locus un alelo `direct_event` por secuencia distinta, con peso
+    cero en todos los vectores (el sorteo de todas las copias es el de antes;
+    un peso cero al final no cambia el sorteo categórico), y la copia lo toma
+    en vez del sorteado; el cambio de base no se aplica además suelto. Dentro
+    de un microsatélite con un *indel* absorbido se rechaza (REQ-IND-69).
+    **Decidido por el responsable el 04/11/2026:** una copia admite **como
+    mucho un SNP escrito a mano por microsatélite**; dos o más en la misma
+    copia y el mismo microsatélite se rechazan antes de simular, con un
+    mensaje que nombra el locus, la copia y los eventos. La copia que lleva el
+    alelo `direct_event` lo atribuye en la verdad a su evento: procedencia
+    `explicit` con el `event_id` del SNP, en la pieza vigente y en el evento
+    de historial `repeat_allele` (el alelo sorteado sigue con la procedencia
+    `random` del locus, y el absorbido también); el juez de la verdad exige
+    que evento y fuente sean coherentes con la procedencia, y el de los
+    recursos publicados, que toda copia contada en una fila `direct_event`
+    lleve `explicit` con su evento. *Hasta esa fecha, varios SNP de una copia
+    y un tracto se fundían en un alelo con sus identificadores unidos por coma
+    (`e1,e2`), y la pieza llevaba la procedencia del azar del locus.* Copias
+    distintas con el mismo SNP siguen compartiendo una fila; su `variant_id`
+    nombra un evento por copia, separados por coma (*nota del implementador:*
+    es lo único que hace compatible compartir fila con nombrar cada evento). **Decidido por el
+    responsable el 04/11/2026, tras la revisión adversarial:** el alelo escrito
+    a mano lleva **siempre su propia fila `direct_event`**, con su
+    identificador, aunque su secuencia coincida con la de un alelo absorbido o
+    con la de cualquier otro alelo del locus, y su copia se cuenta en esa fila
+    y no en la del alelo sorteado. El juez del catálogo admite dos filas de la
+    misma secuencia y distinto origen; el VCF, que trabaja por secuencia, las
+    publica como un solo `ALT`. *Hasta esa fecha, si coincidía con un alelo
+    existente, la copia tomaba ese y no había fila propia.*
 
 > Revisión de la entrega 3: revisión adversarial única de la absorción. Es
 > la parte con más decisiones nuevas y la que mueve bytes a propósito
 > (huella 8).
+>
+> **Decidido por el responsable el 04/11/2026, tras esa revisión:** una
+> deleción de la matriz que **borra el tracto entero** de un microsatélite
+> cuenta, como estado intermedio, como **«no cabe»**: retira el detectado y
+> rechaza el declarado, con un mensaje que lo dice. La revisión encontró que
+> «cabía» y la ejecución abortaba con un tracto vacío. El arreglo de fondo es
+> la decisión **«anclaje siempre»**: todos los registros de microsatélite del
+> VCF llevarán base de anclaje y se admitirá el alelo de cero repeticiones. Va
+> en la entrega 3 bis, no en esta.
+
+### Entrega 3 bis — Base de anclaje en los registros de microsatélite
+
+*Nueva el 04/11/2026, decidido por el responsable el 04/11/2026. Pendiente;
+con su implementador y su revisión, porque cambia todos los VCF con
+microsatélites.*
+
+- ☐ **F2.2.28 bis.** Anclaje siempre y alelo de cero repeticiones.
+  - Depende de: F2.2.25 a F2.2.28.
+  - Procede de: decisión del responsable del 04/11/2026; DTC-064, DTC-065,
+    DTC-066 y DTC-105 (se enmiendan con nota fechada).
+  - Cambia:
+    - **base de anclaje en todos los registros de microsatélite del VCF**: el
+      productor del VCF, el oráculo semántico, la anotación de repetición
+      (`RUC`, `RB`, que no cuentan la base de anclaje) y la puerta externa con
+      `bcftools` 1.24;
+    - **el alelo de cero repeticiones** en la tabla de alelos, la verdad y las
+      lecturas (batería de parejas finales);
+    - **el recongelado de las huellas con microsatélites**, con la decisión
+      escrita;
+    - **la deleción del tracto entero pasa de «no cabe» a absorbida**:
+      `CatalogVariant::fits` y la regla de caber del juez del catálogo dejan
+      de excluirla, y la prueba
+      `a_deletion_of_the_whole_tract_does_not_fit_yet` se reescribe;
+    - *nota del 04/11/2026:* **la anotación de repetición del alelo absorbido
+      de una inserción en el borde**. Hoy `T(CA)10` (la inserción `800 G>GT`
+      absorbida en el `(CA)10` de 801..820) se anota `RUC=10.5;RB=21`, porque
+      el alelo es un solo bloque de motivo `CA` con todas sus bases. La
+      revisión adversarial de la entrega 3 pidió `RUC=10;RB=20`. Las dos
+      normas chocan: DTC-064 dice que se anota lo que la copia lleva en el
+      sitio del tracto y que «una inserción en el flanco no es repetición»,
+      y DTC-105 dice que el alelo absorbido es el tracto con la variante
+      aplicada y que su anotación «se deriva de su secuencia, que ya contiene
+      la variante». **Lo decidirá el responsable al planificar este paso**,
+      que rehace de todos modos la anotación de esos registros.
+  - Se comprueba con: lo que fije su plan; como mínimo, un microsatélite con
+    un alelo de cero repeticiones publicado, juzgado y leído, y `bcftools`
+    1.24 aceptando todos los registros anclados.
 
 ### Entrega 4 — Generador de indels y Marimo
 

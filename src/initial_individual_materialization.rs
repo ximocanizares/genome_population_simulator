@@ -258,7 +258,9 @@ fn statistics_document(
 ) -> Result<Value, InitialIndividualsMaterializationError> {
     // **Por locus compuesto** (REQ-IND-65): las filas de cada locus y
     // población, en el orden canónico, con su tramo como clave.
-    let loci = matrix.composite_loci();
+    // Las filas absorbidas por un microsatélite salen de las estadísticas de
+    // la matriz (DTC-105): sus copias las cuenta el microsatélite.
+    let loci = matrix.sampled_composite_loci();
     let mut locus_of_variant = BTreeMap::new();
     for (index, locus) in loci.iter().enumerate() {
         for row in locus.variants() {
@@ -266,7 +268,7 @@ fn statistics_document(
         }
     }
     let mut rows_by_locus = BTreeMap::<LocusKey, Vec<&PreparedPopulationSnv>>::new();
-    for row in matrix.rows() {
+    for row in matrix.sampled_rows() {
         let locus = locus_of_variant
             .get(row.variant_id())
             .map(|index| &loci[*index])

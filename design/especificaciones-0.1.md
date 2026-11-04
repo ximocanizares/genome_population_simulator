@@ -1140,6 +1140,14 @@ su asignación por fase está en la matriz de trazabilidad.
   responsable): hasta esta fecha decía «La configuración efectiva y el
   manifiesto general deben publicar, por alelo y no por locus, el origen de
   cada alelo de repetición», sin distinguir declarados y detectados.*
+  *Nota del 03/11/2026 (entrega 3 del plan de indels), decidido por el
+  responsable el 03/11/2026:* el origen del alelo de la referencia con un SNP
+  escrito a mano se llama `direct_event` y publica el identificador del
+  evento. En la tabla de alelos, el identificador de variante o de evento va en
+  una columna `variant_id` que existe solo cuando la ejecución publica algún
+  alelo de esos dos orígenes (`.` en las demás filas); en el JSON, en un campo
+  `variant_id` presente solo en esos alelos, con `null` en sus frecuencias
+  declarada y efectiva.
 - **REQ-MAN-96.** Un locus generado debe publicar además sus **parámetros**, la
   **versión de su algoritmo**, las de los algoritmos de azar que consume, el
   **nombre de su ámbito de azar** y la **versión del catálogo de ámbitos**, las
@@ -1198,6 +1206,14 @@ su asignación por fase está en la matriz de trazabilidad.
   que no cabe (REQ-CONF-143). La segunda limitación, la del VCF real, es un
   añadido del implementador de la entrega 0, derivado de la discusión de
   DP-IND-18 en el plan (riesgo de la sección 7); ninguna decisión la pedía.*
+  *Nota del 03/11/2026 (entrega 3 del plan de indels), decidido por el
+  responsable el 03/11/2026:* sin absorciones, la tabla de alelos conserva sus
+  trece columnas y el metadato no gana nada; con alguna, la tabla gana la
+  columna `variant_id` y el metadato, la lista de absorciones y las dos
+  limitaciones. Los absorbidos de un mismo microsatélite que suman más de 1 en
+  una población, pasada la tolerancia de DTC-049, no caben (REQ-IND-70). El
+  alelo de la referencia que completa un abanico vacío se publica con origen
+  `generated` y frecuencias declarada y efectiva 0.
 - **REQ-VAL-60.** Un juez independiente debe **rehacer el abanico publicado** —
   desde la referencia publicada, los parámetros publicados y la semilla
   publicada— y contrastarlo con el escrito, alelo a alelo. El de un locus
@@ -1209,6 +1225,10 @@ su asignación por fase está en la matriz de trazabilidad.
   fallar. En un locus que absorbe filas de la matriz, el juez quita él mismo el
   alelo duplicado y rehace con aritmética propia el reparto por población de
   REQ-IND-66. *Nota del 03/11/2026 (indels poblacionales): se añadió la última frase.*
+  *Nota del 03/11/2026 (entrega 3 del plan de indels), decidido por el
+  responsable el 03/11/2026:* si al quitar los duplicados el abanico queda
+  vacío, el juez añade él mismo el alelo de la referencia con origen
+  `generated` y frecuencias 0, como el productor.
 - **REQ-VAL-61.** Al publicar, el juez de los recursos publicados debe atar a la
   calibración y a lo declarado las fracciones de entrada del tartamudeo clonal,
   en los **dos** documentos que las publican. En la configuración efectiva, el
@@ -1289,6 +1309,10 @@ su asignación por fase está en la matriz de trazabilidad.
   final y sin llamar al productor. *(Frase añadida el 03/11/2026, indels
   poblacionales; antes exigía que cada tramo retirado contuviera la posición de
   la variante.)*
+  *Nota del 03/11/2026 (entrega 3 del plan de indels), decidido por el
+  responsable el 03/11/2026:* el juez acepta la tabla de alelos con trece o
+  catorce columnas y exige que la columna `variant_id` aparezca exactamente
+  cuando hay alelos absorbidos o del SNP escrito a mano.
 - **REQ-UI-16.** La interfaz debe ofrecer un **control para elegir** entre
   declarar los alelos de un locus y generarlos, y **enseñar solo la tabla que
   corresponda**: con «declarar», las de alelos e interrupciones; con «generar»,
@@ -2427,6 +2451,15 @@ expansión frente a contracción, pero no el tamaño del salto.
   de la semilla. *Nuevo el 03/11/2026 (decisión del responsable del 28/10/2026
   que sustituyó DP-IND-13, tarea DTF-066 y decisiones DP-IND-15, 16, 17, 18 y
   19 del 03/11/2026). Las limitaciones que conlleva se publican con REQ-MAN-98.*
+  *Nota del 04/11/2026, decidido por el responsable:* una deleción que borra
+  el tracto **entero** no cabe, como estado intermedio (retira el detectado y
+  rechaza el declarado, con un mensaje que lo dice), hasta que los registros
+  de microsatélite del VCF lleven base de anclaje y se admita el alelo de cero
+  repeticiones (entrega 3 bis del plan de *indels*). Un SNP escrito a mano
+  tiene siempre su propia fila `direct_event`, aunque su secuencia coincida
+  con la de otro alelo del locus. Una copia admite como mucho **un** SNP
+  escrito a mano por microsatélite (dos o más se rechazan antes de simular),
+  y en la verdad su alelo lleva la procedencia `explicit` de ese evento.
 - **REQ-IND-71.** Antes de sortear, debe rechazarse un locus compuesto de la
   matriz cuya enumeración de genotipos —`C(n+P−1, P)` con `n` alelos, contando
   la referencia, y ploidía `P`— **supere 10 000**, con un diagnóstico que nombre

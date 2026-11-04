@@ -2620,17 +2620,25 @@
         "origin": {
           "enum": [
             "declared",
-            "generated"
+            "generated",
+            "population_snvs",
+            "direct_event"
           ],
-          "description": "De donde salio este alelo: lo escribio el usuario, o lo produjo el generador de deslizamiento biologico partiendo del alelo de la referencia. Va por ALELO y no por locus para que un documento con loci de los dos tipos pueda distinguirlos sin volver a la configuracion."
+          "description": "De donde salio este alelo: lo escribio el usuario, o lo produjo el generador de deslizamiento biologico partiendo del alelo de la referencia. Va por ALELO y no por locus para que un documento con loci de los dos tipos pueda distinguirlos sin volver a la configuracion. Desde el 03/11/2026, population_snvs es una fila de la matriz absorbida por el microsatelite y direct_event el tracto de la referencia con los cambios de base escritos a mano de una copia (REQ-MAN-95)."
         },
         "declared_frequency": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "maximum": 1
         },
         "effective_frequency": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "maximum": 1
         },
@@ -2703,9 +2711,56 @@
               }
             }
           }
+        },
+        "variant_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identificador de la fila absorbida o de los cambios de base de un alelo direct_event; solo en esos alelos (decidido por el responsable el 03/11/2026)."
         }
       },
-      "description": "Las cuatro listas de bloque —block_motifs, block_motif_lengths, block_unit_counts y block_bases— son PARALELAS y todas tienen la longitud que repeat_sequence_count declara. Es la forma que el VCF 4.5 define para una repetición compuesta. AVISO: este esquema NO puede comprobar esa correspondencia, porque comparar la longitud de varias propiedades hermanas entre sí y contra un entero no es expresable en JSON Schema; lo que el esquema comprueba es el tipo y el dominio de cada lista. La correspondencia la sostiene una prueba de Rust sobre el documento publicado, con un fixture cuyos bloques tienen longitud de motivo, copias y bases todas distintas, de modo que cualquier desalineación sea visible."
+      "description": "Las cuatro listas de bloque —block_motifs, block_motif_lengths, block_unit_counts y block_bases— son PARALELAS y todas tienen la longitud que repeat_sequence_count declara. Es la forma que el VCF 4.5 define para una repetición compuesta. AVISO: este esquema NO puede comprobar esa correspondencia, porque comparar la longitud de varias propiedades hermanas entre sí y contra un entero no es expresable en JSON Schema; lo que el esquema comprueba es el tipo y el dominio de cada lista. La correspondencia la sostiene una prueba de Rust sobre el documento publicado, con un fixture cuyos bloques tienen longitud de motivo, copias y bases todas distintas, de modo que cualquier desalineación sea visible.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "origin": {
+                "enum": [
+                  "population_snvs",
+                  "direct_event"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "variant_id"
+            ],
+            "properties": {
+              "declared_frequency": {
+                "type": "null"
+              },
+              "effective_frequency": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "variant_id"
+              ]
+            },
+            "properties": {
+              "declared_frequency": {
+                "type": "number"
+              },
+              "effective_frequency": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      ]
     },
     "effective_repeat_locus": {
       "type": "object",

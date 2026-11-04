@@ -154,10 +154,13 @@ pub fn preflight_validated_config_with_authorizations(
 
 /// **Las tres etapas de una simulación, en su orden** (REQ-REF-38): con la
 /// referencia final ya preparada, detectar sus microsatélites, preparar la
-/// matriz de SNV —la generada excluye los loci del catálogo—, retirar los
-/// detectados que una variante suministrada o escrita a mano invade
-/// (REQ-CONF-143) y generar los abanicos de alelos por deslizamiento. Al
-/// final, sobre el catálogo que queda, la regla de la PCR y la desconexión del
+/// matriz de SNV —la generada excluye los loci del catálogo—, clasificar las
+/// filas frente al catálogo —absorber lo que cabe y retirar los detectados
+/// que toca algo que no cabe (REQ-IND-70, REQ-CONF-143)—, generar los
+/// abanicos de alelos por deslizamiento, repartir los loci que absorben y
+/// colocar los alelos `direct_event` de los cambios de base escritos a mano
+/// dentro de un microsatélite (entrega 3 del plan de *indels*). Al final,
+/// sobre el catálogo que queda, la regla de la PCR y la desconexión del
 /// tartamudeo clonal si no queda ningún locus (`with_final_repeat_catalog`).
 ///
 /// Devuelve la configuración resultante, o `None` si ninguna etapa la cambió,
@@ -185,23 +188,43 @@ fn resolve_repeat_catalog(
     // tramo; y un declarado de 7 pb o más, que la detección no ve, solo por
     // ella.
     admit_declared_repeat_loci(with_catalog, prepared_reference.reference())?;
-    let population_snvs =
+    let mut population_snvs =
         prepare_population_snvs_for_execution(with_catalog, authorizations, prepared_reference)?;
-    let rows = population_snvs
-        .as_ref()
-        .map(|prepared| prepared.matrix.catalog_variants())
-        .unwrap_or_default();
-    let retired = with_catalog.with_retired_repeat_loci(&rows)?;
-    drop(rows);
+    // **Clasificar** las filas frente al catálogo —absorber lo que cabe,
+    // retirar lo que no— antes de generar los abanicos (DTC-097, nota del
+    // 03/11/2026), y marcar en la matriz las absorbidas, que dejan de ser loci
+    // de la matriz.
+    let retired = with_catalog
+        .with_retired_repeat_loci(population_snvs.as_ref().map(|prepared| &prepared.matrix))?;
     let without_retired: &EffectiveConfig = retired.as_ref().unwrap_or(with_catalog);
+    let absorbed = without_retired.absorbed_variant_ids();
+    if !absorbed.is_empty()
+        && let Some(prepared) = population_snvs.take()
+    {
+        population_snvs = Some(PreparedPopulationSnvsForExecution {
+            matrix: prepared.matrix.with_absorbed(&absorbed),
+            publication: prepared.publication,
+        });
+    }
     let generated =
         without_retired.with_generated_repeat_alleles(prepared_reference.reference())?;
-    let with_alleles: &EffectiveConfig = generated.as_ref().unwrap_or(without_retired);
+    let with_fans: &EffectiveConfig = generated.as_ref().unwrap_or(without_retired);
+    // **Repartir** después de generar: quitar el alelo duplicado exige que el
+    // abanico exista.
+    let absorbing = with_fans.with_absorbed_repeat_alleles(prepared_reference.reference())?;
+    let with_absorbed: &EffectiveConfig = absorbing.as_ref().unwrap_or(with_fans);
+    let direct = with_absorbed.with_direct_event_repeat_alleles(prepared_reference.reference())?;
+    let with_alleles: &EffectiveConfig = direct.as_ref().unwrap_or(with_absorbed);
     // Sobre el catálogo final: la PCR y el tartamudeo clonal (ver
     // `with_final_repeat_catalog`).
     let finished = with_alleles.with_final_repeat_catalog()?;
     Ok((
-        finished.or(generated).or(retired).or(detected),
+        finished
+            .or(direct)
+            .or(absorbing)
+            .or(generated)
+            .or(retired)
+            .or(detected),
         population_snvs,
     ))
 }
@@ -2121,9 +2144,9 @@ fn preflight_prepared_config(
 ///
 /// Los cambios de base fuera de esos loci se admiten, porque se anclan a la
 /// referencia; y en las secuencias sin filas *indel* rige DTC-080 como
-/// siempre. Mientras no exista la absorción (entrega 3 del plan de *indels*),
-/// la tercera regla de REQ-IND-69 —el cambio de base dentro de un
-/// microsatélite que haya absorbido un *indel*— no tiene a qué aplicarse.
+/// siempre. La tercera regla de REQ-IND-69 —el cambio de base dentro de un
+/// microsatélite que haya absorbido un *indel*— la aplica antes
+/// `EffectiveConfig::with_direct_event_repeat_alleles` (entrega 3).
 fn admit_direct_events_against_matrix_indels(
     effective: &EffectiveConfig,
     matrix: &crate::population_snvs::PreparedPopulationSnvs,
@@ -2553,6 +2576,7 @@ fn preflight_initial_individuals(
             "la matriz SNV falta después de la validación efectiva",
         )
     })?;
+    let in_repeat_alleles = effective.direct_events_in_repeat_alleles();
     let authorization = if authorizations.allow_incompatible_genotypes {
         IncompatibleGenotypeAuthorization::allowed()
     } else {
@@ -2568,6 +2592,9 @@ fn preflight_initial_individuals(
                 .direct_events()
                 .iter()
                 .filter(|event| event.individual_id() == individual_id)
+                // Un cambio de base que un microsatélite coloca en su alelo
+                // `direct_event` no se aplica además suelto (F2.2.28).
+                .filter(|event| !in_repeat_alleles.contains(event.event_id().as_str()))
                 .map(|event| {
                     declared_small_event(event, reference).map_err(|error| {
                         InitialIndividualsMaterializationError::Sampling(error.render_human())
@@ -3103,7 +3130,15 @@ fn admit_repeat_loci_against_small_variants(
         // Los dos rechazos por un cambio directo se comprueban juntos y gana
         // el del cambio declarado antes, como cuando se recorrían en orden.
         let named_like_the_locus = events_by_id.get(locus.id()).copied();
-        let invading = first_inside(&snp_events_by_position, sequence_id, start, end);
+        // **Desde la entrega 3 del plan de *indels*** (REQ-IND-70, F2.2.28),
+        // un cambio de base dentro de un detectado o de un declarado con
+        // deslizamiento no invade: su copia toma el alelo de la referencia con
+        // el cambio aplicado. Solo invade un declarado con alelos escritos.
+        let invading = locus
+            .slippage()
+            .is_none()
+            .then(|| first_inside(&snp_events_by_position, sequence_id, start, end))
+            .flatten();
         match (named_like_the_locus, invading) {
             (Some(named), invading) if invading.is_none_or(|(invading, ..)| named <= invading) => {
                 return Err(repeat_admission_error(
@@ -3126,8 +3161,14 @@ fn admit_repeat_loci_against_small_variants(
             }
             (_, None) => {}
         }
-        // La primera, en el orden de la matriz, de las que lo tocan.
-        if let Some(invading) = touching_rows.first() {
+        // La primera, en el orden de la matriz, de las que lo tocan sin que el
+        // locus la haya absorbido (REQ-IND-70).
+        if let Some(invading) = touching_rows.iter().find(|row| {
+            !locus
+                .absorbed()
+                .iter()
+                .any(|variant| variant.variant_id() == rows[**row].1)
+        }) {
             let (variant, variant_id) = &rows[*invading];
             let what = match variant.kind {
                 crate::population_snvs::MatrixVariantKind::Snv => "la variante",

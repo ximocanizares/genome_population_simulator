@@ -1256,15 +1256,38 @@ fn replay_event(
         // haplotípico, escrita aquí por segunda vez y a propósito: si las dos
         // no coincidieran, la comparación de fragmentos vigentes lo diría.
         TruthHistoryEvent::RepeatAllele {
+            event_id,
             locus_id,
             start,
             end,
             bases,
             blocks,
             provenance,
-            ..
         } => {
             if start >= end || bases.is_empty() {
+                return Err(rejected(TruthValidationError::HistoryDoesNotReplay {
+                    identity: copy.identity.clone(),
+                }));
+            }
+            // **Quién coloca el alelo** (decidido por el responsable el
+            // 04/11/2026): el evento que lo coloca es su fuente. El sorteado,
+            // `random` con el azar del locus; el de un cambio de base escrito a
+            // mano (`direct_event`), `explicit` con ese evento. Una fuente
+            // distinta del evento, o de otra clase que la procedencia,
+            // atribuye el alelo a quien no lo puso. Qué copia debía llevar un
+            // alelo `direct_event` no lo sabe este juez, que no lee la tabla de
+            // alelos: eso lo exige el de los recursos publicados.
+            let attributed = provenance.source.source_id == *event_id
+                && match provenance.kind {
+                    crate::truth_schema::ModificationProvenanceKind::Random => {
+                        provenance.source.kind == TruthSourceKind::Random
+                    }
+                    crate::truth_schema::ModificationProvenanceKind::Explicit => {
+                        provenance.source.kind == TruthSourceKind::Explicit
+                    }
+                    crate::truth_schema::ModificationProvenanceKind::Matrix => false,
+                };
+            if !attributed {
                 return Err(rejected(TruthValidationError::HistoryDoesNotReplay {
                     identity: copy.identity.clone(),
                 }));
@@ -2446,7 +2469,10 @@ impl MatrixCaseLoci {
         individuals: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Self {
         let mut loci = Self::default();
-        for row in matrix.rows() {
+        // Una fila absorbida por un microsatélite no pide caso propio
+        // (DTC-061, nota del 03/11/2026): sus copias van en el caso del
+        // microsatélite.
+        for row in matrix.sampled_rows() {
             // Una fila *indel* no pide caso SNP (DTC-105; comprobado en el
             // paso F2.2.14, `matrix_indel_shape_probe`): el caso SNP de una
             // posición lleva solo los alternativos de las filas SNV.

@@ -489,6 +489,37 @@
 # antes se disparaba deja de hacerlo: la comparación de «lo declarado de cada locus»
 # dejó de ir por identificador para no tapar la guarda del abanico que rechaza un locus
 # sin identificador (ver la nota de estado del 30/10/2026 en el plan de detección).
+#
+# **Nota del 03/11/2026 (entrega 3 del plan de indels poblacionales: los microsatélites
+# absorben las variantes de la matriz).** `repeat_catalog_validation.rs` pasa de 78 a 97
+# comprobaciones: la cabecera y la forma de la tabla de alelos con la columna
+# `variant_id` y los orígenes `population_snvs` y `direct_event` (tres), y el contraste de
+# la matriz con el catálogo (`check_matrix_against_catalog`: tolerancia publicada,
+# limitaciones, lista de absorciones, cada absorción —origen, fila, locus publicado,
+# toca, cabe—, toda fila que toca un locus publicado absorbida, suma por población,
+# alelos `population_snvs` y `direct_event` contra el FASTA, igualdad de absorciones y
+# alelos, y la retirada por una fila que cabe). Todas se disparan salvo una, que sube el
+# techo de 0 a 1: el alelo de un locus que no está en el catálogo, **inalcanzable** desde
+# el juez completo porque antes se exigen los loci de la tabla de alelos y los de
+# `repeat_loci` iguales a los del catálogo; está anotado en el código. Las disparan
+# `each_absorption_is_rebuilt_against_the_final_fasta_and_the_matrix`,
+# `a_retirement_by_rows_that_fit_and_add_up_is_rejected` y
+# `the_shape_of_an_alleles_table_with_absorptions_is_judged`
+# (`tests/repeat_catalog_validation.rs`). En `results.rs`, de 743 a 748 y el techo no se
+# mueve: el orden abanico/absorbidos/`direct_event` en los dos jueces del abanico, la
+# contabilidad de una fila absorbida y el `null` de un alelo absorbido del manifiesto, que
+# dispara `the_fan_of_an_absorbing_locus_is_rebuilt_from_what_is_published`.
+#
+# **Nota del 04/11/2026 (tercera ronda de la entrega 3: procedencia del alelo
+# `direct_event`, decidido por el responsable el 04/11/2026).** `results.rs` pasa de 748 a
+# 751 comprobaciones —el juez de la procedencia de los alelos `direct_event`
+# (`validate_direct_event_provenance`): verdad ilegible, fila que nombra un evento que no
+# está en la efectiva y copia contada en la fila sin procedencia `explicit` de su evento—
+# y `truth_validation.rs` de 121 a 122 —el evento `repeat_allele` cuya fuente no es él
+# mismo o no es de la clase de su procedencia—. Todas se disparan y los techos no se
+# mueven: las del primero, `results::direct_event_provenance_tests`; la del segundo,
+# `the_truth_judge_ties_a_repeat_allele_to_whoever_placed_it`
+# (`tests/population_indel_absorption.rs`).
 src/f5_oracle.rs	365	52
 src/vcf_semantic_validation.rs	110	22
 src/f5_closure.rs	42	5
@@ -499,9 +530,9 @@ src/f5_closure.rs	42	5
 # La dispara `the_reconstruction_ties_what_the_judge_cannot_see`
 # (`tests/repeat_catalog_validation.rs`), que exige el motivo exacto y muere al quitarla
 # (mutación M12 del plan, en una copia aparte).
-src/results.rs	743	154
+src/results.rs	751	154
 src/event_manifest.rs	147	8
-src/truth_validation.rs	121	32
+src/truth_validation.rs	122	32
 # **El 13/10/2026 (DT-015) `src/truth_schema.rs` pasa de 69 a 70 comprobaciones
 # y sigue en 8 sin disparar**: la nueva es el rechazo de una versión que no
 # sea la 4 ni la 5 (`VersionRule::AnyKnown`), que usa el lector por flujo en la
@@ -534,7 +565,7 @@ src/technical_profile.rs	15	5
 # que solo falla con un componente de más de 4 GiB, **inalcanzable en la práctica**
 # como la gemela de los declarados, que ya contaba en el techo: el techo sube de 153
 # a 154 por ella.
-src/repeat_catalog_validation.rs	78	0
+src/repeat_catalog_validation.rs	97	1
 # **El 03/11/2026 (entrega 1 del plan de indels poblacionales) `src/population_snvs.rs`
 # pasa de 143 a 157 comprobaciones y sigue en 25 sin disparar**, y `src/results.rs` pasa
 # de 739 a 743 y sigue en 154. En la matriz entran la forma de una fila *indel* (cuatro:

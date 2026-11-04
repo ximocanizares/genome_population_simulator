@@ -244,6 +244,25 @@ veces, aunque lleven `case_id` distintos, y se rechazan.
 > repetición del microsatélite, con su secuencia (paso F2.2.26). *Hasta esta
 > fecha el primer punto de la lista decía «un caso SNP por cada fila de la
 > matriz de su población».*
+>
+> **Implementado el 03/11/2026 (entrega 3, pasos F2.2.25 y F2.2.26).** Una
+> fila de la matriz absorbida por un microsatélite no pide caso SNP ni caso
+> *indel*: sus copias llevan el alelo del microsatélite cuya secuencia es el
+> tracto con la variante aplicada, y aparecen en su caso de repetición. Lo
+> mismo el alelo `direct_event` de un SNP escrito a mano dentro de un
+> microsatélite (F2.2.28): el cambio de base no se aplica suelto a la copia,
+> de modo que no hay caso SNP por él. *Desde el 04/11/2026 (decisión del
+> responsable)* esa copia atribuye su alelo al evento escrito: la pieza
+> vigente `repeat_allele` y su evento de historial llevan la procedencia
+> `explicit` con el `event_id` del SNP como evento y como fuente; un alelo
+> sorteado lleva la `random` con el identificador del locus como evento y como
+> fuente. El juez de la verdad exige que la fuente sea el propio evento y de la
+> clase de la procedencia; qué copias debían llevar `explicit` lo exige el
+> juez de los recursos publicados, que lee la tabla de alelos. Qué filas se absorben lo rehace el juez
+> de los recursos publicados desde la matriz publicada y la referencia final,
+> con la clasificación del productor (la que ata la reconstrucción), y el
+> juez del catálogo lo contrasta con aritmética propia contra
+> `absorbed_variants` del metadato. La forma de la verdad no cambia.
 
 **Los alelos de un caso SNP** son exactamente estos y en este orden: la
 referencia; después, si el locus es una fila SNV de la matriz de la población

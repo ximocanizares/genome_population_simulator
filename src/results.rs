@@ -555,7 +555,7 @@ pub fn repeat_catalog_metadata_document(
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({
+    let mut document = json!({
         "document_kind": "repeat_catalog_metadata",
         "schema_version": "1",
         "coordinate_system": "base1_closed",
@@ -594,7 +594,39 @@ pub fn repeat_catalog_metadata_document(
                 "position": retired.variant().position(),
             },
         })).collect::<Vec<_>>(),
-    }))
+    });
+    // **Las absorciones** (REQ-MAN-98, DTC-104), solo si las hay: sin ellas
+    // el metadato conserva sus bytes (decidido el 03/11/2026).
+    let absorbed = config
+        .repeat_loci()
+        .iter()
+        .flat_map(|locus| {
+            locus.absorbed().iter().map(move |variant| {
+                Ok(json!({
+                    "locus_id": locus.id(),
+                    "sequence_id": locus.sequence_id(),
+                    "start": locus.start()?,
+                    "end": locus.end()?,
+                    "cause": variant.cause(locus.sequence_id()),
+                    "variant": {
+                        "source": "population_snvs",
+                        "id": variant.variant_id(),
+                        "position": variant.position_1based(),
+                    },
+                }))
+            })
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    if !absorbed.is_empty()
+        && let Some(object) = document.as_object_mut()
+    {
+        object.insert("absorbed_variants".to_owned(), Value::Array(absorbed));
+        object.insert(
+            "absorption_limitations".to_owned(),
+            json!(crate::application::ABSORPTION_LIMITATIONS),
+        );
+    }
+    Ok(document)
 }
 
 /// El enlace con huella que la efectiva publica en `repeat_detection.catalog`.
@@ -629,6 +661,10 @@ pub const REPEAT_ALLELES_TSV_HEADER: [&str; 13] = [
     "truth_tract_bases_bound",
     "vcf_tract_bases_bound",
 ];
+
+/// La columna que la tabla de alelos gana solo cuando algún alelo es absorbido
+/// de la matriz o `direct_event` (decidido por el responsable el 03/11/2026).
+pub const REPEAT_ALLELES_VARIANT_ID_COLUMN: &str = "variant_id";
 
 /// **La tabla de alelos de los loci detectados** (REQ-MAN-98, DTC-104): una
 /// fila por alelo de cada detectado, en el orden del catálogo y, dentro de
@@ -679,7 +715,20 @@ fn repeat_alleles_tsv_bytes_with(
     for (locus, bases) in &realized.vcf_by_locus {
         vcf_bound.entry(locus.as_str()).or_insert(*bases);
     }
+    // **La columna `variant_id` existe solo si algún alelo la necesita**
+    // (decidido por el responsable el 03/11/2026): sin absorciones ni alelos
+    // `direct_event`, la tabla conserva sus trece columnas y sus bytes.
+    let with_variant_ids = detected_repeat_loci(config).any(|locus| {
+        locus
+            .alleles()
+            .iter()
+            .any(|allele| allele.variant_id().is_some())
+    });
     let mut text = REPEAT_ALLELES_TSV_HEADER.join("\t");
+    if with_variant_ids {
+        text.push('\t');
+        text.push_str(REPEAT_ALLELES_VARIANT_ID_COLUMN);
+    }
     text.push('\n');
     for locus in detected_repeat_loci(config) {
         let generation = locus
@@ -708,19 +757,30 @@ fn repeat_alleles_tsv_bytes_with(
             } else {
                 (copies as f64 / drawn as f64).to_string()
             };
-            let _ = writeln!(
+            // Un absorbido o un `direct_event` no tiene frecuencia común: `.`.
+            let (declared, effective) = if allele.has_population_frequencies() {
+                (".".to_owned(), ".".to_owned())
+            } else {
+                (
+                    allele.declared_frequency().to_string(),
+                    allele.frequency().to_string(),
+                )
+            };
+            let _ = write!(
                 text,
-                "{id}\t{index}\t{}\t{}\t{}\t{}\t{copies}\t{frequency}\t{}\t{}\t{}\t{}\t{}",
+                "{id}\t{index}\t{}\t{}\t{declared}\t{effective}\t{copies}\t{frequency}\t{}\t{}\t{}\t{}\t{}",
                 allele.tract().as_text(),
                 allele.origin().as_str(),
-                allele.declared_frequency(),
-                allele.frequency(),
                 generation.drawn_events(),
                 generation.applied_events(),
                 generation.unapplied_events(),
                 truth_bound.get(id).copied().unwrap_or(0),
                 vcf_bound.get(id).copied().unwrap_or(0),
             );
+            if with_variant_ids {
+                let _ = write!(text, "\t{}", allele.variant_id().unwrap_or("."));
+            }
+            text.push('\n');
         }
     }
     Ok(text.into_bytes())
@@ -1418,6 +1478,17 @@ fn repeat_allele_json(allele: &EffectiveRepeatAllele) -> serde_json::Map<String,
     }) else {
         unreachable!("json! de un objeto literal es un objeto");
     };
+    let mut object = object;
+    // **Un alelo absorbido o `direct_event`** (REQ-MAN-95, decidido el
+    // 03/11/2026): sus frecuencias son por población o no se sortean, y van
+    // como `null`; y lleva el identificador de su fila o de sus eventos.
+    if allele.has_population_frequencies() {
+        object.insert("declared_frequency".to_owned(), Value::Null);
+        object.insert("effective_frequency".to_owned(), Value::Null);
+    }
+    if let Some(variant_id) = allele.variant_id() {
+        object.insert("variant_id".to_owned(), json!(variant_id));
+    }
     object
 }
 
@@ -3023,16 +3094,19 @@ fn validate_published_resources_v3(
         allow_empty_snv_matrix,
         reused_snv_metadata,
     )?;
-    let rows = matrix
-        .as_ref()
-        .map(PreparedPopulationSnvs::catalog_variants)
-        .unwrap_or_default();
     let physical_config = physical_config
-        .with_retired_repeat_loci(&rows)?
+        .with_retired_repeat_loci(matrix.as_ref())?
         .unwrap_or(physical_config);
-    drop(rows);
+    let absorbed = physical_config.absorbed_variant_ids();
+    let matrix = matrix.map(|matrix| matrix.with_absorbed(&absorbed));
     let physical_config = physical_config
         .with_generated_repeat_alleles(source_reference)?
+        .unwrap_or(physical_config);
+    let physical_config = physical_config
+        .with_absorbed_repeat_alleles(source_reference)?
+        .unwrap_or(physical_config);
+    let physical_config = physical_config
+        .with_direct_event_repeat_alleles(source_reference)?
         .unwrap_or(physical_config);
     // Y el último paso del productor sobre el catálogo final: la PCR y el
     // tartamudeo clonal, que se desconecta si no queda ningún locus.
@@ -3148,6 +3222,8 @@ fn validate_published_resources_v3(
                                 variant_id: row.variant_id().as_str(),
                                 reference: row.reference(),
                                 alternate: row.alternate(),
+                                population_id: row.population_id().as_str(),
+                                alt_af: row.alt_af(),
                             },
                         )
                         .collect()
@@ -3211,6 +3287,7 @@ fn validate_published_resources_v3(
         &truth_tally,
         &measured_tract_output,
     )?;
+    validate_direct_event_provenance(root, effective, effective_path)?;
     validate_published_execution_ids(
         root,
         &artifacts,
@@ -4748,6 +4825,7 @@ fn validate_physical_initial_population_statistics(
     } else {
         IncompatibleGenotypeAuthorization::denied()
     };
+    let in_repeat_alleles = physical_config.direct_events_in_repeat_alleles();
     let rebuilt = materialize_initial_individuals(
         physical_config,
         reference,
@@ -4758,6 +4836,7 @@ fn validate_physical_initial_population_statistics(
                 .direct_events()
                 .iter()
                 .filter(|event| event.individual_id() == individual_id)
+                .filter(|event| !in_repeat_alleles.contains(event.event_id().as_str()))
                 .map(|event| {
                     declared_small_event(event, reference).map_err(|error| {
                         InitialIndividualsMaterializationError::Sampling(error.render_human())
@@ -4965,6 +5044,141 @@ fn validate_published_repeat_loci(
                     locus.id()
                 ),
             ));
+        }
+    }
+    Ok(())
+}
+
+/// **La copia que lleva un alelo `direct_event` lo atribuye en la verdad al
+/// evento escrito a mano** (decidido por el responsable el 04/11/2026): en su
+/// pieza vigente `repeat_allele` del locus y en el evento de historial que la
+/// coloca, procedencia `explicit` con el identificador del evento como
+/// fuente, y el evento de historial con ese mismo identificador. Lo juzga
+/// desde lo publicado, sin el productor: las filas `direct_event` de la tabla
+/// de alelos y de `repeat_loci` de la efectiva, los cambios de base de
+/// `direct_events` de la efectiva (individuo y copia de cada uno) y las copias
+/// de `outputs/truth.jsonl`. Una copia contada en una fila `direct_event` con
+/// procedencia `random` —la del azar del locus— se rechaza.
+fn validate_direct_event_provenance(
+    root: &Path,
+    effective: &serde_json::Map<String, Value>,
+    effective_path: &Path,
+) -> Result<(), Diagnostic> {
+    // (locus, identificadores de la fila).
+    let mut rows: Vec<(String, String)> = Vec::new();
+    if let Ok(table) = fs::read_to_string(root.join(REPEAT_ALLELES_TSV_PATH)) {
+        for line in table.lines().skip(1) {
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.get(3) == Some(&"direct_event")
+                && let Some(ids) = fields.get(13)
+            {
+                rows.push((fields[0].to_owned(), (*ids).to_owned()));
+            }
+        }
+    }
+    for locus in effective
+        .get("repeat_loci")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        let id = locus.get("id").and_then(Value::as_str).unwrap_or_default();
+        for allele in locus
+            .get("alleles")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            if allele.get("origin").and_then(Value::as_str) == Some("direct_event") {
+                let ids = allele
+                    .get("variant_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                rows.push((id.to_owned(), ids.to_owned()));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let events = effective
+        .get("direct_events")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let truth_path = root.join("outputs/truth.jsonl");
+    let truth = fs::read_to_string(&truth_path)
+        .map_err(|error| io_error(&truth_path, "read_truth", error))?;
+    let mut copies = BTreeMap::<(String, String, u64), Value>::new();
+    for line in truth.lines() {
+        let record: Value = serde_json::from_str(line)
+            .map_err(|error| effective_error(&truth_path, format!("verdad no legible: {error}")))?;
+        if record.get("record_type").and_then(Value::as_str) != Some("haplotype_copy") {
+            continue;
+        }
+        let identity = &record["identity"];
+        if let (Some(individual), Some(sequence), Some(copy)) = (
+            identity.get("individual_id").and_then(Value::as_str),
+            identity.get("sequence_id").and_then(Value::as_str),
+            identity.get("copy_index").and_then(Value::as_u64),
+        ) {
+            copies.insert((individual.to_owned(), sequence.to_owned(), copy), record);
+        }
+    }
+    let explicit = |provenance: &Value, event_id: &str| {
+        provenance.get("kind").and_then(Value::as_str) == Some("explicit")
+            && provenance
+                .get("source")
+                .and_then(|source| source.get("source_id"))
+                .and_then(Value::as_str)
+                == Some(event_id)
+    };
+    for (locus_id, ids) in rows {
+        for event_id in ids.split(',') {
+            let event = events.iter().find(|event| {
+                event.get("kind").and_then(Value::as_str) == Some("snp")
+                    && event.get("event_id").and_then(Value::as_str) == Some(event_id)
+            });
+            let Some((individual, sequence, phase)) = event.and_then(|event| {
+                Some((
+                    event.get("individual_id")?.as_str()?,
+                    event.get("contig")?.as_str()?,
+                    event.get("phase")?.as_u64()?,
+                ))
+            }) else {
+                return Err(effective_error(
+                    effective_path,
+                    format!(
+                        "{locus_id}: el alelo direct_event nombra {event_id}, que no es un cambio \
+                         de base escrito a mano de la efectiva"
+                    ),
+                ));
+            };
+            let record = copies.get(&(individual.to_owned(), sequence.to_owned(), phase));
+            let piece = record.and_then(|record| {
+                record["current_pieces"].as_array()?.iter().find(|piece| {
+                    piece.get("kind").and_then(Value::as_str) == Some("repeat_allele")
+                        && piece.get("locus_id").and_then(Value::as_str) == Some(locus_id.as_str())
+                })
+            });
+            let history = record.and_then(|record| {
+                record["history"].as_array()?.iter().find(|event| {
+                    event.get("kind").and_then(Value::as_str) == Some("repeat_allele")
+                        && event.get("locus_id").and_then(Value::as_str) == Some(locus_id.as_str())
+                })
+            });
+            let attributed = piece.is_some_and(|piece| explicit(&piece["provenance"], event_id))
+                && history.is_some_and(|event| {
+                    explicit(&event["provenance"], event_id)
+                        && event.get("event_id").and_then(Value::as_str) == Some(event_id)
+                });
+            if !attributed {
+                return Err(effective_error(
+                    &truth_path,
+                    format!(
+                        "{locus_id}: la copia {phase} de {individual}, contada en la fila \
+                         direct_event de {event_id}, no atribuye en la verdad su alelo al evento \
+                         escrito a mano (procedencia explicit con ese evento como fuente)"
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -6745,7 +6959,15 @@ fn validate_repeat_loci_section(value: &Value, may_be_empty: bool) -> Result<(),
                 .get("origin")
                 .and_then(Value::as_str)
                 .ok_or_else(|| reason("un alelo publicado no declara su origen"))?;
-            if generated != (origin == "generated") {
+            // Un locus con generador puede llevar además alelos absorbidos de
+            // la matriz y alelos `direct_event` (REQ-MAN-95, nota del
+            // 03/11/2026); uno con alelos escritos, solo declarados.
+            let concordant = if generated {
+                matches!(origin, "generated" | "population_snvs" | "direct_event")
+            } else {
+                origin == "declared"
+            };
+            if !concordant {
                 return Err(reason("el origen del alelo contradice al del locus"));
             }
             realized_total = realized_total
@@ -6889,7 +7111,14 @@ fn validate_published_slippage_fans(
             lineages,
         )
         .map_err(|detail| reject(&detail))?;
-        compare_published_fan_against_oracle(locus, slippage, &recomputed, lineages, &reject)?;
+        compare_published_fan_against_oracle(
+            locus,
+            ancestral.bases(),
+            slippage,
+            &recomputed,
+            lineages,
+            &reject,
+        )?;
     }
     Ok(())
 }
@@ -7016,14 +7245,45 @@ fn validate_published_detected_fans(
             lineages,
         )
         .map_err(|detail| locus_reject(&detail))?;
-        let rows = by_locus.get(locus_id).map_or(&[][..], Vec::as_slice);
-        if rows.len() != recomputed.alleles.len() {
+        let published = by_locus.get(locus_id).map_or(&[][..], Vec::as_slice);
+        // **Un locus que absorbe filas de la matriz** (REQ-VAL-60, nota del
+        // 03/11/2026): detrás del abanico van los absorbidos y, al final, los
+        // `direct_event`. El juez quita **él mismo** del abanico rehecho el
+        // alelo de igual secuencia que un absorbido y, si el abanico queda
+        // vacío, pone el de la referencia con frecuencia 0, como decidió el
+        // responsable el 03/11/2026. El reparto por población no se publica
+        // como número (DP-IND-20), de modo que aquí no hay nada con qué
+        // contrastarlo; que la suma de los absorbidos de cada población no
+        // pase de 1 lo exige el juez del catálogo con la matriz publicada.
+        let origins = published.iter().map(|row| row.origin).collect::<Vec<_>>();
+        let sequences = published
+            .iter()
+            .map(|row| row.sequence.as_bytes())
+            .collect::<Vec<_>>();
+        let (generated_rows, expected) =
+            fan_after_absorption(&origins, &sequences, &recomputed.alleles, ancestral.bases())
+                .map_err(|detail| locus_reject(reason(detail)))?;
+        let rows = &published[..generated_rows];
+        if rows.len() != expected.len() {
             return Err(locus_reject(reason(
                 "el número de alelos publicados no es el que el modelo produce",
             )));
         }
+        // Los recuentos del generador, también en las filas que no son del
+        // abanico (absorbidos y `direct_event`): son del locus y van repetidos
+        // en todas. Los de las filas del abanico los mira el recorrido de
+        // abajo, alelo a alelo.
+        if published[generated_rows..].iter().any(|row| {
+            (row.drawn_events, row.applied_events, row.unapplied_events)
+                != (recomputed.drawn, recomputed.applied, recomputed.unapplied)
+        }) {
+            return Err(locus_reject(reason(
+                "la contabilidad publicada del generador en una fila del locus no es la que el \
+                 modelo produce",
+            )));
+        }
         for (index, (row, (expected_bases, expected_lineages))) in
-            rows.iter().zip(&recomputed.alleles).enumerate()
+            rows.iter().zip(&expected).enumerate()
         {
             if row.sequence.as_bytes() != expected_bases.as_slice() {
                 return Err(locus_reject(reason(
@@ -7032,12 +7292,13 @@ fn validate_published_detected_fans(
                 )));
             }
             let expected_frequency = *expected_lineages as f64 / lineages as f64;
-            if row.declared_frequency.to_bits() != expected_frequency.to_bits() {
+            if row.declared_frequency.map(f64::to_bits) != Some(expected_frequency.to_bits()) {
                 return Err(locus_reject(&reason(format!(
                     "la frecuencia de un alelo no es la proporción de linajes que terminan en él \
                      (alelo {index}: publicada {}, rehecha {expected_frequency} = \
                      {expected_lineages}/{lineages})",
                     row.declared_frequency
+                        .map_or_else(|| ".".to_owned(), |value| value.to_string())
                 ))));
             }
             if (row.drawn_events, row.applied_events, row.unapplied_events)
@@ -7226,24 +7487,94 @@ struct RecomputedFan {
     unapplied: u64,
 }
 
+/// Un abanico rehecho: las bases de cada alelo y sus linajes.
+type FanAlleles = Vec<(Vec<u8>, u64)>;
+
+/// **El abanico que tiene que publicar un locus que absorbe filas de la
+/// matriz** (REQ-VAL-60, nota del 03/11/2026), rehecho aquí: los alelos de un
+/// locus van en el orden abanico (`generated`), absorbidos
+/// (`population_snvs`) y `direct_event`; del abanico rehecho se quita el alelo
+/// de igual secuencia que un absorbido publicado y, si se queda vacío y hay
+/// absorbidos, lo completa el de la referencia con cero linajes (decidido por
+/// el responsable el 03/11/2026). Devuelve cuántas filas publicadas son del
+/// abanico y el abanico esperado, con sus linajes. Sin absorbidos es el
+/// abanico rehecho tal cual.
+///
+/// El reparto por población no se publica como número (DP-IND-20), de modo
+/// que no hay nada con qué contrastarlo aquí; que los absorbidos de cada
+/// población no pasen de 1 lo exige el juez del catálogo con la matriz
+/// publicada.
+fn fan_after_absorption(
+    origins: &[&str],
+    sequences: &[&[u8]],
+    recomputed: &[(Vec<u8>, u64)],
+    ancestral: &[u8],
+) -> Result<(usize, FanAlleles), &'static str> {
+    let generated = origins
+        .iter()
+        .take_while(|origin| **origin == "generated")
+        .count();
+    let absorbed = origins[generated..]
+        .iter()
+        .take_while(|origin| **origin == "population_snvs")
+        .count();
+    if origins[generated + absorbed..]
+        .iter()
+        .any(|origin| *origin != "direct_event")
+    {
+        return Err(reason(
+            "los alelos del locus no van en el orden abanico, absorbidos y direct_event",
+        ));
+    }
+    let absorbed_sequences = &sequences[generated..generated + absorbed];
+    let mut expected = recomputed
+        .iter()
+        .filter(|(bases, _)| !absorbed_sequences.contains(&bases.as_slice()))
+        .cloned()
+        .collect::<Vec<_>>();
+    if expected.is_empty() && absorbed > 0 {
+        expected.push((ancestral.to_vec(), 0));
+    }
+    Ok((generated, expected))
+}
+
 /// Contrasta el abanico **escrito** contra el **rehecho**, alelo a alelo.
 fn compare_published_fan_against_oracle(
     locus: &Value,
+    ancestral: &[u8],
     slippage: &Value,
     recomputed: &RecomputedFan,
     lineages: u64,
     reject: &dyn Fn(&str) -> Diagnostic,
 ) -> Result<(), Diagnostic> {
-    let published = locus
+    let all = locus
         .get("alleles")
         .and_then(Value::as_array)
         .ok_or_else(|| reject(reason("el locus no publica alelos")))?;
-    if published.len() != recomputed.alleles.len() {
+    let origins = all
+        .iter()
+        .map(|allele| allele.get("origin").and_then(Value::as_str).unwrap_or(""))
+        .collect::<Vec<_>>();
+    let sequences = all
+        .iter()
+        .map(|allele| {
+            allele
+                .get("sequence")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .as_bytes()
+        })
+        .collect::<Vec<_>>();
+    let (generated, expected) =
+        fan_after_absorption(&origins, &sequences, &recomputed.alleles, ancestral)
+            .map_err(|detail| reject(reason(detail)))?;
+    let published = &all[..generated];
+    if published.len() != expected.len() {
         return Err(reject(reason(
             "el número de alelos publicados no es el que el modelo produce",
         )));
     }
-    for (index, (expected_bases, expected_lineages)) in recomputed.alleles.iter().enumerate() {
+    for (index, (expected_bases, expected_lineages)) in expected.iter().enumerate() {
         let allele = &published[index];
         let sequence = allele
             .get("sequence")
@@ -7537,8 +7868,34 @@ fn validate_repeat_allele(value: &Value, drawn: u64) -> Result<u64, &'static str
         "block_bases",
         "interruptions",
     ];
-    if allele.len() != FIELDS.len() || allele.keys().any(|key| !FIELDS.contains(&key.as_str())) {
+    // Un alelo absorbido o `direct_event` lleva además su `variant_id` y
+    // `null` en las frecuencias declarada y efectiva (decidido el 03/11/2026).
+    let by_population = matches!(
+        allele.get("origin").and_then(Value::as_str),
+        Some("population_snvs" | "direct_event")
+    );
+    let expected_fields = FIELDS.len() + usize::from(by_population);
+    if allele.len() != expected_fields
+        || allele
+            .keys()
+            .any(|key| !FIELDS.contains(&key.as_str()) && !(by_population && key == "variant_id"))
+    {
         return Err(reason("un alelo publicado no tiene exactamente sus campos"));
+    }
+    if by_population
+        && (!allele
+            .get("variant_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+            || !allele.get("declared_frequency").is_some_and(Value::is_null)
+            || !allele
+                .get("effective_frequency")
+                .is_some_and(Value::is_null))
+    {
+        return Err(reason(
+            "un alelo absorbido o direct_event no lleva su variant_id o no lleva null en sus \
+             frecuencias",
+        ));
     }
     if !allele
         .get("sequence")
@@ -7549,13 +7906,20 @@ fn validate_repeat_allele(value: &Value, drawn: u64) -> Result<u64, &'static str
     }
     if !matches!(
         allele.get("origin").and_then(Value::as_str),
-        Some("declared" | "generated")
+        Some("declared" | "generated" | "population_snvs" | "direct_event")
     ) {
-        return Err(reason("el origen del alelo no es declarado ni generado"));
+        return Err(reason(
+            "el origen del alelo no es declarado, generado, population_snvs ni direct_event",
+        ));
     }
-    for field in ["declared_frequency", "effective_frequency", "purity"] {
+    let proportions: &[&str] = if by_population {
+        &["purity"]
+    } else {
+        &["declared_frequency", "effective_frequency", "purity"]
+    };
+    for field in proportions {
         let value = allele
-            .get(field)
+            .get(*field)
             .and_then(Value::as_f64)
             .ok_or_else(|| reason("una proporción del alelo no es un decimal"))?;
         // **Mitad equivalente** (DT-001, tanda 6): `!value.is_finite()` no decide nunca. Con
@@ -12148,4 +12512,117 @@ fn io_error(path: &Path, operation: &str, error: std::io::Error) -> Diagnostic {
         .with("path", path.display().to_string())
         .with("operation", operation)
         .with("detail", error.to_string())
+}
+
+#[cfg(test)]
+mod direct_event_provenance_tests {
+    //! El juez de la procedencia de los alelos `direct_event`
+    //! ([`super::validate_direct_event_provenance`]) sobre un paquete mínimo
+    //! escrito aquí: una fila `direct_event` en la tabla de alelos, el cambio
+    //! de base de la efectiva y la copia de la verdad. Cada caso altera una
+    //! sola cosa y exige el motivo.
+
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Value, json};
+
+    const LOCUS: &str = "SSR-1-801-820-CA";
+
+    fn package(label: &str, provenance: &str, source: &str, truth_line: Option<&str>) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "gps-direct-provenance-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("outputs")).expect("directorio");
+        std::fs::write(
+            root.join(super::REPEAT_ALLELES_TSV_PATH),
+            format!(
+                "cabecera\n{LOCUS}\t1\tCACACACACCCACACACACA\tdirect_event\t.\t.\t1\t0.25\t0\t0\t0\t0\t0\te-same\n"
+            ),
+        )
+        .expect("tabla");
+        let record = json!({
+            "record_type": "haplotype_copy",
+            "identity": {"individual_id": "P1-1", "sequence_id": "chr1", "copy_index": 0},
+            "current_pieces": [{
+                "kind": "repeat_allele",
+                "locus_id": LOCUS,
+                "provenance": {"kind": provenance, "source": {"kind": provenance, "source_id": source}},
+            }],
+            "history": [{
+                "kind": "repeat_allele",
+                "event_id": source,
+                "locus_id": LOCUS,
+                "provenance": {"kind": provenance, "source": {"kind": provenance, "source_id": source}},
+            }],
+        });
+        std::fs::write(
+            root.join("outputs/truth.jsonl"),
+            truth_line.map_or_else(|| format!("{record}\n"), |line| format!("{line}\n")),
+        )
+        .expect("verdad");
+        root
+    }
+
+    fn effective(event_id: &str) -> serde_json::Map<String, Value> {
+        let Value::Object(map) = json!({"direct_events": [{
+            "kind": "snp", "event_id": event_id, "individual_id": "P1-1",
+            "contig": "chr1", "phase": 0, "position_1based": 810,
+        }]}) else {
+            unreachable!("objeto literal");
+        };
+        map
+    }
+
+    fn verdict(root: &Path, event_id: &str) -> String {
+        super::validate_direct_event_provenance(root, &effective(event_id), Path::new("efectiva"))
+            .map_or_else(
+                |error| {
+                    error
+                        .render_human()
+                        .split("detail=\"")
+                        .nth(1)
+                        .and_then(|rest| rest.split('"').next())
+                        .unwrap_or_default()
+                        .to_owned()
+                },
+                |()| "aceptado".to_owned(),
+            )
+    }
+
+    /// Control: `explicit` con el evento como fuente se acepta. Con la
+    /// procedencia del azar del locus, la copia contada en la fila
+    /// `direct_event` se rechaza; también si la fila nombra un evento que la
+    /// efectiva no tiene, y si la verdad no se puede leer.
+    #[test]
+    fn a_copy_counted_in_a_direct_event_row_must_carry_explicit_provenance() {
+        let good = package("good", "explicit", "e-same", None);
+        assert_eq!(verdict(&good, "e-same"), "aceptado");
+        let random = package("random", "random", LOCUS, None);
+        assert_eq!(
+            verdict(&random, "e-same"),
+            format!(
+                "{LOCUS}: la copia 0 de P1-1, contada en la fila direct_event de e-same, no \
+                 atribuye en la verdad su alelo al evento escrito a mano (procedencia explicit \
+                 con ese evento como fuente)"
+            )
+        );
+        assert_eq!(
+            verdict(&good, "otro"),
+            format!(
+                "{LOCUS}: el alelo direct_event nombra e-same, que no es un cambio de base \
+                 escrito a mano de la efectiva"
+            )
+        );
+        let broken = package("broken", "explicit", "e-same", Some("no es JSON"));
+        assert!(
+            verdict(&broken, "e-same").starts_with("verdad no legible"),
+            "{}",
+            verdict(&broken, "e-same")
+        );
+        for root in [good, random, broken] {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
 }

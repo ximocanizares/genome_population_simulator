@@ -176,7 +176,15 @@ fn a_repeat_allele_erased_by_a_later_deletion_still_makes_the_truth_v5() {
         .expect("deleción");
     assert_eq!(history[deletion]["start"], 420);
     assert_eq!(history[deletion]["end"], 424);
-    let provenance = history[deletion]["provenance"].clone();
+    // La procedencia del alelo de repetición nombra a quien lo coloca
+    // (decidido por el responsable el 04/11/2026): `explicit` con su propio
+    // evento como fuente. Se toma la de la deleción, se cambia la fuente por
+    // `STR-X` y se declara en la cabecera la huella de esa fuente, copiada de
+    // la de la deleción. *Hasta esa fecha el alelo llevaba tal cual la
+    // procedencia de la deleción, que el juez de la verdad ya no admite.*
+    let mut provenance = history[deletion]["provenance"].clone();
+    let deletion_source = provenance["source"].clone();
+    provenance["source"]["source_id"] = json!("STR-X");
     history.insert(
         deletion,
         json!({"kind": "repeat_allele", "event_id": "STR-X", "locus_id": "STR-X",
@@ -184,6 +192,16 @@ fn a_repeat_allele_erased_by_a_later_deletion_still_makes_the_truth_v5() {
                "blocks": [{"bases": 2, "motif": "CA", "motif_length": 2, "units": 1.0}],
                "provenance": provenance}),
     );
+    let digests = all[0]["source_digests"]
+        .as_array_mut()
+        .expect("huellas de fuentes");
+    let mut digest = digests
+        .iter()
+        .find(|digest| digest["source"] == deletion_source)
+        .expect("huella de la fuente de la deleción")
+        .clone();
+    digest["source"]["source_id"] = json!("STR-X");
+    digests.push(digest);
     assert_eq!(all[0]["schema_version"], "4");
     assert_eq!(agreed("declarada 4", &all), version_unsupported());
     all[0]["schema_version"] = json!("5");

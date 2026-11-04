@@ -138,6 +138,11 @@ pub struct OracleTally {
     /// Parejas con alguna lectura que cruza la **junta de una deleción de la
     /// matriz** (lee la base anterior y la siguiente a lo borrado).
     pub matrix_deletion_pairs: u64,
+    /// Bases muestreadas de cada alelo de repetición **colocado en una copia**,
+    /// por su secuencia (entrega 3 del plan de *indels* poblacionales): una
+    /// prueba puede exigir que se haya leído un alelo absorbido de la matriz o
+    /// un alelo `direct_event`, cuyas secuencias lee de la tabla publicada.
+    pub repeat_bases_by_allele: BTreeMap<Vec<u8>, u64>,
 }
 
 /// Compara el paquete publicado en `published` con la reconstrucción
@@ -1785,6 +1790,10 @@ impl PublishedRun {
                         .repeat_bases_by_locus
                         .entry(locus_id.clone())
                         .or_default() += to - from;
+                    let allele = copy.bases[usize::try_from(piece.offset).expect("inicio")
+                        ..usize::try_from(piece.offset + piece.length).expect("fin")]
+                        .to_vec();
+                    *tally.repeat_bases_by_allele.entry(allele).or_default() += to - from;
                 }
             }
             for locus in &self.loci {

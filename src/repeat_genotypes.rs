@@ -178,7 +178,7 @@ pub fn draw_repeat_allele_index(
     match (genotype_model, copy_index) {
         (EffectiveInitialGenotypeModel::HardyWeinberg, _)
         | (EffectiveInitialGenotypeModel::FDiploid { .. }, 0) => {
-            draw_with_source(&mut copy_rng(copy_index)?, locus)
+            draw_with_source(&mut copy_rng(copy_index)?, locus, population_id.as_str())
         }
         (
             EffectiveInitialGenotypeModel::FDiploid {
@@ -186,8 +186,14 @@ pub fn draw_repeat_allele_index(
             },
             1,
         ) => {
-            let anchor = draw_with_source(&mut copy_rng(0)?, locus)?;
-            draw_inbred_with_source(&mut copy_rng(1)?, locus, anchor, inbreeding_coefficient)
+            let anchor = draw_with_source(&mut copy_rng(0)?, locus, population_id.as_str())?;
+            draw_inbred_with_source(
+                &mut copy_rng(1)?,
+                locus,
+                population_id.as_str(),
+                anchor,
+                inbreeding_coefficient,
+            )
         }
         // La admisión rechaza `f_diploid` con ploidía distinta de 2, de modo
         // que en una ejecución no hay copia 2 con F. Se rechaza en vez de
@@ -216,15 +222,12 @@ pub fn draw_repeat_allele_index(
 pub(crate) fn draw_with_source(
     rng: &mut impl RandomWordSource,
     locus: &EffectiveRepeatLocus,
+    population_id: &str,
 ) -> Result<usize, Diagnostic> {
     // Los pesos son los **normalizados** por la suma compensada de DTC-049,
-    // que es la misma que consume el sorteo categórico.
-    let weights: Vec<f64> = locus
-        .alleles()
-        .iter()
-        .map(crate::application::EffectiveRepeatAllele::frequency)
-        .collect();
-    categorical_draw(rng, locus, &weights)
+    // que es la misma que consume el sorteo categórico; en un locus que
+    // absorbe filas de la matriz, los de la población (DP-IND-17).
+    categorical_draw(rng, locus, &locus.allele_weights(population_id))
 }
 
 /// El sorteo de la copia 1 con F, condicionado al alelo `anchor` de la copia 0.
@@ -236,20 +239,21 @@ pub(crate) fn draw_with_source(
 pub(crate) fn draw_inbred_with_source(
     rng: &mut impl RandomWordSource,
     locus: &EffectiveRepeatLocus,
+    population_id: &str,
     anchor: usize,
     inbreeding_coefficient: f64,
 ) -> Result<usize, Diagnostic> {
     let weights: Vec<f64> = locus
-        .alleles()
+        .allele_weights(population_id)
         .iter()
         .enumerate()
-        .map(|(index, allele)| {
+        .map(|(index, frequency)| {
             let identical = if index == anchor {
                 inbreeding_coefficient
             } else {
                 0.0
             };
-            (1.0 - inbreeding_coefficient) * allele.frequency() + identical
+            (1.0 - inbreeding_coefficient) * frequency + identical
         })
         .collect();
     categorical_draw(rng, locus, &weights)
@@ -338,6 +342,12 @@ pub fn apply_repeat_alleles(
                 copy_index,
                 locus,
             )?;
+            // **El sorteo se hace igual y se sustituye** (F2.2.28): la copia
+            // con cambios de base escritos a mano dentro del tracto toma el
+            // alelo de la referencia con ellos aplicados.
+            let allele_index = locus
+                .direct_event_allele(individual.id().as_str(), copy_index)
+                .unwrap_or(allele_index);
             let allele = locus.alleles().get(allele_index).ok_or_else(|| {
                 repeat_genotype_error(locus.id(), "el sorteo devolvió un alelo inexistente")
             })?;
@@ -362,12 +372,27 @@ pub fn apply_repeat_alleles(
             if allele.tract().bases() == reference_tract.as_slice() {
                 continue;
             }
+            // El alelo `direct_event` lo coloca el cambio escrito a mano: su
+            // procedencia es `explicit`, con el identificador del evento
+            // (decidido por el responsable el 04/11/2026). El sorteado, la del
+            // azar del locus.
+            let provenance = match locus.direct_event_of(individual.id().as_str(), copy_index) {
+                Some(written) => ModificationProvenance::new(
+                    EventId::parse(written, "direct_event").map_err(|_| {
+                        repeat_genotype_error(
+                            locus.id(),
+                            "el evento escrito no es un identificador",
+                        )
+                    })?,
+                ),
+                None => ModificationProvenance::random(event_id.clone()),
+            };
             batch
                 .push(CurrentRepeatAllelePiece::new(
                     locus.declaration().id().clone(),
                     interval.clone(),
                     allele.tract().clone(),
-                    ModificationProvenance::random(event_id.clone()),
+                    provenance,
                 ))
                 .map_err(|error| invaded_locus_error(locus, copy_index, copy, error))?;
             loci.push(locus);
@@ -627,7 +652,7 @@ frequency = 1.0
         );
         let mut counter = Counting { consumed: 0 };
         assert_eq!(
-            draw_with_source(&mut counter, &single.repeat_loci()[0]),
+            draw_with_source(&mut counter, &single.repeat_loci()[0], "P1"),
             Ok(0)
         );
         assert_eq!(counter.consumed, 0);
@@ -644,7 +669,7 @@ frequency = 0.5
 "#,
         );
         let mut counter = Counting { consumed: 0 };
-        draw_with_source(&mut counter, &pair.repeat_loci()[0]).expect("sorteo de dos alelos");
+        draw_with_source(&mut counter, &pair.repeat_loci()[0], "P1").expect("sorteo de dos alelos");
         assert_eq!(
             counter.consumed, 1,
             "con dos alelos el sorteo sí consume, de modo que el cero de arriba significa algo"
@@ -709,10 +734,10 @@ frequency = 0.2
                     words: vec![*word],
                     consumed: 0,
                 };
-                let expected = draw_with_source(&mut plain, locus).expect("sorteo HWE");
+                let expected = draw_with_source(&mut plain, locus, "P1").expect("sorteo HWE");
                 distinct.insert(expected);
                 assert_eq!(
-                    draw_inbred_with_source(&mut inbred, locus, anchor, 0.0),
+                    draw_inbred_with_source(&mut inbred, locus, "P1", anchor, 0.0),
                     Ok(expected),
                     "palabra {word:#x}, ancla {anchor}"
                 );
@@ -734,7 +759,7 @@ frequency = 0.2
         for anchor in 0..3 {
             let mut counter = Counting { consumed: 0 };
             assert_eq!(
-                draw_inbred_with_source(&mut counter, locus, anchor, 1.0),
+                draw_inbred_with_source(&mut counter, locus, "P1", anchor, 1.0),
                 Ok(anchor)
             );
             assert_eq!(counter.consumed, 0);
@@ -743,7 +768,10 @@ frequency = 0.2
         // La palabra 0 cae en el primer alelo; con ancla 2 y F = 0,5 el peso
         // del primero sigue siendo positivo, de modo que el resultado no es el
         // ancla.
-        assert_eq!(draw_inbred_with_source(&mut counter, locus, 2, 0.5), Ok(0));
+        assert_eq!(
+            draw_inbred_with_source(&mut counter, locus, "P1", 2, 0.5),
+            Ok(0)
+        );
         assert_eq!(counter.consumed, 1);
     }
 
@@ -768,7 +796,7 @@ frequency = 0.2
                         words: vec![(step << 48) | (1 << 47)],
                         consumed: 0,
                     };
-                    counts[draw_inbred_with_source(&mut source, locus, anchor, f)
+                    counts[draw_inbred_with_source(&mut source, locus, "P1", anchor, f)
                         .expect("sorteo")] += 1;
                 }
                 for (j, frequency) in p.iter().enumerate() {

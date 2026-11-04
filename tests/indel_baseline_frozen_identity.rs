@@ -26,7 +26,9 @@
 //!    ponderadas que rodean los tractos plantados, de modo que la exclusión del
 //!    catálogo en el generador decide de verdad qué bases se pueden elegir.
 //! 8. **Detección con un SNV suministrado dentro de un tracto detectado**, que
-//!    hoy **retira** ese tracto y publica la causa.
+//!    hasta la entrega 3 del plan **retiraba** ese tracto y desde entonces es
+//!    **un alelo más** del microsatélite (recongelado el 03/11/2026, ver
+//!    abajo).
 //! 9. **Matriz reutilizada** (añadido el 03/11/2026 a petición de la revisión
 //!    adversarial de la entrega 0): una primera ejecución prepara un par con un
 //!    locus multialélico normalizado y la ejecución congelada lo reutiliza.
@@ -36,15 +38,34 @@
 //! `tests/repeat_scale_frozen_identity.rs`, `tests/f5_publication.rs` y
 //! `tests/pcr_frozen_identity.rs`).
 //!
-//! # El escenario 8 cambiará a propósito
+//! # El escenario 8 cambió a propósito el 03/11/2026
 //!
-//! Congela el comportamiento **actual**, la regla provisional de REQ-CONF-143:
-//! el SNV suministrado dentro del tracto lo retira. Desde la entrega 3 del plan
-//! (pasos F2.2.25 y F2.2.26) ese SNV pasará a ser **un alelo más del
-//! microsatélite** y el tracto dejará de retirarse, así que esta huella **tiene
-//! que cambiar** entonces. Se congela para saber exactamente qué bytes se
-//! mueven y por qué, y se recongela con la decisión escrita. Que cambie en esa
-//! entrega no es un defecto; que cambie en cualquier otra, sí.
+//! Hasta la entrega 3 del plan congelaba la regla provisional de
+//! REQ-CONF-143: el SNV suministrado dentro del tracto lo retiraba. **Desde la
+//! entrega 3 (pasos F2.2.25 y F2.2.26) ese SNV es un alelo más del
+//! microsatélite** (REQ-IND-70, DTF-066, decisión del responsable del
+//! 28/10/2026 que sustituyó DP-IND-13, y DP-IND-16 a 20 del 03/11/2026), y la
+//! huella se **recongeló** ese día con el binario del árbol de trabajo de la
+//! entrega. Lo que se movió, comprobado a mano en los ficheros publicados:
+//!
+//! - `repeat_catalog.tsv` vuelve a tener el `(CA)10` de 801–820, que ya no se
+//!   retira;
+//! - `repeat_catalog.metadata.json` deja `retired_tracts` vacía y gana
+//!   `absorbed_variants` —la fila de la 810 en el locus de 801–820, con su
+//!   causa— y `absorption_limitations`;
+//! - `repeat_alleles.tsv` gana la columna `variant_id` y una fila de origen
+//!   `population_snvs` con la secuencia del tracto del FASTA con la 810
+//!   cambiada, `.` en sus frecuencias y el identificador de la fila;
+//! - la verdad no tiene caso SNP en la 810 (sí en la 2000): sus copias están
+//!   en el caso del microsatélite; el VCF publica el alelo absorbido como
+//!   `ALT` del registro del microsatélite y ningún registro en la 810;
+//! - la efectiva y el manifiesto cambian por las huellas y el catálogo; las
+//!   estadísticas de la matriz ya no llevan la fila de la 810.
+//!
+//! `population_snvs.tsv` y su metadato **no** cambian: la fila absorbida sigue
+//! en la matriz tal como se suministró (DP-IND-20). Las demás huellas (5, 6,
+//! 7 y 9) no se movieron. El control del escenario comprueba todo lo de
+//! arriba con aritmética de la prueba.
 //!
 //! # Qué NO protege
 //!
@@ -86,7 +107,9 @@
 //!   exclusión, filas generadas caen dentro de los tractos y los retiran.
 //! - **Cambiar el texto de la causa de una retirada** (`src/application.rs`,
 //!   `cda78b3c…4d22` → `f9632a5e…cf1b`): muere **solo** el escenario 8, el
-//!   único con un tracto retirado, en la comparación de huellas.
+//!   único con un tracto retirado, en la comparación de huellas. *Desde el
+//!   03/11/2026 el escenario 8 ya no retira nada; lo que lo discrimina ahora
+//!   está en el informe de la entrega 3 (tabla de mutaciones).*
 //! - **Cambiar el modo que publica una matriz reutilizada** de `reuse` a
 //!   `reused` (`src/execution.rs`, `7625cb11…43eb` → `f30ab86d…c96d`): muere
 //!   **solo** el escenario 9, y muere porque **la ejecución falla**: el juez de
@@ -276,7 +299,7 @@ const DETECTION_WITH_GENERATED_MATRIX: &[(&str, &str)] = &[
 const DETECTION_WITH_SUPPLIED_ROW_INSIDE_A_TRACT: &[(&str, &str)] = &[
     (
         "effective-config.json",
-        "5017a980b71d5ed0130ba77093888a1944e35df60b81bd2651d5660326e3eaab",
+        "777db59ca1037b1e537638c95838f8a9fe717b344d7c80f158bafb8b5acabbe8",
     ),
     (
         "inputs/config/general.toml",
@@ -284,23 +307,23 @@ const DETECTION_WITH_SUPPLIED_ROW_INSIDE_A_TRACT: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "dfcc513f1c9aee3e44bf62a4ba4b2cc2c6bab326c4f3fa468f6869592d16f513",
+        "e21a2f3149c47a9440bba09133e6032677984c93cef4673eff56e7853a5eb2a6",
     ),
     (
         "outputs/truth.jsonl",
-        "c7bf2f7167b6ee505ebb161e13db8d30b5f0271ecd043b80eb0d79e9cfd5507b",
+        "2dfb927ce4d8411e4a4a4defa2a01e9cc9e4d3727e16caaba103b402db60768d",
     ),
     (
         "outputs/truth.vcf.gz",
-        "c3ffc412cbbe07f09ce944dc60b62a7200ce1aac12e27203fddb4663826cf8f3",
+        "e52d0d908542db116d5eba61b7234158299e587384a053c6cb06ca8d05745653",
     ),
     (
         "outputs/truth.vcf.gz#content",
-        "cf41f407b6160efbe8d925f3cb1c7f6122bf35cc7555d92fa851974bc60a24dc",
+        "124c7a16ee9d32abd307f3afb40682f4729253633c2240ea77da1b9057b588e5",
     ),
     (
         "outputs/truth.vcf.gz.tbi",
-        "0a73f509e1f07a0b76a6cbafd0fe011d5462dd06312fd6d4a5b10e53269a7de6",
+        "cd1d9b641530742d372214488a27238fc4fa811f58ad738b33cb4b3bab8a98d4",
     ),
     (
         "population_snvs.metadata.json",
@@ -312,15 +335,15 @@ const DETECTION_WITH_SUPPLIED_ROW_INSIDE_A_TRACT: &[(&str, &str)] = &[
     ),
     (
         "repeat_alleles.tsv",
-        "2692e0050155ba0169da65e83250355feedb6ff77d4af5a02033f7357c26ad68",
+        "47e7185e7b7f85e974b5205340d6c05f92952f9eff47bd6704bff5d51902a8d3",
     ),
     (
         "repeat_catalog.metadata.json",
-        "43449c46e2c116b1977748d5dd9932ef31b8b261f1f459bc53e1eb67451a91ac",
+        "8f1a4b8a959510ea908eb27a1802616bdeb1c1a60bf7869654284040b63b6c1f",
     ),
     (
         "repeat_catalog.tsv",
-        "891e1699c7024f8bb641e4ded27483d820e7e8a671f97ffb9d9ed6377791afb8",
+        "117d997fba054499adebcbf9657b6251fe89ec374764fc99030a0004e7e72633",
     ),
     (
         "resources/references/ref-main.fa",
@@ -680,7 +703,8 @@ fn detection_with_generated_matrix(root: &Path) -> PathBuf {
 }
 
 /// Escenario 8: una fila suministrada lejos de todo tracto y otra en la base
-/// 810, dentro del `(CA)10` de 801–820, que hoy lo retira.
+/// 810, dentro del `(CA)10` de 801–820, que desde la entrega 3 es un alelo
+/// más de él (hasta entonces lo retiraba).
 fn detection_with_supplied_row_inside_a_tract(root: &Path) -> PathBuf {
     let (sequences, _) = planted_reference();
     write_matrix(
@@ -970,21 +994,76 @@ fn control_detection_generated(destination: &Path) {
     );
 }
 
-/// Control del escenario 8: hay exactamente un tracto retirado, el de 801–820,
-/// y lo retira la fila de la 810.
+/// Control del escenario 8 (**desde la entrega 3 del plan de *indels***): el
+/// SNV de la 810 ya no retira el `(CA)10` de 801–820, sino que es **un alelo
+/// más** del microsatélite (REQ-IND-70). Se comprueba en los ficheros
+/// publicados y con aritmética de aquí:
+///
+/// - el metadato no retira nada y lista una absorción, la de la fila de la
+///   810, en el locus de 801–820;
+/// - la tabla de alelos tiene la columna `variant_id` y una fila de origen
+///   `population_snvs` con `.` en sus frecuencias, el identificador de la fila
+///   y la secuencia del tracto de la referencia **leída del FASTA publicado**
+///   con la base 810 cambiada por el `alt` de la matriz;
+/// - la verdad no tiene ningún caso SNP en la 810 (sí en la 2000).
 fn control_detection_supplied(destination: &Path) {
     let metadata = json(destination, "repeat_catalog.metadata.json");
     let retired = metadata["retired_tracts"]
         .as_array()
         .expect("lista de retirados");
-    assert_eq!(retired.len(), 1, "{retired:?}");
-    assert_eq!(retired[0]["start"], 801, "{retired:?}");
-    assert_eq!(retired[0]["end"], 820, "{retired:?}");
-    assert_eq!(retired[0]["variant"]["position"], 810, "{retired:?}");
+    assert!(retired.is_empty(), "{retired:?}");
+    let absorbed = metadata["absorbed_variants"]
+        .as_array()
+        .expect("lista de absorciones");
+    assert_eq!(absorbed.len(), 1, "{absorbed:?}");
+    assert_eq!(absorbed[0]["start"], 801, "{absorbed:?}");
+    assert_eq!(absorbed[0]["end"], 820, "{absorbed:?}");
+    assert_eq!(absorbed[0]["variant"]["position"], 810, "{absorbed:?}");
+    let row = matrix_rows(destination)
+        .into_iter()
+        .find(|row| row[2] == "810")
+        .expect("la fila de la 810 sigue en la matriz publicada");
     assert_eq!(
-        retired[0]["variant"]["source"], "population_snvs",
-        "{retired:?}"
+        absorbed[0]["variant"]["id"],
+        row[0].as_str(),
+        "{absorbed:?}"
     );
+    let fasta = fs::read_to_string(destination.join("resources/references/ref-main.fa"))
+        .expect("FASTA publicado");
+    let chr1: String = fasta
+        .split('>')
+        .find(|record| record.starts_with("chr1"))
+        .expect("chr1")
+        .lines()
+        .skip(1)
+        .collect();
+    let mut expected = chr1.as_bytes()[800..820].to_vec();
+    assert_eq!(char::from(expected[9]).to_string(), row[3], "la base 810");
+    expected[9] = row[4].as_bytes()[0];
+    let alleles = fs::read_to_string(destination.join("repeat_alleles.tsv")).expect("alelos");
+    let mut lines = alleles.lines();
+    assert!(
+        lines.next().expect("cabecera").ends_with("\tvariant_id"),
+        "{alleles}"
+    );
+    let absorbed_rows = lines
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|fields| fields[3] == "population_snvs")
+        .collect::<Vec<_>>();
+    assert_eq!(absorbed_rows.len(), 1, "{alleles}");
+    let fields = &absorbed_rows[0];
+    assert_eq!(fields[2].as_bytes(), expected.as_slice(), "{alleles}");
+    assert_eq!((fields[4], fields[5]), (".", "."), "{alleles}");
+    assert_eq!(fields[13], row[0], "{alleles}");
+    let truth = fs::read_to_string(destination.join("outputs/truth.jsonl")).expect("verdad");
+    let snp_positions = truth
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("JSON"))
+        .filter(|record| record["case_kind"] == "snp")
+        .map(|record| record["locus"]["start"].as_u64().expect("inicio"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(!snp_positions.contains(&809), "{snp_positions:?}");
+    assert!(snp_positions.contains(&1999), "{snp_positions:?}");
 }
 
 /// Control del escenario 9: la ejecución congelada reutilizó de verdad el par
@@ -1120,12 +1199,11 @@ fn detection_with_a_generated_matrix_keeps_its_frozen_bytes() {
     );
 }
 
-/// **Escenario 8. Detección con un SNV suministrado dentro de un tracto: hoy
-/// lo retira, y los bytes son los congelados.**
+/// **Escenario 8. Detección con un SNV suministrado dentro de un tracto: desde
+/// la entrega 3 lo absorbe, y los bytes son los congelados.**
 ///
-/// **Cambiará a propósito en la entrega 3 del plan de *indels***, cuando ese SNV
-/// pase a ser un alelo del microsatélite (DTF-066): entonces se recongela con
-/// la decisión escrita. Ver la cabecera del fichero.
+/// Recongelado a propósito el 03/11/2026, cuando ese SNV pasó a ser un alelo
+/// del microsatélite (DTF-066). Ver la cabecera del fichero.
 #[test]
 fn detection_with_a_supplied_row_inside_a_tract_keeps_its_frozen_bytes() {
     let mut required = COMMON.to_vec();

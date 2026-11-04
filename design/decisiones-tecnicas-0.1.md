@@ -3035,6 +3035,19 @@ contra el FASTA final, que cada absorción toca su locus y cabe en él, y que
 cada retirada por un locus de la matriz lo toca y no cabe (REQ-VAL-64). Todo
 se retoca in situ por la regla de la etapa alfa (paso F2.2.26).
 
+**Nota fechada, 03/11/2026 (entrega 3 del plan de *indels*), decidido por el
+responsable el 03/11/2026.** La columna `variant_id` de `repeat_alleles.tsv`
+existe solo cuando la ejecución publica algún alelo absorbido
+(`population_snvs`) o del SNP escrito a mano (`direct_event`), con `.` en las
+demás filas; sin ellos la tabla conserva sus trece columnas y sus bytes, y el
+juez exige que la columna aparezca exactamente en ese caso. En el JSON, las
+frecuencias de esos alelos son `null` y su campo `variant_id` solo existe en
+ellos. La lista `absorbed_variants` y las limitaciones de la absorción
+aparecen en el metadato solo cuando hay absorciones. Absorbidos de un mismo
+microsatélite que suman más de 1 en una población, pasada la tolerancia de
+DTC-049, no caben; el alelo de la referencia que completa un abanico vacío se
+publica con origen `generated` y frecuencias 0.
+
 <a id="dtc-105"></a>
 
 ## DTC-105 — *Indels* pequeños en la matriz poblacional
@@ -3211,6 +3224,17 @@ obtenidas con el binario de ese commit compilado en un árbol aparte. Es una
 comprobación de cambios **involuntarios** (DTC-036, nota del 28/10/2026). El
 escenario 8 de esa prueba —un SNV suministrado dentro de un detectado— cambia a
 propósito en la entrega 3, cuando el SNV pase a ser un alelo del locus.
+
+**Nota fechada, 04/11/2026, decidido por el responsable tras la revisión de
+la entrega 3.** Una deleción que borra el tracto entero de un microsatélite
+no cabe, como estado intermedio, hasta que todos los registros de
+microsatélite del VCF lleven base de anclaje (decisión «anclaje siempre»,
+entrega 3 bis del plan, pendiente). El alelo `direct_event` lleva siempre su
+propia fila, aunque repita la secuencia de otro alelo del locus. Una copia
+admite como mucho un SNP escrito a mano por microsatélite, y su alelo lleva
+en la verdad la procedencia `explicit` de ese evento (en la pieza vigente y en
+el evento de historial), que exigen el juez de la verdad y el de los recursos
+publicados.
 
 <a id="dtc-106"></a>
 

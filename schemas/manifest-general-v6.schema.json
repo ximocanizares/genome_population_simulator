@@ -1542,17 +1542,25 @@
         "origin": {
           "enum": [
             "declared",
-            "generated"
+            "generated",
+            "population_snvs",
+            "direct_event"
           ],
-          "description": "De donde salio este alelo: lo escribio el usuario, o lo produjo el generador de deslizamiento biologico partiendo del alelo de la referencia. Va por ALELO y no por locus para que un documento con loci de los dos tipos pueda distinguirlos sin volver a la configuracion."
+          "description": "De donde salio este alelo: lo escribio el usuario, o lo produjo el generador de deslizamiento biologico partiendo del alelo de la referencia. Va por ALELO y no por locus para que un documento con loci de los dos tipos pueda distinguirlos sin volver a la configuracion. Desde el 03/11/2026, population_snvs es una fila de la matriz absorbida por el microsatelite y direct_event el tracto de la referencia con los cambios de base escritos a mano de una copia (REQ-MAN-95)."
         },
         "declared_frequency": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "maximum": 1
         },
         "effective_frequency": {
-          "type": "number",
+          "type": [
+            "number",
+            "null"
+          ],
           "minimum": 0,
           "maximum": 1
         },
@@ -1636,9 +1644,56 @@
               }
             }
           }
+        },
+        "variant_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identificador de la fila absorbida o de los cambios de base de un alelo direct_event; solo en esos alelos (decidido por el responsable el 03/11/2026)."
         }
       },
-      "description": "Un alelo del locus. `declared_frequency` es la que se escribió, `effective_frequency` la normalizada y `realized_frequency` la que salió del sorteo: copias que recibió este alelo entre las copias sorteadas del locus. Las tres son distintas y ninguna se deriva de las otras. `realized_frequency` es nula cuando no se sorteó ninguna copia, porque un cero afirmaría una medida que no se hizo. Las cuatro listas de bloque son PARALELAS y todas miden lo que `repeat_sequence_count` declara. AVISO: este esquema NO puede comprobar ni esa correspondencia ni el par frecuencia/recuento, porque comparar la longitud de varias propiedades hermanas entre sí y contra un entero, o dividir dos campos, no es expresable en JSON Schema. Las sostiene el lector de Rust de ESTE documento, que comprueba las listas paralelas y exige que la frecuencia realizada sea bit a bit las copias realizadas entre las sorteadas, con su propia prueba de mutación."
+      "description": "Un alelo del locus. `declared_frequency` es la que se escribió, `effective_frequency` la normalizada y `realized_frequency` la que salió del sorteo: copias que recibió este alelo entre las copias sorteadas del locus. Las tres son distintas y ninguna se deriva de las otras. `realized_frequency` es nula cuando no se sorteó ninguna copia, porque un cero afirmaría una medida que no se hizo. Las cuatro listas de bloque son PARALELAS y todas miden lo que `repeat_sequence_count` declara. AVISO: este esquema NO puede comprobar ni esa correspondencia ni el par frecuencia/recuento, porque comparar la longitud de varias propiedades hermanas entre sí y contra un entero, o dividir dos campos, no es expresable en JSON Schema. Las sostiene el lector de Rust de ESTE documento, que comprueba las listas paralelas y exige que la frecuencia realizada sea bit a bit las copias realizadas entre las sorteadas, con su propia prueba de mutación.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "origin": {
+                "enum": [
+                  "population_snvs",
+                  "direct_event"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "variant_id"
+            ],
+            "properties": {
+              "declared_frequency": {
+                "type": "null"
+              },
+              "effective_frequency": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "variant_id"
+              ]
+            },
+            "properties": {
+              "declared_frequency": {
+                "type": "number"
+              },
+              "effective_frequency": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      ]
     },
     "repeat_locus": {
       "type": "object",

@@ -1452,3 +1452,102 @@ fn tetraploid_reads_over_a_saturated_composite_locus_match_the_truth() {
     assert!(tally.snv_bases_sampled > 0, "{tally:?}");
     assert!(tally.matrix_deletion_pairs > 0, "{tally:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Microsatélites que absorben variantes de la matriz y el SNP escrito a mano
+// dentro de un microsatélite (entrega 3 del plan de indels poblacionales,
+// pasos F2.2.27 y F2.2.28).
+// ---------------------------------------------------------------------------
+
+/// **Diploide con un `(CA)12` detectado que absorbe un SNV y una deleción de
+/// una unidad de la matriz, y un `(AAAG)8` detectado con un SNP escrito a mano
+/// dentro.**
+///
+/// Las filas de la matriz `2010 A>T` (0,4) y `2000 GCA>G` (0,3) caben en el
+/// `(CA)12` de 2001..2024 y son alelos del microsatélite: las copias los
+/// llevan como su alelo de repetición, no como un SNV o una deleción sueltos.
+/// El SNP `snp-tetra` de `V1`, copia 0, en la 3003 (`A>C`) cae en el
+/// `(AAAG)8`, que no tiene ningún *indel* absorbido, y esa copia lleva el
+/// tracto de la referencia con la base cambiada (alelo `direct_event`). Con
+/// tartamudeo de base, sin errores de secuenciación.
+///
+/// El escenario exige que el oráculo **haya leído** bases de un alelo
+/// absorbido y del alelo `direct_event`, con las secuencias leídas de la
+/// tabla de alelos publicada: si ninguna lectura los tocara, el escenario no
+/// podría fallar por ellos.
+#[test]
+fn absorbed_and_direct_event_microsatellite_alleles_match_the_truth() {
+    let (root, _cleanup) = scenario_root("absorbed-alleles");
+    let mut chr1 = quiet_bases(0x1F83_D9AB_FB41_BD6B, 5000);
+    let di = plant_tract(&mut chr1, 1, 2001, "CA", 12);
+    let tetra = plant_tract(&mut chr1, 1, 3001, "AAAG", 8);
+    assert_eq!(
+        [di.as_str(), tetra.as_str()],
+        ["SSR-1-2001-2024-CA", "SSR-1-3001-3032-AAAG"]
+    );
+    assert_eq!(chr1[2009], b'A');
+    assert_eq!(&chr1[1999..2002], b"GCA");
+    assert_eq!(chr1[3002], b'A');
+    fs::write(root.join("reference.fa"), fasta_text(&[("chr1", &chr1)])).expect("FASTA");
+    let mut matrix = matrix_text(&chr1, "chr1", &[500, 4200]);
+    matrix.push_str("chr1\t2010\tA\tT\tP1\t0.4\nchr1\t2000\tGCA\tG\tP1\t0.3\n");
+    fs::write(root.join("population-snvs.tsv"), matrix).expect("matriz");
+    let individuals = ["V1", "V2", "V3"];
+    let document = format!(
+        "config_kind = \"general\"\nschema_version = \"4\"\nseed = \"{SEED}\"\n\n\
+         [population_snvs]\nmode = \"supplied\"\ninput_path = \"population-snvs.tsv\"\n\n\
+         [reference]\nkind = \"supplied\"\nid = \"ref-main\"\nfasta = \"reference.fa\"\n\n\
+         [[reference.sequences]]\nid = \"chr1\"\nclass = \"chromosome\"\nlength = 5000\n\n{}{}\
+         [[direct_events]]\nevent_id = \"snp-tetra\"\nindividual_id = \"V1\"\nphase = 0\n\
+         kind = \"snp\"\ncontig = \"chr1\"\nposition_1based = 3003\nref = \"A\"\nalt = \"C\"\n\n{}",
+        detection(1.0, None),
+        population("P1", 2, &individuals),
+        event_header(
+            &individuals,
+            20,
+            &format!(
+                "sequencing_errors = \"disabled\"\n\n[technical_event.stutter]\nenabled = true\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 2\nrate = 0.2\n\
+                 [[technical_event.stutter.motif_length_rates]]\nmotif_length_bases = 4\nrate = 0.2\n\
+                 {STUTTER_STEPS}\n{}",
+                libraries(&individuals)
+            ),
+        )
+    );
+    let mut special = Vec::new();
+    let tally = run_and_judge("absorbed-alleles", &root, &document, |published| {
+        let table = fs::read_to_string(published.join("repeat_alleles.tsv")).expect("alelos");
+        for line in table.lines().skip(1) {
+            let fields: Vec<&str> = line.split('\t').collect();
+            if matches!(fields[3], "population_snvs" | "direct_event") {
+                special.push((fields[3].to_owned(), fields[2].as_bytes().to_vec()));
+            }
+        }
+    });
+    assert_eq!(
+        special
+            .iter()
+            .filter(|(origin, _)| origin == "population_snvs")
+            .count(),
+        2,
+        "{special:?}"
+    );
+    for origin in ["population_snvs", "direct_event"] {
+        let read: u64 = special
+            .iter()
+            .filter(|(kind, _)| kind == origin)
+            .map(|(_, bases)| {
+                tally
+                    .repeat_bases_by_allele
+                    .get(bases)
+                    .copied()
+                    .unwrap_or(0)
+            })
+            .sum();
+        assert!(
+            read > 0,
+            "ninguna lectura tocó un alelo {origin}: {tally:?}"
+        );
+    }
+    assert_detected_sampled(&tally, &[di.as_str(), tetra.as_str()]);
+}

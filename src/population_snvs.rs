@@ -489,6 +489,11 @@ pub struct PreparedPopulationSnvs {
     discarded_globally_absent: Vec<VariantId>,
     empty_authorized: bool,
     normalization_audit: Vec<AltFrequencyNormalization>,
+    /// Las filas que un microsatélite absorbe (REQ-IND-70): siguen en el par
+    /// publicado, tal como se suministraron, pero no se sortean como loci de
+    /// la matriz, no tienen caso propio en la verdad y no entran en las
+    /// estadísticas por locus.
+    absorbed: BTreeSet<VariantId>,
 }
 
 /// Procedencia declarada del par canónico publicado.
@@ -674,7 +679,9 @@ impl PreparedPopulationSnvs {
         &self,
         ploidy: u8,
     ) -> Result<(), PopulationSnvsPreparationError> {
-        for locus in self.composite_loci() {
+        // Solo los loci que siguen en la matriz: uno absorbido por un
+        // microsatélite no enumera genotipos (REQ-IND-71).
+        for locus in self.sampled_composite_loci() {
             let alternates = locus.variants.len();
             if alternates > COMPOSITE_LOCUS_ALTERNATE_LIMIT {
                 return Err(rejected(
@@ -720,6 +727,56 @@ impl PreparedPopulationSnvs {
             }
         }
         variants
+    }
+
+    /// La misma matriz con las filas de `variant_ids` marcadas como absorbidas
+    /// por un microsatélite (REQ-IND-70). No cambia lo que se publica de la
+    /// matriz: el TSV, el JSON y su huella canónica siguen llevando todas las
+    /// filas.
+    #[must_use]
+    pub fn with_absorbed(mut self, variant_ids: &BTreeSet<String>) -> Self {
+        self.absorbed = self
+            .rows
+            .iter()
+            .filter(|row| variant_ids.contains(row.variant_id().as_str()))
+            .map(|row| row.variant_id().clone())
+            .collect();
+        self
+    }
+
+    /// Si la fila la absorbe un microsatélite.
+    #[must_use]
+    pub fn is_absorbed(&self, row: &PreparedPopulationSnv) -> bool {
+        self.absorbed.contains(row.variant_id())
+    }
+
+    /// Si la matriz tiene alguna fila absorbida.
+    #[must_use]
+    pub fn has_absorbed_rows(&self) -> bool {
+        !self.absorbed.is_empty()
+    }
+
+    /// Las filas que siguen siendo loci de la matriz: todas menos las
+    /// absorbidas, en su orden.
+    pub fn sampled_rows(&self) -> impl Iterator<Item = &PreparedPopulationSnv> {
+        self.rows.iter().filter(|row| !self.is_absorbed(row))
+    }
+
+    /// Los loci compuestos que siguen en la matriz: los de
+    /// [`Self::composite_loci`] sin los absorbidos. Un locus compuesto se
+    /// absorbe entero o nada (REQ-IND-70), de modo que basta mirar su primera
+    /// fila.
+    #[must_use]
+    pub fn sampled_composite_loci(&self) -> Vec<MatrixLocus<'_>> {
+        self.composite_loci()
+            .into_iter()
+            .filter(|locus| {
+                locus
+                    .variants()
+                    .first()
+                    .is_some_and(|row| !self.is_absorbed(row))
+            })
+            .collect()
     }
 
     /// Si alguna fila de la matriz activa es un *indel*.
@@ -1424,6 +1481,7 @@ fn prepare_population_snvs(
         discarded_globally_absent: discarded,
         empty_authorized,
         normalization_audit: normalized.groups,
+        absorbed: BTreeSet::new(),
     })
 }
 
@@ -3770,6 +3828,40 @@ impl<'a> CatalogVariant<'a> {
         }
     }
 
+    /// **Si la fila cabe en el tracto** `[start, end)` (REQ-IND-70, DP-IND-16):
+    /// un SNV cambia una base suya, `a ∈ [start, end)`; una inserción va dentro
+    /// o en un borde, `a ∈ [start − 1, end − 1]`; una deleción borra solo bases
+    /// suyas, `[a + 1, a + k] ⊆ [start, end)`, **y no todas**. Caber implica
+    /// tocar; lo que toca sin caber es una deleción que cruza un borde o que
+    /// borra el tracto entero.
+    ///
+    /// *La deleción del tracto entero no cabe por decisión del responsable del
+    /// 04/11/2026, como estado intermedio:* su alelo, de cero repeticiones, no
+    /// tiene bases que publicar mientras los registros de microsatélite del
+    /// VCF no lleven base de anclaje (entrega 3 bis del plan de *indels*).
+    #[must_use]
+    pub fn fits(&self, start: u64, end: u64) -> bool {
+        let Some(anchor) = self.position_1based.checked_sub(1) else {
+            return false;
+        };
+        match self.kind {
+            MatrixVariantKind::Snv | MatrixVariantKind::Insertion => self.touches(start, end),
+            MatrixVariantKind::Deletion => {
+                start <= anchor + 1 && anchor + self.length < end && !self.deletes_whole(start, end)
+            }
+        }
+    }
+
+    /// Si la fila es una deleción que borra el tracto `[start, end)` entero.
+    #[must_use]
+    pub fn deletes_whole(&self, start: u64, end: u64) -> bool {
+        self.kind == MatrixVariantKind::Deletion
+            && self
+                .position_1based
+                .checked_sub(1)
+                .is_some_and(|anchor| anchor < start && anchor + self.length + 1 >= end)
+    }
+
     /// Lo que este tipo de variante hace al tracto, dicho para leerlo: un SNV
     /// cae dentro; un *indel* lo toca aunque su ancla quede fuera.
     #[must_use]
@@ -4032,6 +4124,7 @@ fn generate_population_snvs_view(
         discarded_globally_absent: Vec::new(),
         empty_authorized: false,
         normalization_audit: Vec::new(),
+        absorbed: BTreeSet::new(),
     };
     let generated_table = parse_canonical_tsv(&canonical_tsv_bytes(&prepared))
         .map_err(|error| PopulationSnvsGenerationError::Reference(error.to_string()))?;

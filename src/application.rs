@@ -140,6 +140,10 @@ pub struct EffectiveRepeatAllele {
     declared_frequency: f64,
     frequency: f64,
     origin: RepeatAlleleOrigin,
+    /// El identificador de la fila de la matriz que aporta un alelo absorbido
+    /// (`population_snvs`) o el del cambio de base escrito a mano de un alelo
+    /// `direct_event`; `None` en los demás (REQ-MAN-95, nota del 03/11/2026).
+    variant_id: Option<String>,
 }
 
 /// De dónde salió un alelo de repetición.
@@ -156,6 +160,14 @@ pub enum RepeatAlleleOrigin {
     /// Lo produjo el generador de deslizamiento biológico partiendo del alelo
     /// de la referencia.
     Generated,
+    /// Una fila de la matriz poblacional absorbida por el microsatélite
+    /// (REQ-IND-70): el tracto de la referencia con la variante aplicada. Sus
+    /// frecuencias son por población y no se publican como número.
+    PopulationSnvs,
+    /// El tracto de la referencia con los cambios de base escritos a mano de
+    /// una copia aplicados (REQ-IND-70, paso F2.2.28). Nunca se sortea: sustituye
+    /// lo sorteado en esa copia.
+    DirectEvent,
 }
 
 impl RepeatAlleleOrigin {
@@ -164,6 +176,8 @@ impl RepeatAlleleOrigin {
         match self {
             Self::Declared => "declared",
             Self::Generated => "generated",
+            Self::PopulationSnvs => "population_snvs",
+            Self::DirectEvent => "direct_event",
         }
     }
 }
@@ -194,6 +208,24 @@ impl EffectiveRepeatAllele {
     #[must_use]
     pub const fn frequency(&self) -> f64 {
         self.frequency
+    }
+
+    /// El identificador de variante o de evento de un alelo absorbido o de un
+    /// alelo `direct_event`.
+    #[must_use]
+    pub fn variant_id(&self) -> Option<&str> {
+        self.variant_id.as_deref()
+    }
+
+    /// Si sus frecuencias declarada y efectiva **no** se publican como número
+    /// (`.` en el TSV, `null` en el JSON): las de un absorbido son por
+    /// población, y un alelo `direct_event` no se sortea.
+    #[must_use]
+    pub const fn has_population_frequencies(&self) -> bool {
+        matches!(
+            self.origin,
+            RepeatAlleleOrigin::PopulationSnvs | RepeatAlleleOrigin::DirectEvent
+        )
     }
 }
 
@@ -371,6 +403,99 @@ pub struct EffectiveRepeatLocus {
     /// catálogo aparte (REQ-MAN-98); `None` en un declarado, cuyas fronteras
     /// son las del usuario.
     detector_score: Option<i32>,
+    /// Las filas de la matriz que este locus absorbe (REQ-IND-70), en el orden
+    /// canónico de la matriz; vacío si no absorbe ninguna.
+    absorbed: Vec<AbsorbedVariant>,
+    /// El vector de frecuencias **por población**, alineado con `alleles`, de
+    /// un locus que absorbe filas de la matriz (REQ-IND-66, DP-IND-17): por
+    /// identificador de población, en orden. Vacío en los demás, que sortean
+    /// con la frecuencia común de cada alelo.
+    population_frequencies: Vec<(String, Vec<f64>)>,
+    /// Las copias que llevan un cambio de base escrito a mano dentro del
+    /// tracto y el alelo `direct_event` que toman (paso F2.2.28).
+    direct_copies: Vec<DirectEventCopy>,
+}
+
+/// Una copia con cambios de base escritos a mano dentro de un microsatélite
+/// (REQ-IND-70, DP-IND-19 (b)): toma el alelo de la referencia con esos
+/// cambios aplicados, en vez del sorteado.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectEventCopy {
+    individual_id: String,
+    copy_index: u8,
+    allele_index: usize,
+    event_ids: Vec<String>,
+}
+
+/// **Las dos limitaciones de la absorción** (REQ-MAN-98, DTC-105), que se
+/// publican palabra por palabra en el metadato del catálogo cuando algún
+/// microsatélite absorbe una fila de la matriz.
+pub const ABSORPTION_LIMITATIONS: [&str; 2] = [
+    "El haplotipo que lleva una variante absorbida de la matriz no desliza: tiene una sola longitud (DTF-069).",
+    "Con una matriz sacada de un VCF real, el deslizamiento sigue añadiendo longitudes que el dato no trae.",
+];
+
+/// Una fila de la matriz absorbida por un microsatélite (REQ-IND-70): su
+/// identificador, su forma VCF anclada y su frecuencia en cada población, ya
+/// normalizada (DTC-049) en su locus compuesto y, si los absorbidos del
+/// microsatélite pasaban de 1 dentro de la tolerancia, también entre ellos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AbsorbedVariant {
+    variant_id: String,
+    position_1based: u64,
+    reference: String,
+    alternate: String,
+    kind: MatrixVariantKind,
+    /// Por población, en orden de identificador.
+    frequencies: Vec<(String, f64)>,
+}
+
+impl AbsorbedVariant {
+    #[must_use]
+    pub fn variant_id(&self) -> &str {
+        &self.variant_id
+    }
+
+    #[must_use]
+    pub const fn position_1based(&self) -> u64 {
+        self.position_1based
+    }
+
+    #[must_use]
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    #[must_use]
+    pub fn alternate(&self) -> &str {
+        &self.alternate
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> MatrixVariantKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn frequencies(&self) -> &[(String, f64)] {
+        &self.frequencies
+    }
+
+    /// Lo que se publica como causa de la absorción, dicho para leerlo.
+    #[must_use]
+    pub fn cause(&self, sequence_id: &str) -> String {
+        let what = match self.kind {
+            MatrixVariantKind::Snv => "la variante",
+            MatrixVariantKind::Deletion => "la deleción",
+            MatrixVariantKind::Insertion => "la inserción",
+        };
+        let anchored = if self.kind.is_indel() { " anclada" } else { "" };
+        format!(
+            "{what} {} de la matriz{anchored} en {sequence_id}:{} cabe en el tracto y es un alelo \
+             más del locus",
+            self.variant_id, self.position_1based
+        )
+    }
 }
 
 /// De dónde sale un locus del catálogo de microsatélites.
@@ -968,6 +1093,69 @@ impl EffectiveRepeatLocus {
     #[must_use]
     pub const fn detector_score(&self) -> Option<i32> {
         self.detector_score
+    }
+
+    /// Las filas de la matriz que absorbe (REQ-IND-70).
+    #[must_use]
+    pub fn absorbed(&self) -> &[AbsorbedVariant] {
+        &self.absorbed
+    }
+
+    /// Los pesos con que se sortea el alelo de una copia de la población
+    /// `population_id`: el vector de esa población si el locus absorbe filas
+    /// de la matriz (DP-IND-17) y, si no, la frecuencia común de cada alelo,
+    /// la de siempre.
+    #[must_use]
+    pub fn allele_weights(&self, population_id: &str) -> std::borrow::Cow<'_, [f64]> {
+        if let Some((_, weights)) = self
+            .population_frequencies
+            .iter()
+            .find(|(population, _)| population == population_id)
+        {
+            return std::borrow::Cow::Borrowed(weights);
+        }
+        std::borrow::Cow::Owned(
+            self.alleles
+                .iter()
+                .map(EffectiveRepeatAllele::frequency)
+                .collect(),
+        )
+    }
+
+    /// El vector por población de un locus que absorbe filas de la matriz.
+    #[must_use]
+    pub fn population_frequencies(&self) -> &[(String, Vec<f64>)] {
+        &self.population_frequencies
+    }
+
+    /// El alelo `direct_event` que toma la copia `copy_index` del individuo,
+    /// si lleva cambios de base escritos a mano dentro del tracto (F2.2.28).
+    #[must_use]
+    pub fn direct_event_allele(&self, individual_id: &str, copy_index: u8) -> Option<usize> {
+        self.direct_copies
+            .iter()
+            .find(|copy| copy.individual_id == individual_id && copy.copy_index == copy_index)
+            .map(|copy| copy.allele_index)
+    }
+
+    /// El evento escrito a mano que coloca el alelo `direct_event` de la copia
+    /// `copy_index` del individuo, si la lleva: la procedencia `explicit` de
+    /// su pieza en la verdad (decidido por el responsable el 04/11/2026).
+    #[must_use]
+    pub fn direct_event_of(&self, individual_id: &str, copy_index: u8) -> Option<&str> {
+        self.direct_copies
+            .iter()
+            .find(|copy| copy.individual_id == individual_id && copy.copy_index == copy_index)
+            .and_then(|copy| copy.event_ids.first())
+            .map(String::as_str)
+    }
+
+    /// Los cambios de base escritos a mano que este locus coloca dentro de sus
+    /// alelos `direct_event`.
+    pub fn direct_event_ids(&self) -> impl Iterator<Item = &str> {
+        self.direct_copies
+            .iter()
+            .flat_map(|copy| copy.event_ids.iter().map(String::as_str))
     }
 }
 
@@ -2129,6 +2317,9 @@ impl EffectiveConfig {
                         },
                         origin: RepeatLocusOrigin::Detected,
                         detector_score: Some(candidate.score()),
+                        absorbed: Vec::new(),
+                        population_frequencies: Vec::new(),
+                        direct_copies: Vec::new(),
                     },
                 ));
             }
@@ -2350,86 +2541,46 @@ impl EffectiveConfig {
         )
     }
 
-    /// **Retira del catálogo los loci detectados que toca una variante
-    /// pequeña** suministrada o escrita a mano (REQ-CONF-143, DP-SSR-11,
-    /// provisional hasta DTF-066): un cambio de base directo, o una fila de la
-    /// matriz, en coordenadas de la referencia final. El locus queda sin
-    /// variación y la sección publica cuál y por qué.
+    /// **Clasifica las variantes pequeñas frente al catálogo de
+    /// microsatélites** (REQ-IND-70, REQ-CONF-143): absorbe las que caben,
+    /// retira los detectados que toca algo que no cabe y rechaza el declarado
+    /// con deslizamiento que toca algo que no cabe. Va **antes** de generar los
+    /// abanicos; el reparto de los absorbidos va después
+    /// ([`Self::with_absorbed_repeat_alleles`]), porque quitar el alelo
+    /// duplicado exige que el abanico exista (DTC-097, nota del 03/11/2026).
     ///
-    /// **Qué es tocar** lo decide una sola regla, la de REQ-IND-70
-    /// ([`CatalogVariant::touches`]): un cambio de base, si cae dentro; una
-    /// fila *indel*, si borra una base del tracto o inserta dentro de él o en
-    /// uno de sus bordes, aunque su ancla quede fuera. Mientras la absorción
-    /// de la entrega 3 del plan de *indels* no exista, esta retirada es el
-    /// **estado intermedio** para todas las filas (DP-IND-16).
+    /// **Qué es tocar** lo decide una sola regla ([`CatalogVariant::touches`]);
+    /// **qué es caber**, [`CatalogVariant::fits`]. Las filas de la matriz se
+    /// juzgan por **locus compuesto** (DP-IND-16): un locus que toca un solo
+    /// microsatélite y cuyas filas caben todas en él se absorbe; uno que toca
+    /// dos, o con alguna fila fuera, no cabe. Si los absorbidos de un mismo
+    /// microsatélite suman más de 1 en una población, se suman con DTC-049: en
+    /// la tolerancia se normalizan, y pasada la tolerancia el caso no cabe
+    /// (decidido por el responsable el 03/11/2026). **La retirada va antes que
+    /// la absorción**: si a un detectado lo toca algo que no cabe, se retira, y
+    /// lo que sí cabía queda como fila ordinaria de la matriz; la causa nombra
+    /// la primera fila, por ancla, que no cabe.
     ///
-    /// Los **declarados** no se retiran: una variante que toca uno se sigue
-    /// rechazando (S-32) más adelante, en la admisión de los loci frente a las
-    /// variantes pequeñas, con la misma regla. Devuelve `None` sin la sección
-    /// o si no retira nada.
+    /// Absorben los detectados y los declarados con deslizamiento. Un
+    /// declarado con alelos escritos no se toca aquí: lo que lo toque se
+    /// rechaza más adelante (S-32), en la admisión de los loci frente a las
+    /// variantes pequeñas, con la misma regla.
     ///
-    /// `matrix_rows` son cada variante de la matriz con su identificador.
+    /// Los cambios de base escritos a mano no retiran nada: dentro de un
+    /// detectado o de un declarado con deslizamiento dan a su copia el alelo
+    /// de la referencia con el cambio aplicado (paso F2.2.28,
+    /// [`Self::with_direct_event_repeat_alleles`]).
+    ///
+    /// Devuelve `None` si no cambia nada.
     pub fn with_retired_repeat_loci(
         &self,
-        matrix_rows: &[(CatalogVariant<'_>, &str)],
+        matrix: Option<&crate::population_snvs::PreparedPopulationSnvs>,
     ) -> Result<Option<Self>, Diagnostic> {
-        if self.repeat_detection.is_none() {
+        let Some(matrix) = matrix else {
             return Ok(None);
-        }
-        // Los cambios de base escritos a mano primero y después las filas, en
-        // su orden: ante dos que tocan el mismo tracto se nombra el de ancla
-        // menor y, si empatan, el primero de esta lista, como hasta ahora.
-        let mut variants = Vec::new();
-        let mut causes = Vec::new();
-        for event in &self.direct_events {
-            if let EffectiveDirectEvent::Snp {
-                sequence_id,
-                position_1based,
-                ..
-            } = event
-            {
-                variants.push(CatalogVariant {
-                    sequence_id: sequence_id.as_str(),
-                    position_1based: *position_1based,
-                    kind: MatrixVariantKind::Snv,
-                    length: 0,
-                });
-                causes.push((
-                    format!(
-                        "el cambio de base {} en {sequence_id}:{position_1based}",
-                        event.event_id()
-                    ),
-                    RetiringVariant {
-                        source: RetiringVariantSource::DirectEvent,
-                        id: event.event_id().as_str().to_owned(),
-                        position: *position_1based,
-                    },
-                ));
-            }
-        }
-        for (variant, variant_id) in matrix_rows {
-            variants.push(*variant);
-            let what = match variant.kind {
-                MatrixVariantKind::Snv => "la variante",
-                MatrixVariantKind::Deletion => "la deleción",
-                MatrixVariantKind::Insertion => "la inserción",
-            };
-            let anchored = if variant.kind.is_indel() {
-                " anclada"
-            } else {
-                ""
-            };
-            causes.push((
-                format!(
-                    "{what} {variant_id} de la matriz{anchored} en {}:{}",
-                    variant.sequence_id, variant.position_1based
-                ),
-                RetiringVariant {
-                    source: RetiringVariantSource::PopulationSnvs,
-                    id: (*variant_id).to_owned(),
-                    position: variant.position_1based,
-                },
-            ));
+        };
+        if self.repeat_loci.is_empty() || matrix.rows().is_empty() {
+            return Ok(None);
         }
         let tracts = self
             .repeat_loci
@@ -2443,24 +2594,199 @@ impl EffectiveConfig {
                 )
             })
             .collect::<Vec<_>>();
+        let composites = matrix.composite_loci();
+        let mut variants = Vec::new();
+        let mut owners = Vec::new();
+        for (composite, locus) in composites.iter().enumerate() {
+            for row in locus.variants() {
+                variants.push(CatalogVariant::from_row(row));
+                owners.push((composite, *row));
+            }
+        }
         let touching = variants_touching_tracts(&variants, &tracts);
+        let mut touched = vec![BTreeSet::<usize>::new(); composites.len()];
+        for (tract, rows) in touching.iter().enumerate() {
+            for row in rows {
+                touched[owners[*row].0].insert(tract);
+            }
+        }
+        // Un locus compuesto cabe en el tracto `tract` si solo toca ese y
+        // todas sus filas caben en él.
+        let composite_fits = |composite: usize, tract: usize| {
+            let (_, start, end) = tracts[tract];
+            touched[composite].len() == 1
+                && composites[composite]
+                    .variants()
+                    .iter()
+                    .all(|row| CatalogVariant::from_row(row).fits(start, end))
+        };
+        // Las frecuencias por población de las filas que podrían absorberse,
+        // en una pasada por la matriz.
+        let mut candidates = BTreeSet::new();
+        for (tract, rows) in touching.iter().enumerate() {
+            for row in rows {
+                if composite_fits(owners[*row].0, tract) {
+                    candidates.insert(owners[*row].1.variant_id().as_str());
+                }
+            }
+        }
+        let mut frequencies = std::collections::BTreeMap::<&str, Vec<(String, f64)>>::new();
+        for row in matrix.rows() {
+            if candidates.contains(row.variant_id().as_str()) {
+                frequencies
+                    .entry(row.variant_id().as_str())
+                    .or_default()
+                    .push((row.population_id().as_str().to_owned(), row.alt_af()));
+            }
+        }
+        for values in frequencies.values_mut() {
+            values.sort_by(|left, right| left.0.cmp(&right.0));
+        }
+        let tolerance = self.normalization.tolerance();
         let mut retired = Vec::new();
         let mut kept = Vec::with_capacity(self.repeat_loci.len());
-        for (locus, touching) in self.repeat_loci.iter().zip(touching) {
+        let mut changed = false;
+        for (index, (locus, rows)) in self.repeat_loci.iter().zip(&touching).enumerate() {
+            if rows.is_empty() {
+                kept.push(locus.clone());
+                continue;
+            }
             let interval = locus.declaration.interval();
-            let first = (locus.origin == RepeatLocusOrigin::Detected)
-                .then(|| {
-                    touching
-                        .into_iter()
-                        .min_by_key(|index| (variants[*index].position_1based, *index))
+            let sequence_id = interval.sequence_id().as_str();
+            // La primera fila, por ancla, de las que tocan sin caber.
+            let first_misfit = rows
+                .iter()
+                .copied()
+                .filter(|row| !composite_fits(owners[*row].0, index))
+                .min_by_key(|row| (variants[*row].position_1based, *row));
+            let describe = |row: usize| {
+                let variant = variants[row];
+                let what = match variant.kind {
+                    MatrixVariantKind::Snv => "la variante",
+                    MatrixVariantKind::Deletion => "la deleción",
+                    MatrixVariantKind::Insertion => "la inserción",
+                };
+                let anchored = if variant.kind.is_indel() {
+                    " anclada"
+                } else {
+                    ""
+                };
+                format!(
+                    "{what} {} de la matriz{anchored} en {}:{}",
+                    owners[row].1.variant_id(),
+                    variant.sequence_id,
+                    variant.position_1based
+                )
+            };
+            // Lo que cabe: las filas de los loci compuestos que caben, en el
+            // orden canónico de la matriz, con su frecuencia por población.
+            let mut absorbed = rows
+                .iter()
+                .copied()
+                .filter(|row| composite_fits(owners[*row].0, index))
+                .map(|row| {
+                    let source = owners[row].1;
+                    AbsorbedVariant {
+                        variant_id: source.variant_id().as_str().to_owned(),
+                        position_1based: source.position_1based(),
+                        reference: source.reference().to_owned(),
+                        alternate: source.alternate().to_owned(),
+                        kind: source.kind(),
+                        frequencies: frequencies
+                            .get(source.variant_id().as_str())
+                            .cloned()
+                            .unwrap_or_default(),
+                    }
                 })
-                .flatten();
-            match first {
-                Some(index) => {
-                    let (cause, variant) = &causes[index];
+                .collect::<Vec<_>>();
+            absorbed.sort_by(|left, right| {
+                (left.position_1based, &left.reference, &left.alternate).cmp(&(
+                    right.position_1based,
+                    &right.reference,
+                    &right.alternate,
+                ))
+            });
+            // **La suma por población de los absorbidos** (DTC-049, decisión
+            // del 03/11/2026): pasada la tolerancia, no cabe.
+            let mut excess = None;
+            if first_misfit.is_none() {
+                let populations = absorbed
+                    .iter()
+                    .flat_map(|variant| variant.frequencies.iter().map(|(id, _)| id.clone()))
+                    .collect::<BTreeSet<_>>();
+                for population in &populations {
+                    let sum = neumaier_sum(absorbed.iter().filter_map(|variant| {
+                        variant
+                            .frequencies
+                            .iter()
+                            .find(|(id, _)| id == population)
+                            .map(|(_, value)| *value)
+                    }));
+                    if !sum.is_finite() || sum - 1.0 > tolerance {
+                        excess = Some((population.clone(), sum));
+                        break;
+                    }
+                    if sum > 1.0 {
+                        for variant in &mut absorbed {
+                            for (id, value) in &mut variant.frequencies {
+                                if id == population {
+                                    *value /= sum;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let (_, tract_start, tract_end) = tracts[index];
+            let misfit_cause = match (first_misfit, &excess) {
+                // La deleción del tracto entero no cabe por decisión del
+                // responsable del 04/11/2026 (estado intermedio), y se dice.
+                (Some(row), _) if variants[row].deletes_whole(tract_start, tract_end) => Some((
+                    format!(
+                        "{} borra el tracto entero y no cabe en él: un alelo de cero repeticiones \
+                         no se absorbe todavía; llegará con el paso que pone base de anclaje en \
+                         todos los registros de microsatélite del VCF (entrega 3 bis del plan de \
+                         indels)",
+                        describe(row)
+                    ),
+                    owners[row].1,
+                )),
+                (Some(row), _) => Some((
+                    format!(
+                        "{} {} tracto y no cabe en él",
+                        describe(row),
+                        variants[row].touch_verb()
+                    ),
+                    owners[row].1,
+                )),
+                (None, Some((population, sum))) => {
+                    let first = rows
+                        .iter()
+                        .copied()
+                        .min_by_key(|row| (variants[*row].position_1based, *row))
+                        .unwrap_or(rows[0]);
+                    Some((
+                        format!(
+                            "las variantes de la matriz que caben en el tracto ({}) suman {sum} \
+                             en la población {population} y pasan de 1 más que la tolerancia \
+                             {tolerance}: no caben",
+                            absorbed
+                                .iter()
+                                .map(|variant| variant.variant_id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        owners[first].1,
+                    ))
+                }
+                (None, None) => None,
+            };
+            match (misfit_cause, locus.origin, locus.slippage.is_some()) {
+                (Some((cause, row)), RepeatLocusOrigin::Detected, _) => {
+                    changed = true;
                     retired.push(RetiredRepeatLocus {
                         locus_id: locus.id().to_owned(),
-                        sequence_id: interval.sequence_id().as_str().to_owned(),
+                        sequence_id: sequence_id.to_owned(),
                         start: interval.start() + 1,
                         end: interval.end(),
                         motif: locus
@@ -2469,15 +2795,51 @@ impl EffectiveConfig {
                             .map(RepeatMotif::as_text)
                             .collect::<Vec<_>>()
                             .join(","),
-                        cause: format!("{cause} {} tracto", variants[index].touch_verb()),
+                        cause,
                         score: locus.detector_score.unwrap_or_default(),
-                        variant: variant.clone(),
+                        variant: RetiringVariant {
+                            source: RetiringVariantSource::PopulationSnvs,
+                            id: row.variant_id().as_str().to_owned(),
+                            position: row.position_1based(),
+                        },
                     });
                 }
-                None => kept.push(locus.clone()),
+                (Some((cause, _)), RepeatLocusOrigin::Declared, true) => {
+                    return Err(Diagnostic::configuration(
+                        "GPS-CONF-008",
+                        "La configuración contiene una combinación de campos incompatible.",
+                    )
+                    .with("path", &self.source_path)
+                    .with("fields", "reference.repeat_loci,population_snvs")
+                    .with(
+                        "detail",
+                        format!(
+                            "locus {}: {cause} ({sequence_id}:{} a {}; filas que lo tocan: {}). \
+                             Un microsatélite declarado no se retira: o la variante cabe entera \
+                             en el tracto, o se quita de la matriz, o se ajustan las fronteras \
+                             del locus",
+                            locus.id(),
+                            interval.start() + 1,
+                            interval.end(),
+                            rows.iter()
+                                .map(|row| owners[*row].1.variant_id().as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                }
+                (None, _, true) => {
+                    changed = true;
+                    let mut absorbing = locus.clone();
+                    absorbing.absorbed = absorbed;
+                    kept.push(absorbing);
+                }
+                // Un declarado con alelos escritos: lo rechaza la admisión
+                // frente a las variantes pequeñas (S-32).
+                _ => kept.push(locus.clone()),
             }
         }
-        if retired.is_empty() {
+        if !changed {
             return Ok(None);
         }
         let mut resolved = self.clone();
@@ -2486,6 +2848,367 @@ impl EffectiveConfig {
             detection.retired = retired;
         }
         Ok(Some(resolved))
+    }
+
+    /// Los identificadores de las filas de la matriz que algún locus del
+    /// catálogo absorbe: las que no se sortean como loci de la matriz.
+    #[must_use]
+    pub fn absorbed_variant_ids(&self) -> BTreeSet<String> {
+        self.repeat_loci
+            .iter()
+            .flat_map(|locus| {
+                locus
+                    .absorbed
+                    .iter()
+                    .map(|variant| variant.variant_id.clone())
+            })
+            .collect()
+    }
+
+    /// **Los cambios de base escritos a mano dentro de un microsatélite**
+    /// (REQ-IND-70, DP-IND-19 (b), paso F2.2.28): dentro de un detectado o de
+    /// un declarado con deslizamiento, la copia que lleva uno o varios toma el
+    /// alelo de la referencia con esos cambios aplicados, origen
+    /// `direct_event`, con el identificador de los eventos. El alelo entra en
+    /// la lista del locus con peso cero, de modo que el sorteo de todas las
+    /// copias —también la que lo lleva— es el de antes; en esa copia, lo
+    /// sorteado se sustituye ([`EffectiveRepeatLocus::direct_event_allele`]).
+    /// Si dos copias llevan el mismo alelo escrito, comparten fila; si coincide
+    /// con otro alelo del locus —absorbido o del abanico—, tiene **su propia
+    /// fila** de todos modos (decisión del responsable del 04/11/2026).
+    ///
+    /// Dentro de un microsatélite que ha absorbido un *indel* de la matriz el
+    /// cambio se rechaza: manda REQ-IND-69. En un declarado con alelos
+    /// escritos lo rechaza la admisión frente a las variantes pequeñas (S-32).
+    ///
+    /// Devuelve `None` si ningún cambio cae dentro de un locus que lo admita.
+    pub fn with_direct_event_repeat_alleles(
+        &self,
+        reference: &Reference,
+    ) -> Result<Option<Self>, Diagnostic> {
+        let mut snps = std::collections::BTreeMap::<&str, Vec<(u64, &EffectiveDirectEvent)>>::new();
+        for event in &self.direct_events {
+            if let EffectiveDirectEvent::Snp {
+                sequence_id,
+                position_1based,
+                ..
+            } = event
+            {
+                snps.entry(sequence_id.as_str())
+                    .or_default()
+                    .push((*position_1based, event));
+            }
+        }
+        if snps.is_empty() || self.repeat_loci.is_empty() {
+            return Ok(None);
+        }
+        for events in snps.values_mut() {
+            events.sort_by_key(|(position, _)| *position);
+        }
+        let mut resolved = self.clone();
+        let mut changed = false;
+        for locus in &mut resolved.repeat_loci {
+            if locus.slippage.is_none() {
+                continue;
+            }
+            let interval = locus.declaration.interval();
+            let Some(events) = snps.get(interval.sequence_id().as_str()) else {
+                continue;
+            };
+            // Base uno: `start + 1 ..= end`.
+            let first = events.partition_point(|(position, _)| *position <= interval.start());
+            let inside = events[first..]
+                .iter()
+                .take_while(|(position, _)| *position <= interval.end())
+                .map(|(_, event)| *event)
+                .collect::<Vec<_>>();
+            let Some(first_event) = inside.first() else {
+                continue;
+            };
+            if let Some(indel) = locus
+                .absorbed
+                .iter()
+                .find(|variant| variant.kind.is_indel())
+            {
+                return Err(Diagnostic::configuration(
+                    "GPS-CONF-008",
+                    "La configuración contiene una combinación de campos incompatible.",
+                )
+                .with("path", &self.source_path)
+                .with("fields", "direct_events,population_snvs")
+                .with(
+                    "detail",
+                    format!(
+                        "el cambio de base directo {} cae dentro del microsatélite {}, que ha \
+                         absorbido el indel {} de la matriz: un cambio escrito a mano dentro de un \
+                         locus con un indel de la matriz no tiene un alelo al que pertenecer \
+                         (REQ-IND-69)",
+                        first_event.event_id(),
+                        locus.id(),
+                        indel.variant_id
+                    ),
+                ));
+            }
+            let motif = locus.single_motif().cloned().ok_or_else(|| {
+                slippage_reference_error(locus.id(), "solo genera un locus de un motivo")
+            })?;
+            let tract = reference_repeat_tract(reference, locus)?;
+            let mut groups =
+                std::collections::BTreeMap::<(&str, u8), Vec<&EffectiveDirectEvent>>::new();
+            for event in inside {
+                groups
+                    .entry((event.individual_id().as_str(), event.phase().copy_index()))
+                    .or_default()
+                    .push(event);
+            }
+            for ((individual_id, copy_index), events) in groups {
+                // **Un solo cambio escrito por copia y microsatélite**
+                // (decidido por el responsable el 04/11/2026): la verdad
+                // nombra el evento que coloca el alelo con una sola fuente, y
+                // dos cambios no tendrían a cuál atribuirse.
+                if events.len() > 1 {
+                    return Err(Diagnostic::configuration(
+                        "GPS-CONF-008",
+                        "La configuración contiene una combinación de campos incompatible.",
+                    )
+                    .with("path", &self.source_path)
+                    .with("fields", "direct_events")
+                    .with(
+                        "detail",
+                        format!(
+                            "la copia {copy_index} de {individual_id} lleva {} cambios de base \
+                             escritos a mano dentro del microsatélite {} ({}): una copia admite \
+                             como mucho uno por microsatélite, porque su alelo nombra en la verdad \
+                             el evento que lo coloca",
+                            events.len(),
+                            locus.id(),
+                            events
+                                .iter()
+                                .map(|event| event.event_id().as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                }
+                let mut bases = tract.bases().to_vec();
+                for event in &events {
+                    if let EffectiveDirectEvent::Snp {
+                        position_1based,
+                        alternate,
+                        ..
+                    } = event
+                    {
+                        let offset = usize::try_from(position_1based - 1 - interval.start())
+                            .map_err(|_| {
+                                slippage_reference_error(locus.id(), "la posición desborda")
+                            })?;
+                        bases[offset] = *alternate;
+                    }
+                }
+                let mut event_ids = events
+                    .iter()
+                    .map(|event| event.event_id().as_str().to_owned())
+                    .collect::<Vec<_>>();
+                event_ids.sort();
+                // **El alelo escrito a mano lleva siempre su fila `direct_event`**
+                // (decisión del responsable del 04/11/2026), aunque su
+                // secuencia coincida con la de otro alelo del locus: solo se
+                // comparte con otra copia que lleve la misma combinación.
+                let allele_index = if let Some(index) = locus.alleles.iter().position(|allele| {
+                    allele.origin == RepeatAlleleOrigin::DirectEvent
+                        && allele.tract.bases() == bases.as_slice()
+                }) {
+                    if let Some(allele) = locus.alleles.get_mut(index)
+                        && let Some(ids) = allele.variant_id.as_mut()
+                    {
+                        let mut all = ids.split(',').map(str::to_owned).collect::<Vec<_>>();
+                        all.extend(event_ids.iter().cloned());
+                        all.sort();
+                        all.dedup();
+                        *ids = all.join(",");
+                    }
+                    index
+                } else {
+                    locus.alleles.push(EffectiveRepeatAllele {
+                        tract: TandemRepeatTract::from_owned_bases(motif.clone(), bases).map_err(
+                            |error| slippage_reference_error(locus.id(), error.detail()),
+                        )?,
+                        declared_frequency: 0.0,
+                        frequency: 0.0,
+                        origin: RepeatAlleleOrigin::DirectEvent,
+                        variant_id: Some(event_ids.join(",")),
+                    });
+                    for (_, weights) in &mut locus.population_frequencies {
+                        weights.push(0.0);
+                    }
+                    locus.alleles.len() - 1
+                };
+                locus.direct_copies.push(DirectEventCopy {
+                    individual_id: individual_id.to_owned(),
+                    copy_index,
+                    allele_index,
+                    event_ids,
+                });
+                changed = true;
+            }
+        }
+        Ok(changed.then_some(resolved))
+    }
+
+    /// Los cambios de base escritos a mano que un microsatélite coloca dentro
+    /// de un alelo `direct_event` (F2.2.28): no se aplican además a su copia
+    /// como cambio suelto, porque el alelo ya los lleva.
+    #[must_use]
+    pub fn direct_events_in_repeat_alleles(&self) -> BTreeSet<String> {
+        self.repeat_loci
+            .iter()
+            .flat_map(|locus| locus.direct_event_ids().map(str::to_owned))
+            .collect()
+    }
+
+    /// **El reparto de los loci que absorben filas de la matriz** (REQ-IND-66,
+    /// DP-IND-17 (a), DP-IND-18 (b)), después de generar los abanicos: a cada
+    /// locus absorbente le añade, detrás del abanico, un alelo por fila
+    /// absorbida —el tracto de la referencia con la variante aplicada, origen
+    /// `population_snvs`—; quita del abanico el alelo de igual secuencia que
+    /// uno absorbido; si el abanico se queda vacío, lo completa el alelo de la
+    /// referencia con origen `generated` y frecuencias 0 (decidido el
+    /// 03/11/2026); y fija el vector de cada población: cada absorbido, su
+    /// frecuencia de la matriz; cada alelo que queda del abanico, su
+    /// proporción del abanico restante por `1 − Σ f`; la referencia que
+    /// completa, `1 − Σ f`.
+    ///
+    /// La cota de bases de tracto se recomputa, como al generar. Devuelve
+    /// `None` si ningún locus absorbe.
+    pub fn with_absorbed_repeat_alleles(
+        &self,
+        reference: &Reference,
+    ) -> Result<Option<Self>, Diagnostic> {
+        if self
+            .repeat_loci
+            .iter()
+            .all(|locus| locus.absorbed.is_empty())
+        {
+            return Ok(None);
+        }
+        let mut resolved = self.clone();
+        for locus in &mut resolved.repeat_loci {
+            if locus.absorbed.is_empty() {
+                continue;
+            }
+            let motif = locus.single_motif().cloned().ok_or_else(|| {
+                slippage_reference_error(locus.id(), "solo absorbe un locus de un motivo")
+            })?;
+            let tract = reference_repeat_tract(reference, locus)?;
+            let start_1based = locus.declaration.interval().start() + 1;
+            let mut absorbed_alleles = Vec::with_capacity(locus.absorbed.len());
+            for variant in &locus.absorbed {
+                let bases = absorbed_tract_bases(tract.bases(), start_1based, variant).ok_or_else(
+                    || {
+                        slippage_reference_error(
+                            locus.id(),
+                            format!(
+                                "la fila absorbida {} no casa con las bases del tracto",
+                                variant.variant_id
+                            ),
+                        )
+                    },
+                )?;
+                absorbed_alleles.push(EffectiveRepeatAllele {
+                    tract: TandemRepeatTract::from_owned_bases(motif.clone(), bases)
+                        .map_err(|error| slippage_reference_error(locus.id(), error.detail()))?,
+                    declared_frequency: 0.0,
+                    frequency: 0.0,
+                    origin: RepeatAlleleOrigin::PopulationSnvs,
+                    variant_id: Some(variant.variant_id.clone()),
+                });
+            }
+            // DP-IND-18 (b): en la secuencia de un absorbido manda la matriz.
+            let mut fan = std::mem::take(&mut locus.alleles);
+            fan.retain(|allele| {
+                absorbed_alleles
+                    .iter()
+                    .all(|absorbed| absorbed.tract.bases() != allele.tract.bases())
+            });
+            let completes = fan.is_empty();
+            if completes {
+                fan.push(EffectiveRepeatAllele {
+                    tract: tract.clone(),
+                    declared_frequency: 0.0,
+                    frequency: 0.0,
+                    origin: RepeatAlleleOrigin::Generated,
+                    variant_id: None,
+                });
+            }
+            let fan_sum = neumaier_sum(fan.iter().map(EffectiveRepeatAllele::frequency));
+            let populations = locus
+                .absorbed
+                .iter()
+                .flat_map(|variant| variant.frequencies.iter().map(|(id, _)| id.clone()))
+                .collect::<BTreeSet<_>>();
+            let mut vectors = Vec::with_capacity(populations.len());
+            for population in populations {
+                let absorbed_weights = locus
+                    .absorbed
+                    .iter()
+                    .map(|variant| {
+                        variant
+                            .frequencies
+                            .iter()
+                            .find(|(id, _)| *id == population)
+                            .map_or(0.0, |(_, value)| *value)
+                    })
+                    .collect::<Vec<_>>();
+                let rest = (1.0 - neumaier_sum(absorbed_weights.iter().copied())).max(0.0);
+                let mut weights = Vec::with_capacity(fan.len() + absorbed_weights.len());
+                if completes {
+                    weights.push(rest);
+                } else {
+                    weights.extend(fan.iter().map(|allele| allele.frequency / fan_sum * rest));
+                }
+                weights.extend(absorbed_weights);
+                vectors.push((population, weights));
+            }
+            fan.extend(absorbed_alleles);
+            locus.alleles = fan;
+            locus.population_frequencies = vectors;
+        }
+        let lineages = self.haplotype_copy_count()?;
+        resolved.repeat_output_budget = recompute_repeat_output_budget(
+            &resolved.repeat_loci,
+            lineages,
+            resolved.repeat_output_budget.declared_cap(),
+        );
+        resolved.check_repeat_output_cap(
+            "los alelos absorbidos de la matriz elevan la cota de bases de tracto de la verdad",
+        )?;
+        Ok(Some(resolved))
+    }
+
+    /// El tope declarado de bases de tracto, sobre la cota ya recomputada.
+    fn check_repeat_output_cap(&self, what: &str) -> Result<(), Diagnostic> {
+        if let Some(cap) = self.repeat_output_budget.declared_cap()
+            && self.repeat_output_budget.total_bases() > cap
+        {
+            let heaviest = self.repeat_output_budget.heaviest_locus().map_or_else(
+                || "ninguno".to_owned(),
+                |locus| format!("{} con {} bases", locus.locus_id(), locus.truth_bases()),
+            );
+            return Err(Diagnostic::configuration(
+                "GPS-CONF-008",
+                "La configuración contiene una combinación de campos incompatible.",
+            )
+            .with("path", &self.source_path)
+            .with("fields", "reference.max_tract_output_bases")
+            .with(
+                "detail",
+                format!(
+                    "{what} a {} y el tope declarado es {cap}; el locus que más aporta es {heaviest}",
+                    self.repeat_output_budget.total_bases()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Genera el abanico de alelos de los loci que lo piden, partiendo del
@@ -2581,6 +3304,7 @@ impl EffectiveConfig {
                         declared_frequency,
                         frequency,
                         origin: RepeatAlleleOrigin::Generated,
+                        variant_id: None,
                     }
                 })
                 .collect();
@@ -6305,6 +7029,9 @@ fn effective_repeat_loci(
                 },
                 origin: RepeatLocusOrigin::Declared,
                 detector_score: None,
+                absorbed: Vec::new(),
+                population_frequencies: Vec::new(),
+                direct_copies: Vec::new(),
             });
             continue;
         }
@@ -6345,6 +7072,7 @@ fn effective_repeat_loci(
                     declared_frequency,
                     frequency,
                     origin: RepeatAlleleOrigin::Declared,
+                    variant_id: None,
                 },
             )
             .collect();
@@ -6359,6 +7087,9 @@ fn effective_repeat_loci(
             normalization,
             origin: RepeatLocusOrigin::Declared,
             detector_score: None,
+            absorbed: Vec::new(),
+            population_frequencies: Vec::new(),
+            direct_copies: Vec::new(),
         });
     }
     Ok(resolved)
@@ -6758,6 +7489,50 @@ fn reference_repeat_tract(
     })?;
     TandemRepeatTract::new(motif.clone(), slice)
         .map_err(|error| slippage_reference_error(locus.id(), error.detail()))
+}
+
+/// **El alelo de un absorbido**: las bases del tracto, que empieza en la base
+/// `start_1based`, con la fila aplicada (REQ-IND-70). La fila cabe en el
+/// tracto: un SNV cambia una base suya, una deleción borra solo bases suyas y
+/// una inserción va dentro o en un borde, de modo que la base de anclaje, si
+/// queda fuera, no cambia. `None` si las bases de la fila no casan con las del
+/// tracto.
+fn absorbed_tract_bases(
+    tract: &[u8],
+    start_1based: u64,
+    variant: &AbsorbedVariant,
+) -> Option<Vec<u8>> {
+    let reference = variant.reference.as_bytes();
+    let alternate = variant.alternate.as_bytes();
+    let mut bases = tract.to_vec();
+    match variant.kind {
+        MatrixVariantKind::Snv => {
+            let offset =
+                usize::try_from(variant.position_1based.checked_sub(start_1based)?).ok()?;
+            if bases.get(offset)? != reference.first()? {
+                return None;
+            }
+            bases[offset] = *alternate.first()?;
+        }
+        MatrixVariantKind::Deletion => {
+            let offset =
+                usize::try_from((variant.position_1based + 1).checked_sub(start_1based)?).ok()?;
+            let deleted = reference.get(1..)?;
+            if bases.get(offset..offset + deleted.len())? != deleted {
+                return None;
+            }
+            bases.drain(offset..offset + deleted.len());
+        }
+        MatrixVariantKind::Insertion => {
+            let offset =
+                usize::try_from((variant.position_1based + 1).checked_sub(start_1based)?).ok()?;
+            if offset > bases.len() {
+                return None;
+            }
+            bases.splice(offset..offset, alternate.get(1..)?.iter().copied());
+        }
+    }
+    Some(bases)
 }
 
 fn slippage_reference_error(locus_id: &str, detail: impl Into<String>) -> Diagnostic {

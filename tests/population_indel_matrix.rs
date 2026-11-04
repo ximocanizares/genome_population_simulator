@@ -1265,9 +1265,11 @@ fn a_reused_pair_with_a_misaligned_or_split_indel_is_rejected() {
 // --- F2.2.18: tocar un microsatélite ----------------------------------------
 
 /// **La deleción de una unidad del `(CA)10`, alineada a la izquierda y por
-/// eso anclada en la base 800, fuera del tracto, lo retira**; la inserción de
-/// una unidad anclada en la misma base, también; un SNV en esa base no toca
-/// y no retira nada.
+/// eso anclada en la base 800, fuera del tracto, lo toca**; la inserción de
+/// una unidad anclada en la misma base, también; un SNV en esa base no toca.
+/// *Hasta la entrega 3 (03/11/2026) las dos primeras lo retiraban; desde
+/// entonces caben en él y se absorben (REQ-IND-70), que es lo que se
+/// comprueba.*
 ///
 /// # Por qué por la biblioteca y no por una ejecución
 ///
@@ -1288,7 +1290,7 @@ fn a_reused_pair_with_a_misaligned_or_split_indel_is_rejected() {
 /// en el juez de los recursos publicados (`src/results.rs`), que la entrega 1
 /// no alcanzaba, la ejercita desde la entrega 2 la prueba citada arriba.
 #[test]
-fn an_indel_anchored_before_a_detected_tract_retires_it_and_an_snv_there_does_not() {
+fn an_indel_anchored_before_a_detected_tract_is_absorbed_and_an_snv_there_does_not_touch() {
     let sequences = planted_sequences();
     let reference = reference(&sequences);
     let cases = [
@@ -1313,49 +1315,52 @@ fn an_indel_anchored_before_a_detected_tract_retires_it_and_an_snv_there_does_no
             "{label}: the planted tract is detected"
         );
         let matrix = prepare(&reference, &rows).expect("matrix");
-        let retired = detected
-            .with_retired_repeat_loci(&matrix.catalog_variants())
-            .expect("retirement")
+        // **Desde la entrega 3** (REQ-IND-70) la deleción y la inserción
+        // caben en el tracto y se absorben: no retiran nada.
+        let resolved = detected
+            .with_retired_repeat_loci(Some(&matrix))
+            .expect("classification");
+        let retired = resolved
+            .as_ref()
+            .and_then(|resolved| resolved.repeat_detection())
+            .map(|section| section.retired().len())
+            .unwrap_or_default();
+        assert_eq!(retired, 0, "{label}");
+        let absorbed = resolved
+            .as_ref()
             .map(|resolved| {
                 resolved
-                    .repeat_detection()
-                    .expect("section")
-                    .retired()
+                    .repeat_loci()
                     .iter()
-                    .map(|tract| {
-                        (
-                            tract.locus_id().to_owned(),
-                            tract.cause().to_owned(),
-                            tract.variant().source().as_str().to_owned(),
-                            tract.variant().position(),
-                        )
+                    .flat_map(|locus| {
+                        locus
+                            .absorbed()
+                            .iter()
+                            .map(move |variant| (locus.id().to_owned(), variant.position_1based()))
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
         if retires {
-            assert_eq!(retired.len(), 1, "{label}: {retired:?}");
-            let (locus, cause, source, position) = &retired[0];
-            assert_eq!(locus, "SSR-1-801-820-CA", "{label}");
-            assert_eq!(source, "population_snvs", "{label}");
-            assert_eq!(*position, 800, "{label}");
-            assert!(
-                cause.starts_with(what)
-                    && cause.contains("anclada en chr1:800")
-                    && cause.ends_with("toca el tracto"),
-                "{label}: {cause}"
+            assert_eq!(
+                absorbed,
+                vec![("SSR-1-801-820-CA".to_owned(), 800)],
+                "{label}: {what}"
             );
         } else {
-            assert!(retired.is_empty(), "{label}: {retired:?}");
+            assert!(absorbed.is_empty(), "{label}: {absorbed:?}");
         }
     }
 }
 
-/// La misma deleción frente a un **declarado** rechaza el escenario (S-32),
-/// con el mismo diagnóstico con dos semillas, nombrando el locus y la fila:
-/// con individuos, como pide el deslizamiento del declarado.
+/// **Una deleción que cruza el borde derecho de un declarado** —`819 CAG>C`
+/// borra la última `A` del tracto y la `G` de después— lo toca y no cabe en
+/// él, y rechaza el escenario con el mismo diagnóstico con dos semillas,
+/// nombrando el locus y la fila (REQ-IND-70, decisión del 03/11/2026). *Hasta
+/// la entrega 3 esta prueba usaba `800 GCA>G`, que borra una unidad entera
+/// dentro del tracto: desde entonces cabe y se absorbe.*
 #[test]
-fn an_indel_anchored_before_a_declared_tract_is_rejected_with_two_seeds() {
+fn a_deletion_across_the_border_of_a_declared_tract_is_rejected_with_two_seeds() {
     let sequences = planted_sequences();
     let mut diagnostics = Vec::new();
     for seed in [SEED_A, SEED_B] {
@@ -1364,7 +1369,7 @@ fn an_indel_anchored_before_a_declared_tract_is_rejected_with_two_seeds() {
             &root.0,
             seed,
             &sequences,
-            &["chr1 800 GCA G P1 0.2"],
+            &["chr1 819 CAG C P1 0.2"],
             &format!(
                 "{SLIPPAGE}[[reference.repeat_loci]]\nid = \"STR-CA\"\nsequence = \"chr1\"\n\
                  start = 801\nend = 820\nmotif = \"CA\"\n\n"
@@ -1373,12 +1378,19 @@ fn an_indel_anchored_before_a_declared_tract_is_rejected_with_two_seeds() {
         );
         let diagnostic = rejection(&config, &root.0.join("published"));
         assert!(
-            diagnostic.contains("STR-CA")
+            diagnostic.contains("locus STR-CA")
                 && diagnostic.contains("la deleción")
-                && diagnostic.contains("anclada en chr1:800 toca el tracto declarado"),
+                && diagnostic.contains("anclada en chr1:819 toca el tracto y no cabe en él"),
             "{diagnostic}"
         );
-        diagnostics.push(diagnostic);
+        // La ruta del documento cambia con el directorio de cada semilla.
+        diagnostics.push(
+            diagnostic
+                .split(" path=")
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        );
     }
     assert_eq!(diagnostics[0], diagnostics[1]);
 }

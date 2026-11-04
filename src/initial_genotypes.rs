@@ -605,7 +605,11 @@ fn canonical_loci(
     // PreparedPopulationSnvs ya usa el orden del FASTA. Lo conservamos en el
     // resultado en lugar de ordenar contigs lexicográficamente, que alteraría
     // el orden observable de una referencia con IDs no lexicográficos.
-    let composite = matrix.composite_loci();
+    // **Las filas absorbidas por un microsatélite no se sortean aquí**
+    // (REQ-IND-70, DP-IND-17): su alelo lo sortea el microsatélite, y no
+    // consumen el ámbito `initial_genotype`. Cada locus tiene su subsemilla,
+    // así que quitarlas no mueve el sorteo de los demás.
+    let composite = matrix.sampled_composite_loci();
     let mut locus_of_variant = BTreeMap::<&VariantId, usize>::new();
     for (index, locus) in composite.iter().enumerate() {
         for row in locus.variants() {
@@ -614,7 +618,7 @@ fn canonical_loci(
     }
     let mut grouped =
         vec![BTreeMap::<PopulationId, Vec<&PreparedPopulationSnv>>::new(); composite.len()];
-    for row in matrix.rows() {
+    for row in matrix.sampled_rows() {
         let index = *locus_of_variant.get(row.variant_id()).ok_or_else(|| {
             InitialGenotypeSamplingError::InconsistentLocus {
                 contig: row.contig().as_str().to_owned(),

@@ -95,9 +95,18 @@ const ALLELES_ID: &str = "repeat-alleles-tsv";
 const ALLELES_KIND: &str = "repeat_alleles_tsv";
 /// Ruta publicada de la tabla de alelos de los detectados (DTC-104).
 pub const ALLELES_PATH: &str = "repeat_alleles.tsv";
+/// Lo que la cabecera de la tabla de alelos gana con la columna `variant_id`.
+const ALLELES_VARIANT_ID_SUFFIX: &str = "\tvariant_id";
 const ALLELES_HEADER: &str = "locus_id\tallele_index\tsequence\torigin\tdeclared_frequency\t\
 effective_frequency\trealized_copies\trealized_frequency\tdrawn_events\tapplied_events\t\
 unapplied_events\ttruth_tract_bases_bound\tvcf_tract_bases_bound";
+/// Las dos limitaciones de la absorción, palabra por palabra (REQ-MAN-98,
+/// DTC-105), escritas aquí y no tomadas del productor: el juez las exige con
+/// su texto.
+const ABSORPTION_LIMITATIONS: [&str; 2] = [
+    "El haplotipo que lleva una variante absorbida de la matriz no desliza: tiene una sola longitud (DTF-069).",
+    "Con una matriz sacada de un VCF real, el deslizamiento sigue añadiendo longitudes que el dato no trae.",
+];
 /// Las ocho etapas de descarte del barrido, en su orden (DTC-103).
 const STAGES: [&str; 8] = [
     "non_canonical_motif",
@@ -150,14 +159,17 @@ pub struct PublishedCatalogInputs<'a> {
     pub matrix_variants: &'a [PublishedMatrixVariant<'a>],
 }
 
-/// Una fila de la matriz publicada, tal como la escribe su TSV.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// Una fila de la matriz publicada, tal como la escribe su TSV: una por
+/// variante y población.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PublishedMatrixVariant<'a> {
     pub sequence_id: &'a str,
     pub position_1based: u64,
     pub variant_id: &'a str,
     pub reference: &'a str,
     pub alternate: &'a str,
+    pub population_id: &'a str,
+    pub alt_af: f64,
 }
 
 /// Si una fila de la matriz toca el tracto `start..=end` (base 1, cerrado),
@@ -791,10 +803,13 @@ pub fn validate_published_repeat_catalog(
                     format!("{locus}: los índices de alelo no van de 0 en 0 sin huecos"),
                 ));
             }
-            if row.origin != "generated" {
+            if !matches!(row.origin, "generated" | "population_snvs" | "direct_event") {
                 return Err(catalog_reject(
                     ALLELES_PATH,
-                    format!("{locus}: un alelo de un detectado no es generated"),
+                    format!(
+                        "{locus}: un alelo de un detectado no es generated, population_snvs ni \
+                         direct_event"
+                    ),
                 ));
             }
             // Una `N` puede estar dentro de un tramo detectado (cuenta como
@@ -810,7 +825,10 @@ pub fn validate_published_repeat_catalog(
                     format!("{locus}: la secuencia de un alelo no es una cadena de A, C, G, T y N"),
                 ));
             }
-            if !sequences_seen.insert(row.sequence) {
+            // Un alelo `direct_event` puede repetir la secuencia de otro alelo
+            // del locus (decisión del responsable del 04/11/2026); dos del
+            // mismo grupo, no.
+            if !sequences_seen.insert((row.origin == "direct_event", row.sequence)) {
                 return Err(catalog_reject(
                     ALLELES_PATH,
                     format!("{locus}: dos alelos tienen la misma secuencia"),
@@ -846,7 +864,7 @@ pub fn validate_published_repeat_catalog(
             }
         }
     }
-    Ok(())
+    check_matrix_against_catalog(inputs, metadata, &rows, &alleles, &sequences)
 }
 
 /// Las copias haplotípicas de las poblaciones iniciales **publicadas**:
@@ -862,6 +880,509 @@ fn published_haplotype_copies(effective: &Map<String, Value>) -> Option<u64> {
             let ploidy = population.get("ploidy")?.as_u64()?;
             total.checked_add(individuals.checked_mul(ploidy)?)
         })
+}
+
+// ---------------------------------------------------------------------------
+// La matriz frente al catálogo: absorciones y retiradas (REQ-VAL-64, 03/11)
+// ---------------------------------------------------------------------------
+
+/// Si una fila de la matriz **cabe** en el tracto `start..=end` (base 1,
+/// cerrado), con la regla de REQ-IND-70 transcrita aquí, sin llamar al
+/// productor: un SNV cambia una base suya; una inserción va dentro o en un
+/// borde, `start − 1 ≤ p ≤ end`; una deleción de `k` bases borra solo bases
+/// suyas, `start ≤ p + 1` y `p + k ≤ end`, y no todas (`k < end − start + 1`;
+/// estado intermedio decidido por el responsable el 04/11/2026).
+fn matrix_row_fits(row: &PublishedMatrixVariant<'_>, start: u64, end: u64) -> bool {
+    let position = row.position_1based;
+    match (row.reference.len(), row.alternate.len()) {
+        (1, _) => matrix_row_touches(row, start, end),
+        // Que no borre el tracto entero: estado intermedio decidido por el
+        // responsable el 04/11/2026 (entrega 3 bis del plan de indels).
+        (deleted_plus_anchor, 1) => {
+            let deleted = deleted_plus_anchor as u64 - 1;
+            start <= position + 1 && position + deleted <= end && deleted < end + 1 - start
+        }
+        _ => false,
+    }
+}
+
+/// El tracto de la referencia `bases[start..=end]` (base 1) con la fila
+/// aplicada, con aritmética de aquí. `None` si la fila no casa con las bases.
+fn apply_row_to_tract(
+    bases: &[u8],
+    start: u64,
+    end: u64,
+    row: &PublishedMatrixVariant<'_>,
+) -> Option<Vec<u8>> {
+    let tract = bases.get(usize::try_from(start - 1).ok()?..usize::try_from(end).ok()?)?;
+    // El intervalo `REF` de la fila sobre la secuencia, para comprobar que
+    // casa con la referencia publicada.
+    let first = usize::try_from(row.position_1based.checked_sub(1)?).ok()?;
+    if bases.get(first..first + row.reference.len())? != row.reference.as_bytes() {
+        return None;
+    }
+    // La fila cabe: lo que cambia está dentro del tracto. Se rehace el tramo
+    // de la base de anclaje al final del tracto o de la fila y se recorta.
+    let low = row.position_1based.min(start);
+    let high = (row.position_1based + row.reference.len() as u64 - 1).max(end);
+    let mut span = bases
+        .get(usize::try_from(low - 1).ok()?..usize::try_from(high).ok()?)?
+        .to_vec();
+    let offset = usize::try_from(row.position_1based - low).ok()?;
+    span.splice(offset..offset + row.reference.len(), row.alternate.bytes());
+    let head = usize::try_from(start - low).ok()?;
+    let tail = usize::try_from(high - end).ok()?;
+    let allele = span.get(head..span.len().checked_sub(tail)?)?.to_vec();
+    // Lo que queda fuera del tracto no puede haber cambiado.
+    (span[..head] == bases[usize::try_from(low - 1).ok()?..usize::try_from(start - 1).ok()?]
+        && tract != allele.as_slice())
+    .then_some(allele)
+}
+
+/// **Exige que las filas de la matriz y el catálogo cuadren** (REQ-VAL-64,
+/// nota del 03/11/2026), con la regla de tocar y la de caber reescritas aquí,
+/// contra el FASTA final y sin llamar al productor:
+///
+/// - las filas se agrupan en loci compuestos con la regla de DTC-105 (sus
+///   `REF` con ancla comparten una base, de forma transitiva), escrita aquí;
+/// - **cada absorción** de `absorbed_variants` nombra una fila de la matriz y
+///   un locus publicado; el locus compuesto de esa fila toca ese tracto y
+///   ningún otro (contando los retirados), y todas sus filas caben en él;
+/// - **todo** locus compuesto que toca un locus publicado está absorbido en
+///   él, fila a fila: lo que no cabe no puede seguir junto a un locus del
+///   catálogo;
+/// - en cada locus y población, los absorbidos suman como mucho 1 más la
+///   tolerancia publicada (DTC-049, decisión del 03/11/2026);
+/// - **cada alelo `population_snvs`** de la tabla o de `repeat_loci` es el
+///   tracto del FASTA con su fila aplicada, y hay exactamente uno por
+///   absorción; **cada alelo `direct_event`** es el tracto con los cambios de
+///   base escritos a mano que nombra aplicados;
+/// - **cada tramo retirado por una fila de la matriz** lo toca y no cabe: su
+///   locus compuesto toca otro tracto o tiene una fila que no cabe, o los que
+///   caben suman más de 1 más la tolerancia en alguna población;
+/// - la lista de absorciones y sus dos limitaciones aparecen juntas, y solo si
+///   hay absorciones.
+///
+/// **Lo que no puede comprobar:** el reparto por población del abanico, que
+/// no se publica como número (DP-IND-20); solo que los absorbidos no pasen de
+/// 1, que es lo que lo hace posible.
+#[allow(clippy::too_many_lines)]
+fn check_matrix_against_catalog(
+    inputs: &PublishedCatalogInputs<'_>,
+    metadata: &Map<String, Value>,
+    rows: &[Row<'_>],
+    alleles: &[AlleleRow<'_>],
+    sequences: &BTreeMap<&str, (usize, &[u8])>,
+) -> Result<(), Diagnostic> {
+    let tolerance = inputs
+        .effective
+        .get("normalization")
+        .and_then(|value| value.get("tolerance"))
+        .and_then(Value::as_f64)
+        .ok_or_else(|| {
+            catalog_reject(
+                METADATA_PATH,
+                "la efectiva no publica la tolerancia de la normalización",
+            )
+        })?;
+    // Las variantes de la matriz, una vez cada una, y sus frecuencias por
+    // población.
+    let mut variants: BTreeMap<&str, PublishedMatrixVariant<'_>> = BTreeMap::new();
+    let mut frequencies: BTreeMap<&str, Vec<(&str, f64)>> = BTreeMap::new();
+    for row in inputs.matrix_variants {
+        variants.entry(row.variant_id).or_insert(*row);
+        frequencies
+            .entry(row.variant_id)
+            .or_default()
+            .push((row.population_id, row.alt_af));
+    }
+    // Loci compuestos: por secuencia y ancla, uniendo mientras el `REF` con
+    // ancla de una fila empiece en o antes del final del tramo abierto.
+    let mut ordered: Vec<&PublishedMatrixVariant<'_>> = variants.values().collect();
+    ordered.sort_by(|left, right| {
+        (left.sequence_id, left.position_1based).cmp(&(right.sequence_id, right.position_1based))
+    });
+    let mut composite_of: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut composites: Vec<Vec<&PublishedMatrixVariant<'_>>> = Vec::new();
+    let mut open: Option<(&str, u64)> = None;
+    for row in ordered {
+        let last = row.position_1based + row.reference.len() as u64 - 1;
+        match open {
+            Some((sequence_id, end))
+                if sequence_id == row.sequence_id && row.position_1based <= end =>
+            {
+                open = Some((sequence_id, end.max(last)));
+            }
+            _ => {
+                composites.push(Vec::new());
+                open = Some((row.sequence_id, last));
+            }
+        }
+        composite_of.insert(row.variant_id, composites.len() - 1);
+        if let Some(composite) = composites.last_mut() {
+            composite.push(row);
+        }
+    }
+    // Los tractos que una fila puede tocar: los del catálogo publicado y los
+    // retirados (un retirado sigue siendo un microsatélite a efectos de tocar
+    // dos).
+    let retired_entries = array(metadata.get("retired_tracts"), "retired_tracts")?;
+    let mut tracts: Vec<(&str, u64, u64, Option<&str>)> = rows
+        .iter()
+        .map(|row| (row.sequence_id, row.start, row.end, Some(row.id)))
+        .collect();
+    for entry in retired_entries {
+        let tract = read_tract(entry, "retired_tracts")?;
+        tracts.push((tract.sequence_id, tract.start, tract.end, None));
+    }
+    tracts.sort_unstable();
+    // Los tractos no se solapan, así que ordenados por inicio también lo van
+    // por final: cada fila mira solo la ventana que puede tocar (todo tracto
+    // tocado acaba en o después de su ancla), sin recorrer el catálogo.
+    let touched_by = |row: &PublishedMatrixVariant<'_>| -> Vec<usize> {
+        let reach = row.reference.len().max(row.alternate.len()) as u64 + 1;
+        let first = tracts.partition_point(|(sequence_id, _, end, _)| {
+            (*sequence_id, *end) < (row.sequence_id, row.position_1based)
+        });
+        tracts[first..]
+            .iter()
+            .enumerate()
+            .take_while(|(_, (sequence_id, start, ..))| {
+                *sequence_id == row.sequence_id && *start <= row.position_1based + reach
+            })
+            .filter(|(_, (_, start, end, _))| matrix_row_touches(row, *start, *end))
+            .map(|(offset, _)| first + offset)
+            .collect()
+    };
+    // Por locus compuesto: los tractos que toca y si cabe en el único.
+    let mut composite_tracts: Vec<std::collections::BTreeSet<usize>> =
+        vec![std::collections::BTreeSet::new(); composites.len()];
+    for (index, composite) in composites.iter().enumerate() {
+        for row in composite {
+            composite_tracts[index].extend(touched_by(row));
+        }
+    }
+    let fits = |composite: usize, tract: usize| {
+        let (_, start, end, _) = tracts[tract];
+        composite_tracts[composite].len() == 1
+            && composite_tracts[composite].contains(&tract)
+            && composites[composite]
+                .iter()
+                .all(|row| matrix_row_fits(row, start, end))
+    };
+    // Búsquedas por clave, no recorridos: con una matriz de un VCF real puede
+    // haber miles de absorciones frente a decenas de miles de loci.
+    let tract_lookup: BTreeMap<(&str, u64, u64), usize> = tracts
+        .iter()
+        .enumerate()
+        .map(|(index, (sequence_id, start, end, _))| ((*sequence_id, *start, *end), index))
+        .collect();
+    let tract_index = |sequence_id: &str, start: u64, end: u64| {
+        tract_lookup.get(&(sequence_id, start, end)).copied()
+    };
+    let row_by_id: BTreeMap<&str, &Row<'_>> = rows.iter().map(|row| (row.id, row)).collect();
+    let mut composites_by_tract: Vec<Vec<usize>> = vec![Vec::new(); tracts.len()];
+    for (composite, touched) in composite_tracts.iter().enumerate() {
+        for tract in touched {
+            composites_by_tract[*tract].push(composite);
+        }
+    }
+
+    // --- Las absorciones ---------------------------------------------------
+    let absorbed_value = metadata.get("absorbed_variants");
+    let limitations = metadata.get("absorption_limitations");
+    if absorbed_value.is_some() != limitations.is_some() {
+        return Err(catalog_reject(
+            METADATA_PATH,
+            "absorbed_variants y absorption_limitations no aparecen juntas",
+        ));
+    }
+    if let Some(limitations) = limitations
+        && limitations != &json!(ABSORPTION_LIMITATIONS)
+    {
+        return Err(catalog_reject(
+            METADATA_PATH,
+            "las limitaciones de la absorción no son las del contrato, palabra por palabra",
+        ));
+    }
+    let mut absorbed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    if let Some(value) = absorbed_value {
+        let entries = array(Some(value), "absorbed_variants")?;
+        if entries.is_empty() {
+            return Err(catalog_reject(
+                METADATA_PATH,
+                "absorbed_variants aparece vacía: sin absorciones no se publica",
+            ));
+        }
+        for entry in entries {
+            let fields = object(Some(entry), "absorbed_variants")?;
+            let locus_id = text(fields.get("locus_id"), "absorbed_variants.locus_id")?;
+            let sequence_id = text(fields.get("sequence_id"), "absorbed_variants.sequence_id")?;
+            let start = unsigned(fields.get("start"), "absorbed_variants.start")?;
+            let end = unsigned(fields.get("end"), "absorbed_variants.end")?;
+            let variant = object(fields.get("variant"), "absorbed_variants.variant")?;
+            let variant_id = text(variant.get("id"), "variant.id")?;
+            let position = unsigned(variant.get("position"), "variant.position")?;
+            if text(variant.get("source"), "variant.source")? != "population_snvs" {
+                return Err(catalog_reject(
+                    METADATA_PATH,
+                    format!("{locus_id}: una absorción no viene de la matriz"),
+                ));
+            }
+            let published = row_by_id.get(locus_id).is_some_and(|row| {
+                row.sequence_id == sequence_id && row.start == start && row.end == end
+            });
+            let Some(row) = variants
+                .get(variant_id)
+                .filter(|row| row.sequence_id == sequence_id && row.position_1based == position)
+            else {
+                return Err(catalog_reject(
+                    METADATA_PATH,
+                    format!(
+                        "{locus_id}: no hay ninguna fila {variant_id} de la matriz en \
+                         {sequence_id}:{position}"
+                    ),
+                ));
+            };
+            let tract = tract_index(sequence_id, start, end).filter(|_| published);
+            let Some(tract) = tract else {
+                return Err(catalog_reject(
+                    METADATA_PATH,
+                    format!(
+                        "{locus_id}: la absorción de {variant_id} no nombra un locus publicado"
+                    ),
+                ));
+            };
+            let composite = composite_of[variant_id];
+            if !matrix_row_touches(row, start, end) {
+                return Err(catalog_reject(
+                    METADATA_PATH,
+                    format!("{locus_id}: la fila absorbida {variant_id} no toca el tracto"),
+                ));
+            }
+            if !fits(composite, tract) {
+                return Err(catalog_reject(
+                    METADATA_PATH,
+                    format!(
+                        "{locus_id}: la fila absorbida {variant_id} no cabe en el tracto: su locus \
+                         compuesto toca otro tracto o tiene una fila que no cabe"
+                    ),
+                ));
+            }
+            absorbed.entry(locus_id).or_default().push(variant_id);
+        }
+    }
+    // Todo locus compuesto que toca un locus publicado está absorbido en él.
+    for (index, composite) in composites.iter().enumerate() {
+        for &tract in &composite_tracts[index] {
+            let Some(locus_id) = tracts[tract].3 else {
+                continue;
+            };
+            for row in composite {
+                if !absorbed
+                    .get(locus_id)
+                    .is_some_and(|ids| ids.contains(&row.variant_id))
+                {
+                    return Err(catalog_reject(
+                        METADATA_PATH,
+                        format!(
+                            "{locus_id}: la fila {} de la matriz toca el locus publicado y no está \
+                             absorbida en él",
+                            row.variant_id
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    // La suma por población de los absorbidos de cada locus.
+    let excess = |ids: &[&str]| {
+        // Suma compensada de Neumaier, escrita aquí: la que DTC-049 fija.
+        let mut sums: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+        for id in ids {
+            for (population, value) in frequencies.get(id).map_or(&[][..], Vec::as_slice) {
+                let (sum, compensation) = sums.entry(population).or_insert((0.0, 0.0));
+                let next = *sum + value;
+                *compensation += if sum.abs() >= value.abs() {
+                    (*sum - next) + value
+                } else {
+                    (value - next) + *sum
+                };
+                *sum = next;
+            }
+        }
+        sums.into_iter()
+            .map(|(population, (sum, compensation))| (population, sum + compensation))
+            .find(|(_, sum)| *sum - 1.0 > tolerance)
+            .map(|(population, sum)| format!("{sum} en la población {population}"))
+    };
+    for (locus_id, ids) in &absorbed {
+        if let Some(sum) = excess(ids) {
+            return Err(catalog_reject(
+                METADATA_PATH,
+                format!("{locus_id}: los absorbidos suman {sum}, más que 1 más la tolerancia"),
+            ));
+        }
+    }
+
+    // --- Los alelos absorbidos y `direct_event` -------------------------------
+    let declared_alleles = inputs
+        .effective
+        .get("repeat_loci")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .flat_map(|locus| {
+            let id = locus.get("id").and_then(Value::as_str).unwrap_or_default();
+            locus
+                .get("alleles")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(move |allele| {
+                    (
+                        id,
+                        allele
+                            .get("origin")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        allele
+                            .get("sequence")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        allele.get("variant_id").and_then(Value::as_str),
+                    )
+                })
+        });
+    let table_alleles = alleles
+        .iter()
+        .map(|row| (row.locus_id, row.origin, row.sequence, row.variant_id));
+    let direct_events = inputs
+        .effective
+        .get("direct_events")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut seen_absorbed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (locus_id, origin, sequence, variant_id) in table_alleles.chain(declared_alleles) {
+        if !matches!(origin, "population_snvs" | "direct_event") {
+            continue;
+        }
+        // **Inalcanzable** desde el juez completo: los loci de la tabla de
+        // alelos ya se exigieron iguales a los detectados de la tabla del
+        // catálogo, y los de `repeat_loci` de la efectiva, a sus declarados.
+        // Se deja como red: sin ella, un alelo huérfano pasaría sin juzgar.
+        let Some(row) = row_by_id.get(locus_id).copied() else {
+            return Err(catalog_reject(
+                ALLELES_PATH,
+                format!("{locus_id}: un alelo {origin} de un locus que no está en el catálogo"),
+            ));
+        };
+        let (_, bases) = locate(sequences, row.sequence_id, row.start, row.end, ALLELES_PATH)?;
+        let variant_id = variant_id.unwrap_or_default();
+        let expected = if origin == "population_snvs" {
+            seen_absorbed.entry(locus_id).or_default().push(variant_id);
+            variants
+                .get(variant_id)
+                .and_then(|variant| apply_row_to_tract(bases, row.start, row.end, variant))
+        } else {
+            // **Cada** evento que nombra, aplicado solo al tracto, da el alelo:
+            // una copia lleva como mucho un cambio escrito por microsatélite
+            // (decidido por el responsable el 04/11/2026), y varios
+            // identificadores son copias distintas con el mismo cambio.
+            let original = bases
+                .get(usize::try_from(row.start - 1).unwrap_or(usize::MAX)..)
+                .and_then(|rest| rest.get(..usize::try_from(row.end - row.start + 1).ok()?))
+                .map(<[u8]>::to_vec);
+            let mut agreed = original.clone();
+            for id in variant_id.split(',') {
+                let event = direct_events.iter().find(|event| {
+                    event.get("kind").and_then(Value::as_str) == Some("snp")
+                        && event.get("event_id").and_then(Value::as_str) == Some(id)
+                        && event.get("contig").and_then(Value::as_str) == Some(row.sequence_id)
+                });
+                let change = event.and_then(|event| {
+                    let position = event.get("position_1based")?.as_u64()?;
+                    let alternate = event.get("alt")?.as_str()?.bytes().next()?;
+                    (row.start <= position && position <= row.end)
+                        .then(|| (usize::try_from(position - row.start).ok(), alternate))
+                });
+                let alone = match (original.clone(), change) {
+                    (Some(mut tract), Some((Some(offset), alternate))) => {
+                        tract[offset] = alternate;
+                        Some(tract)
+                    }
+                    _ => None,
+                };
+                if alone.as_deref() != Some(sequence.as_bytes()) {
+                    agreed = None;
+                }
+            }
+            agreed.map(|_| sequence.as_bytes().to_vec())
+        };
+        if expected.as_deref() != Some(sequence.as_bytes()) {
+            return Err(catalog_reject(
+                ALLELES_PATH,
+                format!(
+                    "{locus_id}: el alelo {origin} {variant_id} no es el tracto del FASTA final con \
+                     su variante aplicada"
+                ),
+            ));
+        }
+    }
+    let mut published_absorbed = absorbed.clone();
+    for ids in published_absorbed.values_mut() {
+        ids.sort_unstable();
+    }
+    for ids in seen_absorbed.values_mut() {
+        ids.sort_unstable();
+    }
+    if published_absorbed != seen_absorbed {
+        return Err(catalog_reject(
+            ALLELES_PATH,
+            "los alelos population_snvs no son, uno a uno, las absorciones del metadato",
+        ));
+    }
+
+    // --- Las retiradas por la matriz -----------------------------------------
+    for entry in retired_entries {
+        let tract = read_tract(entry, "retired_tracts")?;
+        let variant = object(entry.get("variant"), "retired_tracts.variant")?;
+        if text(variant.get("source"), "variant.source")? != "population_snvs" {
+            continue;
+        }
+        let variant_id = text(variant.get("id"), "variant.id")?;
+        let Some(index) = tract_index(tract.sequence_id, tract.start, tract.end) else {
+            continue;
+        };
+        // La existencia y el toque de la fila los exige el recorrido de los
+        // retirados; aquí, que no quepa.
+        let Some(composite) = composite_of.get(variant_id).copied() else {
+            continue;
+        };
+        // Si la fila nombrada cabe, la única retirada legítima es que todo lo
+        // que toca el tracto quepa y sume más de 1: si algo no cabe, la causa
+        // tenía que nombrar eso.
+        if fits(composite, index) {
+            let touching = &composites_by_tract[index];
+            let rows_touching = touching
+                .iter()
+                .flat_map(|other| composites[*other].iter().map(|row| row.variant_id))
+                .collect::<Vec<_>>();
+            if touching.iter().any(|other| !fits(*other, index)) || excess(&rows_touching).is_none()
+            {
+                return Err(catalog_reject(
+                    METADATA_PATH,
+                    format!(
+                        "el tramo {}:{}..{} se retiró por la fila {variant_id}, que cabe en él: \
+                         o algo no cabe y la causa tenía que nombrarlo, o todo cabe sin pasar de 1 \
+                         y tenía que absorberse",
+                        tract.sequence_id, tract.start, tract.end
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,7 +1578,8 @@ pub(crate) struct AlleleRow<'a> {
     pub(crate) allele_index: u64,
     pub(crate) sequence: &'a str,
     pub(crate) origin: &'a str,
-    pub(crate) declared_frequency: f64,
+    /// `None` es el `.` de un alelo absorbido o `direct_event`.
+    pub(crate) declared_frequency: Option<f64>,
     pub(crate) realized_copies: u64,
     /// `None` es el `.` de un locus sin copias sorteadas.
     pub(crate) realized_frequency: Option<f64>,
@@ -1065,6 +1587,9 @@ pub(crate) struct AlleleRow<'a> {
     pub(crate) applied_events: u64,
     pub(crate) unapplied_events: u64,
     pub(crate) vcf_tract_bases_bound: u64,
+    /// El identificador de la fila absorbida o de los eventos de un alelo
+    /// `direct_event`; `None` en los demás.
+    pub(crate) variant_id: Option<&'a str>,
 }
 
 /// Una proporción escrita como decimal: finita y en `[0, 1]`.
@@ -1089,15 +1614,39 @@ pub(crate) fn parse_alleles_table(bytes: &[u8]) -> Result<Vec<AlleleRow<'_>>, Di
         )
     })?;
     let mut lines = body.split('\n');
-    if lines.next() != Some(ALLELES_HEADER) {
-        return Err(catalog_reject(
-            ALLELES_PATH,
-            "la cabecera de la tabla de alelos no es la del contrato",
-        ));
-    }
+    // **La columna `variant_id` existe solo si algún alelo es absorbido o
+    // `direct_event`** (decidido por el responsable el 03/11/2026): las dos
+    // cabeceras valen, y la de catorce exige al menos una fila con
+    // identificador.
+    let with_variant_ids = match lines.next() {
+        Some(header) if header == ALLELES_HEADER => false,
+        Some(header) if header.strip_prefix(ALLELES_HEADER) == Some(ALLELES_VARIANT_ID_SUFFIX) => {
+            true
+        }
+        _ => {
+            return Err(catalog_reject(
+                ALLELES_PATH,
+                "la cabecera de la tabla de alelos no es la del contrato",
+            ));
+        }
+    };
     let mut rows = Vec::new();
     for line in lines {
-        let fields: Vec<&str> = line.split('\t').collect();
+        let mut fields: Vec<&str> = line.split('\t').collect();
+        let variant_id = if with_variant_ids {
+            if fields.len() != 14 {
+                return Err(catalog_reject(
+                    ALLELES_PATH,
+                    format!(
+                        "{}: una fila de la tabla de alelos no tiene catorce columnas",
+                        fields[0]
+                    ),
+                ));
+            }
+            fields.pop().filter(|value| *value != ".")
+        } else {
+            None
+        };
         let [
             locus_id,
             allele_index,
@@ -1147,14 +1696,39 @@ pub(crate) fn parse_alleles_table(bytes: &[u8]) -> Result<Vec<AlleleRow<'_>>, Di
                 format!("{locus_id}: una columna entera no es un entero canónico"),
             ));
         };
-        let (Some(declared_frequency), Some(_effective_frequency)) = (
-            proportion(declared_frequency),
-            proportion(effective_frequency),
-        ) else {
-            return Err(catalog_reject(
-                ALLELES_PATH,
-                format!("{locus_id}: una frecuencia no es un decimal en [0, 1]"),
-            ));
+        // Un absorbido o un `direct_event` lleva `.` en sus frecuencias y su
+        // identificador; los demás, frecuencias y ningún identificador.
+        let by_population = matches!(*origin, "population_snvs" | "direct_event");
+        let declared_frequency = if by_population {
+            if *declared_frequency != "." || *effective_frequency != "." || variant_id.is_none() {
+                return Err(catalog_reject(
+                    ALLELES_PATH,
+                    format!(
+                        "{locus_id}: un alelo de origen {origin} no lleva «.» en sus \
+                         frecuencias o no lleva identificador de variante"
+                    ),
+                ));
+            }
+            None
+        } else {
+            let (Some(declared_frequency), Some(_effective_frequency)) = (
+                proportion(declared_frequency),
+                proportion(effective_frequency),
+            ) else {
+                return Err(catalog_reject(
+                    ALLELES_PATH,
+                    format!("{locus_id}: una frecuencia no es un decimal en [0, 1]"),
+                ));
+            };
+            if variant_id.is_some() {
+                return Err(catalog_reject(
+                    ALLELES_PATH,
+                    format!(
+                        "{locus_id}: un alelo de origen {origin} lleva identificador de variante"
+                    ),
+                ));
+            }
+            Some(declared_frequency)
         };
         let realized_frequency = match *realized_frequency {
             "." => None,
@@ -1179,7 +1753,15 @@ pub(crate) fn parse_alleles_table(bytes: &[u8]) -> Result<Vec<AlleleRow<'_>>, Di
             applied_events,
             unapplied_events,
             vcf_tract_bases_bound,
+            variant_id,
         });
+    }
+    if with_variant_ids && rows.iter().all(|row| row.variant_id.is_none()) {
+        return Err(catalog_reject(
+            ALLELES_PATH,
+            "la tabla de alelos tiene la columna variant_id y ningún alelo absorbido ni \
+             direct_event",
+        ));
     }
     Ok(rows)
 }
@@ -1483,42 +2065,65 @@ mod tests {
     #[test]
     fn the_judge_touch_rule_agrees_with_the_producer_at_every_border() {
         use crate::population_snvs::{CatalogVariant, MatrixVariantKind};
-        let (start, end) = (101_u64, 120_u64);
-        for position in 90..=125_u64 {
-            for length in 1..=5_usize {
-                let insertion = format!("A{}", "C".repeat(length));
-                let deletion = format!("A{}", "C".repeat(length));
-                for (reference, alternate, kind, bases) in [
-                    ("A", "C", MatrixVariantKind::Snv, 0),
-                    (
-                        "A",
-                        insertion.as_str(),
-                        MatrixVariantKind::Insertion,
-                        length,
-                    ),
-                    (deletion.as_str(), "A", MatrixVariantKind::Deletion, length),
-                ] {
-                    let published = PublishedMatrixVariant {
-                        sequence_id: "chr1",
-                        position_1based: position,
-                        variant_id: "VAR",
-                        reference,
-                        alternate,
-                    };
-                    let producer = CatalogVariant {
-                        sequence_id: "chr1",
-                        position_1based: position,
-                        kind,
-                        length: bases as u64,
-                    };
-                    assert_eq!(
-                        matrix_row_touches(&published, start, end),
-                        producer.touches(start - 1, end),
-                        "{position} {reference}>{alternate}"
-                    );
+        // Además del tracto de 20 bases, uno de 4, donde una deleción de 4
+        // borra el tracto entero (no cabe desde el 04/11/2026).
+        for (start, end, longest) in [(101_u64, 120_u64, 5_usize), (101, 104, 6)] {
+            for position in 90..=125_u64 {
+                for length in 1..=longest {
+                    let insertion = format!("A{}", "C".repeat(length));
+                    let deletion = format!("A{}", "C".repeat(length));
+                    for (reference, alternate, kind, bases) in [
+                        ("A", "C", MatrixVariantKind::Snv, 0),
+                        (
+                            "A",
+                            insertion.as_str(),
+                            MatrixVariantKind::Insertion,
+                            length,
+                        ),
+                        (deletion.as_str(), "A", MatrixVariantKind::Deletion, length),
+                    ] {
+                        let published = PublishedMatrixVariant {
+                            sequence_id: "chr1",
+                            position_1based: position,
+                            variant_id: "VAR",
+                            reference,
+                            alternate,
+                            population_id: "P1",
+                            alt_af: 0.5,
+                        };
+                        let producer = CatalogVariant {
+                            sequence_id: "chr1",
+                            position_1based: position,
+                            kind,
+                            length: bases as u64,
+                        };
+                        assert_eq!(
+                            matrix_row_touches(&published, start, end),
+                            producer.touches(start - 1, end),
+                            "{position} {reference}>{alternate}"
+                        );
+                        // La regla de caber (entrega 3), igual en los dos lados.
+                        assert_eq!(
+                            matrix_row_fits(&published, start, end),
+                            producer.fits(start - 1, end),
+                            "caber: {position} {reference}>{alternate}"
+                        );
+                    }
                 }
             }
         }
+        // El borrado del tracto entero, en las dos: no cabe.
+        let whole = PublishedMatrixVariant {
+            sequence_id: "chr1",
+            position_1based: 100,
+            variant_id: "VAR",
+            reference: "ACCCC",
+            alternate: "A",
+            population_id: "P1",
+            alt_af: 0.5,
+        };
+        assert!(matrix_row_touches(&whole, 101, 104) && !matrix_row_fits(&whole, 101, 104));
+        let (start, end) = (101_u64, 120_u64);
         // Y los dos casos que justifican la regla: la deleción de una unidad
         // anclada en la base anterior toca; un SNV en esa base, no.
         let anchored = |reference, alternate| PublishedMatrixVariant {
@@ -1527,6 +2132,8 @@ mod tests {
             variant_id: "VAR",
             reference,
             alternate,
+            population_id: "P1",
+            alt_af: 0.5,
         };
         assert!(matrix_row_touches(&anchored("GCA", "G"), start, end));
         assert!(!matrix_row_touches(&anchored("G", "T"), start, end));
