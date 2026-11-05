@@ -1849,6 +1849,18 @@ microsatélites.*
     independiente, como las anteriores; `SUBSEED_CATALOG_VERSION` sigue en
     `"10"` y las huellas 1, 2 y 7 no se mueven. **Debe fallar contra:**
     alterar una fila existente del catálogo (la prueba de vectores la caza).
+  - *Estado del 05/11/2026 (implementador), pendiente de revisión:* cuatro
+    filas nuevas detrás de todas las de `subseed-scopes-v10.tsv`, con
+    derivación 2: `matrix_indel_count` y `matrix_indel_anchor_selection`
+    (escenario y referencia, como sus homólogos de SNV) y `matrix_indel_shape`
+    y `matrix_insertion_content` (escenario, referencia, secuencia, posición
+    del ancla y su base, que se conocen antes de sortear la forma). Vectores
+    con el material escrito a mano y `blake3` 1.8.6 en un proyecto aparte; la
+    prueba de vectores los rehace con su oráculo independiente y otra pide
+    cada subsemilla a `derive_subseed`, la que usa el generador. Huella del
+    fichero reescrita con la decisión en `tests/subseed_derivation.rs` (cambia
+    también la línea `scope_derivation_versions`). `SUBSEED_CATALOG_VERSION`
+    sigue en `"10"`; huellas 1, 2 y 7 intactas.
 - ☐ **F2.2.30.** Generador normalizado por construcción, sin tocar
   microsatélites.
   - Depende de: F2.2.16, F2.2.18, F2.2.29.
@@ -1866,6 +1878,28 @@ microsatélites.*
     solo `[s, e)` para los *indels* (la deleción alineada en la base anterior
     se cuela). Recuento exacto conservado; sin *indels* declarados, huellas 1,
     6 y 7 intactas.
+  - *Estado del 05/11/2026 (implementador), pendiente de revisión:* el
+    generador está en `generate_indel_loci` y `generated_indel_alleles`
+    (`src/population_snvs.rs`); la selección de anclas comparte con los SNV
+    la misma selección estática (`select_weighted_positions`, extraída sin
+    cambiar un byte: huellas 1, 2, 6 y 7 intactas). Pruebas en
+    `tests/population_indels_generation.rs` (homopolímeros con un
+    normalizador independiente; tractos que cubren el 40 % con la regla de
+    tocar reescrita y dos semillas) y, con detección de verdad, en
+    `tests/population_indels_generation_config.rs`. **Decisiones menores
+    tomadas aquí:** (1) un ancla en `[s − 1, e)` queda excluida para toda
+    clase, como dice DTC-106, aunque una deleción anclada en la última base
+    del tracto no lo tocaría con la regla; (2) la longitud de la deleción se
+    condiciona al tracto siguiente llamando a la regla única
+    (`CatalogVariant::touches`); (3) si no cabe ninguna deleción, el *indel*
+    es inserción **sin sortear la clase**; (4) la inserción toma su longitud
+    de la geométrica entera y sus bases con `uniform-u64-below-v1`, en el
+    ámbito de contenido; (5) la última base de la secuencia se excluye como
+    ancla de todo *indel*, también de una inserción, aunque DTC-106 solo lo
+    dice de la deleción: detrás de ella no cabe una inserción (REQ-IND-40/41).
+    *Ronda 2 (05/11/2026):* con densidades altas, la cota del locus compuesto
+    (REQ-IND-71) puede rechazar una matriz generada según la semilla; anotado
+    en DTC-106, sin publicarlo entre las limitaciones.
 - ☐ **F2.2.31.** Reparto por el resto y su auditoría.
   - Depende de: F2.2.30.
   - Procede de: DP-IND-08.
@@ -1875,6 +1909,22 @@ microsatélites.*
     pasa de 1 y la preparación rechaza → la prueba muere. Comprobar también
     que existe al menos un locus compuesto en la salida, o la prueba no prueba
     nada.
+  - *Estado del 05/11/2026 (implementador), pendiente de revisión:*
+    `split_overlapping_frequencies` agrupa con la misma función que la
+    normalización (`composite_locus_keys`) y reparte en el orden de la matriz;
+    la auditoría se publica en el bloque `generated_indels` del enlace de la
+    matriz, en la efectiva y en el manifiesto (frecuencia sorteada y
+    efectiva de cada alelo), y el juez de los recursos publicados comprueba
+    que cada efectiva es la del TSV y cumple la fórmula. **Decisiones
+    menores:** (1) en modo `exact`, la asignación de componentes del espectro
+    es **una** para SNV e *indels* —la permutación existente sobre todos los
+    `variant_id`—, porque el plan no añade un ámbito de asignación propio; en
+    ese modo, declarar *indels* cambia qué componente recibe cada SNV, y en
+    el estocástico no (**ratificado por el responsable el 05/11/2026**, nota
+    de DTC-106); (2) caso límite declarado en el código: con un alelo
+    anterior de frecuencia 1 (componente `fixed`) el resto es cero, y un alelo
+    que quede a cero en todas las poblaciones deja de unir loci en la
+    normalización posterior; la suma sigue sin pasar de 1.
 - ☐ **F2.2.32.** Documento general y configuración efectiva.
   - Depende de: F2.2.30.
   - Procede de: DP-IND-09, REQ-CONF-129.
@@ -1884,6 +1934,36 @@ microsatélites.*
   - Se comprueba con: `generate.indels` se admite en v2 y en v4 y llega igual a
     la efectiva; un campo desconocido dentro de la tabla se rechaza; validador
     de esquemas externo en Python.
+  - *Estado del 05/11/2026 (implementador), pendiente de revisión:* la tabla
+    se lee en `parse_generated_indels` (`src/adapters.rs`) y llega a
+    `PopulationSnvsGenerationConfig::indels`; los dominios los juzga
+    `validate_generated_indels`. Esquemas retocados in situ: el general v2 y
+    v4 (la tabla, con el mismo campo de cantidad que el padre), y la efectiva
+    v4 y v6 y el manifiesto v4 y v6 (el bloque `generated_indels`, solo en una
+    matriz generada); sus huellas en `tests/f5_0_1_config_admission.rs` y
+    `tests/repeat_locus_contract.rs` se recongelaron con nota. El bloque
+    publica el recuento declarado y su campo, lo declarado y lo efectivo de
+    cada parámetro de forma, la cita y los tres avisos de los valores por
+    omisión, las cuatro limitaciones declaradas, el recuento sorteado y el
+    reparto por el resto; sin la tabla no aparece y los bytes no cambian.
+    *Ronda 2 (05/11/2026), por la revisión:* el juez exige además que cada
+    valor del reparto sea una fila del TSV de su población (variante,
+    posición, `ref` y `alt`), que ninguna fila se reparta dos veces, que cada
+    grupo sea el tramo de sus filas en orden canónico y que todo locus
+    compuesto del TSV de más de una fila esté entero en el reparto de su
+    población; y los esquemas cierran el bloque (recuento exacto entero,
+    cuatro limitaciones, longitud máxima 49). *Verificación de la raíz
+    (05/11/2026):* por decisión del responsable, el bloque publica una
+    **quinta limitación**, la cota del locus compuesto (REQ-IND-71), que
+    puede rechazar según la semilla una matriz generada con densidades
+    altas; los esquemas pasan a cinco. Tres casos más en la prueba del juez
+    (dos loci en un grupo, un grupo de dos filas quitado, dos valores de la
+    misma posición fuera de orden), por tres mutaciones de la raíz que
+    sobrevivían.
+    **Decisión menor:** «el mismo campo que el padre» se lee literal: con
+    `mean_loci` en el padre, la tabla declara `mean_loci`, no
+    `mean_density_per_base`. **Lo que el juez no puede comprobar:** la
+    frecuencia sorteada, que no viaja en ningún otro fichero.
 - ☐ **F2.2.33.** Paridad Marimo.
   - Depende de: F2.2.32.
   - Procede de: hoja de ruta §2.9 y §7; REQ-UI-14.
@@ -1895,6 +1975,16 @@ microsatélites.*
     equivalencia UI→TOML→configuración efectiva; marimo `check --strict`; la
     versión del documento la sigue decidiendo solo la sección de
     microsatélites (`ui/config_editor.py:2823`).
+  - *Estado del 05/11/2026 (implementador), pendiente de revisión:* controles
+    de la tabla en `ui/gps_app.py` (la cantidad con el campo del padre; los
+    tres parámetros de forma en blanco toman los valores por omisión), que
+    forma `population_snvs_indels_from_controls` (`ui/config_editor.py`); y
+    una vista previa de la matriz suministrada, `supplied_matrix_preview`, que
+    agrupa sus filas en loci compuestos por población, con la regla de
+    actividad de Rust, y da sus sumas, sin juzgar nada contra la referencia.
+    Pruebas en `tests_ui/test_population_snvs_editor.py` y
+    `tests_ui/test_ui_contract.py` (equivalencia UI→TOML→efectiva con
+    *indels*, versión 2 del documento sin microsatélites).
 
 > Revisión de la entrega 4.
 

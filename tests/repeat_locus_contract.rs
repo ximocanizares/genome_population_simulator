@@ -1697,7 +1697,12 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
         ),
         (
             "config-general-v2.schema.json",
-            "29bd4aeec6663f7a7f08095a075e4a71ffca216a803d8aa4f35c0d5130c84740",
+            // Retocada a propósito el 05/11/2026 (DTC-106, regla de la etapa
+            // alfa; entrega 4 del plan de indels poblacionales): admite la
+            // tabla `[population_snvs.generate.indels]`, con el mismo campo de
+            // cantidad que el padre. Era
+            // 29bd4aeec6663f7a7f08095a075e4a71ffca216a803d8aa4f35c0d5130c84740.
+            "09c671b2a0cd1a7876997d9717386355a94f03e15a1b8c612606c70f417c7d30",
         ),
         (
             "config-general-v3.schema.json",
@@ -1733,7 +1738,20 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
             // compuesto y cada alelo expresado sobre él, cadenas de A/C/G/T
             // en lugar del enumerado de una base. Era
             // fdc9f9af28bee02adf2e0ecaa9230f9db736de6228c03b68e699c8336c7a9553.
-            "735ff7bd613c75b7cd58549bb4aa1680de6a788a5527750fbd887d693c51bff8",
+            // Y el 05/11/2026, en la entrega 4 del plan de indels poblacionales
+            // (DTC-106, REQ-MAN-91, regla de la etapa alfa): el enlace de la
+            // matriz admite el bloque `generated_indels` de una matriz
+            // generada con indels. Era
+            // 735ff7bd613c75b7cd58549bb4aa1680de6a788a5527750fbd887d693c51bff8.
+            // Y otra vez el 05/11/2026, en la segunda ronda de la entrega 4: el
+            // bloque `generated_indels` se cierra (recuento exacto entero,
+            // cuatro limitaciones, longitud máxima 49). Era
+            // a8ebcc632998e4a47122a8bc1980981cf3dfde5f1656cb08993db36d2434ce20.
+            // Y otra vez el 05/11/2026, en la verificación de la entrega 4: el
+            // bloque `generated_indels` publica cinco limitaciones (la quinta, la
+            // cota del locus compuesto, decidida por el responsable). Era
+            // 21185e7718964ca2305150b9dc8374b0be9221dd8a11bf97a7c2e34df6d43ba5.
+            "84fb721736b977377ba4bd4c66318ea1c96843aa66b3253ecc19d695157609e3",
         ),
         (
             "effective-config-v5.schema.json",
@@ -1776,7 +1794,18 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
             // efectiva v4 en la entrega 2 (estadísticas por locus compuesto,
             // DTC-105): era
             // 57893469f161aeacccaa35d273dcdac0a140097c18bb98452ca59a0d21857c9f.
-            "8c7941beb1b089c79d2ce6d6d649282cbf8ef70c01f22c8cb2caa8785cc67e44",
+            // Y una cuarta vez el 05/11/2026, por la misma razón que la
+            // efectiva v4 en la entrega 4 (bloque `generated_indels`,
+            // DTC-106): era
+            // 8c7941beb1b089c79d2ce6d6d649282cbf8ef70c01f22c8cb2caa8785cc67e44.
+            // Y una quinta vez el 05/11/2026, por la misma razón que la
+            // efectiva v4 en la segunda ronda de la entrega 4: era
+            // a6bc64667bc2afa45bd791ff926e259099ad3602300d5a1771b5a39268263da0.
+            // Y otra vez el 05/11/2026, en la verificación de la entrega 4: el
+            // bloque `generated_indels` publica cinco limitaciones (la quinta, la
+            // cota del locus compuesto, decidida por el responsable). Era
+            // 52caa32f9ff329cb6889d6ca3dbcb28feb6b94892cc7c7581c8ac826ee176823.
+            "1354112ae370bb59e435ca2ddadb194d09e8eef9e4405ad0d2954b4d5b470f2b",
         ),
         (
             "manifest-general-v5.schema.json",

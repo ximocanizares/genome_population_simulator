@@ -283,6 +283,39 @@ pub enum RuntimeSubseedScope<'a> {
         reference_id: &'a str,
         locus_id: &'a str,
     },
+    /// Recuento de los *indels* de la matriz generada (DTC-106), separado del
+    /// de los SNV: declarar *indels* no mueve el recuento de los SNV. Lo
+    /// consume `poisson-count-v1`; con recuento exacto no se abre.
+    MatrixIndelCount {
+        scenario_id: &'a str,
+        reference_id: &'a str,
+    },
+    /// Selección de las anclas de los *indels* de la matriz (DTC-106): la
+    /// misma selección estática sin reemplazo de los SNV, con su propio flujo.
+    MatrixIndelAnchorSelection {
+        scenario_id: &'a str,
+        reference_id: &'a str,
+    },
+    /// Clase y longitud del *indel* de un ancla (DTC-106), con
+    /// `categorical-f64-v1`. Se identifica por el ancla y su base, que se
+    /// conocen antes de sortear la forma, como el `ALT` de un SNV.
+    MatrixIndelShape {
+        scenario_id: &'a str,
+        reference_id: &'a str,
+        sequence_id: &'a str,
+        position_1based: u64,
+        reference_base: &'a str,
+    },
+    /// Bases de la inserción de un ancla (DTC-106), con
+    /// `uniform-u64-below-v1`; separado de la forma para que el contenido no
+    /// dependa de cuántas palabras consumió el sorteo de la longitud.
+    MatrixInsertionContent {
+        scenario_id: &'a str,
+        reference_id: &'a str,
+        sequence_id: &'a str,
+        position_1based: u64,
+        reference_base: &'a str,
+    },
 }
 
 pub const F1_ACTIVE_SUBSEED_SCOPES: [&str; 2] = ["reference_generation", "reference_reduction"];
@@ -634,6 +667,56 @@ pub fn derive_subseed(
                 ("scenario_id", scenario_id),
                 ("reference_id", reference_id),
                 ("locus_id", locus_id),
+            ],
+        )?,
+        RuntimeSubseedScope::MatrixIndelCount {
+            scenario_id,
+            reference_id,
+        } => canonical_material_v2(
+            root,
+            "matrix_indel_count",
+            &[("scenario_id", scenario_id), ("reference_id", reference_id)],
+        )?,
+        RuntimeSubseedScope::MatrixIndelAnchorSelection {
+            scenario_id,
+            reference_id,
+        } => canonical_material_v2(
+            root,
+            "matrix_indel_anchor_selection",
+            &[("scenario_id", scenario_id), ("reference_id", reference_id)],
+        )?,
+        RuntimeSubseedScope::MatrixIndelShape {
+            scenario_id,
+            reference_id,
+            sequence_id,
+            position_1based,
+            reference_base,
+        } => canonical_material_v2(
+            root,
+            "matrix_indel_shape",
+            &[
+                ("scenario_id", scenario_id),
+                ("reference_id", reference_id),
+                ("sequence_id", sequence_id),
+                ("position_1based", &position_1based.to_string()),
+                ("ref", reference_base),
+            ],
+        )?,
+        RuntimeSubseedScope::MatrixInsertionContent {
+            scenario_id,
+            reference_id,
+            sequence_id,
+            position_1based,
+            reference_base,
+        } => canonical_material_v2(
+            root,
+            "matrix_insertion_content",
+            &[
+                ("scenario_id", scenario_id),
+                ("reference_id", reference_id),
+                ("sequence_id", sequence_id),
+                ("position_1based", &position_1based.to_string()),
+                ("ref", reference_base),
             ],
         )?,
     };

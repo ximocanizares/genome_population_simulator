@@ -265,10 +265,18 @@ fn published_catalogs_are_immutable_and_v8_has_an_independent_oracle() {
     );
     verify_catalog_with_independent_oracle(v9, F2_DERIVATION_VERSION);
 
+    // Huella del fichero reescrita el 05/11/2026, con decisión escrita (DTC-071,
+    // nota del 03/11/2026; DTC-106; paso F2.2.29 del plan de *indels*
+    // poblacionales): la regla de la etapa alfa amplía el catálogo vigente **en
+    // su versión** con los cuatro ámbitos del generador de *indels* de la
+    // matriz. Ninguna fila anterior cambia —lo exigen el prefijo y el oráculo de
+    // abajo— y cambia también la línea `scope_derivation_versions`, que nombra
+    // los ámbitos nuevos. Hasta ese día la huella era
+    // `9509f6930124f09c27ba78498b79c68b8e6bcb4308c6bf163d1b346101057ee0`.
     let v10 = include_str!("../catalogs/subseed-scopes-v10.tsv");
     assert_eq!(
         encode_hex(&Sha256::digest(v10.as_bytes())),
-        "9509f6930124f09c27ba78498b79c68b8e6bcb4308c6bf163d1b346101057ee0"
+        "dcb5ef6389e941cf2fb37c0f102ef37bcba834278c6726ca0a8776204129700f"
     );
     assert!(v10.starts_with(
         "# derivation_versions=1,2\n# catalog_version=10\n# context=genome_population_simulator/v1/subseed\n"
@@ -278,13 +286,141 @@ fn published_catalogs_are_immutable_and_v8_has_an_independent_oracle() {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect::<Vec<_>>();
     assert_eq!(&v10_rows[..v9_rows.len()], v9_rows);
-    assert_eq!(v10_rows.len(), v9_rows.len() + 1);
-    assert!(
-        v10_rows
-            .last()
-            .is_some_and(|row| row.starts_with("initial_repeat_slippage|"))
+    // El deslizamiento biológico nació con la v10; los cuatro ámbitos del
+    // generador de *indels* de la matriz se añadieron en su versión, por la
+    // regla alfa (DTC-106), detrás de todas las filas anteriores.
+    let appended = v10_rows[v9_rows.len()..]
+        .iter()
+        .map(|row| row.split('|').next().expect("scope name"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        appended,
+        [
+            "initial_repeat_slippage",
+            "matrix_indel_count",
+            "matrix_indel_anchor_selection",
+            "matrix_indel_shape",
+            "matrix_insertion_content",
+        ]
     );
     verify_catalog_with_independent_oracle(v10, F2_DERIVATION_VERSION);
+}
+
+/// **Los cuatro ámbitos del generador de *indels* de la matriz derivan lo que
+/// dicen sus filas congeladas** (paso F2.2.29, DTC-106).
+///
+/// Las filas las verifica arriba el oráculo independiente —material escrito a
+/// mano y BLAKE3 directo—; aquí se pide cada subsemilla por
+/// [`derive_subseed`], que es la que usa el generador, para que un nombre de
+/// ámbito o un componente cambiado en el código no deje la fila describiendo
+/// algo que el programa ya no hace. Y cada componente aísla: cambiarlo cambia
+/// la subsemilla de producción.
+#[test]
+fn the_matrix_indel_scopes_derive_exactly_what_their_frozen_rows_say() {
+    let root = RootSeed::parse("root", ROOT).expect("frozen 256-bit root");
+    let frozen = |scope_name: &str| {
+        include_str!("../catalogs/subseed-scopes-v10.tsv")
+            .lines()
+            .find_map(|row| {
+                let fields = row.split('|').collect::<Vec<_>>();
+                (fields.len() == 5 && fields[0] == scope_name).then(|| fields[4].to_owned())
+            })
+            .expect("fila congelada del ámbito")
+    };
+    let pair = |scope_name: &str, scenario_id, reference_id| match scope_name {
+        "matrix_indel_count" => RuntimeSubseedScope::MatrixIndelCount {
+            scenario_id,
+            reference_id,
+        },
+        _ => RuntimeSubseedScope::MatrixIndelAnchorSelection {
+            scenario_id,
+            reference_id,
+        },
+    };
+    let anchor = |scope_name: &str, reference_id, sequence_id, position_1based, reference_base| {
+        match scope_name {
+            "matrix_indel_shape" => RuntimeSubseedScope::MatrixIndelShape {
+                scenario_id: "direct",
+                reference_id,
+                sequence_id,
+                position_1based,
+                reference_base,
+            },
+            _ => RuntimeSubseedScope::MatrixInsertionContent {
+                scenario_id: "direct",
+                reference_id,
+                sequence_id,
+                position_1based,
+                reference_base,
+            },
+        }
+    };
+    let derived = |scope| derive_subseed(root, scope).expect("subsemilla").to_hex();
+    for scope_name in ["matrix_indel_count", "matrix_indel_anchor_selection"] {
+        let base = derived(pair(scope_name, "direct", "reference-main"));
+        assert_eq!(base, frozen(scope_name), "{scope_name}");
+        assert_ne!(derived(pair(scope_name, "other", "reference-main")), base);
+        assert_ne!(derived(pair(scope_name, "direct", "reference-other")), base);
+    }
+    for scope_name in ["matrix_indel_shape", "matrix_insertion_content"] {
+        let base = derived(anchor(
+            scope_name,
+            "reference-main",
+            "sequence-main",
+            42,
+            "A",
+        ));
+        assert_eq!(base, frozen(scope_name), "{scope_name}");
+        for mutated in [
+            anchor(scope_name, "reference-other", "sequence-main", 42, "A"),
+            anchor(scope_name, "reference-main", "sequence-other", 42, "A"),
+            anchor(scope_name, "reference-main", "sequence-main", 43, "A"),
+            anchor(scope_name, "reference-main", "sequence-main", 42, "C"),
+        ] {
+            assert_ne!(derived(mutated), base, "{scope_name}");
+        }
+    }
+    // Los cuatro, y los del generador de SNV, son flujos distintos aunque
+    // compartan componentes.
+    let all = [
+        derived(pair("matrix_indel_count", "direct", "reference-main")),
+        derived(pair(
+            "matrix_indel_anchor_selection",
+            "direct",
+            "reference-main",
+        )),
+        derived(anchor(
+            "matrix_indel_shape",
+            "reference-main",
+            "sequence-main",
+            42,
+            "A",
+        )),
+        derived(anchor(
+            "matrix_insertion_content",
+            "reference-main",
+            "sequence-main",
+            42,
+            "A",
+        )),
+        derived(RuntimeSubseedScope::MatrixCandidateCount {
+            scenario_id: "direct",
+            reference_id: "reference-main",
+        }),
+        derived(RuntimeSubseedScope::MatrixLocusSelection {
+            scenario_id: "direct",
+            reference_id: "reference-main",
+        }),
+        derived(RuntimeSubseedScope::MatrixAlternateAllele {
+            scenario_id: "direct",
+            reference_id: "reference-main",
+            sequence_id: "sequence-main",
+            position_1based: 42,
+            reference_base: "A",
+        }),
+    ];
+    let distinct = all.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(distinct.len(), all.len());
 }
 
 /// **El ámbito del deslizamiento biológico deriva lo que su fila congelada

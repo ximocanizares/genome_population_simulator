@@ -76,6 +76,7 @@ fn config(count: GeneratedLocusCount) -> PopulationSnvsGenerationConfig {
                 spectrum: None,
             },
         ],
+        indels: None,
     }
 }
 

@@ -3363,6 +3363,31 @@ anclas, clase y longitud, y contenido de la inserción, cada uno con su
 consumidor de la familia de DTC-072. Los nombres se fijan en el paso F2.2.29
 con vectores de oráculo independiente.
 
+*Nota del 05/11/2026 (entrega 4 del plan de *indels* poblacionales, pendiente
+de revisión).* Los nombres fijados son `matrix_indel_count` (`poisson-count-v1`),
+`matrix_indel_anchor_selection` (la selección estática de los SNV),
+`matrix_indel_shape` (clase y longitud, `categorical-f64-v1`) y
+`matrix_insertion_content` (`uniform-u64-below-v1`); los dos últimos se
+identifican por el ancla y su base. Las frecuencias usan los ámbitos de los SNV,
+por `variant_id`. La configuración efectiva y el manifiesto publican todo lo de
+arriba en el bloque `generated_indels` del enlace de la matriz. La última base
+de una secuencia se excluye como ancla de **todo** *indel*, no solo de una
+deleción: detrás de ella tampoco cabe una inserción (REQ-IND-40/41). **Limitación
+de la cota del locus compuesto** (REQ-IND-71, 255 alelos alternativos y 10 000
+genotipos): con densidades altas, un locus compuesto generado puede superarla y
+la matriz se rechaza según la semilla. Medido el 05/11/2026 en la revisión de la
+entrega, con 20 kb y 20 semillas: 200 SNV y 20 *indels* no fallan nunca; 2000
+SNV y 200 *indels* con `length_geometric_p = 0,05` fallan siempre con ploidía 10.
+**Se publica como quinta limitación del generador**, decidido por el responsable
+el 05/11/2026: el usuario no lo ve venir, porque depende de la semilla.
+
+*Decisión ratificada por el responsable el 05/11/2026 (no pendiente de
+revisión).* En modo `exact` hay **una sola** asignación de componentes del
+espectro para los SNV y los *indels* generados, la permutación existente sobre
+todos los `variant_id`: declarar *indels* puede cambiar qué componente recibe
+cada SNV, aunque los SNV no cambian de posición. En el modo estocástico no
+cambia, y sin la tabla de *indels* no cambia nada.
+
 **Limitación declarada, publicada en la configuración efectiva.** En un genoma
 simulado solo varían los tractos plantados, porque la generación al azar de
 microsatélites (F6.4.6) no existe. Los tramos repetidos por debajo del suelo de

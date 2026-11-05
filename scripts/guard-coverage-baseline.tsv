@@ -538,7 +538,7 @@ src/f5_closure.rs	42	5
 # La dispara `the_reconstruction_ties_what_the_judge_cannot_see`
 # (`tests/repeat_catalog_validation.rs`), que exige el motivo exacto y muere al quitarla
 # (mutación M12 del plan, en una copia aparte).
-src/results.rs	751	154
+src/results.rs	763	154
 src/event_manifest.rs	147	8
 src/truth_validation.rs	122	32
 # **El 13/10/2026 (DT-015) `src/truth_schema.rs` pasa de 69 a 70 comprobaciones
@@ -593,3 +593,21 @@ src/repeat_catalog_validation.rs	97	1
 # cuatro nuevas son la posición y el `ref` propios de un valor de la auditoría publicada
 # (cadena, A/C/G/T, distintos de los del grupo, posición canónica); las dispara
 # `the_normalization_audit_values_are_judged`.
+# **El 05/11/2026 (entrega 4 del plan de indels poblacionales) `src/results.rs` pasa
+# de 751 a 756 comprobaciones y sigue en 154 sin disparar.** Las cinco nuevas juzgan el
+# bloque `generated_indels` del enlace de la matriz: en el lector del manifiesto, que
+# solo cabe como objeto en una matriz generada; y en el juez físico
+# (`validate_generated_indels_link`), su presencia si y solo si el TOML declara la tabla,
+# los parámetros, la fuente y las limitaciones que da la configuración, el recuento
+# sorteado frente a los indels del TSV y el reparto por el resto frente al TSV y a su
+# fórmula. Las cinco las dispara `tests/population_indels_generation_config.rs` con el
+# motivo exacto, y cada una se mutó en una copia y su prueba murió.
+# **Y en la segunda ronda de la entrega 4 (05/11/2026), por la revisión adversarial, pasa
+# de 756 a 763 y sigue en 154.** El juez del reparto por el resto exige ahora que cada
+# valor sea una fila del TSV de su población, que ninguna fila se reparta dos veces, que
+# cada grupo sea el tramo de sus filas en orden canónico y que todo locus compuesto del
+# TSV de más de una fila esté en el reparto (cuatro nuevas), y la comprobación de antes se
+# parte en tres (reparto que no es una lista, sorteada o efectiva que no son números, y
+# fórmula o igualdad con el TSV) más la exigencia de dos filas. Todas las dispara
+# `the_published_judge_rejects_what_the_indel_block_can_say_wrong` con su motivo, y cada
+# una de las cuatro nuevas se mutó en una copia y su prueba murió.

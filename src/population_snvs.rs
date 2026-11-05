@@ -18,8 +18,8 @@ use crate::identity::{
     derive_matrix_variant_id_from_alleles,
 };
 use crate::randomness::{
-    RandomSamplingError, RootSeed, RuntimeSubseedScope, categorical_f64, derive_subseed,
-    fisher_yates, linear_uniform, log_uniform, open_unit_f64, poisson_count,
+    LocalRng, RandomSamplingError, RootSeed, RuntimeSubseedScope, categorical_f64, derive_subseed,
+    fisher_yates, linear_uniform, log_uniform, open_unit_f64, poisson_count, uniform_u64_below,
 };
 use crate::reference::{Reference, ReferenceError};
 use crate::results::ResolvedManifestReference;
@@ -494,6 +494,10 @@ pub struct PreparedPopulationSnvs {
     /// la matriz, no tienen caso propio en la verdad y no entran en las
     /// estadísticas por locus.
     absorbed: BTreeSet<VariantId>,
+    /// Lo que el generador de *indels* deja para publicar (DTC-106): cuántos
+    /// sorteó y la auditoría del reparto por el resto. `None` sin la tabla de
+    /// *indels*, y siempre en una matriz suministrada o reutilizada.
+    generated_indels: Option<GeneratedIndelsReport>,
 }
 
 /// Procedencia declarada del par canónico publicado.
@@ -777,6 +781,13 @@ impl PreparedPopulationSnvs {
                     .is_some_and(|row| !self.is_absorbed(row))
             })
             .collect()
+    }
+
+    /// Lo que el generador de *indels* deja para publicar, o `None` si la
+    /// matriz no se generó con la tabla de *indels*.
+    #[must_use]
+    pub const fn generated_indels(&self) -> Option<&GeneratedIndelsReport> {
+        self.generated_indels.as_ref()
     }
 
     /// Si alguna fila de la matriz activa es un *indel*.
@@ -1482,6 +1493,7 @@ fn prepare_population_snvs(
         empty_authorized,
         normalization_audit: normalized.groups,
         absorbed: BTreeSet::new(),
+        generated_indels: None,
     })
 }
 
@@ -1620,6 +1632,91 @@ pub fn normalization_audit_document(prepared: &PreparedPopulationSnvs) -> Value 
             })
             .collect(),
     )
+}
+
+/// **Lo que la configuración efectiva y el manifiesto publican de la tabla
+/// de *indels*** (REQ-MAN-91, REQ-CONF-129, DTC-106), sin lo que solo se sabe
+/// al generar: el recuento declarado con su campo, lo declarado y lo efectivo
+/// de cada parámetro de forma, la fuente de los valores por omisión con su
+/// cita y sus avisos, y las limitaciones declaradas del generador. El juez lo
+/// rehace con la configuración y lo compara entero.
+#[must_use]
+pub fn generated_indels_parameters_document(indels: &GeneratedIndels) -> Value {
+    let (field, declared) = match indels.count {
+        GeneratedLocusCount::Exact(value) => ("locus_count", json!(value)),
+        GeneratedLocusCount::PoissonMean(value) => ("mean_loci", json!(value)),
+        GeneratedLocusCount::PoissonDensityPerBase(value) => {
+            ("mean_density_per_base", json!(value))
+        }
+    };
+    json!({
+        "count": {"field": field, "declared": declared},
+        "insertion_fraction": {
+            "declared": indels.insertion_fraction,
+            "effective": indels.effective_insertion_fraction(),
+        },
+        "length_geometric_p": {
+            "declared": indels.length_geometric_p,
+            "effective": indels.effective_length_geometric_p(),
+        },
+        "max_length": {
+            "declared": indels.max_length,
+            "effective": indels.effective_max_length(),
+        },
+        "defaults_source": {
+            "citation": INDEL_DEFAULTS_CITATION,
+            "insertion_fraction": INDEL_INSERTION_FRACTION_QUOTE,
+            "length_geometric_p": INDEL_LENGTH_GEOMETRIC_P_QUOTE,
+            "warnings": INDEL_DEFAULTS_WARNINGS,
+        },
+        "limitations": INDEL_GENERATOR_LIMITATIONS,
+    })
+}
+
+/// **El bloque `generated_indels` entero** del enlace de la matriz: los
+/// parámetros de [`generated_indels_parameters_document`], cuántos *indels*
+/// se sortearon y la auditoría del reparto por el resto (DP-IND-08), con la
+/// frecuencia sorteada y la efectiva de cada alelo, en el orden de la
+/// auditoría de normalización.
+#[must_use]
+pub fn generated_indels_document(report: &GeneratedIndelsReport) -> Value {
+    let mut document = generated_indels_parameters_document(report.parameters());
+    let mut groups = report.remainder_split().iter().collect::<Vec<_>>();
+    groups.sort_by(|left, right| {
+        left.population_id()
+            .cmp(right.population_id())
+            .then(left.contig().cmp(right.contig()))
+            .then_with(|| {
+                left.position()
+                    .parse::<u64>()
+                    .unwrap_or(u64::MAX)
+                    .cmp(&right.position().parse::<u64>().unwrap_or(u64::MAX))
+            })
+            .then(left.reference().cmp(right.reference()))
+    });
+    document["drawn_count"] = json!(report.drawn_count());
+    document["remainder_split"] = Value::Array(
+        groups
+            .into_iter()
+            .map(|group| {
+                json!({
+                    "population_id": group.population_id(),
+                    "contig": group.contig(),
+                    "position": group.position(),
+                    "ref": group.reference(),
+                    "values": group.values().iter().map(|value| json!({
+                        "variant_id": value.variant_id(),
+                        "position": value.position_1based().to_string(),
+                        "ref": value.reference(),
+                        "alt": value.alternate(),
+                        "sampled": value.sampled(),
+                        "effective": value.effective(),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    );
+    document
 }
 
 /// Valida un par reutilizado y devuelve su vista semántica. El TSV se exige en
@@ -3664,6 +3761,195 @@ pub struct PopulationSnvsGenerationConfig {
     pub spatial: GeneratedSpatialMode,
     pub substitution_profile: GeneratedSubstitutionProfile,
     pub populations: Vec<GeneratedPopulationFrequency>,
+    /// La tabla opcional `[population_snvs.generate.indels]` (DTC-106). Sin
+    /// ella, el generador hace exactamente lo de antes.
+    pub indels: Option<GeneratedIndels>,
+}
+
+/// Proporción de inserciones por omisión (DTC-106): Montgomery y col. (2013),
+/// tabla 3, razón deleción:inserción 1,96 → 1/2,96 ≈ 0,34.
+pub const DEFAULT_INDEL_INSERTION_FRACTION: f64 = 0.34;
+/// Parámetro por omisión de la geométrica truncada de la longitud (DTC-106):
+/// Montgomery y col. (2013), tabla 3, longitud media 3,3 pb → p ≈ 0,30.
+pub const DEFAULT_INDEL_LENGTH_GEOMETRIC_P: f64 = 0.30;
+
+/// La fuente de los dos valores por omisión y sus tres avisos, que se publican
+/// con la cita literal en la configuración efectiva (REQ-CONF-129, DTC-106).
+pub const INDEL_DEFAULTS_CITATION: &str = "Montgomery SB y col. (2013). The origin, evolution, and \
+     functional impact of short insertion-deletion variants identified in 179 human genomes. \
+     Genome Research 23:749-761. doi:10.1101/gr.148718.112";
+/// La cita literal que sostiene `insertion_fraction`.
+pub const INDEL_INSERTION_FRACTION_QUOTE: &str = "«Among polarized indels, deletions outnumber \
+     insertions by about 2:1 (r_DI = 1.96 in CEU) (Table 3)»: una razón 1,96 equivale a una \
+     fracción de inserciones de 1/2,96 ≈ 0,34";
+/// Lo que sostiene `length_geometric_p`: la tabla 3 da la longitud media, no
+/// la proporción de *indels* de 1 pb, que el texto no da.
+pub const INDEL_LENGTH_GEOMETRIC_P_QUOTE: &str = "Tabla 3 («Characteristics of indels», CEU): \
+     longitud media de 3,3 pb en el total; una geométrica de media 1/p ≈ 3,3 da p ≈ 0,30. El \
+     texto no da la proporción de indels de 1 pb";
+/// Los tres avisos de los valores por omisión (decisión del 03/11/2026).
+pub const INDEL_DEFAULTS_WARNINGS: [&str; 3] = [
+    "Son cifras de genomas humanos.",
+    "Mezclan todos los contextos de secuencia, incluidos los homopolímeros y las repeticiones \
+     que el generador no favorece.",
+    "La razón deleción:inserción está polarizada respecto del estado ancestral; la matriz \
+     cuenta inserción y deleción respecto de la referencia.",
+];
+/// Las limitaciones declaradas del generador de *indels* (DTC-106, REQ-MAN-91).
+pub const INDEL_GENERATOR_LIMITATIONS: [&str; 5] = [
+    "El generador no da preferencia a homopolímeros ni repeticiones: esa variación pertenece al \
+     modelo de microsatélites y se contaría dos veces (DTF-068).",
+    "En un genoma simulado solo varían los tractos plantados: la generación al azar de \
+     microsatélites (F6.4.6) no existe.",
+    "Los tramos repetidos por debajo del suelo de copias de la detección (REQ-REF-39) no varían \
+     por deslizamiento y el generador no les da preferencia, aunque en datos reales concentran \
+     buena parte de los indels de 1 pb (Montgomery y col., 2013, hallan entre el 43 % y el 48 % \
+     de los indels en el 4,03 % repetitivo del genoma): un conjunto usado para evaluar \
+     detectores de indels en homopolímeros cortos saldría optimista.",
+    "La última base de una inserción se elige entre las tres distintas del ancla para que la \
+     fila salga normalizada: es un sesgo leve en esa base.",
+    "Con densidades muy altas y ploidía alta, un locus compuesto generado puede superar la cota \
+     de 255 alelos alternativos o de 10 000 genotipos (REQ-IND-71) y la ejecución se rechaza \
+     según la semilla; con densidades realistas no ocurre.",
+];
+
+/// La longitud máxima por omisión de un *indel* generado: el umbral
+/// estructural efectivo menos uno (REQ-CONF-55), 49 por omisión.
+#[must_use]
+pub fn default_indel_max_length() -> u64 {
+    matrix_indel_threshold().saturating_sub(1)
+}
+
+/// La tabla `[population_snvs.generate.indels]` (DTC-106, REQ-CONF-129). El
+/// recuento usa el mismo campo que el padre. Los tres parámetros de forma son
+/// `None` cuando no se declararon; el generador usa entonces sus valores por
+/// omisión, y la efectiva publica lo declarado junto a lo efectivo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeneratedIndels {
+    pub count: GeneratedLocusCount,
+    pub insertion_fraction: Option<f64>,
+    pub length_geometric_p: Option<f64>,
+    pub max_length: Option<u64>,
+}
+
+impl GeneratedIndels {
+    #[must_use]
+    pub fn effective_insertion_fraction(&self) -> f64 {
+        self.insertion_fraction
+            .unwrap_or(DEFAULT_INDEL_INSERTION_FRACTION)
+    }
+    #[must_use]
+    pub fn effective_length_geometric_p(&self) -> f64 {
+        self.length_geometric_p
+            .unwrap_or(DEFAULT_INDEL_LENGTH_GEOMETRIC_P)
+    }
+    #[must_use]
+    pub fn effective_max_length(&self) -> u64 {
+        self.max_length.unwrap_or_else(default_indel_max_length)
+    }
+}
+
+/// Lo que el generador de *indels* deja para publicar (DTC-106).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeneratedIndelsReport {
+    parameters: GeneratedIndels,
+    drawn_count: u64,
+    remainder_split: Vec<RemainderSplitGroup>,
+}
+
+impl GeneratedIndelsReport {
+    /// La tabla de *indels* con que se generó.
+    #[must_use]
+    pub const fn parameters(&self) -> &GeneratedIndels {
+        &self.parameters
+    }
+    /// Los *indels* sorteados: el recuento exacto o el sorteo de Poisson.
+    #[must_use]
+    pub const fn drawn_count(&self) -> u64 {
+        self.drawn_count
+    }
+    /// Un grupo por población y locus compuesto de más de una fila.
+    #[must_use]
+    pub fn remainder_split(&self) -> &[RemainderSplitGroup] {
+        &self.remainder_split
+    }
+}
+
+/// **El reparto por el resto de un locus compuesto en una población**
+/// (DP-IND-08): sus filas en orden canónico, con la frecuencia sorteada y la
+/// efectiva de cada una.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemainderSplitGroup {
+    population_id: String,
+    contig: String,
+    position: String,
+    reference: String,
+    values: Vec<RemainderSplitValue>,
+}
+
+impl RemainderSplitGroup {
+    #[must_use]
+    pub fn population_id(&self) -> &str {
+        &self.population_id
+    }
+    #[must_use]
+    pub fn contig(&self) -> &str {
+        &self.contig
+    }
+    /// La primera base del tramo del locus, como texto.
+    #[must_use]
+    pub fn position(&self) -> &str {
+        &self.position
+    }
+    /// La referencia del tramo entero.
+    #[must_use]
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+    #[must_use]
+    pub fn values(&self) -> &[RemainderSplitValue] {
+        &self.values
+    }
+}
+
+/// Un alelo del reparto por el resto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemainderSplitValue {
+    variant_id: String,
+    position_1based: u64,
+    reference: String,
+    alternate: String,
+    sampled: f64,
+    effective: f64,
+}
+
+impl RemainderSplitValue {
+    #[must_use]
+    pub fn variant_id(&self) -> &str {
+        &self.variant_id
+    }
+    #[must_use]
+    pub const fn position_1based(&self) -> u64 {
+        self.position_1based
+    }
+    #[must_use]
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+    #[must_use]
+    pub fn alternate(&self) -> &str {
+        &self.alternate
+    }
+    /// La frecuencia que sorteó el espectro de la población.
+    #[must_use]
+    pub const fn sampled(&self) -> f64 {
+        self.sampled
+    }
+    /// La que lleva el TSV: `sorteada × (1 − Σ efectivas anteriores)`.
+    #[must_use]
+    pub const fn effective(&self) -> f64 {
+        self.effective
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3688,6 +3974,16 @@ pub enum PopulationSnvsGenerationError {
     InvalidWeight,
     EmptyEligibleSpace,
     InsufficientEligibleSpace {
+        requested: u64,
+        available: u64,
+    },
+    /// Un parámetro de `[population_snvs.generate.indels]` fuera de su
+    /// dominio, o un campo de recuento que no es el del padre.
+    InvalidIndelParameter {
+        field: &'static str,
+    },
+    /// Se pidieron más *indels* que anclas elegibles.
+    InsufficientIndelSpace {
         requested: u64,
         available: u64,
     },
@@ -4050,19 +4346,36 @@ fn generate_population_snvs_view(
         let variant_id =
             derive_matrix_variant_id(&reference.id, contig, position, reference_base, alternate)
                 .map_err(|error| PopulationSnvsGenerationError::Reference(error.render_human()))?;
-        loci.push((
-            contig.clone(),
-            position,
-            reference_base,
-            alternate,
+        loci.push(GeneratedLocus {
+            contig: contig.clone(),
+            position_1based: position,
+            reference: char::from(reference_base).to_string(),
+            alternate: char::from(alternate).to_string(),
+            kind: MatrixVariantKind::Snv,
             variant_id,
-        ));
+        });
     }
+    // Los *indels*, con su selección independiente (DTC-106). Sin la tabla no
+    // se abre ningún ámbito nuevo y lo de arriba es exactamente lo de antes.
+    let drawn_indels = match &config.indels {
+        Some(indels) => Some((
+            indels.clone(),
+            generate_indel_loci(
+                indels,
+                &config.spatial,
+                &reference,
+                root_seed,
+                excluded,
+                &mut loci,
+            )?,
+        )),
+        None => None,
+    };
     loci.sort_by(|left, right| {
         order
-            .get(left.0.as_str())
-            .cmp(&order.get(right.0.as_str()))
-            .then(left.1.cmp(&right.1))
+            .get(left.contig.as_str())
+            .cmp(&order.get(right.contig.as_str()))
+            .then(left.position_1based.cmp(&right.position_1based))
     });
     let mut rows = Vec::with_capacity(loci.len() * config.populations.len());
     for population in &config.populations {
@@ -4081,41 +4394,47 @@ fn generate_population_snvs_view(
             &reference.id,
             population_id.as_str(),
         )?;
-        for ((contig, position, reference_base, alternate, variant_id), component_index) in
-            loci.iter().zip(assignments)
-        {
+        for (locus, component_index) in loci.iter().zip(assignments) {
             let component = &spectrum.components[component_index];
             let alt_af = sample_frequency_component(
                 component,
                 root_seed,
                 &reference.id,
                 population_id.as_str(),
-                variant_id.as_str(),
+                locus.variant_id.as_str(),
             )?;
             rows.push(PreparedPopulationSnv {
-                variant_id: variant_id.clone(),
-                contig: contig.clone(),
-                position_1based: *position,
-                reference: char::from(*reference_base).to_string(),
-                alternate: char::from(*alternate).to_string(),
-                kind: MatrixVariantKind::Snv,
+                variant_id: locus.variant_id.clone(),
+                contig: locus.contig.clone(),
+                position_1based: locus.position_1based,
+                reference: locus.reference.clone(),
+                alternate: locus.alternate.clone(),
+                kind: locus.kind,
                 population_id: population_id.clone(),
                 alt_af,
                 source_id: "generated".to_owned(),
             });
         }
     }
+    // El orden de la matriz preparada: secuencia, posición, `ref`, `alt` y
+    // población. Con solo SNV, `ref` empata siempre (un SNV por posición).
     rows.sort_by(|left, right| {
         order
             .get(left.contig().as_str())
             .cmp(&order.get(right.contig().as_str()))
             .then(left.position_1based().cmp(&right.position_1based()))
+            .then(left.reference().cmp(right.reference()))
             .then(left.alternate().cmp(right.alternate()))
             .then(
                 left.population_id()
                     .as_str()
                     .cmp(right.population_id().as_str()),
             )
+    });
+    let generated_indels = drawn_indels.map(|(parameters, drawn_count)| GeneratedIndelsReport {
+        parameters,
+        drawn_count,
+        remainder_split: split_overlapping_frequencies(&mut rows),
     });
     let mut prepared = PreparedPopulationSnvs {
         prepared_reference: reference.prepared_identity,
@@ -4125,6 +4444,7 @@ fn generate_population_snvs_view(
         empty_authorized: false,
         normalization_audit: Vec::new(),
         absorbed: BTreeSet::new(),
+        generated_indels,
     };
     let generated_table = parse_canonical_tsv(&canonical_tsv_bytes(&prepared))
         .map_err(|error| PopulationSnvsGenerationError::Reference(error.to_string()))?;
@@ -4133,6 +4453,348 @@ fn generate_population_snvs_view(
             .map_err(|error| PopulationSnvsGenerationError::Reference(error.to_string()))?
             .groups;
     Ok(prepared)
+}
+
+/// Un locus candidato de la matriz generada, SNV o *indel*, antes de sortear
+/// sus frecuencias.
+struct GeneratedLocus {
+    contig: SequenceId,
+    position_1based: u64,
+    reference: String,
+    alternate: String,
+    kind: MatrixVariantKind,
+    variant_id: VariantId,
+}
+
+/// **Los *indels* de la matriz generada** (DTC-106, DP-IND-07, DP-IND-15),
+/// añadidos a `loci`. Devuelve cuántos se sortearon.
+///
+/// Las anclas se eligen sin reemplazo con la misma selección estática de los
+/// SNV y la misma distribución espacial, en su propio flujo; cada ancla da un
+/// solo *indel*, que sale **ya alineado a la izquierda** y sin tocar ningún
+/// microsatélite del catálogo. Como la forma alineada es única, no hay dos
+/// filas iguales y el recuento exacto sigue siendo exacto, sin reintentos.
+fn generate_indel_loci(
+    indels: &GeneratedIndels,
+    spatial: &GeneratedSpatialMode,
+    reference: &GenerationReference<'_>,
+    root_seed: RootSeed,
+    excluded: &ExcludedIntervals,
+    loci: &mut Vec<GeneratedLocus>,
+) -> Result<u64, PopulationSnvsGenerationError> {
+    let weight = |sequence_id: &str, excluded_here: &[(u64, u64)], bases: &[u8], offset: usize| {
+        indel_anchor_weight(spatial, sequence_id, excluded_here, bases, offset)
+    };
+    let available = count_positive_positions(&reference.sequences, excluded, weight)?;
+    let requested = match indels.count {
+        GeneratedLocusCount::Exact(value) => value,
+        GeneratedLocusCount::PoissonMean(mean) => {
+            sample_indel_count(root_seed, &reference.id, mean)?
+        }
+        GeneratedLocusCount::PoissonDensityPerBase(density) => {
+            sample_indel_count(root_seed, &reference.id, density * available as f64)?
+        }
+    };
+    if requested > available {
+        return Err(PopulationSnvsGenerationError::InsufficientIndelSpace {
+            requested,
+            available,
+        });
+    }
+    let requested_usize =
+        usize::try_from(requested).map_err(|_| PopulationSnvsGenerationError::InvalidCount)?;
+    if requested_usize == 0 {
+        return Ok(0);
+    }
+    let rng = derive_subseed(
+        root_seed,
+        RuntimeSubseedScope::MatrixIndelAnchorSelection {
+            scenario_id: "direct",
+            reference_id: reference.id.as_str(),
+        },
+    )
+    .map_err(|error| PopulationSnvsGenerationError::Reference(error.render_human()))?
+    .local_rng();
+    let selected =
+        select_weighted_positions(&reference.sequences, excluded, rng, requested_usize, weight)?;
+    let geometric = truncated_geometric_weights(
+        indels.effective_length_geometric_p(),
+        indels.effective_max_length(),
+    );
+    for anchor in selected {
+        let (contig, bases) = &reference.sequences[anchor.sequence_index];
+        let excluded_here = excluded.get(contig.as_str()).map_or(&[][..], Vec::as_slice);
+        let (reference_allele, alternate, kind) = generated_indel_alleles(
+            indels.effective_insertion_fraction(),
+            &geometric,
+            contig,
+            bases,
+            excluded_here,
+            usize::try_from(anchor.position_1based - 1)
+                .map_err(|_| PopulationSnvsGenerationError::InvalidCount)?,
+            root_seed,
+            reference.id.as_str(),
+        )?;
+        let variant_id = derive_matrix_variant_id_from_alleles(
+            &reference.id,
+            contig,
+            anchor.position_1based,
+            &reference_allele,
+            &alternate,
+        )
+        .map_err(|error| PopulationSnvsGenerationError::Reference(error.render_human()))?;
+        loci.push(GeneratedLocus {
+            contig: contig.clone(),
+            position_1based: anchor.position_1based,
+            reference: reference_allele,
+            alternate,
+            kind,
+            variant_id,
+        });
+    }
+    Ok(requested)
+}
+
+/// El peso de una base como **ancla de un *indel* generado** (DTC-106):
+/// `None` si no es A/C/G/T —ni siquiera cuenta en el índice canónico, como en
+/// los SNV—; cero si es la última base de la secuencia (detrás no cabe una
+/// inserción ni queda base tras una deleción) o si está en `[s − 1, e)` de un
+/// tracto del catálogo, donde cualquier *indel* lo tocaría o se pegaría a él
+/// (DP-IND-15); y si no, el peso espacial heredado del padre.
+fn indel_anchor_weight(
+    spatial: &GeneratedSpatialMode,
+    sequence_id: &str,
+    excluded_here: &[(u64, u64)],
+    bases: &[u8],
+    offset: usize,
+) -> Result<Option<f64>, PopulationSnvsGenerationError> {
+    if !matches!(bases[offset], b'A' | b'C' | b'G' | b'T') {
+        return Ok(None);
+    }
+    let anchor = u64::try_from(offset).map_err(|_| PopulationSnvsGenerationError::InvalidCount)?;
+    // `a ∈ [s − 1, e)` es `a ∈ [s, e)` o `a + 1 ∈ [s, e)`.
+    if offset + 1 >= bases.len()
+        || (!excluded_here.is_empty()
+            && (excluded_offset(excluded_here, anchor)
+                || excluded_offset(excluded_here, anchor + 1)))
+    {
+        return Ok(Some(0.0));
+    }
+    candidate_weight(spatial, sequence_id, anchor + 1).map(Some)
+}
+
+/// Los pesos de la geométrica truncada en `[1, max_length]`: `p (1 − p)^(k−1)`,
+/// por productos sucesivos para que no dependan de una `powi` de plataforma.
+fn truncated_geometric_weights(p: f64, max_length: u64) -> Vec<f64> {
+    let mut weights = Vec::with_capacity(usize::try_from(max_length).unwrap_or(0));
+    let mut weight = p;
+    for _ in 0..max_length {
+        weights.push(weight);
+        weight *= 1.0 - p;
+    }
+    weights
+}
+
+/// **La forma del *indel* de un ancla, normalizada por construcción**
+/// (DTC-106, DP-IND-07): `ref`, `alt` y clase.
+///
+/// Una deleción de `k` solo puede tener las longitudes que la dejan alineada
+/// a la izquierda (`ref[a] ≠ ref[a + k]`), sin `N`, con una base detrás y sin
+/// tocar el tracto siguiente con la regla única de tocar
+/// ([`CatalogVariant::touches`]); los pesos de la geométrica se renormalizan
+/// entre ellas. Si no queda ninguna, el *indel* es inserción sin sortear la
+/// clase. La inserción toma su longitud de la geométrica entera, bases A/C/G/T
+/// uniformes y la última entre las tres distintas del ancla, que es lo que la
+/// deja alineada.
+#[allow(clippy::too_many_arguments)]
+fn generated_indel_alleles(
+    insertion_fraction: f64,
+    geometric: &[f64],
+    contig: &SequenceId,
+    bases: &[u8],
+    excluded_here: &[(u64, u64)],
+    anchor: usize,
+    root_seed: RootSeed,
+    reference_id: &str,
+) -> Result<(String, String, MatrixVariantKind), PopulationSnvsGenerationError> {
+    let anchor_base = bases[anchor];
+    let anchor_text = char::from(anchor_base).to_string();
+    let position_1based =
+        u64::try_from(anchor).map_err(|_| PopulationSnvsGenerationError::InvalidCount)? + 1;
+    let next_tract = excluded_here
+        .get(excluded_here.partition_point(|(start, _)| *start <= anchor as u64))
+        .copied();
+    let mut deletion_weights = vec![0.0; geometric.len()];
+    for (index, weight) in geometric.iter().enumerate() {
+        let length = index + 1;
+        let last = anchor + length;
+        // Las tres condiciones que, una vez rotas, siguen rotas para toda
+        // longitud mayor: quedarse sin base detrás, pisar una `N` y tocar el
+        // tracto siguiente.
+        if last + 1 >= bases.len() || !matches!(bases[last], b'A' | b'C' | b'G' | b'T') {
+            break;
+        }
+        if let Some((start, end)) = next_tract
+            && (CatalogVariant {
+                sequence_id: contig.as_str(),
+                position_1based,
+                kind: MatrixVariantKind::Deletion,
+                length: length as u64,
+            })
+            .touches(start, end)
+        {
+            break;
+        }
+        if bases[last] != anchor_base {
+            deletion_weights[index] = *weight;
+        }
+    }
+    let scope = |position_1based, reference_base| RuntimeSubseedScope::MatrixIndelShape {
+        scenario_id: "direct",
+        reference_id,
+        sequence_id: contig.as_str(),
+        position_1based,
+        reference_base,
+    };
+    let mut shape_rng = derive_subseed(root_seed, scope(position_1based, &anchor_text))
+        .map_err(|error| PopulationSnvsGenerationError::Reference(error.render_human()))?
+        .local_rng();
+    let insertion = !deletion_weights.iter().any(|weight| *weight > 0.0)
+        || categorical_f64(
+            &mut shape_rng,
+            &[1.0 - insertion_fraction, insertion_fraction],
+        )
+        .map_err(PopulationSnvsGenerationError::Random)?
+            == 1;
+    if !insertion {
+        let length = categorical_f64(&mut shape_rng, &deletion_weights)
+            .map_err(PopulationSnvsGenerationError::Random)?
+            + 1;
+        let deleted = &bases[anchor..=anchor + length];
+        return Ok((
+            String::from_utf8_lossy(deleted).into_owned(),
+            anchor_text,
+            MatrixVariantKind::Deletion,
+        ));
+    }
+    let length = categorical_f64(&mut shape_rng, geometric)
+        .map_err(PopulationSnvsGenerationError::Random)?
+        + 1;
+    let mut content_rng = derive_subseed(
+        root_seed,
+        RuntimeSubseedScope::MatrixInsertionContent {
+            scenario_id: "direct",
+            reference_id,
+            sequence_id: contig.as_str(),
+            position_1based,
+            reference_base: &anchor_text,
+        },
+    )
+    .map_err(|error| PopulationSnvsGenerationError::Reference(error.render_human()))?
+    .local_rng();
+    let mut alternate = anchor_text.clone();
+    for _ in 1..length {
+        let index = uniform_u64_below(&mut content_rng, 4)
+            .map_err(PopulationSnvsGenerationError::Random)?;
+        alternate.push(char::from(b"ACGT"[index as usize]));
+    }
+    let others = (*b"ACGT")
+        .into_iter()
+        .filter(|base| *base != anchor_base)
+        .collect::<Vec<_>>();
+    let last =
+        uniform_u64_below(&mut content_rng, 3).map_err(PopulationSnvsGenerationError::Random)?;
+    alternate.push(char::from(others[last as usize]));
+    Ok((anchor_text, alternate, MatrixVariantKind::Insertion))
+}
+
+/// **El reparto por el resto** (DP-IND-08, REQ-IND-61): en cada población y
+/// cada locus compuesto de más de una fila, recorriendo sus filas en orden
+/// canónico, `efectiva_i = sorteada_i × (1 − Σ efectiva_j, j < i)`. La primera
+/// no cambia y un locus de una sola fila —todo SNV generado sin solapes— no se
+/// toca. Devuelve la auditoría de cada grupo repartido.
+///
+/// Los loci se forman como en la normalización ([`composite_locus_keys`]),
+/// con la actividad de las frecuencias sorteadas. *Caso límite declarado:* si
+/// un alelo anterior tiene frecuencia 1 (componente `fixed`), el resto es
+/// cero, y un alelo que quede a cero en todas las poblaciones deja de unir
+/// loci en la normalización posterior; la suma sigue sin pasar de 1.
+fn split_overlapping_frequencies(rows: &mut [PreparedPopulationSnv]) -> Vec<RemainderSplitGroup> {
+    let mut active = BTreeSet::new();
+    for row in rows.iter() {
+        if row.alt_af != 0.0 {
+            active.insert(row.variant_id.clone());
+        }
+    }
+    let position_texts = rows
+        .iter()
+        .map(|row| row.position_1based.to_string())
+        .collect::<Vec<_>>();
+    let keys = composite_locus_keys(
+        &rows
+            .iter()
+            .zip(&position_texts)
+            .map(|(row, position)| LocusItem {
+                contig: row.contig.as_str(),
+                position_text: position,
+                reference: &row.reference,
+                position: Some(row.position_1based),
+                active: active.contains(&row.variant_id),
+            })
+            .collect::<Vec<_>>(),
+    );
+    // Las filas ya están en el orden de la matriz —secuencia, posición, `ref`,
+    // `alt`, población—, de modo que dentro de cada grupo quedan en el orden
+    // canónico del locus.
+    let mut groups: BTreeMap<(String, String, String, String), Vec<usize>> = BTreeMap::new();
+    for (index, (position, reference)) in keys.into_iter().enumerate() {
+        groups
+            .entry((
+                rows[index].population_id.as_str().to_owned(),
+                rows[index].contig.as_str().to_owned(),
+                position,
+                reference,
+            ))
+            .or_default()
+            .push(index);
+    }
+    let mut audited = Vec::new();
+    for ((population_id, contig, position, reference), members) in groups {
+        if members.len() < 2 {
+            continue;
+        }
+        let mut effective = Vec::with_capacity(members.len());
+        let mut values = Vec::with_capacity(members.len());
+        for index in members {
+            let row = &mut rows[index];
+            let sampled = row.alt_af;
+            // `max(0)` solo absorbe un redondeo: los efectivos anteriores
+            // suman como mucho 1, porque cada sorteada es como mucho 1.
+            let value = if effective.is_empty() {
+                sampled
+            } else {
+                sampled * (1.0 - neumaier(effective.iter().copied())).max(0.0)
+            };
+            row.alt_af = value;
+            effective.push(value);
+            values.push(RemainderSplitValue {
+                variant_id: row.variant_id.as_str().to_owned(),
+                position_1based: row.position_1based,
+                reference: row.reference.clone(),
+                alternate: row.alternate.clone(),
+                sampled,
+                effective: value,
+            });
+        }
+        audited.push(RemainderSplitGroup {
+            population_id,
+            contig,
+            position,
+            reference,
+            values,
+        });
+    }
+    audited
 }
 
 fn substitution_weights(
@@ -4187,7 +4849,7 @@ fn population_spectrum(population: &GeneratedPopulationFrequency) -> GeneratedFr
 
 fn assign_frequency_components(
     spectrum: &GeneratedFrequencySpectrum,
-    loci: &[(SequenceId, u64, u8, u8, VariantId)],
+    loci: &[GeneratedLocus],
     root_seed: RootSeed,
     reference_id: &crate::identity::ReferenceId,
     population_id: &str,
@@ -4200,7 +4862,7 @@ fn assign_frequency_components(
     match spectrum.mode {
         FrequencyAssignmentMode::Stochastic => loci
             .iter()
-            .map(|(_, _, _, _, variant_id)| {
+            .map(|GeneratedLocus { variant_id, .. }| {
                 let mut rng = derive_subseed(
                     root_seed,
                     RuntimeSubseedScope::MatrixFrequencyComponent {
@@ -4218,7 +4880,12 @@ fn assign_frequency_components(
         FrequencyAssignmentMode::Exact => {
             let counts = largest_remainder_counts(loci.len(), &weights)?;
             let mut permuted = (0..loci.len()).collect::<Vec<_>>();
-            permuted.sort_by(|left, right| loci[*left].4.as_str().cmp(loci[*right].4.as_str()));
+            permuted.sort_by(|left, right| {
+                loci[*left]
+                    .variant_id
+                    .as_str()
+                    .cmp(loci[*right].variant_id.as_str())
+            });
             let mut rng = derive_subseed(
                 root_seed,
                 RuntimeSubseedScope::MatrixExactAssignment {
@@ -4326,6 +4993,25 @@ fn sample_candidate_count(
     poisson_count(&mut rng, mean).map_err(PopulationSnvsGenerationError::Random)
 }
 
+/// El recuento de Poisson de los *indels* de la matriz, en su propio ámbito
+/// (DTC-106): declarar *indels* no mueve el recuento de los SNV.
+fn sample_indel_count(
+    root: RootSeed,
+    reference: &crate::identity::ReferenceId,
+    mean: f64,
+) -> Result<u64, PopulationSnvsGenerationError> {
+    let mut rng = derive_subseed(
+        root,
+        RuntimeSubseedScope::MatrixIndelCount {
+            scenario_id: "direct",
+            reference_id: reference.as_str(),
+        },
+    )
+    .map_err(|error| PopulationSnvsGenerationError::Reference(error.render_human()))?
+    .local_rng();
+    poisson_count(&mut rng, mean).map_err(PopulationSnvsGenerationError::Random)
+}
+
 /// Candidato retenido por el selector de loci generado.
 ///
 /// El orden invierte el índice canónico en los empates para que, al usar
@@ -4362,19 +5048,49 @@ fn generated_locus_available_count(
     sequences: &[(SequenceId, Cow<'_, [u8]>)],
     excluded: &ExcludedIntervals,
 ) -> Result<u64, PopulationSnvsGenerationError> {
+    count_positive_positions(sequences, excluded, |id, excluded_here, bases, offset| {
+        snv_candidate_weight(&config.spatial, id, excluded_here, bases, offset)
+    })
+}
+
+/// El peso de una base como candidato a SNV: `None` si no es A/C/G/T —no
+/// cuenta ni en el índice canónico—; cero dentro de un locus del catálogo
+/// (REQ-CONF-143), y si no, el peso espacial.
+fn snv_candidate_weight(
+    spatial: &GeneratedSpatialMode,
+    sequence_id: &str,
+    excluded_here: &[(u64, u64)],
+    bases: &[u8],
+    offset: usize,
+) -> Result<Option<f64>, PopulationSnvsGenerationError> {
+    if !matches!(bases[offset], b'A' | b'C' | b'G' | b'T') {
+        return Ok(None);
+    }
+    let position_1based =
+        u64::try_from(offset).map_err(|_| PopulationSnvsGenerationError::InvalidCount)? + 1;
+    if !excluded_here.is_empty() && excluded_offset(excluded_here, position_1based - 1) {
+        return Ok(Some(0.0));
+    }
+    candidate_weight(spatial, sequence_id, position_1based).map(Some)
+}
+
+/// Cuántas bases tienen peso positivo según `weight`, que recibe la
+/// secuencia, sus tramos excluidos, sus bases y el desplazamiento.
+fn count_positive_positions(
+    sequences: &[(SequenceId, Cow<'_, [u8]>)],
+    excluded: &ExcludedIntervals,
+    mut weight: impl FnMut(
+        &str,
+        &[(u64, u64)],
+        &[u8],
+        usize,
+    ) -> Result<Option<f64>, PopulationSnvsGenerationError>,
+) -> Result<u64, PopulationSnvsGenerationError> {
     let mut available = 0_u64;
     for (id, bases) in sequences {
         let excluded_here = excluded.get(id.as_str()).map_or(&[][..], Vec::as_slice);
-        for (offset, base) in bases.iter().copied().enumerate() {
-            if !matches!(base, b'A' | b'C' | b'G' | b'T') {
-                continue;
-            }
-            if !excluded_here.is_empty() && excluded_offset(excluded_here, offset as u64) {
-                continue;
-            }
-            let position =
-                u64::try_from(offset).map_err(|_| PopulationSnvsGenerationError::InvalidCount)? + 1;
-            if candidate_weight(&config.spatial, id.as_str(), position)? > 0.0 {
+        for offset in 0..bases.len() {
+            if weight(id.as_str(), excluded_here, bases, offset)?.is_some_and(|value| value > 0.0) {
                 available = available
                     .checked_add(1)
                     .ok_or(PopulationSnvsGenerationError::InvalidCount)?;
@@ -4404,7 +5120,7 @@ fn select_generated_loci(
     if requested == 0 {
         return Ok(Vec::new());
     }
-    let mut rng = derive_subseed(
+    let rng = derive_subseed(
         root_seed,
         RuntimeSubseedScope::MatrixLocusSelection {
             scenario_id: "direct",
@@ -4413,27 +5129,48 @@ fn select_generated_loci(
     )
     .map_err(|error| PopulationSnvsGenerationError::Reference(error.render_human()))?
     .local_rng();
+    // Dentro de un locus del catálogo, peso cero: cuenta en el índice
+    // canónico como cualquier otra posición sin peso y no consume azar
+    // (REQ-CONF-143).
+    select_weighted_positions(
+        sequences,
+        excluded,
+        rng,
+        requested,
+        |id, excluded_here, bases, offset| {
+            snv_candidate_weight(&config.spatial, id, excluded_here, bases, offset)
+        },
+    )
+}
+
+/// **La selección estática sin reemplazo** de la matriz, común a los SNV y a
+/// las anclas de los *indels* (DTC-072, nota del 03/11/2026): recorre las
+/// bases en orden canónico; una base con peso `None` no cuenta en el índice
+/// canónico, una con peso cero cuenta pero no consume azar, y cada una con
+/// peso positivo consume una palabra.
+fn select_weighted_positions(
+    sequences: &[(SequenceId, Cow<'_, [u8]>)],
+    excluded: &ExcludedIntervals,
+    mut rng: LocalRng,
+    requested: usize,
+    mut weight: impl FnMut(
+        &str,
+        &[(u64, u64)],
+        &[u8],
+        usize,
+    ) -> Result<Option<f64>, PopulationSnvsGenerationError>,
+) -> Result<Vec<SelectedGeneratedLocus>, PopulationSnvsGenerationError> {
     let mut selected = BinaryHeap::with_capacity(requested);
     let mut canonical_index = 0_u64;
 
     for (sequence_index, (id, bases)) in sequences.iter().enumerate() {
         let excluded_here = excluded.get(id.as_str()).map_or(&[][..], Vec::as_slice);
-        for (offset, reference_base) in bases.iter().copied().enumerate() {
-            if !matches!(reference_base, b'A' | b'C' | b'G' | b'T') {
+        for offset in 0..bases.len() {
+            let Some(weight) = weight(id.as_str(), excluded_here, bases, offset)? else {
                 continue;
-            }
+            };
             let position_1based =
                 u64::try_from(offset).map_err(|_| PopulationSnvsGenerationError::InvalidCount)? + 1;
-            // Dentro de un locus del catálogo, peso cero: cuenta en el índice
-            // canónico como cualquier otra posición sin peso y no consume
-            // azar (REQ-CONF-143).
-            let weight = if !excluded_here.is_empty()
-                && excluded_offset(excluded_here, position_1based - 1)
-            {
-                0.0
-            } else {
-                candidate_weight(&config.spatial, id.as_str(), position_1based)?
-            };
             let candidate_index = canonical_index;
             canonical_index = canonical_index
                 .checked_add(1)
@@ -4446,7 +5183,7 @@ fn select_generated_loci(
                 canonical_index: candidate_index,
                 sequence_index,
                 position_1based,
-                reference_base,
+                reference_base: bases[offset],
             };
             if selected.len() < requested {
                 selected.push(Reverse(candidate));
@@ -4497,6 +5234,9 @@ pub(crate) fn validate_generation_config(
         GeneratedLocusCount::PoissonMean(v) | GeneratedLocusCount::PoissonDensityPerBase(v)
             if v.is_finite() && v >= 0.0 => {}
         _ => return Err(PopulationSnvsGenerationError::InvalidCount),
+    }
+    if let Some(indels) = &config.indels {
+        validate_generated_indels(config.count, indels)?;
     }
     if config.populations.is_empty() {
         return Err(PopulationSnvsGenerationError::InvalidPopulation(
@@ -4557,6 +5297,42 @@ pub(crate) fn validate_generation_config(
                 });
             }
         }
+    }
+    Ok(())
+}
+
+/// La tabla de *indels* frente a su contrato (REQ-CONF-129, DTC-106): el
+/// recuento usa **el mismo campo** que el padre —recuento exacto con
+/// recuento exacto, media con media, densidad con densidad—, finito y no
+/// negativo; `insertion_fraction` en `[0, 1]`; `length_geometric_p` en
+/// `(0, 1]`; y `max_length` entre 1 y el umbral efectivo menos 1.
+fn validate_generated_indels(
+    parent: GeneratedLocusCount,
+    indels: &GeneratedIndels,
+) -> Result<(), PopulationSnvsGenerationError> {
+    let indel_error = |field| Err(PopulationSnvsGenerationError::InvalidIndelParameter { field });
+    let count_valid = match (parent, indels.count) {
+        (GeneratedLocusCount::Exact(_), GeneratedLocusCount::Exact(_)) => true,
+        (GeneratedLocusCount::PoissonMean(_), GeneratedLocusCount::PoissonMean(value))
+        | (
+            GeneratedLocusCount::PoissonDensityPerBase(_),
+            GeneratedLocusCount::PoissonDensityPerBase(value),
+        ) => value.is_finite() && value >= 0.0,
+        _ => false,
+    };
+    if !count_valid {
+        return indel_error("count");
+    }
+    let fraction = indels.effective_insertion_fraction();
+    if !(0.0..=1.0).contains(&fraction) {
+        return indel_error("insertion_fraction");
+    }
+    let p = indels.effective_length_geometric_p();
+    if !(p > 0.0 && p <= 1.0) {
+        return indel_error("length_geometric_p");
+    }
+    if !(1..matrix_indel_threshold()).contains(&indels.effective_max_length()) {
+        return indel_error("max_length");
     }
     Ok(())
 }

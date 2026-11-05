@@ -2536,6 +2536,7 @@ fn publish_prepared_population_snvs(
             metadata_artifact_id: None,
             normalization_audit: normalization_audit.clone(),
             initial_population_statistics: None,
+            generated_indels: None,
         })),
     }
 }
@@ -2726,6 +2727,9 @@ fn publish_population_snvs(
         metadata_artifact_id: Some(metadata.id),
         normalization_audit: normalization_audit_document(prepared),
         initial_population_statistics: None,
+        generated_indels: prepared
+            .generated_indels()
+            .map(crate::population_snvs::generated_indels_document),
     })
 }
 

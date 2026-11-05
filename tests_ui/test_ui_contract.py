@@ -98,6 +98,14 @@ class UiContractTests(unittest.TestCase):
             "population_snvs_mode_control",
             "population_snvs_input_path_control",
             "population_snvs_metadata_path_control",
+            "population_snvs_indels_enabled_control",
+            "population_snvs_indel_locus_count_control",
+            "population_snvs_indel_mean_loci_control",
+            "population_snvs_indel_density_control",
+            "population_snvs_indel_insertion_fraction_control",
+            "population_snvs_indel_length_p_control",
+            "population_snvs_indel_max_length_control",
+            "population_snvs_preview_button",
             "initial_populations_editor",
             "direct_events_editor",
             "technical_event_mode_control",
@@ -369,6 +377,72 @@ id = "chr1"
                 results.append(effective)
 
         self.assertEqual(results[0], results[1])
+
+    @unittest.skipUnless(BINARY.exists(), "compile the Rust binary before this integration test")
+    def test_ui_and_manual_toml_with_generated_indels_produce_the_same_effective_configuration(
+        self,
+    ) -> None:
+        """La tabla de indels pasa igual por la interfaz (F2.2.33): el TOML que
+        exporta el editor y el escrito a mano dan la misma configuración
+        efectiva, con el bloque `generated_indels` dentro, y la versión del
+        documento sigue siendo la 2, la que no declara microsatélites."""
+        manual = """config_kind = "general"
+schema_version = "2"
+seed = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+[population_snvs]
+mode = "generate"
+
+[population_snvs.generate]
+count_mode = "exact"
+locus_count = 40
+spatial_mode = "uniform"
+substitution_profile = "uniform_snv12_v1"
+
+[[population_snvs.generate.populations]]
+population_id = "P1"
+frequency_model = "uniform"
+min_alt_af = 0.1
+max_alt_af = 0.9
+
+[population_snvs.generate.indels]
+locus_count = 25
+length_geometric_p = 0.5
+
+[reference]
+kind = "simulated"
+id = "reference-main"
+
+[reference.composition]
+A = 0.25
+C = 0.25
+G = 0.25
+T = 0.25
+
+[[reference.sequences]]
+id = "chr1"
+class = "chromosome"
+length = 600
+"""
+        ui_toml = render_general_toml(parse_general_toml(manual))
+        self.assertIn('schema_version = "2"', ui_toml)
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            results = []
+            for name, document in (("manual", manual), ("ui", ui_toml)):
+                validation, session = validate_toml(self.BINARY, document, base)
+                self.assertTrue(validation.succeeded, validation.stdout)
+                self.assertIsNotNone(session)
+                execution = run_toml(session, document, self.BINARY, base, base / name)
+                self.assertTrue(execution.succeeded, execution.stdout)
+                effective = json.loads((base / name / "effective-config.json").read_text())
+                effective.pop("source_path")
+                results.append(effective)
+        self.assertEqual(results[0], results[1])
+        block = results[0]["population_snvs"]["generated_indels"]
+        self.assertEqual(block["count"], {"field": "locus_count", "declared": 25})
+        self.assertEqual(block["length_geometric_p"], {"declared": 0.5, "effective": 0.5})
+        self.assertEqual(block["drawn_count"], 25)
 
 
 if __name__ == "__main__":

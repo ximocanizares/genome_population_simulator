@@ -570,6 +570,175 @@ def population_snvs_population_from_editor_row(
     return population
 
 
+INDEL_COUNT_FIELDS = ("locus_count", "mean_loci", "mean_density_per_base")
+
+
+def population_snvs_indels_from_controls(
+    enabled: bool,
+    count_mode: str,
+    poisson_parameter: str,
+    counts: Mapping[str, Any],
+    insertion_fraction: str,
+    length_geometric_p: str,
+    max_length: str,
+) -> dict[str, Any] | None:
+    """La tabla ``[population_snvs.generate.indels]`` desde sus controles.
+
+    La cantidad se declara con **el mismo campo** que el padre (REQ-CONF-129):
+    ``locus_count`` con ``count_mode = "exact"`` y, con ``"poisson"``, el
+    ``poisson_parameter`` que eligió el padre (``mean_loci`` o
+    ``mean_density_per_base``). ``counts`` lleva el valor de los tres controles
+    de cantidad de indels por nombre de campo, y de ellos se toma solo el que
+    toca. Los tres parámetros de forma son opcionales:
+    en blanco se omiten y Rust aplica sus valores por omisión (0,34, 0,30 y
+    49), que publica con su cita en la configuración efectiva. Los dominios los
+    juzga Rust; aquí solo se da forma al TOML.
+    """
+    if not enabled:
+        return None
+    path = "population_snvs.generate.indels"
+    count_field = "locus_count" if count_mode == "exact" else poisson_parameter
+    if count_field not in INDEL_COUNT_FIELDS or count_field not in counts:
+        raise EditorError(f"{path}.{count_field}", "campo de cantidad desconocido")
+    count_value = counts[count_field]
+    indels: dict[str, Any] = {
+        count_field: (
+            editor_integer(count_value, f"{path}.locus_count")
+            if count_field == "locus_count"
+            else _editor_float(count_value, f"{path}.{count_field}")
+        )
+    }
+    for field_name, text in (
+        ("insertion_fraction", insertion_fraction),
+        ("length_geometric_p", length_geometric_p),
+    ):
+        if str(text).strip():
+            indels[field_name] = _editor_float(text, f"{path}.{field_name}")
+    if str(max_length).strip():
+        indels["max_length"] = editor_integer(max_length, f"{path}.max_length")
+    return indels
+
+
+def _editor_float(value: Any, path: str) -> float:
+    try:
+        number = float(str(value).strip())
+    except ValueError as error:
+        raise EditorError(path, "se esperaba un decimal") from error
+    if not math.isfinite(number):
+        raise EditorError(path, "se esperaba un decimal finito")
+    return number
+
+
+def supplied_matrix_preview(path: Path) -> list[dict[str, Any]]:
+    """Vista previa de una matriz suministrada: **un renglón por población y
+    locus compuesto** (REQ-UI-14).
+
+    Lee el TSV de entrada —``contig``, ``position``, ``ref``, ``alt``,
+    ``population_id``, ``alt_af`` y, si está, ``source_id``— y une, por
+    secuencia, las filas cuyos ``REF`` con ancla comparten una base, de forma
+    transitiva; la mera adyacencia no une. Como en Rust, una variante nula en
+    todas las poblaciones no une loci activos: se cuenta en el primero activo
+    que solapa o, si no solapa ninguno, en un locus con las demás nulas que
+    tampoco solapan ninguno. Cada renglón da el tramo, las filas por clase y la
+    suma de ``alt_af``, que Rust exigirá que no pase de 1 más la tolerancia.
+
+    **No juzga nada contra la referencia** —ni el ``ref``, ni la
+    normalización, ni los bordes—: eso lo hace Rust al validar, y la vista
+    previa no lo sustituye.
+    """
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        raise EditorError(str(path), "la matriz está vacía")
+    header = lines[0].split("\t")
+    expected = ["contig", "position", "ref", "alt", "population_id", "alt_af"]
+    if header not in (expected, [*expected, "source_id"]):
+        raise EditorError(str(path), f"cabecera no admitida: {lines[0]}")
+    rows = []
+    for number, line in enumerate(lines[1:], start=2):
+        fields = line.split("\t")
+        if len(fields) != len(header):
+            raise EditorError(str(path), f"la línea {number} no tiene {len(header)} columnas")
+        try:
+            position = int(fields[1])
+            frequency = float(fields[5])
+        except ValueError as error:
+            raise EditorError(str(path), f"la línea {number} no se puede leer") from error
+        rows.append((fields[0], position, fields[2], fields[3], fields[4], frequency))
+    active = {(c, p, r, a) for c, p, r, a, _, f in rows if f != 0.0}
+    # Loci por secuencia, con las variantes activas: (inicio, fin) cerrados.
+    spans: dict[str, list[list[int]]] = {}
+    for contig, position, reference, _ in sorted(active, key=lambda v: (v[0], v[1])):
+        end = position + len(reference) - 1
+        loci = spans.setdefault(contig, [])
+        if loci and position <= loci[-1][1]:
+            loci[-1][1] = max(loci[-1][1], end)
+        else:
+            loci.append([position, end])
+
+    def overlapping(
+        loci: dict[str, list[list[int]]], contig: str, position: int, reference: str
+    ) -> tuple[int, int] | None:
+        end = position + len(reference) - 1
+        for start, last in loci.get(contig, []):
+            if start <= end and position <= last:
+                return (start, last)
+        return None
+
+    # Las variantes nulas que no solapan ningún locus activo forman loci entre
+    # ellas, también de forma transitiva, como en Rust.
+    loose: dict[str, list[list[int]]] = {}
+    nulls = {
+        (c, p, r)
+        for c, p, r, a, _, _ in rows
+        if (c, p, r, a) not in active and overlapping(spans, c, p, r) is None
+    }
+    for contig, position, reference in sorted(nulls):
+        end = position + len(reference) - 1
+        loci = loose.setdefault(contig, [])
+        if loci and position <= loci[-1][1]:
+            loci[-1][1] = max(loci[-1][1], end)
+        else:
+            loci.append([position, end])
+
+    def locus_of(contig: str, position: int, reference: str) -> tuple[int, int]:
+        return (
+            overlapping(spans, contig, position, reference)
+            or overlapping(loose, contig, position, reference)
+            or (position, position + len(reference) - 1)
+        )
+
+    summary: dict[tuple[str, str, int, int], dict[str, Any]] = {}
+    for contig, position, reference, alternate, population, frequency in rows:
+        start, end = locus_of(contig, position, reference)
+        entry = summary.setdefault(
+            (population, contig, start, end),
+            {
+                "population_id": population,
+                "contig": contig,
+                "start": start,
+                "end": end,
+                "snv": 0,
+                "insertion": 0,
+                "deletion": 0,
+                "frequencies": [],
+            },
+        )
+        if len(reference) == len(alternate):
+            entry["snv"] += 1
+        elif len(reference) < len(alternate):
+            entry["insertion"] += 1
+        else:
+            entry["deletion"] += 1
+        entry["frequencies"].append(frequency)
+    preview = []
+    for key in sorted(summary):
+        entry = summary.pop(key)
+        entry["alt_af_sum"] = math.fsum(entry.pop("frequencies"))
+        entry["composite"] = entry["snv"] + entry["insertion"] + entry["deletion"] > 1
+        preview.append(entry)
+    return preview
+
+
 def initial_population_from_editor_row(row: Mapping[str, Any], path: str) -> InitialPopulationRow:
     """Turn one editor row into TOML-shaped data without biological validation."""
     genotype_model = str(row.get("genotype_model", "hwe"))

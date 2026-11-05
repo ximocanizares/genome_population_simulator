@@ -62,6 +62,20 @@ DTC-036). Hasta entonces, el catálogo vigente se amplía **en su versión**: lo
 `subseed-scopes-v10.tsv` (paso F2.2.29), sin modificar ninguna fila existente ni
 ninguna subsemilla ya derivada, y la versión publicada sigue siendo `"10"`.
 
+**Nota del 05/11/2026 (paso F2.2.29).** Hecho: `subseed-scopes-v10.tsv` gana,
+detrás de todas sus filas, los cuatro ámbitos del generador de *indels* de la
+matriz, con derivación 2: `matrix_indel_count` (recuento, `poisson-count-v1`;
+no se abre con recuento exacto), `matrix_indel_anchor_selection` (selección de
+anclas, la misma selección estática sin reemplazo que los SNV de la matriz),
+`matrix_indel_shape` (clase y longitud, `categorical-f64-v1`) y
+`matrix_insertion_content` (bases de la inserción, `uniform-u64-below-v1`). Los
+dos primeros se identifican por escenario y referencia, como sus homólogos de
+SNV; los dos últimos, por el ancla y su base, que se conocen antes de sortear
+la forma. La línea `scope_derivation_versions` los nombra. Sus vectores se
+calcularon el 05/11/2026 con el material escrito a mano y el *crate* `blake3`
+1.8.6 en un proyecto aparte, fuera del producto; la huella del fichero que fija
+`tests/subseed_derivation.rs` se reescribió con esta decisión.
+
 Cada entero es `u32` big-endian. Los nombres de campo son ASCII y sus valores
 son UTF-8; ambos llevan delante su longitud en bytes. Las rutas, el reloj, los
 hilos, el orden de iteración, la planificación y cualquier posición accidental

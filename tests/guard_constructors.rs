@@ -358,7 +358,9 @@ const NEW_JUDGES: &[Judge] = &[
         // matrices no es un juez.
         exempt: &[
             ("PopulationSnvsPreparationError::AuthoritativeFasta", 2),
-            ("PopulationSnvsGenerationError", 36),
+            // 36 hasta el 05/11/2026; el generador de *indels* de la matriz
+            // (entrega 4 del plan de indels poblacionales) suma los suyos.
+            ("PopulationSnvsGenerationError", 47),
         ],
     },
     Judge {

@@ -623,6 +623,21 @@ pub struct DeclaredPopulationSnvsGeneration {
     pub outside_weight: Option<DeclaredNumber>,
     pub regions: Vec<DeclaredPopulationSnvsRegion>,
     pub populations: Vec<DeclaredPopulationSnvsPopulation>,
+    /// La tabla opcional `[population_snvs.generate.indels]` (REQ-CONF-129).
+    pub indels: Option<DeclaredGeneratedIndels>,
+}
+
+/// La tabla `[population_snvs.generate.indels]` tal como se escribió
+/// (REQ-CONF-129, DTC-106): el mismo campo de recuento que el padre y los tres
+/// parámetros de forma, cada uno opcional.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclaredGeneratedIndels {
+    pub locus_count: Option<Located<u64>>,
+    pub mean_loci: Option<DeclaredNumber>,
+    pub mean_density_per_base: Option<DeclaredNumber>,
+    pub insertion_fraction: Option<DeclaredNumber>,
+    pub length_geometric_p: Option<DeclaredNumber>,
+    pub max_length: Option<Located<u64>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredPopulationSnvsRegion {

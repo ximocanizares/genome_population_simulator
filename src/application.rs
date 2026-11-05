@@ -38,7 +38,7 @@ use crate::pcr_amplification::PcrSettings;
 use crate::population_snvs::{CatalogVariant, MatrixVariantKind, variants_touching_tracts};
 use crate::population_snvs::{
     FrequencyAssignmentMode, FrequencySampling, FrequencySpectrumComponent,
-    GeneratedFrequencySpectrum, GeneratedLocusCount, GeneratedPopulationFrequency,
+    GeneratedFrequencySpectrum, GeneratedIndels, GeneratedLocusCount, GeneratedPopulationFrequency,
     GeneratedSpatialMode, GeneratedSubstitutionProfile, GeneratedWeightedRegion,
     PopulationSnvsGenerationConfig, validate_generation_config,
 };
@@ -6385,6 +6385,45 @@ fn effective_population_snvs(
                 })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?,
+        indels: parameters
+            .indels
+            .as_ref()
+            .map(|indels| {
+                let count = if let Some(value) = &indels.locus_count {
+                    GeneratedLocusCount::Exact(*value.value())
+                } else if let Some(value) = &indels.mean_loci {
+                    GeneratedLocusCount::PoissonMean(decimal(
+                        "population_snvs.generate.indels.mean_loci",
+                        value,
+                    )?)
+                } else {
+                    GeneratedLocusCount::PoissonDensityPerBase(decimal(
+                        "population_snvs.generate.indels.mean_density_per_base",
+                        indels.mean_density_per_base.as_ref().ok_or_else(|| {
+                            config_error(general, "population_snvs.generate.indels", "recuento ausente")
+                        })?,
+                    )?)
+                };
+                Ok::<_, Diagnostic>(GeneratedIndels {
+                    count,
+                    insertion_fraction: indels
+                        .insertion_fraction
+                        .as_ref()
+                        .map(|value| {
+                            decimal("population_snvs.generate.indels.insertion_fraction", value)
+                        })
+                        .transpose()?,
+                    length_geometric_p: indels
+                        .length_geometric_p
+                        .as_ref()
+                        .map(|value| {
+                            decimal("population_snvs.generate.indels.length_geometric_p", value)
+                        })
+                        .transpose()?,
+                    max_length: indels.max_length.as_ref().map(|value| *value.value()),
+                })
+            })
+            .transpose()?,
     }}))
 }
 

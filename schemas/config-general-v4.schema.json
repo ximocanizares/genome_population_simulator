@@ -611,9 +611,63 @@
           "items": {
             "$ref": "#/$defs/population_snvs_population"
           }
+        },
+        "indels": {
+          "$ref": "#/$defs/population_snvs_generate_indels"
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": [
+              "indels",
+              "locus_count"
+            ]
+          },
+          "then": {
+            "properties": {
+              "indels": {
+                "required": [
+                  "locus_count"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "indels",
+              "mean_loci"
+            ]
+          },
+          "then": {
+            "properties": {
+              "indels": {
+                "required": [
+                  "mean_loci"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "indels",
+              "mean_density_per_base"
+            ]
+          },
+          "then": {
+            "properties": {
+              "indels": {
+                "required": [
+                  "mean_density_per_base"
+                ]
+              }
+            }
+          }
+        },
         {
           "oneOf": [
             {
@@ -733,6 +787,101 @@
               ]
             }
           ]
+        }
+      ]
+    },
+    "population_snvs_generate_indels": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "locus_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mean_loci": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mean_density_per_base": {
+          "type": "number",
+          "minimum": 0
+        },
+        "insertion_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.34
+        },
+        "length_geometric_p": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 0.3
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 49,
+          "default": 49
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "locus_count"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "mean_loci"
+                ]
+              },
+              {
+                "required": [
+                  "mean_density_per_base"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "mean_loci"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "locus_count"
+                ]
+              },
+              {
+                "required": [
+                  "mean_density_per_base"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "mean_density_per_base"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "locus_count"
+                ]
+              },
+              {
+                "required": [
+                  "mean_loci"
+                ]
+              }
+            ]
+          }
         }
       ]
     },

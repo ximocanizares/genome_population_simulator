@@ -26,12 +26,14 @@ def _():
         initial_population_from_editor_row,
         ordered_editor_rows,
         parse_general_toml,
+        population_snvs_indels_from_controls,
         population_snvs_population_from_editor_row,
         read_fasta_sequence_rows,
         reduction_editor_row,
         reduction_from_editor_row,
         render_general_toml,
         repeat_allele_editor_rows,
+        supplied_matrix_preview,
         repeat_detection_from_editor_rows,
         repeat_detection_min_copies_editor_rows,
         repeat_detection_region_editor_rows,
@@ -151,6 +153,8 @@ def _():
         individuals_panel,
         mo,
         ordered_editor_rows,
+        population_snvs_indels_from_controls,
+        supplied_matrix_preview,
         RepeatAdmissionForm,
         REPEAT_ALLELE_SOURCES,
         REPEAT_ALLELE_SOURCE_DECLARED,
@@ -525,6 +529,40 @@ def _(
         label="Componentes de espectro por población (solo spectrum)",
         pagination=False,
     )
+    # La tabla de indels de la matriz generada (REQ-CONF-129): declara su
+    # cantidad con el mismo campo que el padre, y los tres parámetros de forma
+    # se dejan en blanco para usar los valores por omisión de Montgomery y
+    # col. (2013), que Rust publica con su cita.
+    _indels = generate.get("indels") or {}
+    population_snvs_indels_enabled_control = mo.ui.checkbox(
+        value=bool(generate.get("indels")),
+        label="Generar también indels pequeños (misma distribución espacial y espectro que los SNV)",
+    )
+    population_snvs_indel_locus_count_control = mo.ui.number(
+        value=_indels.get("locus_count", 1), start=0, step=1, label="Indels exactos"
+    )
+    population_snvs_indel_mean_loci_control = mo.ui.text(
+        value=str(_indels.get("mean_loci", "1")), label="Media Poisson de indels"
+    )
+    population_snvs_indel_density_control = mo.ui.text(
+        value=str(_indels.get("mean_density_per_base", "0.0004")),
+        label="Densidad media de indels por base",
+    )
+    population_snvs_indel_insertion_fraction_control = mo.ui.text(
+        value=str(_indels.get("insertion_fraction", "")),
+        label="Proporción de inserciones (en blanco, 0,34)",
+    )
+    population_snvs_indel_length_p_control = mo.ui.text(
+        value=str(_indels.get("length_geometric_p", "")),
+        label="Parámetro p de la longitud geométrica (en blanco, 0,30)",
+    )
+    population_snvs_indel_max_length_control = mo.ui.text(
+        value=str(_indels.get("max_length", "")),
+        label="Longitud máxima de un indel (en blanco, 49)",
+    )
+    population_snvs_preview_button = mo.ui.run_button(
+        label="Previsualizar la matriz suministrada (loci compuestos y sumas)",
+    )
     reference_kind_control = mo.ui.dropdown(
         options=["simulated", "supplied"],
         value=imported_form.reference.kind,
@@ -675,6 +713,14 @@ def _(
         population_snvs_regions_editor,
         population_snvs_populations_editor,
         population_snvs_spectra_editor,
+        population_snvs_indels_enabled_control,
+        population_snvs_indel_locus_count_control,
+        population_snvs_indel_mean_loci_control,
+        population_snvs_indel_density_control,
+        population_snvs_indel_insertion_fraction_control,
+        population_snvs_indel_length_p_control,
+        population_snvs_indel_max_length_control,
+        population_snvs_preview_button,
         initial_populations_editor,
         direct_events_editor,
         technical_event_mode_control,
@@ -1067,6 +1113,14 @@ def _(
     population_snvs_regions_editor,
     population_snvs_populations_editor,
     population_snvs_spectra_editor,
+    population_snvs_indels_enabled_control,
+    population_snvs_indel_locus_count_control,
+    population_snvs_indel_mean_loci_control,
+    population_snvs_indel_density_control,
+    population_snvs_indel_insertion_fraction_control,
+    population_snvs_indel_length_p_control,
+    population_snvs_indel_max_length_control,
+    population_snvs_indels_from_controls,
     initial_population_from_editor_row,
     initial_populations_editor,
     seed_control,
@@ -1106,6 +1160,19 @@ def _(
                 generated["mean_loci"] = float(population_snvs_mean_loci_control.value)
             else:
                 generated["mean_density_per_base"] = float(population_snvs_density_control.value)
+        indels = population_snvs_indels_from_controls(
+            bool(population_snvs_indels_enabled_control.value),
+            count_mode,
+            str(population_snvs_poisson_parameter_control.value),
+            {
+                "locus_count": population_snvs_indel_locus_count_control.value,
+                "mean_loci": population_snvs_indel_mean_loci_control.value,
+                "mean_density_per_base": population_snvs_indel_density_control.value,
+            },
+            population_snvs_indel_insertion_fraction_control.value,
+            population_snvs_indel_length_p_control.value,
+            population_snvs_indel_max_length_control.value,
+        )
         if generated["spatial_mode"] == "weighted_regions":
             generated["outside_weight"] = float(population_snvs_outside_weight_control.value)
             generated["regions"] = [
@@ -1113,6 +1180,8 @@ def _(
                 for row in ordered_editor_rows(population_snvs_regions_editor.value, "population_snvs.generate.regions")
                 if str(row["contig"]).strip()
             ]
+        if indels is not None:
+            generated["indels"] = indels
         return generated
     try:
         ordered_sequences = ordered_editor_rows(
@@ -1962,6 +2031,54 @@ def _(
 
 @app.cell
 def _(
+    EditorError,
+    PROJECT_ROOT,
+    base_directory_control,
+    mo,
+    population_snvs_input_path_control,
+    population_snvs_preview_button,
+    supplied_matrix_preview,
+):
+    # Vista previa de la matriz suministrada (REQ-UI-14): loci compuestos por
+    # población y suma de `alt_af`, sin juzgar nada contra la referencia.
+    population_snvs_preview_view = mo.md(
+        "La vista previa agrupa las filas del TSV en loci compuestos —las que "
+        "comparten una base de su `ref`, de forma transitiva— y suma su `alt_af`. "
+        "No comprueba la referencia ni la normalización: eso lo hace Rust al validar."
+    )
+    if population_snvs_preview_button.value:
+        from pathlib import Path as _Path
+
+        _matrix_path = _Path(population_snvs_input_path_control.value.strip()).expanduser()
+        if not _matrix_path.is_absolute():
+            _matrix_path = (
+                _Path(base_directory_control.value.strip() or PROJECT_ROOT) / _matrix_path
+            )
+        try:
+            _rows = supplied_matrix_preview(_matrix_path)
+            _excess = [_row for _row in _rows if _row["alt_af_sum"] > 1.0]
+            population_snvs_preview_view = mo.vstack([
+                mo.ui.table(_rows, label="Loci por población", pagination=True),
+                mo.callout(
+                    f"{len(_excess)} renglón(es) suman más de 1: Rust los normaliza si "
+                    "el exceso cabe en la tolerancia y, si no, rechaza la matriz.",
+                    kind="warn",
+                )
+                if _excess
+                else mo.md(
+                    f"{len(_rows)} renglones, "
+                    f"{sum(1 for _row in _rows if _row['composite'])} de loci compuestos."
+                ),
+            ])
+        except (OSError, EditorError) as _error:
+            population_snvs_preview_view = mo.callout(
+                str(_error), kind="danger", title="No se pudo previsualizar la matriz"
+            )
+    return (population_snvs_preview_view,)
+
+
+@app.cell
+def _(
     allow_empty_snv_matrix_control,
     allow_incompatible_genotypes_control,
     authoring_error,
@@ -2089,6 +2206,15 @@ def _(
     population_snvs_regions_editor,
     population_snvs_populations_editor,
     population_snvs_spectra_editor,
+    population_snvs_indels_enabled_control,
+    population_snvs_indel_locus_count_control,
+    population_snvs_indel_mean_loci_control,
+    population_snvs_indel_density_control,
+    population_snvs_indel_insertion_fraction_control,
+    population_snvs_indel_length_p_control,
+    population_snvs_indel_max_length_control,
+    population_snvs_preview_button,
+    population_snvs_preview_view,
     sequence_editor,
     direct_events_editor,
     validate_button,
@@ -2171,7 +2297,11 @@ def _(
     )
     population_panel_mode = str(population_snvs_mode_control.value)
     population_path_control = (
-        population_snvs_input_path_control
+        mo.vstack([
+            population_snvs_input_path_control,
+            population_snvs_preview_button,
+            population_snvs_preview_view,
+        ])
         if population_panel_mode == "supplied"
         else (
             population_snvs_metadata_path_control
@@ -2188,6 +2318,27 @@ def _(
                 population_snvs_regions_editor,
                 population_snvs_populations_editor,
                 population_snvs_spectra_editor,
+                population_snvs_indels_enabled_control,
+                (
+                    mo.vstack([
+                        mo.md(
+                            "La cantidad de indels se declara con el mismo campo que la de "
+                            "los SNV (recuento exacto, media o densidad); la distribución "
+                            "espacial y el espectro de frecuencias son los mismos. En blanco, "
+                            "los parámetros de forma toman los valores de Montgomery y col. "
+                            "(2013), que la configuración efectiva publica con su cita y sus "
+                            "avisos. Ningún indel generado toca un microsatélite."
+                        ),
+                        population_snvs_indel_locus_count_control,
+                        population_snvs_indel_mean_loci_control,
+                        population_snvs_indel_density_control,
+                        population_snvs_indel_insertion_fraction_control,
+                        population_snvs_indel_length_p_control,
+                        population_snvs_indel_max_length_control,
+                    ])
+                    if population_snvs_indels_enabled_control.value
+                    else mo.md("")
+                ),
             ])
             if population_panel_mode == "generate"
             else mo.callout("No se ha seleccionado una matriz SNV.", kind="neutral")

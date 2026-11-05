@@ -235,6 +235,9 @@ pub struct PopulationSnvsManifestLink {
     pub metadata_artifact_id: Option<String>,
     pub normalization_audit: Value,
     pub initial_population_statistics: Option<Value>,
+    /// El bloque de la tabla de *indels* de una matriz generada con ella
+    /// (REQ-MAN-91, DTC-106); `None` en cualquier otro caso.
+    pub generated_indels: Option<Value>,
 }
 
 /// Enlace de un VCF opcional a su única referencia, muestras e inventario
@@ -2076,6 +2079,9 @@ fn population_snvs_link_json(link: &PopulationSnvsManifestLink) -> Value {
             "initial_population_statistics".to_owned(),
             statistics.clone(),
         );
+    }
+    if let Some(indels) = &link.generated_indels {
+        object.insert("generated_indels".to_owned(), indels.clone());
     }
     Value::Object(object)
 }
@@ -4776,7 +4782,255 @@ fn validate_physical_population_snvs(
             "enlace population_snvs no coincide con el par físico",
         ));
     }
+    validate_generated_indels_link(link, physical_config, &matrix_bytes, effective_path)?;
     Ok(Some(prepared))
+}
+
+/// **El bloque `generated_indels` frente a la configuración y al TSV
+/// publicado** (REQ-MAN-91, DTC-106, DP-IND-08).
+///
+/// Aparece si y solo si el TOML declara la tabla de *indels*. Sus parámetros,
+/// la fuente de los valores por omisión y las limitaciones son, palabra por
+/// palabra, los que da la configuración; `drawn_count` es el número de
+/// variantes *indel* del TSV; y en cada grupo del reparto por el resto la
+/// frecuencia efectiva es la del TSV para esa variante y esa población, y
+/// vale `sorteada × (1 − Σ efectivas anteriores)`, la primera sin cambiar.
+///
+/// **Lo que no puede comprobar:** la frecuencia **sorteada**, que no viaja en
+/// ningún otro fichero (rehacerla exigiría volver a generar la matriz), ni que
+/// estén todos los loci compuestos repartidos.
+fn validate_generated_indels_link(
+    link: &serde_json::Map<String, Value>,
+    physical_config: &EffectiveConfig,
+    matrix_bytes: &[u8],
+    effective_path: &Path,
+) -> Result<(), Diagnostic> {
+    let declared = match physical_config.population_snvs() {
+        Some(crate::application::EffectivePopulationSnvs::Generate { parameters }) => {
+            parameters.indels.as_ref()
+        }
+        _ => None,
+    };
+    let (Some(indels), Some(published)) = (declared, link.get("generated_indels")) else {
+        if declared.is_some() != link.contains_key("generated_indels") {
+            return Err(effective_error(
+                effective_path,
+                "population_snvs.generated_indels aparece si y solo si el TOML declara \
+                 population_snvs.generate.indels",
+            ));
+        }
+        return Ok(());
+    };
+    let expected = crate::population_snvs::generated_indels_parameters_document(indels);
+    let expected = expected.as_object().into_iter().flatten();
+    let published_fields = published.as_object().map_or(0, serde_json::Map::len);
+    if published_fields != expected.clone().count() + 2
+        || expected
+            .clone()
+            .any(|(field, value)| published.get(field) != Some(value))
+    {
+        return Err(effective_error(
+            effective_path,
+            "population_snvs.generated_indels no publica los parámetros, la fuente y las \
+             limitaciones que da la configuración",
+        ));
+    }
+    // El TSV ya se juzgó canónico (`validate_reusable_population_snvs_bytes`).
+    let table = crate::population_snvs::parse_canonical_tsv(matrix_bytes).unwrap_or_else(|_| {
+        unreachable!("validate_reusable_population_snvs_bytes ya leyó este TSV como canónico")
+    });
+    let mut indel_variants = BTreeSet::new();
+    // Cada fila del TSV por población y variante: secuencia, posición, `ref`,
+    // `alt` y frecuencia.
+    let mut rows = BTreeMap::new();
+    for row in table.rows() {
+        if row.field(3).len() != row.field(4).len() {
+            indel_variants.insert(row.field(0));
+        }
+        rows.insert(
+            (row.field(5), row.field(0)),
+            (
+                row.field(1),
+                row.field(2),
+                row.field(3),
+                row.field(4),
+                row.field(6).parse::<f64>().ok(),
+            ),
+        );
+    }
+    if published.get("drawn_count").and_then(Value::as_u64) != Some(indel_variants.len() as u64) {
+        return Err(effective_error(
+            effective_path,
+            "population_snvs.generated_indels.drawn_count no es el número de indels del TSV",
+        ));
+    }
+    let split_message = "population_snvs.generated_indels.remainder_split no es el reparto por el \
+                         resto de las frecuencias del TSV";
+    let Some(groups) = published.get("remainder_split").and_then(Value::as_array) else {
+        return Err(effective_error(effective_path, split_message));
+    };
+    let text =
+        |value: &Value, field: &str| value.get(field).and_then(Value::as_str).map(str::to_owned);
+    let mut audited = BTreeSet::new();
+    for group in groups {
+        let population = text(group, "population_id").unwrap_or_default();
+        let values = group
+            .get("values")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        // Cada valor es una fila del TSV de esa población: misma variante,
+        // posición, `ref` y `alt`.
+        let mut members = Vec::with_capacity(values.len());
+        for value in values {
+            let variant = text(value, "variant_id").unwrap_or_default();
+            let row = rows.get(&(population.as_str(), variant.as_str()));
+            if row.is_none_or(|(_, position, reference, alternate, _)| {
+                text(value, "position").as_deref() != Some(*position)
+                    || text(value, "ref").as_deref() != Some(*reference)
+                    || text(value, "alt").as_deref() != Some(*alternate)
+            }) {
+                return Err(effective_error(
+                    effective_path,
+                    "un valor de population_snvs.generated_indels.remainder_split no es una fila \
+                     del TSV de esa población",
+                ));
+            }
+            members.push(row.copied());
+        }
+        // Ninguna fila se reparte dos veces: ni repetida dentro de un grupo ni
+        // en dos grupos.
+        for value in values {
+            if !audited.insert((
+                population.clone(),
+                text(value, "variant_id").unwrap_or_default(),
+            )) {
+                return Err(effective_error(
+                    effective_path,
+                    "una fila aparece dos veces en population_snvs.generated_indels.remainder_split",
+                ));
+            }
+        }
+        // El grupo es el tramo de sus filas —secuencia, primera base y `ref`
+        // de la primera a la última base— y las lleva en orden canónico.
+        let members = members.into_iter().flatten().collect::<Vec<_>>();
+        let span = members.iter().try_fold(
+            (u64::MAX, BTreeMap::<u64, u8>::new()),
+            |(start, mut bases), (_, position, reference, _, _)| {
+                let position = position.parse::<u64>().ok()?;
+                for (offset, base) in reference.bytes().enumerate() {
+                    if *bases.entry(position + offset as u64).or_insert(base) != base {
+                        return None;
+                    }
+                }
+                Some((start.min(position), bases))
+            },
+        );
+        let coherent = span.is_some_and(|(start, bases)| {
+            let contiguous = bases.keys().copied().eq(start..start + bases.len() as u64);
+            contiguous
+                && text(group, "position") == Some(start.to_string())
+                && text(group, "ref").map(String::into_bytes)
+                    == Some(bases.into_values().collect::<Vec<_>>())
+        }) && members
+            .iter()
+            .all(|(contig, ..)| text(group, "contig").as_deref() == Some(*contig))
+            && members.windows(2).all(|pair| {
+                let (_, left_position, left_ref, left_alt, _) = pair[0];
+                let (_, right_position, right_ref, right_alt, _) = pair[1];
+                (
+                    left_position.parse::<u64>().unwrap_or(u64::MAX),
+                    left_ref,
+                    left_alt,
+                ) < (
+                    right_position.parse::<u64>().unwrap_or(u64::MAX),
+                    right_ref,
+                    right_alt,
+                )
+            });
+        if !coherent {
+            return Err(effective_error(
+                effective_path,
+                "un grupo de population_snvs.generated_indels.remainder_split no es el tramo de \
+                 sus filas, en su orden",
+            ));
+        }
+        // La fórmula, con la frecuencia del TSV como efectiva.
+        let mut previous = Vec::new();
+        for (value, (.., in_matrix)) in values.iter().zip(&members) {
+            let sampled = value.get("sampled").and_then(Value::as_f64);
+            let effective = value.get("effective").and_then(Value::as_f64);
+            let (Some(sampled), Some(effective), Some(in_matrix)) =
+                (sampled, effective, *in_matrix)
+            else {
+                return Err(effective_error(effective_path, split_message));
+            };
+            let expected = if previous.is_empty() {
+                sampled
+            } else {
+                sampled * (1.0 - crate::randomness::neumaier_sum(previous.iter().copied())).max(0.0)
+            };
+            if expected.to_bits() != effective.to_bits()
+                || in_matrix.to_bits() != effective.to_bits()
+            {
+                return Err(effective_error(effective_path, split_message));
+            }
+            previous.push(effective);
+        }
+        if previous.len() < 2 {
+            return Err(effective_error(effective_path, split_message));
+        }
+    }
+    // **Están todos los loci repartidos**: cada locus compuesto del TSV de más
+    // de una fila, rehecho con la misma agrupación que la normalización, tiene
+    // todas sus filas en el reparto de esa población. Basta con que estén: un
+    // alelo que el reparto dejó a cero en todas las poblaciones deja de unir
+    // loci, de modo que un grupo auditado puede cubrir varios del TSV.
+    let positions = table
+        .rows()
+        .iter()
+        .map(|row| crate::population_snvs::parse_canonical_position(row.field(2)))
+        .collect::<Vec<_>>();
+    let active = table
+        .rows()
+        .iter()
+        .filter(|row| row.field(6).parse::<f64>().is_ok_and(|value| value != 0.0))
+        .map(|row| (row.field(1), row.field(2), row.field(3), row.field(4)))
+        .collect::<BTreeSet<_>>();
+    let items = table
+        .rows()
+        .iter()
+        .zip(&positions)
+        .map(|(row, position)| crate::population_snvs::LocusItem {
+            contig: row.field(1),
+            position_text: row.field(2),
+            reference: row.field(3),
+            position: *position,
+            active: active.contains(&(row.field(1), row.field(2), row.field(3), row.field(4))),
+        })
+        .collect::<Vec<_>>();
+    let mut loci = BTreeMap::<_, Vec<_>>::new();
+    for (row, key) in table
+        .rows()
+        .iter()
+        .zip(crate::population_snvs::composite_locus_keys(&items))
+    {
+        loci.entry((row.field(5), row.field(1), key))
+            .or_default()
+            .push(row.field(0));
+    }
+    if loci.iter().any(|((population, ..), variants)| {
+        variants.len() > 1
+            && variants.iter().any(|variant| {
+                !audited.contains(&((*population).to_owned(), (*variant).to_owned()))
+            })
+    }) {
+        return Err(effective_error(
+            effective_path,
+            "un locus compuesto del TSV con más de una fila no está en \
+             population_snvs.generated_indels.remainder_split",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_physical_initial_population_statistics(
@@ -8731,23 +8985,31 @@ fn validate_manifest_population_snvs(
     let object = value
         .as_object()
         .ok_or_else(|| manifest_error(path, "population_snvs inválido"))?;
-    const FIELDS: [&str; 5] = [
+    // Los dos últimos solo aparecen cuando hay algo que publicar.
+    const FIELDS: [&str; 6] = [
         "mode",
         "metadata_sha256",
         "metadata_artifact_id",
         "normalization_audit",
         "initial_population_statistics",
+        "generated_indels",
     ];
-    let fields = if object.contains_key("initial_population_statistics") {
-        &FIELDS[..]
-    } else {
-        &FIELDS[..4]
-    };
-    validate_closed_object(object, fields, "population_snvs", path)?;
+    validate_closed_object(object, &FIELDS, "population_snvs", path)?;
     let mode = match object.get("mode").and_then(Value::as_str) {
         Some(mode @ ("supplied" | "generated" | "reuse")) => mode,
         _ => return Err(manifest_error(path, "population_snvs.mode inválido")),
     };
+    // El bloque de la tabla de *indels* es de una matriz **generada** y es un
+    // objeto; lo que dice lo juzga el juez físico contra la configuración y
+    // el TSV (`validate_generated_indels_link`).
+    if let Some(indels) = object.get("generated_indels")
+        && (mode != "generated" || !indels.is_object())
+    {
+        return Err(manifest_error(
+            path,
+            "population_snvs.generated_indels solo cabe, como objeto, en una matriz generada",
+        ));
+    }
     let digest = required_non_empty_text(object, "metadata_sha256", path)?;
     if digest.len() != 64
         || !digest

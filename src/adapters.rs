@@ -9,8 +9,8 @@ use crate::configuration::{
     AdmittedToml, ConfigKind, DeclaredCompositionValue, DeclaredDetectionRegion,
     DeclaredDirectEvent, DeclaredEfficiencyClass, DeclaredF5GeneralConfig,
     DeclaredF5SamplingOverride, DeclaredF5Scenario, DeclaredF5Subpopulation, DeclaredF5Target,
-    DeclaredGcCurveKnot, DeclaredGeneralConfig, DeclaredInitialPopulation, DeclaredNumber,
-    DeclaredPcr, DeclaredPcrStutter, DeclaredPerCycleSlip, DeclaredPopulationSnvs,
+    DeclaredGcCurveKnot, DeclaredGeneralConfig, DeclaredGeneratedIndels, DeclaredInitialPopulation,
+    DeclaredNumber, DeclaredPcr, DeclaredPcrStutter, DeclaredPerCycleSlip, DeclaredPopulationSnvs,
     DeclaredPopulationSnvsGeneration, DeclaredPopulationSnvsPopulation,
     DeclaredPopulationSnvsRegion, DeclaredReducedReference, DeclaredReductionTarget,
     DeclaredReference, DeclaredReferenceSource, DeclaredRepeatAdmission, DeclaredRepeatAllele,
@@ -1633,6 +1633,7 @@ fn parse_population_snvs_generation(
             "outside_weight",
             "regions",
             "populations",
+            "indels",
         ],
     )?;
     let count_mode = required_string(admitted, table, "count_mode")?;
@@ -1831,6 +1832,19 @@ fn parse_population_snvs_generation(
             ));
         }
     }
+    let indels = optional_table(admitted, table, "indels")?
+        .map(|indels| {
+            parse_generated_indels(
+                admitted,
+                indels,
+                (
+                    locus_count.is_some(),
+                    mean_loci.is_some(),
+                    mean_density_per_base.is_some(),
+                ),
+            )
+        })
+        .transpose()?;
     Ok(DeclaredPopulationSnvsGeneration {
         count_mode,
         locus_count,
@@ -1841,6 +1855,54 @@ fn parse_population_snvs_generation(
         outside_weight,
         regions,
         populations,
+        indels,
+    })
+}
+
+/// La tabla `[population_snvs.generate.indels]` (REQ-CONF-129): un campo
+/// desconocido se rechaza, y el recuento tiene que ser **el mismo campo** que
+/// declara el padre (`parent` dice cuál: exacto, media o densidad). Los
+/// dominios de los valores los juzga después la validación del generador.
+fn parse_generated_indels(
+    admitted: &AdmittedToml,
+    table: &DeTable<'_>,
+    parent: (bool, bool, bool),
+) -> Result<DeclaredGeneratedIndels, Diagnostic> {
+    check_unknown(
+        admitted,
+        table,
+        &[
+            "locus_count",
+            "mean_loci",
+            "mean_density_per_base",
+            "insertion_fraction",
+            "length_geometric_p",
+            "max_length",
+        ],
+    )?;
+    let locus_count = optional_located_u64(admitted, table, "locus_count")?;
+    let mean_loci = optional_number(admitted, table, "mean_loci")?;
+    let mean_density_per_base = optional_number(admitted, table, "mean_density_per_base")?;
+    if (
+        locus_count.is_some(),
+        mean_loci.is_some(),
+        mean_density_per_base.is_some(),
+    ) != parent
+    {
+        return Err(semantic_error(
+            admitted,
+            "population_snvs.generate.indels",
+            "la tabla de indels declara su cantidad con el mismo campo que population_snvs.generate \
+             (locus_count, mean_loci o mean_density_per_base) y solo con él",
+        ));
+    }
+    Ok(DeclaredGeneratedIndels {
+        locus_count,
+        mean_loci,
+        mean_density_per_base,
+        insertion_fraction: optional_number(admitted, table, "insertion_fraction")?,
+        length_geometric_p: optional_number(admitted, table, "length_geometric_p")?,
+        max_length: optional_located_u64(admitted, table, "max_length")?,
     })
 }
 

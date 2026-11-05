@@ -304,6 +304,264 @@
         }
       }
     },
+    "generated_indels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "insertion_fraction",
+        "length_geometric_p",
+        "max_length",
+        "defaults_source",
+        "limitations",
+        "drawn_count",
+        "remainder_split"
+      ],
+      "properties": {
+        "count": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "field",
+            "declared"
+          ],
+          "properties": {
+            "field": {
+              "enum": [
+                "locus_count",
+                "mean_loci",
+                "mean_density_per_base"
+              ]
+            },
+            "declared": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "field": {
+                    "const": "locus_count"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "declared": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "insertion_fraction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "declared",
+            "effective"
+          ],
+          "properties": {
+            "declared": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "effective": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "length_geometric_p": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "declared",
+            "effective"
+          ],
+          "properties": {
+            "declared": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "effective": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "max_length": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "declared",
+            "effective"
+          ],
+          "properties": {
+            "declared": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 49
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "effective": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 49
+            }
+          }
+        },
+        "defaults_source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "citation",
+            "insertion_fraction",
+            "length_geometric_p",
+            "warnings"
+          ],
+          "properties": {
+            "citation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "insertion_fraction": {
+              "type": "string",
+              "minLength": 1
+            },
+            "length_geometric_p": {
+              "type": "string",
+              "minLength": 1
+            },
+            "warnings": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 5,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 5
+        },
+        "drawn_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remainder_split": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "population_id",
+              "contig",
+              "position",
+              "ref",
+              "values"
+            ],
+            "properties": {
+              "population_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "contig": {
+                "type": "string",
+                "minLength": 1
+              },
+              "position": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$"
+              },
+              "ref": {
+                "type": "string",
+                "pattern": "^[ACGT]+$"
+              },
+              "values": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "variant_id",
+                    "position",
+                    "ref",
+                    "alt",
+                    "sampled",
+                    "effective"
+                  ],
+                  "properties": {
+                    "variant_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "position": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*$"
+                    },
+                    "ref": {
+                      "type": "string",
+                      "pattern": "^[ACGT]+$"
+                    },
+                    "alt": {
+                      "type": "string",
+                      "pattern": "^[ACGT]+$"
+                    },
+                    "sampled": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "effective": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "normalization_audit_value": {
       "type": "object",
       "additionalProperties": false,
@@ -643,6 +901,9 @@
         },
         "initial_population_statistics": {
           "$ref": "#/$defs/initial_population_statistics"
+        },
+        "generated_indels": {
+          "$ref": "#/$defs/generated_indels"
         }
       },
       "allOf": [
@@ -686,6 +947,20 @@
             "properties": {
               "metadata_artifact_id": {
                 "$ref": "#/$defs/non_empty_id"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "generated_indels"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "const": "generated"
               }
             }
           }
