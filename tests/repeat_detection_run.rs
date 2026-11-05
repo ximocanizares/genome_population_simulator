@@ -513,15 +513,16 @@ fn a_lone_n_inside_a_long_tract_counts_as_a_purity_mismatch() {
         )]
     );
     let vcf = fs::read_to_string(root.join("published/outputs/truth.vcf")).expect("VCF");
-    // El registro del tracto empieza en su primera base y su REF lleva la N.
+    // El registro del tracto empieza en su base de anclaje, la anterior al
+    // tracto (anclaje siempre, entrega 3 bis), y su REF lleva la N.
     assert!(
         vcf.lines().any(|line| {
             let fields: Vec<&str> = line.split('\t').collect();
             fields.len() > 7
                 && fields[0] == "chr1"
-                && fields[1] == "1001"
-                && fields[3].len() == 81
-                && fields[3].as_bytes()[40] == b'N'
+                && fields[1] == "1000"
+                && fields[3].len() == 82
+                && fields[3].as_bytes()[41] == b'N'
                 && fields[7].contains("RN=")
         }),
         "el VCF lleva el registro del tracto con la N:\n{vcf}"
@@ -1634,7 +1635,8 @@ fn a_direct_base_change_inside_a_detected_tract_gives_its_copy_the_reference_all
 /// - `(AAAG)×8` en 3001..3032 **pegado** a `N×20` en 3033..3052: se descarta.
 ///
 /// El metadato del catálogo cuenta un descarte por borde en los periodos 2 y
-/// 4, y el VCF de texto solo lleva el registro de repetición de 1022 junto a
+/// 4, y el VCF de texto solo lleva el registro de repetición de 1022 —en 1021,
+/// su base de anclaje— junto a
 /// los cuatro SNV. Después `bcftools norm --check-ref e` 1.24 (el juez externo
 /// de DTC-066) tiene que aceptarlo, dejar intactos los registros que no son
 /// de repetición y anclar el registro de repetición recortado en una base
@@ -1729,9 +1731,15 @@ fn a_tract_next_to_an_n_is_left_out_and_the_vcf_passes_the_external_normalizer()
         .iter()
         .map(|line| line.split('\t').nth(1).expect("POS"))
         .collect();
-    assert_eq!(positions, ["500", "1022", "1700", "2600", "3600"], "{text}");
+    // El registro de repetición empieza en su base de anclaje, la G de 1021
+    // (anclaje siempre, entrega 3 bis).
+    assert_eq!(positions, ["500", "1021", "1700", "2600", "3600"], "{text}");
     let repeat = records[1].split('\t').collect::<Vec<_>>();
-    assert_eq!(repeat[3], "CA".repeat(10), "REF del registro de repetición");
+    assert_eq!(
+        repeat[3],
+        format!("G{}", "CA".repeat(10)),
+        "REF del registro de repetición"
+    );
 
     let version = Command::new("bcftools")
         .arg("--version")

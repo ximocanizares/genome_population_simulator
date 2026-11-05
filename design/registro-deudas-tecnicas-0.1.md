@@ -100,6 +100,7 @@ convivir con ella y **qué condición** obligaría a reconsiderarla.
 | DT-064 | Ningún juez independiente compara la frecuencia efectiva de un abanico generado con la declarada: la ata solo la reconstrucción con el productor | Baja | 01/11/2026 | Abierta |
 | DT-065 | Las inserciones y deleciones **escritas a mano** no se comparan con el umbral de 50 pb: una inserción directa de 60 bases y una deleción directa de 80 se publican como *indels* pequeños | Media | 03/11/2026 | Abierta |
 | DT-066 | Una inserción justo antes del ancla de una deleción, en la misma copia, sale en el VCF fundida en un único registro complejo (`400 TACGGA>CCAT`) en vez de en los dos que la letra de DTC-064 sugiere | Baja | 03/11/2026 | Abierta |
+| DT-067 | Dos microsatélites pegados que antes del anclaje siempre salían en registros VCF separados se rechazan al publicar cuando el registro fundido no se sabe anotar: un compuesto a la izquierda que una copia conserva como en la referencia, o dos copias con las mismas bases y anotaciones distintas | Media | 05/11/2026 | Abierta, aceptada como límite por el responsable (05/11/2026) |
 
 ---
 
@@ -5871,3 +5872,54 @@ de modo que puede ser la norma la que necesite precisarse.
 los quiere, cambiar a la vez el productor y el oráculo semántico, con una
 prueba que falle con el código de hoy. Si no, precisar DTC-064 con este
 ejemplo.
+
+## DT-067. Dos microsatélites pegados se rechazan al publicar si el registro que los funde no se sabe anotar
+
+**Gravedad: media.** Encontrada por la revisión adversarial de la entrega 3 bis
+del plan de *indels* poblacionales el 05/11/2026 y **reproducida ejecutando**:
+el binario de antes de la entrega (`98c66e5`) publica los dos escenarios y el
+de después los rechaza. **Aceptada como límite por el responsable ese mismo
+día**: se mantiene el rechazo, con un mensaje que nombra la causa real.
+
+**Qué pasa.** Desde la entrega 3 bis todo registro de microsatélite del VCF
+lleva delante una **base de anclaje**, la base de la referencia anterior al
+tracto (DTC-064, nota del 04/11/2026). Cuando dos microsatélites están
+pegados —el final de uno es el principio del otro—, la base de anclaje del de
+la derecha es la última del de la izquierda. Si alguna copia cambia el de la
+izquierda, su alelo pisa esa base y los dos microsatélites salen en **un solo
+registro**. Antes salían en dos. Ese registro fundido hay que anotarlo tracto
+a tracto, y hay dos casos en que no se sabe:
+
+1. **El de la izquierda es compuesto** (varios motivos) y otra copia lo
+   conserva como en la referencia: su estructura en bloques no se conoce sin
+   ambigüedad. Escenario: `(AAAT)5(GGC)4` en 101..132 pegado a `(TG)8` en
+   133..148, los dos con deslizamiento y sin ningún evento directo
+   (`tests/fixtures/vcf-fusion/pasted-compound`).
+2. **Dos copias llegan a las mismas bases con anotaciones distintas** en un
+   registro de dos tractos: habría que derivar la anotación de las bases sin
+   saber cuáles son de cada tracto. Escenario: `(TG)6` en 101..112 pegado a
+   `(CA)10` en 113..132, con una inserción directa de `CA` en el borde derecho
+   del `(CA)10` (`tests/fixtures/vcf-fusion/pasted-same-bases`).
+
+En los dos la ejecución termina con `GPS-CONF-008` (salida 2) **antes de
+publicar**. El mensaje dice ahora que el registro se funde por una inserción o
+deleción directa **o** porque los microsatélites están pegados y comparten la
+base de anclaje, y remite a esta deuda; hasta el 05/11/2026 culpaba siempre a
+un cambio directo, que en el primer escenario no existe. Lo fijan
+`a_pasted_compound_that_a_copy_keeps_is_rejected_naming_the_shared_anchor` y
+`two_pasted_tracts_with_equal_bases_and_different_annotations_are_rejected_naming_the_shared_anchor`
+(`tests/vcf_overlap_fusion.rs`).
+
+**Por qué es media.** No publica nada falso, pero rechaza escenarios
+corrientes que antes publicaban: microsatélites pegados los hay en genomas
+reales y en las propias baterías.
+
+**Cómo se cierra.** Dos caminos, por decidir:
+
+- **anotar el compuesto** de la copia que lo conserva con la estructura en
+  bloques de su alelo declarado igual a la referencia, cuando lo tenga (y
+  precisar en DTC-064 qué hacer en el caso de las mismas bases con dos
+  tractos), de modo que los dos escenarios publiquen;
+- **rechazarlo antes, al leer la configuración**, cuando dos loci pegados
+  puedan dar un registro que no se sabe anotar, con un diagnóstico que lo
+  diga sin simular.

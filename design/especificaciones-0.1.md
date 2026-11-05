@@ -2455,7 +2455,13 @@ expansión frente a contracción, pero no el tamaño del salto.
   el tracto **entero** no cabe, como estado intermedio (retira el detectado y
   rechaza el declarado, con un mensaje que lo dice), hasta que los registros
   de microsatélite del VCF lleven base de anclaje y se admita el alelo de cero
-  repeticiones (entrega 3 bis del plan de *indels*). Un SNP escrito a mano
+  repeticiones (entrega 3 bis del plan de *indels*). *Nota del 04/11/2026:*
+  los registros ya llevan base de anclaje (REQ-VER-20, nota de esa fecha); el
+  alelo de cero repeticiones sigue pendiente, y mientras tanto la deleción
+  del tracto entero sigue sin caber. *Nota del 05/11/2026, decidido por el
+  responsable:* deja de ser un estado intermedio y pasa a ser la regla: la
+  deleción del tracto entero no cabe; el alelo de cero repeticiones queda
+  como posible mejora futura (DTF-070). Un SNP escrito a mano
   tiene siempre su propia fila `direct_event`, aunque su secuencia coincida
   con la de otro alelo del locus. Una copia admite como mucho **un** SNP
   escrito a mano por microsatélite (dos o más se rechazan antes de simular),
@@ -4881,6 +4887,14 @@ suele necesitar dos registros BND relacionados.
   representación simbólica aquí perdería información que el sistema tiene
   (decisión S-09). El tope de tamaño del tracto sigue existiendo como contrato
   de recursos, no como criterio de representación.
+  *Nota del 04/11/2026, decidido por el responsable (entrega 3 bis del plan de
+  indels):* todo registro de repetición lleva **base de anclaje**, la base de
+  la referencia anterior al registro, en `REF` y en cada `ALT`, como hacen
+  `freebayes` y GATK; los campos de repetición no la cuentan. Si la primera
+  base del registro ya está fuera de todo tracto, porque se fundió con una
+  variante anterior, esa base es el ancla. Dos microsatélites pegados salen en
+  un mismo registro cuando alguna copia cambia el de la izquierda. Las reglas
+  exactas están en DTC-064 (nota de esa fecha).
 - **REQ-VER-21.** El VCF de verdad debe reflejar los cambios de copias y, cuando
   estén activadas, las mutaciones internas de interrupciones, pureza o motivo en
   el haplotipo afectado.

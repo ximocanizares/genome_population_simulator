@@ -633,16 +633,17 @@ fn a_declared_cap_is_applied_at_admission_and_when_publishing_the_vcf() {
     // realizada más el VCF superen un tope que la cota de la verdad no
     // supera. Con un único alelo de 45 unidades toda copia lo saca: la verdad
     // realizada son dos sitios por copia y uno por individuo homocigoto,
-    // 2·4·90 + 2·90 = 900, y el VCF lleva el tracto y el alelo, 190. Lo que se
-    // publica son 1090, por encima de la cota de la verdad, 1080.
+    // 2·4·90 + 2·90 = 900, y el VCF lleva el tracto y el alelo, cada uno con
+    // su base de anclaje (anclaje siempre, entrega 3 bis), 101 + 91 = 192. Lo
+    // que se publica son 1092, por encima de la cota de la verdad, 1080.
     let measured = publish(SINGLE_ALLELE, true);
     let accounting = &measured.manifest["repeat_loci"]["tract_output"];
     let total = accounting["realized_total_tract_bases"]
         .as_u64()
         .expect("realizado");
     assert_eq!(accounting["realized_truth_tract_bases"], 900);
-    assert_eq!(accounting["realized_vcf_tract_bases"], 190);
-    assert_eq!(total, 1090);
+    assert_eq!(accounting["realized_vcf_tract_bases"], 192);
+    assert_eq!(total, 1092);
     assert!(
         total > TRUTH_BOUND,
         "control: lo realizado supera la cota de la verdad"
@@ -848,7 +849,7 @@ fn the_judge_also_recounts_a_bgzf_vcf() {
     let figure = |published: &Published| {
         published.manifest["repeat_loci"]["tract_output"]["realized_vcf_tract_bases"].as_u64()
     };
-    assert_eq!(figure(&compressed), Some(190));
+    assert_eq!(figure(&compressed), Some(192));
     assert_eq!(figure(&compressed), figure(&text));
 
     let effective_bytes =

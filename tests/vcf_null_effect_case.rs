@@ -355,9 +355,13 @@ fn two_direct_indels_that_cancel_keep_their_cases_in_the_truth_and_publish_no_re
                     "{config}: un caso de efecto nulo no entra en GPS_CASE"
                 );
             }
+            // El registro del microsatélite de 151..174 (base uno) empieza en
+            // su base de anclaje, la 149 en base cero (anclaje siempre,
+            // entrega 3 bis), que la copia conserva como la referencia: está
+            // detrás del punto de la inserción y no pisa el sitio.
             assert!(
-                record.start + record.reference.len() <= 147 || record.start >= 150,
-                "{config}: ningún registro en 148..150 (base cero)"
+                record.start + record.reference.len() <= 147 || record.start >= 149,
+                "{config}: ningún registro en 147..149 (base cero)"
             );
         }
         assert_published_exactly(&published);

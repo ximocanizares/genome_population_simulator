@@ -67,6 +67,34 @@
 //! 7 y 9) no se movieron. El control del escenario comprueba todo lo de
 //! arriba con aritmética de la prueba.
 //!
+//! # Los escenarios 7 y 8 cambiaron a propósito el 04/11/2026
+//!
+//! **Anclaje siempre** (entrega 3 bis del plan, decisión del responsable de
+//! ese día; DTC-064, nota de esa fecha): todo registro de microsatélite del
+//! VCF lleva delante la base de la referencia anterior al tracto. Los dos
+//! escenarios con microsatélites en el VCF, el 7 y el 8, se **recongelaron** ese
+//! día con el binario del árbol de trabajo de la entrega, por esa decisión y
+//! por la regla alfa (`v0.2.0-test` no es una publicación; DTC-036, nota del
+//! 28/10/2026). Antes se comparó, fichero a fichero y campo a campo, lo que
+//! publican con lo que publicaba el binario de `98c66e5` compilado aparte con
+//! `git archive` y su propio directorio de compilación. Lo único que se mueve:
+//!
+//! - el VCF (y su índice): cada registro de repetición gana la base de anclaje
+//!   delante en `REF` y en cada `ALT`, con el resto de sus bases igual (siete
+//!   registros entre los dos escenarios); en el 7, además, los dos SNV
+//!   generados que caen justo en la base anterior a un tracto (la 300 y la
+//!   1800; un SNV ahí no toca el tracto y el generador puede elegirla) dejan
+//!   de tener registro propio y se funden en el del microsatélite, con su
+//!   `ALT` y su caso; ningún otro registro cambia;
+//! - la cifra medida de bases de tracto del VCF (DTC-097): en la efectiva,
+//!   `repeat_output_budget` (`vcf_tract_bases_bound` y el total); en el
+//!   manifiesto, `repeat_loci.tract_output`; y en `repeat_alleles.tsv` la
+//!   columna `vcf_tract_bases_bound`, con la huella de la tabla en la efectiva;
+//! - en el manifiesto, la huella y el tamaño de los ficheros que cambian.
+//!
+//! La verdad, la matriz, el catálogo y la referencia no cambian. Los escenarios
+//! 5, 6 y 9, sin microsatélites, tampoco: sus huellas no se tocaron.
+//!
 //! # Qué NO protege
 //!
 //! **No es una obligación de compatibilidad.** La etiqueta `v0.2.0-test` es una
@@ -245,7 +273,7 @@ const GENERATED_STOCHASTIC_WITH_F: &[(&str, &str)] = &[
 const DETECTION_WITH_GENERATED_MATRIX: &[(&str, &str)] = &[
     (
         "effective-config.json",
-        "a0238e4b6bc028e638196f82d02550ce62a04c28982aaf4f1e74208628575a6f",
+        "79c7e6284124996692d8a773878c3a0e31d0ebedce5496f88e2a3ea32e5695d8",
     ),
     (
         "inputs/config/general.toml",
@@ -253,7 +281,7 @@ const DETECTION_WITH_GENERATED_MATRIX: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "e1a80048a67c1fedaa8827ff34a24b5f994d86bba648e94477d76bc02f821562",
+        "d02856ef7809921f984f387691659931257ef4b1226e7f5fdf44759f1f65c2fa",
     ),
     (
         "outputs/truth.jsonl",
@@ -261,15 +289,15 @@ const DETECTION_WITH_GENERATED_MATRIX: &[(&str, &str)] = &[
     ),
     (
         "outputs/truth.vcf.gz",
-        "d1bfc81ff4ae8563fb818cf30b795ea2ab4892deaabae35af1df5af305c1e091",
+        "7f95265e46454f12c9aca3b10095eaf2de7acbb9bb85c7f89d015d66cbf9443e",
     ),
     (
         "outputs/truth.vcf.gz#content",
-        "b388b9b92ca1ad83de14b07a4c8647f90c1d944df4d89f88d7901dcb19e8380a",
+        "ae0cd8e12ec1318a5eeece0fc8f4ab0600acc5fbf76f6e4e008063761388e0ac",
     ),
     (
         "outputs/truth.vcf.gz.tbi",
-        "6ae4608c6668590ba79da9595bb2e09b6bc6e26de2ec99c86e8ccb9ec36c6932",
+        "afb22d2a69297c57675ff184680337f18618a0724a80311136b8c0f2775446ff",
     ),
     (
         "population_snvs.metadata.json",
@@ -281,7 +309,7 @@ const DETECTION_WITH_GENERATED_MATRIX: &[(&str, &str)] = &[
     ),
     (
         "repeat_alleles.tsv",
-        "42e45eec2d4c27de9d28562cf3cfc89b99ccf4e654d9512e665b494ade349583",
+        "ae05eefced7fd0534f8902967bc92a165a4bbd243dbf9797df10179ebf8a33cb",
     ),
     (
         "repeat_catalog.metadata.json",
@@ -299,7 +327,7 @@ const DETECTION_WITH_GENERATED_MATRIX: &[(&str, &str)] = &[
 const DETECTION_WITH_SUPPLIED_ROW_INSIDE_A_TRACT: &[(&str, &str)] = &[
     (
         "effective-config.json",
-        "777db59ca1037b1e537638c95838f8a9fe717b344d7c80f158bafb8b5acabbe8",
+        "55fe1e6b5488ab0a33d365506aedebed8c8008ddc3e2045e7a417f6a2c9700e2",
     ),
     (
         "inputs/config/general.toml",
@@ -307,7 +335,7 @@ const DETECTION_WITH_SUPPLIED_ROW_INSIDE_A_TRACT: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "e21a2f3149c47a9440bba09133e6032677984c93cef4673eff56e7853a5eb2a6",
+        "efd2aa4d7f35b7b8cc756daf89184e7f58837df0499886918cdeb28dbb4dee71",
     ),
     (
         "outputs/truth.jsonl",
@@ -315,15 +343,15 @@ const DETECTION_WITH_SUPPLIED_ROW_INSIDE_A_TRACT: &[(&str, &str)] = &[
     ),
     (
         "outputs/truth.vcf.gz",
-        "e52d0d908542db116d5eba61b7234158299e587384a053c6cb06ca8d05745653",
+        "e1f0e1deef190583412cd9d078a8c9462e1df3fc685bc238d4bd69148353ac6d",
     ),
     (
         "outputs/truth.vcf.gz#content",
-        "124c7a16ee9d32abd307f3afb40682f4729253633c2240ea77da1b9057b588e5",
+        "f80b714a7b2256089173bd9b610c0d34c31d99e0eedaf1ea37b5798a620aa62c",
     ),
     (
         "outputs/truth.vcf.gz.tbi",
-        "cd1d9b641530742d372214488a27238fc4fa811f58ad738b33cb4b3bab8a98d4",
+        "1016ec904c253724d4cc95ee0b696fa8be3a55b68be0651a4a7c3996d28248bc",
     ),
     (
         "population_snvs.metadata.json",
@@ -335,7 +363,7 @@ const DETECTION_WITH_SUPPLIED_ROW_INSIDE_A_TRACT: &[(&str, &str)] = &[
     ),
     (
         "repeat_alleles.tsv",
-        "47e7185e7b7f85e974b5205340d6c05f92952f9eff47bd6704bff5d51902a8d3",
+        "68ab8add7285d9f52b61548ae6d1eda08846804eaa4c6cbb8657ee4739a22a50",
     ),
     (
         "repeat_catalog.metadata.json",

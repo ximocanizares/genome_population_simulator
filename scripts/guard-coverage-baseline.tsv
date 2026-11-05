@@ -520,8 +520,16 @@
 # mueven: las del primero, `results::direct_event_provenance_tests`; la del segundo,
 # `the_truth_judge_ties_a_repeat_allele_to_whoever_placed_it`
 # (`tests/population_indel_absorption.rs`).
+#
+# **Nota del 04/11/2026 (entrega 3 bis del plan de indels: anclaje siempre).**
+# `vcf_semantic_validation.rs` pasa de 110 a 111 comprobaciones: el registro de
+# repetición que empezaría en la primera base de la secuencia, sin base de anclaje
+# (`oracle_draft_span`). Ninguna verdad publicada lo alcanza —la detección exige una base
+# A/C/G/T a cada lado de todo tracto—, y lo dispara la prueba unitaria
+# `a_repeat_allele_enters_its_draft_with_its_anchor_base` con su motivo exacto; el techo
+# no se mueve.
 src/f5_oracle.rs	365	52
-src/vcf_semantic_validation.rs	110	22
+src/vcf_semantic_validation.rs	111	22
 src/f5_closure.rs	42	5
 # **El 01/11/2026 (entrega 4 del plan de detección de microsatélites) `src/results.rs`
 # pasa de 725 a 726 comprobaciones y sigue en 153 sin disparar.** Entra una: el catálogo

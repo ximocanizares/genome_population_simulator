@@ -1412,13 +1412,16 @@ fn oracle_fuse(
     reference: &[u8],
     realized: &OracleTracts<'_>,
 ) -> Result<Vec<OracleAllele>, VcfSemanticValidationError> {
-    // Borradores iniciales: los alelos cuyos intervalos se encadenan.
-    let mut sorted = alleles;
-    sorted.sort_by_key(|allele| (allele.position, oracle_vcf_span(allele).end));
+    // Borradores iniciales: los alelos cuyos intervalos se encadenan. El de un
+    // alelo con tracto lleva ya su base de anclaje (`oracle_draft_span`).
+    let mut sorted = alleles
+        .into_iter()
+        .map(|allele| oracle_draft_span(&allele, realized).map(|span| (span, allele)))
+        .collect::<Result<Vec<_>, _>>()?;
+    sorted.sort_by_key(|(span, allele)| (span.start, span.end, allele.position));
     let mut drafts = Vec::<Vec<OracleAllele>>::new();
     let mut reach = 0_u64;
-    for allele in sorted {
-        let span = oracle_vcf_span(&allele);
+    for (span, allele) in sorted {
         match drafts.last_mut() {
             Some(draft) if span.start < reach => {
                 reach = reach.max(span.end);
@@ -1502,16 +1505,12 @@ fn oracle_build_draft(
             draft.to_vec(),
         ));
     }
-    let start = draft
+    let spans = draft
         .iter()
-        .map(|allele| allele.position)
-        .min()
-        .unwrap_or(0);
-    let mut end = draft
-        .iter()
-        .map(|allele| oracle_vcf_span(allele).end)
-        .max()
-        .unwrap_or(0);
+        .map(|allele| oracle_draft_span(allele, realized))
+        .collect::<Result<Vec<_>, _>>()?;
+    let start = spans.iter().map(|span| span.start).min().unwrap_or(0);
+    let mut end = spans.iter().map(|span| span.end).max().unwrap_or(0);
     // DTC-064: el alelo que cruzó entero al alinearse un tracto realizado
     // del registro lleva el registro hasta el final de su tramo original, para
     // que el `ALT` de su copia lleve el tracto entero.
@@ -1700,6 +1699,38 @@ fn oracle_build_draft(
         });
     }
     Ok((Some(published), output))
+}
+
+/// El intervalo con que un alelo entra en un borrador: el del VCF y, si lleva
+/// tracto, con su **base de anclaje** (decisión del responsable del
+/// 04/11/2026, entrega 3 bis; DTC-064, nota de esa fecha), escrita aquí por su
+/// cuenta. Si la primera base del alelo es de un tracto realizado, se antepone
+/// la anterior; si no, esa base ya es el ancla. Lo que pisa el ancla —también
+/// el alelo de un microsatélite pegado, cuya última base es— entra así en el
+/// borrador desde el principio. Un tracto que empieza en la primera base de la
+/// secuencia no tiene ancla y se rechaza: la detección no lo deja llegar.
+fn oracle_draft_span(
+    allele: &OracleAllele,
+    realized: &OracleTracts<'_>,
+) -> Result<OracleSpan, VcfSemanticValidationError> {
+    let span = oracle_vcf_span(allele);
+    if allele.repeat_blocks.is_empty()
+        || !realized
+            .reaching(span.start, span.start + 1)
+            .iter()
+            .any(|(tract, _)| tract.start <= span.start && span.start < tract.end)
+    {
+        return Ok(span);
+    }
+    let Some(start) = span.start.checked_sub(1) else {
+        return Err(oracle_error(
+            "un registro de repetición empieza en la primera base de la secuencia y no tiene base de anclaje",
+        ));
+    };
+    Ok(OracleSpan {
+        start,
+        end: span.end,
+    })
 }
 
 /// La anotación de un ALT **derivada de sus bases** (DTC-064), escrita aquí
@@ -2596,6 +2627,64 @@ mod tests {
             copy: identity(copy),
             repeat_blocks: Vec::new(),
         }
+    }
+
+    /// **La base de anclaje de un alelo con tracto, en el oráculo** (anclaje
+    /// siempre, entrega 3 bis; DTC-064, nota del 04/11/2026).
+    ///
+    /// Cuatro casos con la regla escrita a mano: un tracto suelto gana la base
+    /// anterior; un alelo que ya empieza fuera de todo tracto no gana nada; el
+    /// segundo de dos tractos pegados gana la última base del primero, cuyo
+    /// alelo la pisa y se funde con él al agrupar; y un tracto en la primera
+    /// base de la secuencia se rechaza.
+    ///
+    /// *Por qué el rechazo se prueba aquí:* **ninguna verdad publicada lo
+    /// alcanza**, dicho sin adornos: la detección exige una base A/C/G/T a cada
+    /// lado de todo tracto (etapa `edge`) y todo locus declarado coincide con
+    /// uno detectado. Se llama a la función con la única entrada que lo
+    /// rechaza.
+    #[test]
+    fn a_repeat_allele_enters_its_draft_with_its_anchor_base() {
+        let block = vec![TruthRepeatBlock {
+            motif: "CA".to_owned(),
+            bases: 4,
+        }];
+        let tract = |start, end| (OracleSpan { start, end }, &block);
+        let with_tract = |position, reference: &str| {
+            let mut allele = draft_allele(0, position, reference, "CACACA");
+            allele.repeat_blocks = block.clone();
+            allele
+        };
+        let lone = OracleTracts::indexed(vec![tract(5, 9)], BTreeMap::new(), BTreeMap::new());
+        assert_eq!(
+            super::oracle_draft_span(&with_tract(5, "CACA"), &lone).expect("suelto"),
+            OracleSpan { start: 4, end: 9 }
+        );
+        assert_eq!(
+            super::oracle_draft_span(&with_tract(3, "GTCACA"), &lone).expect("ya anclado"),
+            OracleSpan { start: 3, end: 9 }
+        );
+        let pasted = OracleTracts::indexed(
+            vec![tract(2, 5), tract(5, 9)],
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        assert_eq!(
+            super::oracle_draft_span(&with_tract(5, "CACA"), &pasted).expect("pegados"),
+            OracleSpan { start: 4, end: 9 }
+        );
+        // Sin tracto, el intervalo del VCF tal cual.
+        assert_eq!(
+            super::oracle_draft_span(&draft_allele(0, 5, "C", "T"), &lone).expect("sin tracto"),
+            OracleSpan { start: 5, end: 6 }
+        );
+        let first = OracleTracts::indexed(vec![tract(0, 4)], BTreeMap::new(), BTreeMap::new());
+        let error = super::oracle_draft_span(&with_tract(0, "CACA"), &first)
+            .expect_err("no hay base anterior a la primera");
+        assert_eq!(
+            detail(&error),
+            "un registro de repetición empieza en la primera base de la secuencia y no tiene base de anclaje"
+        );
     }
 
     /// **Las guardas internas del registro fundido (DTC-064).**

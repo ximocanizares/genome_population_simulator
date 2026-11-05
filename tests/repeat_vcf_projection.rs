@@ -230,20 +230,22 @@ fn check_allele_correspondence(record: &Record, reference_tract_bases: i64) -> V
         cursor += count;
         let published = bases[slice.clone()].iter().sum::<u64>() as i64;
         // **La comparación es directa desde que el registro no se recorta**:
-        // `ALT` es la secuencia completa del alelo, de modo que las bases que
-        // los campos declaran tienen que ser exactamente las que `ALT` mide.
-        // Con la forma recortada esto había que rodearlo sumando y restando la
-        // longitud del tracto de la referencia, y esa vuelta era precisamente
-        // la señal de que la anotación describía algo que el `ALT` no contenía.
+        // `ALT` es la base de anclaje seguida de la secuencia completa del
+        // alelo (anclaje siempre, entrega 3 bis, 04/11/2026), de modo que las
+        // bases que los campos declaran tienen que ser exactamente las que
+        // `ALT` mide **menos el ancla**, que no es repetición. Con la forma
+        // recortada esto había que rodearlo sumando y restando la longitud del
+        // tracto de la referencia, y esa vuelta era precisamente la señal de
+        // que la anotación describía algo que el `ALT` no contenía.
         assert_eq!(
             published,
-            record.alternates[index].len() as i64,
-            "las bases publicadas del alelo {index} no son las que su ALT mide"
+            record.alternates[index].len() as i64 - 1,
+            "las bases publicadas del alelo {index} no son las que su ALT mide sin el ancla"
         );
         assert_eq!(
             record.reference.len() as i64,
-            reference_tract_bases,
-            "REF tiene que llevar el tracto de la referencia entero"
+            reference_tract_bases + 1,
+            "REF tiene que llevar la base de anclaje y el tracto de la referencia entero"
         );
         for position in slice {
             assert_eq!(
@@ -421,24 +423,27 @@ fn a_diploid_with_two_repeat_alleles_yields_one_untrimmed_multiallelic_record() 
     let text = vcf_text(&destination);
     let record = repeat_record(&text);
 
+    // **Anclaje siempre** (decisión del responsable del 04/11/2026, entrega 3
+    // bis): el registro empieza en la base anterior al tracto, la `G` de la
+    // 100, y la lleva delante en `REF` y en cada `ALT`.
     assert_eq!(
-        record.position, 101,
-        "el registro empieza donde empieza el tracto, sin ancla previa"
+        record.position, 100,
+        "el registro empieza en la base de anclaje, la anterior al tracto"
     );
     assert_eq!(
         record.reference.len(),
-        100,
-        "REF lleva el tracto de la referencia entero, no una base de ancla"
+        101,
+        "REF lleva la base de anclaje y el tracto de la referencia entero"
     );
     assert_eq!(
         record.reference,
-        "CA".repeat(50),
-        "y es literalmente el tracto que hay en la referencia"
+        format!("G{}", "CA".repeat(50)),
+        "y es literalmente la base de anclaje y el tracto que hay en la referencia"
     );
     for alternate in &record.alternates {
         assert!(
-            alternate.starts_with("CACA") && alternate.len() >= 80,
-            "cada ALT lleva la secuencia completa de su alelo: {} bases",
+            alternate.starts_with("GCACA") && alternate.len() >= 81,
+            "cada ALT lleva la base de anclaje y la secuencia completa de su alelo: {} bases",
             alternate.len()
         );
     }
@@ -459,6 +464,154 @@ fn a_diploid_with_two_repeat_alleles_yields_one_untrimmed_multiallelic_record() 
         .filter(|other| other.position == record.position)
         .count();
     assert_eq!(at_position, 1, "un solo registro por CHROM+POS");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// Un `(CA)50` en las bases 1 a 100 del cromosoma, seguido de doscientas `G`.
+fn chromosome_start_reference() -> String {
+    format!("{}{}", "CA".repeat(50), "G".repeat(200))
+}
+
+/// El locus de [`chromosome_start_reference`], con dos alelos.
+const CHROMOSOME_START_POLYMORPHIC: &str = r#"
+[[reference.repeat_loci]]
+id = "STR-START"
+sequence = "chr1"
+start = 1
+end = 100
+motif = "CA"
+
+[[reference.repeat_loci.alleles]]
+units = 45
+frequency = 0.5
+
+[[reference.repeat_loci.alleles]]
+units = 40
+frequency = 0.5
+"#;
+
+/// Un `(TG)12` en 101..124 pegado a un `(AGC)9` en 125..151, entre flancos de
+/// `G`.
+fn pasted_reference() -> String {
+    format!(
+        "{}{}{}{}",
+        "G".repeat(100),
+        "TG".repeat(12),
+        "AGC".repeat(9),
+        "G".repeat(100)
+    )
+}
+
+/// El `(TG)12` solo tiene el alelo de la referencia; el `(AGC)9` es
+/// polimórfico.
+const PASTED_LOCI: &str = r#"
+[[reference.repeat_loci]]
+id = "STR-LEFT"
+sequence = "chr1"
+start = 101
+end = 124
+motif = "TG"
+
+[[reference.repeat_loci.alleles]]
+units = 12
+frequency = 1.0
+
+[[reference.repeat_loci]]
+id = "STR-RIGHT"
+sequence = "chr1"
+start = 125
+end = 151
+motif = "AGC"
+
+[[reference.repeat_loci.alleles]]
+units = 9
+frequency = 0.5
+
+[[reference.repeat_loci.alleles]]
+units = 7
+frequency = 0.5
+"#;
+
+/// **La base de anclaje de un microsatélite pegado a otro que ninguna copia
+/// cambia es la última de ese otro** (anclaje siempre, entrega 3 bis; DTC-064,
+/// nota del 04/11/2026). La base anterior al `(AGC)9` es la `G` final del
+/// `(TG)12`, que ninguna copia realiza —todas llevan el alelo de la
+/// referencia, que no se coloca—, de modo que es de la referencia en todas y
+/// sirve de ancla: el registro empieza en la 124 y no abarca el `(TG)12`, que
+/// no se anota. Cuando alguna copia cambia el de la izquierda, su alelo pisa
+/// esa base y los dos salen en un registro (lo ven las pruebas de los
+/// microsatélites pegados de `tests/population_indel_absorption.rs` y
+/// `tests/repeat_scale_frozen_identity.rs`). El oráculo semántico y
+/// `bcftools` 1.24 lo aceptan.
+///
+/// *Por qué no hace falta más regla:* si el ancla cae en la última base de un
+/// tracto que alguna copia realiza, el alelo de esa copia —un tracto
+/// realizado nunca es el de la referencia, que no se coloca— abarca ese tracto
+/// entero, pisa el ancla y entra en el grupo, y el registro empieza delante de
+/// los dos. Si algún día un tracto realizado no tuviera alelo, el registro lo
+/// partiría y el rechazo de un tracto fuera del registro fundido lo pararía.
+///
+/// **Debe fallar contra** no anclar y contra anteponer la base al registro ya
+/// construido, en el productor y en el oráculo (comprobado el 04/11/2026
+/// mutando una copia aparte).
+#[test]
+fn a_pasted_tract_that_no_copy_changes_lends_its_last_base_as_anchor() {
+    let (root, destination) = publish(&pasted_reference(), PASTED_LOCI);
+    let text = vcf_text(&destination);
+    let record = repeat_record(&text);
+    assert_eq!(record.position, 124, "{text}");
+    assert_eq!(record.reference, format!("G{}", "AGC".repeat(9)));
+    assert_eq!(record.alternates, vec![format!("G{}", "AGC".repeat(7))]);
+    assert_eq!(integers(&record, "RN"), vec![1]);
+    assert_eq!(record.info["RUS"], "AGC");
+    assert_eq!(integers(&record, "RB"), vec![21]);
+    validate_published_vcf_semantics(
+        &destination.join("resources/references/ref-main.fa"),
+        &destination.join("outputs/truth.jsonl"),
+        &destination.join("outputs/truth.vcf"),
+    )
+    .expect("el oráculo semántico acepta el VCF");
+    let normalized = Command::new("bcftools")
+        .args(["norm", "--no-version", "--check-ref", "e", "--fasta-ref"])
+        .arg(destination.join("resources/references/ref-main.fa"))
+        .arg(destination.join("outputs/truth.vcf"))
+        .output()
+        .expect("bcftools norm");
+    assert!(
+        normalized.status.success(),
+        "bcftools norm falló: {}",
+        String::from_utf8_lossy(&normalized.stderr)
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+/// **Un tracto en la primera base del cromosoma no llega al VCF**, y por eso
+/// la base de anclaje es siempre la anterior (anclaje siempre, decisión del
+/// responsable del 04/11/2026, entrega 3 bis; DTC-064, nota de esa fecha).
+///
+/// La norma VCF, para un *indel* en la posición 1, toma la base posterior. Aquí
+/// no hace falta: la detección exige una base A/C/G/T a cada lado de todo
+/// tracto (su etapa `edge`) y un locus declarado tiene que coincidir con uno
+/// detectado, de modo que un `(CA)50` declarado en las bases 1 a 100 se
+/// rechaza al detectar, antes de simular, nombrando la etapa. El productor y el
+/// oráculo rechazan ese registro si llegara (pruebas unitarias
+/// `a_repeat_window_takes_its_anchor_base` y
+/// `a_repeat_allele_enters_its_draft_with_its_anchor_base`).
+///
+/// **Debe fallar contra** quitar de la detección la condición de la base
+/// anterior (`start > 0` en la etapa `edge`): el locus se admitiría y la
+/// publicación moriría sin ancla.
+#[test]
+fn a_tract_at_the_first_base_of_the_chromosome_never_reaches_the_vcf() {
+    let (root, config) = scenario(&chromosome_start_reference(), CHROMOSOME_START_POLYMORPHIC);
+    let effective = load_and_validate_config(&config).expect("configuración válida");
+    let error = execute_validated_config(&effective, &root.join("published"))
+        .expect_err("un tracto sin base anterior no se detecta");
+    let text = error.render_human();
+    assert!(
+        text.contains("STR-START") && text.contains("no superó la etapa edge"),
+        "{text}"
+    );
     fs::remove_dir_all(&root).ok();
 }
 
@@ -1145,8 +1298,8 @@ fn two_copies_carrying_the_same_tract_with_different_blocks_are_annotated_from_t
     let index = record
         .alternates
         .iter()
-        .position(|alternate| *alternate == bases)
-        .expect("el ALT de la copia homocigota");
+        .position(|alternate| alternate[1..] == bases)
+        .expect("el ALT de la copia homocigota, tras su base de anclaje");
     let mut counts = integers(&record, "RN");
     counts[index] = 2;
     let split_line = line.replacen(

@@ -175,7 +175,9 @@ fn tract_bases_by_locus(
 }
 
 /// Bases de tracto de los registros de repetición: su `REF` y cada uno de sus
-/// `ALT`, que desde la decisión S-09 llevan la secuencia completa.
+/// `ALT`, que desde la decisión S-09 llevan la secuencia completa y, desde la
+/// entrega 3 bis del plan de *indels* (anclaje siempre, 04/11/2026), la base
+/// de anclaje delante: se cuenta, porque es lo que el fichero lleva.
 ///
 /// Cuenta **lo que se publica**, no lo que se declaró. No comparte nada con la
 /// cota, que se calcula en la frontera de configuración desde los alelos
@@ -261,7 +263,7 @@ pub fn publish_truth_vcf_within(
             .with(
                 "detail",
                 format!(
-                    "locus {locus_id} ({sequence_id}:{} a {end}): hay que anotar en el VCF sin bloques declarados un alelo de este microsatélite compuesto —una copia que conserva el tracto de la referencia dentro de un registro fundido con una inserción o deleción directa, o dos copias con las mismas bases y anotaciones distintas— y con varios motivos su estructura en bloques no se conoce sin ambigüedad",
+                    "locus {locus_id} ({sequence_id}:{} a {end}): hay que anotar en el VCF sin bloques declarados un alelo de este microsatélite compuesto —una copia que conserva el tracto de la referencia dentro de un registro fundido, o dos copias con las mismas bases y anotaciones distintas— y con varios motivos su estructura en bloques no se conoce sin ambigüedad; el registro se funde porque una inserción o deleción directa lo pisa, o porque está pegado a otro microsatélite y su última base es la base de anclaje del siguiente (DT-067)",
                     start + 1
                 ),
             ),
@@ -275,7 +277,7 @@ pub fn publish_truth_vcf_within(
                 .with(
                     "detail",
                     format!(
-                        "loci {}: una inserción o deleción directa funde en un solo registro VCF varios microsatélites, y la anotación de repetición de un alelo hay que derivarla de sus bases sin saber cuáles son de cada tracto",
+                        "loci {}: un solo registro VCF funde varios microsatélites —porque una inserción o deleción directa los une, o porque están pegados y la última base de uno es la base de anclaje del siguiente (DT-067)— y la anotación de repetición de un alelo hay que derivarla de sus bases sin saber cuáles son de cada tracto",
                         locus_ids.join(", ")
                     ),
                 )

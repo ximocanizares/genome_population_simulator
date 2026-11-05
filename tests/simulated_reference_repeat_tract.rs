@@ -326,11 +326,18 @@ frequency = 0.5
     let records = repeat_records(&destination);
     assert_eq!(records.len(), 1, "un registro del locus");
     let record = &records[0];
-    assert_eq!(record[1], "701");
-    assert_eq!(record[3], "CA".repeat(15), "REF es el tracto colocado");
+    // El registro empieza en su base de anclaje, la 700, una base del fondo
+    // simulado (anclaje siempre, entrega 3 bis), que llevan `REF` y `ALT`.
+    let anchor = span(&published_fasta(&destination)["chr2"], 700, 700).to_owned();
+    assert_eq!(record[1], "700");
+    assert_eq!(
+        record[3],
+        format!("{anchor}{}", "CA".repeat(15)),
+        "REF es el ancla y el tracto colocado"
+    );
     assert_eq!(
         record[4],
-        "CA".repeat(17),
+        format!("{anchor}{}", "CA".repeat(17)),
         "un único ALT, el de 17 unidades"
     );
     let calls = record[9..]
@@ -583,10 +590,16 @@ fn a_composite_locus_is_placed_block_by_block() {
     assert_eq!(span(&fasta["chr2"], 101, 130), COMPOSITE_TRACT);
     let records = repeat_records(&destination);
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0][3], COMPOSITE_TRACT, "REF es el tracto colocado");
+    // Con su base de anclaje delante, la 100 (anclaje siempre, entrega 3 bis).
+    let anchor = span(&fasta["chr2"], 100, 100);
+    assert_eq!(
+        records[0][3],
+        format!("{anchor}{COMPOSITE_TRACT}"),
+        "REF es el ancla y el tracto colocado"
+    );
     assert_eq!(
         records[0][4],
-        "CAG".repeat(4) + &"CA".repeat(10),
+        format!("{anchor}{}{}", "CAG".repeat(4), "CA".repeat(10)),
         "el único ALT es el alelo que no coincide"
     );
     assert_eq!(

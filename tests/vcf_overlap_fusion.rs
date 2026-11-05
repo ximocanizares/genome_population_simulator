@@ -991,7 +991,7 @@ fn on_every_copy(event: impl Fn(&str, u8) -> Event) -> Vec<Event> {
         .collect()
 }
 
-/// El registro de repetición del locus `(CA)50`, que empieza en la 101.
+/// El registro de repetición del locus `(CA)50`, que empieza en su base de anclaje, la 100.
 fn tract_record(published: &Published) -> Record {
     let region = records_between(published, 90, 260);
     assert_eq!(
@@ -1035,8 +1035,9 @@ fn alternate_tract_bases(record: &Record) -> Vec<(usize, u64)> {
 /// conservan, por posición** (DTC-064): un bloque de `CA` con sus 100 bases;
 /// el `TT` no es repetición. Las copias de 45 unidades llevan la anotación
 /// declarada, 90.
-/// El registro no se recorta: empieza en la 101 y su `REF` es el tracto
-/// entero.
+/// El registro no se recorta: empieza en su base de anclaje, la `G` de la 100
+/// (anclaje siempre, entrega 3 bis), y su `REF` es esa base y el tracto
+/// entero; cada `ALT` mide una base más que sus bases de repetición.
 #[test]
 fn an_insertion_at_the_right_border_of_a_tract_fuses_into_the_repeat_record() {
     let bases = tract_reference(&"G".repeat(100));
@@ -1047,15 +1048,15 @@ fn an_insertion_at_the_right_border_of_a_tract_fuses_into_the_repeat_record() {
         &on_every_copy(|sample, phase| insertion(sample, phase, 200, "TT")),
     );
     let record = tract_record(&published);
-    assert_eq!(record.position, 101);
-    assert_eq!(record.reference, "CA".repeat(50));
+    assert_eq!(record.position, 100);
+    assert_eq!(record.reference, format!("G{}", "CA".repeat(50)));
     let annotations = alternate_tract_bases(&record);
     assert!(
-        annotations.contains(&(102, 100)),
+        annotations.contains(&(103, 100)),
         "el ALT del tracto de la referencia más TT anota el tracto: {annotations:?}"
     );
     assert!(
-        annotations.contains(&(92, 90)),
+        annotations.contains(&(93, 90)),
         "control: el alelo de 45 unidades con TT anota sus 90 bases declaradas: {annotations:?}"
     );
     assert_published_vcf_is_exact(&published);
@@ -1114,9 +1115,9 @@ fn a_deletion_right_after_a_realized_tract_no_longer_aborts() {
     let events = on_every_copy(|sample, phase| deletion(sample, phase, 200, 202));
     let published = publish("tract-anchor", &bases, TRACT_LOCUS, &events);
     let record = tract_record(&published);
-    assert_eq!(record.reference, format!("{}GG", "CA".repeat(50)));
+    assert_eq!(record.reference, format!("G{}GG", "CA".repeat(50)));
     assert!(
-        alternate_tract_bases(&record).contains(&(90, 90)),
+        alternate_tract_bases(&record).contains(&(91, 90)),
         "control: alguna copia de 45 unidades lleva la deleción"
     );
     assert_published_vcf_is_exact(&published);
@@ -1240,6 +1241,13 @@ fn the_published_vcf_tract_figure_is_what_the_vcf_carries() {
 /// produce `ALT`, de modo que el VCF lleva 190: el tracto en `REF` y el alelo
 /// de 45 unidades. Eso es lo que ahora se publica, y el total pasa a 1990. La
 /// cota de la verdad, 1800, no cambia.
+///
+/// *Desde la entrega 3 bis (anclaje siempre, 04/11/2026)* el registro empieza
+/// en la base de anclaje, la 100, que es justo la del cambio de base directo:
+/// el cambio se funde en el registro del tracto y su copia aporta un `ALT`
+/// más, su base y el tracto de la referencia. El VCF lleva 293 bases: `REF`
+/// de 101, el alelo de 45 unidades con su ancla, 91, y el de la copia del
+/// cambio, 101. El total pasa a 2093.
 #[test]
 fn without_direct_indels_the_vcf_tract_figure_is_measured_too() {
     let published = publish_from_dir(
@@ -1249,13 +1257,13 @@ fn without_direct_indels_the_vcf_tract_figure_is_measured_too() {
     );
     let output = tract_output(&published);
     assert_eq!(output["truth_tract_bases_bound"], 1800);
-    assert_eq!(output["vcf_tract_bases_bound"], 190);
-    assert_eq!(counted_tract_bases(&published), 190);
+    assert_eq!(output["vcf_tract_bases_bound"], 293);
+    assert_eq!(counted_tract_bases(&published), 293);
     assert_ne!(
         output["vcf_tract_bases_bound"], 290,
         "ya no es la estimación de antes"
     );
-    assert_eq!(output["total_tract_bases_bound"], 1990);
+    assert_eq!(output["total_tract_bases_bound"], 2093);
 }
 
 /// Copia un escenario de `tests/fixtures` a un directorio temporal y lo
@@ -1354,7 +1362,7 @@ fn the_scenarios_found_by_the_review_publish_an_exact_vcf() {
 fn a_copy_that_keeps_the_reference_tract_is_annotated_by_position() {
     for (name, position, alternate_index, expected) in [
         ("x3338", 98, 2, 18_u64),
-        ("40045", 151, 3, 12),
+        ("40045", 150, 3, 12),
         ("v-136", 200, 3, 30),
     ] {
         let published = publish_fixture(name);
@@ -1381,19 +1389,19 @@ fn a_copy_that_keeps_the_reference_tract_is_annotated_by_position() {
 /// tracto `[176, 184)`; alineada libre acabaría dentro de él. DTC-064 manda
 /// repetir la alineación con el límite en la última base del tracto también
 /// para ese componente, porque está detrás del tracto aunque no le quede ni una
-/// base de separación. El registro de repetición sale entonces en la 177 con
-/// un `REF` de 12 bases, `CACACACAAAAA`. Si el componente que empieza en el
-/// borde quedara fuera del límite, la deleción se quedaría dentro del tracto y
-/// el registro mediría 11.
+/// base de separación. El registro de repetición sale entonces en la 176, su
+/// base de anclaje (anclaje siempre, entrega 3 bis), con un `REF` de 13 bases,
+/// `GCACACACAAAAA`. Si el componente que empieza en el borde quedara fuera del
+/// límite, la deleción se quedaría dentro del tracto y el registro mediría 12.
 #[test]
 fn a_component_starting_right_at_the_end_of_a_tract_is_also_limited() {
     let published = publish_fixture("20248");
     let record = published
         .records()
         .into_iter()
-        .find(|record| record.position == 177)
+        .find(|record| record.position == 176)
         .expect("registro del segundo tracto");
-    assert_eq!(record.reference, "CACACACAAAAA", "{}", record.line);
+    assert_eq!(record.reference, "GCACACACAAAAA", "{}", record.line);
     assert!(record.is_repeat());
     assert_published_vcf_is_exact(&published);
 }
@@ -1463,47 +1471,52 @@ fn a_deletion_that_crosses_a_tract_extends_the_record_to_its_original_end() {
     assert_published_vcf_is_exact(&published);
 }
 
-/// **Donde el algoritmo anterior ya era exacto, su VCF vuelve byte a byte.**
+/// **Donde el algoritmo anterior ya era exacto, su VCF dice las mismas copias.**
 ///
 /// Con el límite de alineación de la primera versión de la fusión, estos tres
 /// escenarios cambiaban de representación: una inserción que cruza el tracto
 /// entero quedaba anclada en su última base. Desde el 2 de octubre de 2026 el
 /// límite solo actúa si la alineación acabaría dentro del tracto, y la salida
-/// de `61b9177`, publicada por ese binario sobre los mismos ficheros, vuelve.
+/// de `61b9177`, publicada por ese binario sobre los mismos ficheros, volvía
+/// byte a byte (salvo la línea del identificador de ejecución, desde la
+/// entrega 3 del plan de detección).
 ///
-/// **Salvo la línea del identificador de ejecución**, desde la entrega 3 del
-/// plan de detección: el TOML del escenario lleva ahora la sección de
-/// microsatélites, y el identificador se deriva de sus bytes. Esa línea se
-/// compara sin su valor; todas las demás, byte a byte.
+/// **Desde la entrega 3 bis (anclaje siempre, 04/11/2026) ya no vuelve byte a
+/// byte, a propósito**: el registro del tracto empieza en su base de anclaje,
+/// la 100, que es la de la inserción `G>GAT` (o `T>TA`) de los tres
+/// escenarios, de modo que la inserción se funde con él, y con ella lo que la
+/// fusión arrastra detrás (el cambio de base de la 117 o la 121). Lo que no
+/// cambia, y se exige aquí, es **lo que el VCF dice**: cada copia,
+/// reconstruida aplicando a la referencia el `GT` de cada registro, es la misma
+/// con el VCF publicado y con el de `61b9177`, que no sale de este binario.
+/// Además, el registro del tracto ya no tiene vecino en la 100.
 #[test]
 fn where_the_previous_algorithm_was_exact_its_vcf_comes_back() {
-    let without_execution_id = |bytes: Vec<u8>| -> String {
-        let text = String::from_utf8(bytes).expect("VCF de texto");
-        assert_eq!(
-            text.lines()
-                .filter(|line| line.starts_with("##gps_execution_id="))
-                .count(),
-            1,
-            "el VCF lleva una sola línea de identificador de ejecución"
-        );
-        text.split_inclusive('\n')
-            .map(|line| {
-                if line.starts_with("##gps_execution_id=") {
-                    "##gps_execution_id=\n"
-                } else {
-                    line
-                }
-            })
-            .collect()
-    };
     for name in ["x-1392", "x-12168", "x-14771"] {
         let published = publish_fixture(name);
-        let expected =
-            fs::read(review_fixture(name).join("truth-61b9177.vcf")).expect("VCF de 61b9177");
-        assert_eq!(
-            without_execution_id(fs::read(published.vcf_path()).expect("VCF")),
-            without_execution_id(expected),
-            "{name}"
+        let expected = String::from_utf8(
+            fs::read(review_fixture(name).join("truth-61b9177.vcf")).expect("VCF de 61b9177"),
+        )
+        .expect("VCF de texto");
+        let reference = fasta_bases(&published.fasta_path());
+        let observed = copies_from_vcf(&published.vcf(), &reference)
+            .unwrap_or_else(|problem| panic!("{name}: {problem}"));
+        let before = copies_from_vcf(&expected, &reference)
+            .unwrap_or_else(|problem| panic!("{name} (61b9177): {problem}"));
+        assert!(!observed.is_empty(), "{name}: control, hay copias");
+        assert_eq!(observed, before, "{name}: el VCF dice otras copias");
+        // Control: la representación sí cambió, por el ancla.
+        let published_records = published.records();
+        let tract = published_records
+            .iter()
+            .find(|record| record.is_repeat())
+            .unwrap_or_else(|| panic!("{name}: registro del tracto"));
+        assert_eq!(tract.position, 100, "{name}: {}", tract.line);
+        assert!(
+            records(&expected)
+                .iter()
+                .any(|record| record.position == 100 && !record.is_repeat()),
+            "{name}: control, en 61b9177 la inserción de la 100 iba aparte"
         );
         assert_published_vcf_is_exact(&published);
     }
@@ -1550,10 +1563,10 @@ fn an_alignment_that_would_end_inside_a_realized_tract_stops_at_its_last_base() 
     let records = records_between(&published, 90, 140);
     assert_eq!(records.len(), 1, "{records:?}");
     let record = &records[0];
-    assert_eq!(record.position, 101);
-    assert_eq!(record.reference.len(), 23, "{}", record.line);
+    assert_eq!(record.position, 100);
+    assert_eq!(record.reference.len(), 24, "{}", record.line);
     assert!(
-        alternate_tract_bases(record).contains(&(21, 21)),
+        alternate_tract_bases(record).contains(&(22, 21)),
         "{}",
         record.line
     );
@@ -1731,4 +1744,85 @@ fn the_normalization_version_is_published_and_any_other_is_refused() {
         )
         .expect_err("ni la comprobación completa de lo publicado");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Dos microsatélites pegados que el VCF no sabe anotar (DT-067)
+// ---------------------------------------------------------------------------
+
+/// Ejecuta el escenario de `tests/fixtures/vcf-fusion/<name>` y devuelve el
+/// rechazo, que tiene que ser de configuración (`GPS-CONF-008`, salida 2).
+fn pasted_rejection(name: &str) -> (String, Diagnostic) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/vcf-fusion")
+        .join(name);
+    let root = temporary(name);
+    fs::create_dir_all(&root).expect("root");
+    for file in ["reference.fa", "snvs.tsv", "general.toml"] {
+        fs::copy(fixture.join(file), root.join(file)).expect("fixture");
+    }
+    let toml = fs::read_to_string(root.join("general.toml")).expect("TOML");
+    let error = run(&root.join("general.toml"), &root.join("published"))
+        .expect_err("el VCF no sabe anotar este registro y se rechaza");
+    fs::remove_dir_all(&root).ok();
+    assert_eq!(error.code(), "GPS-CONF-008", "{}", error.render_human());
+    assert_eq!(error.exit_code(), 2, "{}", error.render_human());
+    (toml, error)
+}
+
+/// **Un compuesto pegado a otro microsatélite, que una copia conserva como en
+/// la referencia, se rechaza nombrando la causa real** (DT-067, aceptado como
+/// límite por el responsable el 05/11/2026).
+///
+/// `(AAAT)5(GGC)4` en 101..132, pegado a `(TG)8` en 133..148, los dos con
+/// alelos declarados y deslizamiento, y **ningún evento directo**. La base de
+/// anclaje del `(TG)8` es la última del compuesto; las copias que cambian el
+/// compuesto lo funden en el registro del `(TG)8`, y la que lo conserva habría
+/// que anotarla sin bloques declarados. Antes de la entrega 3 bis los dos
+/// salían en registros separados y se publicaba.
+///
+/// **Debe fallar contra** el mensaje de antes, que culpaba a «una inserción o
+/// deleción directa» que aquí no existe (comprobado el 05/11/2026 mutando una
+/// copia aparte).
+#[test]
+fn a_pasted_compound_that_a_copy_keeps_is_rejected_naming_the_shared_anchor() {
+    let (toml, error) = pasted_rejection("pasted-compound");
+    assert!(
+        !toml.contains("[[direct_events]]"),
+        "control: el escenario no tiene eventos directos"
+    );
+    let detail = &error.context()["detail"];
+    assert!(
+        detail.contains("locus STR-COMP")
+            && detail.contains("está pegado a otro microsatélite")
+            && detail.contains("base de anclaje del siguiente")
+            && detail.contains("DT-067"),
+        "{detail}"
+    );
+}
+
+/// **Dos microsatélites pegados en un registro con dos copias de las mismas
+/// bases y anotaciones distintas se rechazan nombrando las dos causas
+/// posibles** (DT-067, aceptado como límite por el responsable el 05/11/2026).
+///
+/// `(TG)6` en 101..112, pegado a `(CA)10` en 113..132, más una inserción
+/// directa de `CA` en el borde derecho del `(CA)10`. La inserción no une los
+/// dos microsatélites: los une la base de anclaje del `(CA)10`, que es la
+/// última del `(TG)6`. Antes de la entrega 3 bis se publicaba.
+///
+/// **Debe fallar contra** el mensaje de antes, que atribuía la fusión solo a
+/// la inserción o deleción directa (comprobado el 05/11/2026 mutando una copia
+/// aparte).
+#[test]
+fn two_pasted_tracts_with_equal_bases_and_different_annotations_are_rejected_naming_the_shared_anchor()
+ {
+    let (_, error) = pasted_rejection("pasted-same-bases");
+    let detail = &error.context()["detail"];
+    assert!(
+        detail.contains("loci STR-0, STR-1")
+            && detail.contains("están pegados")
+            && detail.contains("base de anclaje del siguiente")
+            && detail.contains("DT-067"),
+        "{detail}"
+    );
 }

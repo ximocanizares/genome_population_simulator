@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use genome_population_simulator::application::load_and_validate_config;
 use genome_population_simulator::diagnostics::Diagnostic;
 use genome_population_simulator::execution::execute_validated_config;
+use genome_population_simulator::vcf_semantic_validation::validate_published_vcf_semantics;
 use serde_json::Value;
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -822,9 +823,10 @@ fn bcftools_norm(root: &Root) -> String {
 /// **El registro del microsatélite lleva el alelo absorbido como un alelo más
 /// y `bcftools` 1.24 lo da por bueno** (F2.2.27, DTC-064 a 066).
 ///
-/// El VCF de texto tiene un registro en la 801 con `REF` el `(CA)10` y, entre
-/// sus `ALT`, el tracto con el SNV de la 810 aplicado; ningún registro propio
-/// en la 810. Cada copia reconstruida desde el `GT` del registro lleva en el
+/// El VCF de texto tiene un registro en la 800 con `REF` la base de anclaje
+/// (la `G` de la 800, anclaje siempre desde la entrega 3 bis) y el `(CA)10`,
+/// y, entre sus `ALT`, el ancla y el tracto con el SNV de la 810 aplicado;
+/// ningún registro propio en la 810. Cada copia reconstruida desde el `GT` del registro lleva en el
 /// tracto lo que dice la verdad. `bcftools norm --check-ref e` acepta el
 /// fichero, y lo normalizado sigue diciendo el cambio absorbido (el registro
 /// tal cual o, recortado lo común con la referencia, el cambio de la 810).
@@ -854,13 +856,19 @@ fn the_microsatellite_record_carries_the_absorbed_allele_and_bcftools_keeps_it()
     );
     let record = body
         .iter()
-        .find(|fields| fields[1] == "801")
-        .expect("el registro del microsatélite");
-    assert_eq!(record[3], "CA".repeat(10));
+        .find(|fields| fields[1] == "800")
+        .expect("el registro del microsatélite, en su base de anclaje");
+    assert_eq!(record[3], format!("G{}", "CA".repeat(10)));
     let alternates: Vec<&str> = record[4].split(',').collect();
+    assert!(
+        alternates
+            .iter()
+            .all(|alternate| alternate.starts_with('G')),
+        "cada ALT lleva la base de anclaje: {alternates:?}"
+    );
     let index = alternates
         .iter()
-        .position(|alternate| alternate.as_bytes() == absorbed.as_slice())
+        .position(|alternate| alternate.as_bytes()[1..] == *absorbed.as_slice())
         .expect("el alelo absorbido es un ALT del registro")
         + 1;
     let samples: Vec<&str> = vcf
@@ -881,7 +889,7 @@ fn the_microsatellite_record_carries_the_absorbed_allele_and_bcftools_keeps_it()
             } else {
                 alternates[allele - 1].as_bytes()
             };
-            assert_eq!(from_vcf, expected.as_slice(), "{sample} {phase}");
+            assert_eq!(&from_vcf[1..], expected.as_slice(), "{sample} {phase}");
             carriers += usize::from(allele == index);
         }
     }
@@ -911,6 +919,150 @@ fn the_microsatellite_record_carries_the_absorbed_allele_and_bcftools_keeps_it()
                     && fields[4].split(',').any(|alternate| alternate == "C"))
         });
     assert!(kept, "bcftools conserva el cambio absorbido: {normalized}");
+}
+
+/// **Un registro de microsatélite fundido con un SNV en la base anterior al
+/// tracto ya tiene ancla y no gana otra** (anclaje siempre, entrega 3 bis;
+/// DTC-064, nota del 04/11/2026). El SNV `800 G>T` de la matriz no toca el
+/// `(CA)10` de 801..820 —un SNV en la base anterior no toca— y queda como
+/// locus de la matriz; el registro del microsatélite, anclado en la 800, pisa
+/// el suyo y los dos se funden. El registro empieza en la 800, con `REF` de
+/// 21 bases: la base de la 800, **que cuenta como ancla aunque unas copias
+/// lleven en ella la `T`**, y el tracto. No se antepone la 799. `bcftools`
+/// 1.24 lo acepta y normalizarlo no cambia ninguna secuencia de alelo.
+///
+/// El oráculo semántico del VCF, que **no** corre al publicar, se llama aquí.
+///
+/// **Debe fallar contra** anteponer la base de anclaje al registro ya
+/// construido en vez de al intervalo de cada alelo con tracto —el registro
+/// fundido empezaría en la 799—, en el productor (lo ve la posición) y en el
+/// oráculo (rechaza el VCF del productor); y contra no anclar, en los dos.
+/// Comprobado el 04/11/2026 mutando una copia aparte.
+#[test]
+fn a_record_fused_with_a_snv_on_the_anchor_base_takes_no_second_anchor() {
+    let reference = reference();
+    let root = Root::new("fused-anchor");
+    run(
+        &root,
+        SEED_A,
+        &reference,
+        &["chr1 800 G T P1 0.3", "chr1 2000 C T P1 0.5"],
+        SLIPPAGE,
+        &format!("{}{VCF}", population("P1", 2, 12)),
+    )
+    .unwrap_or_else(|error| panic!("{}", detail(&error)));
+    let vcf = fs::read_to_string(root.published().join("outputs/truth.vcf")).expect("VCF");
+    let body: Vec<Vec<&str>> = vcf
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split('\t').collect())
+        .collect();
+    assert!(
+        body.iter().all(|fields| fields[1] != "799"),
+        "no se antepone una segunda base: {vcf}"
+    );
+    let record = body
+        .iter()
+        .find(|fields| fields[1] == "800")
+        .expect("el registro fundido");
+    assert_eq!(record[3], format!("G{}", "CA".repeat(10)), "{vcf}");
+    let alternates: Vec<&str> = record[4].split(',').collect();
+    // Control: el registro funde de verdad las dos cosas. Hay copias con el
+    // SNV en la base de anclaje y copias sin él y con otro tracto; si no, no
+    // habría registro fundido que juzgar.
+    assert!(
+        alternates
+            .iter()
+            .any(|alternate| alternate.starts_with('T')),
+        "alguna copia lleva el SNV en la base de anclaje: {alternates:?}"
+    );
+    assert!(
+        alternates
+            .iter()
+            .any(|alternate| alternate.starts_with('G') && alternate[1..] != "CA".repeat(10)),
+        "alguna copia sin el SNV lleva otro tracto: {alternates:?}"
+    );
+    assert!(record[7].contains("RN="), "{}", record[7]);
+    validate_published_vcf_semantics(
+        &root.published().join("resources/references/ref-main.fa"),
+        &root.published().join("outputs/truth.jsonl"),
+        &root.published().join("outputs/truth.vcf"),
+    )
+    .unwrap_or_else(|error| panic!("el oráculo semántico rechaza el VCF: {error:?}"));
+    let normalized = bcftools_norm(&root);
+    assert_eq!(
+        alleles_over_window(&vcf, &reference, 800, 821),
+        alleles_over_window(&normalized, &reference, 800, 821),
+    );
+}
+
+/// **El alelo absorbido de una inserción en el borde se anota entero:
+/// `T(CA)10` lleva `RUC=10.5;RB=21`** (DTC-105, nota del 05/11/2026, que
+/// revocó el `RUC=10;RB=20` del día anterior). La inserción `800 G>GT` de la
+/// matriz cabe en el `(CA)10` de 801..820 y su alelo es el tracto con la `T`
+/// delante; un alelo absorbido es un alelo del tracto y su bloque cubre todas
+/// sus bases. En el VCF, su `ALT` es la base de anclaje y ese alelo,
+/// `GT(CA)10`, y su secuencia repetida es un `CA` de 21 bases. El oráculo
+/// semántico, que no corre al publicar, se llama aquí.
+///
+/// **Debe fallar contra** derivar de las bases la anotación de cada `ALT`
+/// del registro —la regla de las copias con las mismas bases y anotaciones
+/// distintas, aplicada a todos—, que daría 20 bases y 10 unidades
+/// (comprobado el 05/11/2026 mutando una copia aparte).
+#[test]
+fn an_absorbed_border_insertion_is_annotated_with_all_its_bases() {
+    let reference = reference();
+    let root = Root::new("border-insertion");
+    run(
+        &root,
+        SEED_A,
+        &reference,
+        &["chr1 800 G GT P1 0.5", "chr1 2000 C T P1 0.5"],
+        SLIPPAGE,
+        &format!("{}{VCF}", population("P1", 2, 4)),
+    )
+    .unwrap_or_else(|error| panic!("{}", detail(&error)));
+    assert_eq!(
+        classification(&root),
+        (vec![(CA_LOCUS.to_owned(), 800)], vec![]),
+        "control: la inserción se absorbe"
+    );
+    let vcf = fs::read_to_string(root.published().join("outputs/truth.vcf")).expect("VCF");
+    let record: Vec<&str> = vcf
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .find(|fields| fields[1] == "800")
+        .unwrap_or_else(|| panic!("el registro del microsatélite: {vcf}"));
+    let alternates: Vec<&str> = record[4].split(',').collect();
+    let absorbed = format!("GT{}", "CA".repeat(10));
+    let index = alternates
+        .iter()
+        .position(|alternate| *alternate == absorbed)
+        .unwrap_or_else(|| panic!("el alelo absorbido es un ALT: {record:?}"));
+    let list = |key: &str| -> Vec<&str> {
+        record[7]
+            .split(';')
+            .find_map(|field| field.strip_prefix(&format!("{key}=")))
+            .unwrap_or_else(|| panic!("{key}: {}", record[7]))
+            .split(',')
+            .collect()
+    };
+    let counts: Vec<usize> = list("RN")
+        .iter()
+        .map(|value| value.parse().expect("RN"))
+        .collect();
+    assert_eq!(counts[index], 1, "{}", record[7]);
+    let offset: usize = counts[..index].iter().sum();
+    assert_eq!(list("RUS")[offset], "CA", "{}", record[7]);
+    assert_eq!(list("RB")[offset], "21", "{}", record[7]);
+    assert_eq!(list("RUC")[offset], "10.5", "{}", record[7]);
+    validate_published_vcf_semantics(
+        &root.published().join("resources/references/ref-main.fa"),
+        &root.published().join("outputs/truth.jsonl"),
+        &root.published().join("outputs/truth.vcf"),
+    )
+    .unwrap_or_else(|error| panic!("el oráculo semántico rechaza el VCF: {error:?}"));
 }
 
 /// El multiconjunto de alelos de los registros de `vcf` contenidos en
@@ -1063,9 +1215,25 @@ fn a_written_snp_inside_a_microsatellite_takes_the_reference_allele_with_it() {
             .split('\t')
             .skip(9)
             .collect();
-        for (position, sample, phase, expected) in [
-            ("801", "P1-1", 0_usize, &detected),
-            ("2601", "P1-2", 1, &declared_allele),
+        // Los registros empiezan en la base de anclaje, la anterior al tracto
+        // (anclaje siempre, entrega 3 bis), y cada `ALT` la lleva delante. El
+        // de la 2600 abarca además el `A×11` pegado de 2617..2627: su base de
+        // anclaje es la última del `(CA)8`, que alguna copia cambia, y los dos
+        // se funden. Se comparan `REF` y el `ALT` **enteros**: el ancla, el
+        // tracto con el SNP y, en la 2600, el `A×11` de esa copia según la
+        // verdad. Si el registro no abarcara el `A×11`, el `ALT` sería más
+        // corto.
+        let a_tract = tracts_from_truth(&root, &reference, "SSR-1-2617-2627-A", 2617, 2627);
+        for (position, end, sample, phase, expected, following) in [
+            ("800", 820_usize, "P1-1", 0_usize, &detected, Vec::new()),
+            (
+                "2600",
+                2627,
+                "P1-2",
+                1,
+                &declared_allele,
+                a_tract[&("P1-2".to_owned(), 1)].clone(),
+            ),
         ] {
             let record: Vec<&str> = vcf
                 .lines()
@@ -1073,6 +1241,12 @@ fn a_written_snp_inside_a_microsatellite_takes_the_reference_allele_with_it() {
                 .map(|line| line.split('\t').collect::<Vec<_>>())
                 .find(|fields| fields[1] == position)
                 .unwrap_or_else(|| panic!("registro en {position}: {vcf}"));
+            let start: usize = position.parse().expect("POS");
+            assert_eq!(
+                record[3].as_bytes(),
+                &reference[start - 1..end],
+                "{position}: {record:?}"
+            );
             let column = samples
                 .iter()
                 .position(|name| *name == sample)
@@ -1085,7 +1259,14 @@ fn a_written_snp_inside_a_microsatellite_takes_the_reference_allele_with_it() {
                 .expect("GT");
             let alternates: Vec<&str> = record[4].split(',').collect();
             assert!(allele > 0, "{position}: {record:?}");
-            assert_eq!(alternates[allele - 1].as_bytes(), expected.as_slice());
+            let mut whole = vec![reference[start - 1]];
+            whole.extend_from_slice(expected);
+            whole.extend_from_slice(&following);
+            assert_eq!(
+                alternates[allele - 1].as_bytes(),
+                whole.as_slice(),
+                "{position}: {record:?}"
+            );
         }
     }
     // En un declarado con alelos escritos, el rechazo de hoy.
@@ -1179,8 +1360,10 @@ fn classification(root: &Root) -> (CatalogEntries, CatalogEntries) {
 
 /// **Una deleción que borra el tracto entero no cabe**, como estado intermedio
 /// decidido por el responsable el 04/11/2026: su alelo de cero repeticiones
-/// llegará con el paso que pone base de anclaje en todos los registros de
-/// microsatélite del VCF (entrega 3 bis del plan). La deleción
+/// llegará con la entrega 3 bis del plan, cuya base de anclaje en los
+/// registros de microsatélite del VCF ya está, pero cuyo alelo de cero
+/// repeticiones espera una decisión (nota del 04/11/2026 del paso F2.2.28 bis).
+/// La deleción
 /// `800 G(CA)10>G` retira el detectado, con una causa que lo dice, y rechaza
 /// el declarado con un mensaje en castellano que nombra el locus y la fila.
 /// Una deleción que deja una base del tracto —`800 G(CA)9C>G`, que deja la
@@ -1270,8 +1453,8 @@ fn a_deletion_of_the_whole_tract_does_not_fit_yet() {
 /// copia, y la absorbida, las demás copias que llevan esa secuencia, contadas
 /// aquí en la verdad. El VCF trabaja por secuencia: el registro del
 /// microsatélite tiene **un solo** `ALT` con esa secuencia, sin repetirlo, y la
-/// copia lo lleva en su `GT`; el oráculo semántico del VCF, que corre al
-/// publicar, lo acepta.
+/// copia lo lleva en su `GT`; el oráculo semántico del VCF, que no corre al
+/// publicar y se llama aquí, lo acepta.
 ///
 /// **Debe fallar contra** el código de la primera ronda, donde la copia tomaba
 /// el alelo absorbido y no había fila `direct_event`.
@@ -1320,19 +1503,25 @@ fn a_written_snp_equal_to_an_absorbed_allele_has_its_own_row() {
         .lines()
         .filter(|line| !line.starts_with('#'))
         .map(|line| line.split('\t').collect::<Vec<_>>())
-        .find(|fields| fields[1] == "801")
-        .expect("registro del microsatélite");
+        .find(|fields| fields[1] == "800")
+        .expect("registro del microsatélite, en su base de anclaje");
     let alternates: Vec<&str> = record[4].split(',').collect();
     assert_eq!(
         alternates
             .iter()
-            .filter(|alternate| alternate.as_bytes() == allele.as_slice())
+            .filter(|alternate| alternate.as_bytes()[1..] == *allele.as_slice())
             .count(),
         1,
         "{record:?}"
     );
     let unique: BTreeSet<&&str> = alternates.iter().collect();
     assert_eq!(unique.len(), alternates.len(), "ALT repetido: {record:?}");
+    validate_published_vcf_semantics(
+        &root.published().join("resources/references/ref-main.fa"),
+        &root.published().join("outputs/truth.jsonl"),
+        &root.published().join("outputs/truth.vcf"),
+    )
+    .unwrap_or_else(|error| panic!("el oráculo semántico rechaza el VCF: {error:?}"));
     // La verdad atribuye el alelo de esa copia al evento escrito, no al azar
     // del locus (decidido por el responsable el 04/11/2026); las demás copias
     // con la misma secuencia lo sortearon.

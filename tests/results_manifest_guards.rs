@@ -3483,12 +3483,14 @@ fn the_tract_accounting_judge_rereads_the_published_bytes() {
         "un VCF con un byte que no es UTF-8"
     );
     let interval = "un registro de repetición del VCF no contiene el intervalo de ningún locus";
-    // Cada condición del intervalo por separado: el inicio (POS una base más
-    // allá), el final (un REF más corto, que acaba antes del fin del locus) y
-    // la secuencia (otro CHROM).
+    // Cada condición del intervalo por separado: el inicio (POS dos bases más
+    // allá: el registro empieza en su base de anclaje, la anterior al locus,
+    // desde la entrega 3 bis, y una base más todavía contiene el locus), el
+    // final (un REF más corto, que acaba antes del fin del locus) y la
+    // secuencia (otro CHROM).
     let shifted = with_the_repeat_records_edited(&original, |fields| {
         let position: u64 = fields[1].parse().expect("POS");
-        fields[1] = (position + 1).to_string();
+        fields[1] = (position + 2).to_string();
     });
     let shorter = with_the_repeat_records_edited(&original, |fields| {
         fields[3].pop();

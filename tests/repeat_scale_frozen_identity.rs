@@ -103,6 +103,33 @@
 //! ni los FASTQ, ni el manifiesto de evento, ni el catálogo. Los cinco
 //! escenarios de la revisión sin la sección no cambian en nada.
 //!
+//! # Qué cambió con la entrega 3 bis del plan de *indels* (04/11/2026), y por qué la tabla normalizada sí se toca
+//!
+//! **Anclaje siempre** (decisión del responsable de ese día; DTC-064, nota de
+//! esa fecha): todo registro de microsatélite del VCF lleva delante la base de
+//! la referencia anterior al tracto; si esa base es de otro microsatélite
+//! pegado, el registro abarca los dos, y una variante en la base de anclaje se
+//! funde con él. Es la primera vez que la tabla normalizada cambia a
+//! propósito. Se recongelaron ese día, por esa decisión y por la regla alfa
+//! (`v0.2.0-test` no es una publicación; DTC-036, nota del 28/10/2026), **solo
+//! tres entradas de la tabla normalizada** —el VCF, la efectiva y el
+//! manifiesto— y las dos de la tabla de documentos, en los quince escenarios
+//! cuyo VCF lleva un registro de repetición que gana base: los dos de muchos
+//! loci y trece de la revisión. Las demás entradas, y los ocho escenarios cuyo
+//! registro de repetición ya empezaba antes del tracto o que no tienen
+//! ninguno, siguen con los literales de antes. Antes de recongelar se comparó
+//! lo publicado, fichero a fichero y campo a campo, con lo que publicaba el
+//! binario de `98c66e5` compilado aparte con `git archive` y su propio
+//! directorio de compilación (cuyas tablas normalizadas daban exactamente los
+//! literales de antes): cambian el VCF —32 registros de repetición ganan la
+//! base de anclaje con el resto igual, y 19 registros dejan de ser lo que eran
+//! porque se funden en un registro de repetición, por pisar su base de anclaje
+//! o por ser el microsatélite pegado—, la
+//! cifra medida de bases de tracto del VCF en la efectiva y en el manifiesto,
+//! y en el manifiesto la huella y el tamaño de los ficheros que cambian
+//! (también el enlace de la efectiva en el evento técnico). **Los FASTQ, la
+//! verdad, el manifiesto de evento, la matriz y la referencia no cambian.**
+//!
 //! # Qué tiene cada escenario, y qué ejercita
 //!
 //! 1. **Muchos loci con tartamudeo de base y quimeras entre secuencias.**
@@ -148,7 +175,7 @@
 //!
 //! El mensaje imprime las tablas observadas. **No se copian sin más**: si
 //! cambia la tabla normalizada, ha cambiado algo que la entrega 3 no podía
-//! tocar.
+//! tocar (desde la entrega 3 bis, fuera de las tres entradas de arriba).
 //!
 //! # Honestidad sobre el compresor
 //!
@@ -181,7 +208,7 @@ static NONCE: AtomicU64 = AtomicU64::new(0);
 const MANY_LOCI_BASE_STUTTER: &[(&str, &str)] = &[
     (
         "effective-config.json",
-        "ca72667bf66b0c52c1701bb6c19ded23616795b89619e007b6a0829c23f56095",
+        "935455be2143fb04d0d9cb4c6043f2d45890f9251b466b63baa007074c1bdb5d",
     ),
     (
         "events/reads-main/manifest.json",
@@ -189,7 +216,7 @@ const MANY_LOCI_BASE_STUTTER: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "a3612ef43e8cbbad30e02030030886b0f406c4ac72041a2c9227c07a9f48b2d2",
+        "5ff514534e8e1806dcdc02d2ab10632fcef097bb0b5ee68d29f1a3fd423e0572",
     ),
     (
         "outputs/fastq/reads-main/S1_R1.fastq.gz",
@@ -261,7 +288,7 @@ const MANY_LOCI_BASE_STUTTER: &[(&str, &str)] = &[
     ),
     (
         "outputs/truth.vcf",
-        "1abd7975c81243361f2c5991851a7a6e6f3dc262d8784cc2bd236a5cc37c9f0d",
+        "c57a256053599b02546f36de136083c952129684ede82e984e6463ad9764396d",
     ),
     (
         "population_snvs.metadata.json",
@@ -280,7 +307,7 @@ const MANY_LOCI_BASE_STUTTER: &[(&str, &str)] = &[
 const MANY_LOCI_BASE_STUTTER_DOCUMENTS: &[(&str, &str)] = &[
     (
         "effective-config.json",
-        "5455adb3b55ce5586b1f9e1ef10a472c7e2b556243e59d44ab09eb3cb0b186c8",
+        "ee5866162b32c627fb8b7b876ef11d272df30ddc44b9560c48ebadb70f039fcf",
     ),
     (
         "inputs/config/general.toml",
@@ -288,7 +315,7 @@ const MANY_LOCI_BASE_STUTTER_DOCUMENTS: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "9068907a483632a2319ce15894d50cc35ce36721e5302fd6e5cc0df03b969ba5",
+        "f77e5023986d73d28d3229ecfe034f5ec6dd6f7d89a722d88307fdd76eb5d403",
     ),
     (
         "repeat_alleles.tsv",
@@ -307,7 +334,7 @@ const MANY_LOCI_BASE_STUTTER_DOCUMENTS: &[(&str, &str)] = &[
 const MANY_LOCI_PCR_CLONAL: &[(&str, &str)] = &[
     (
         "effective-config.json",
-        "3e508e8a14d5b92b1520e8db61183edca3d6ba07bca94980a1fb5e529b97d7e8",
+        "71e4f7be7ce89dd374e938b9368911890271b80cd6c875717405d27997424c7e",
     ),
     (
         "events/reads-main/manifest.json",
@@ -315,7 +342,7 @@ const MANY_LOCI_PCR_CLONAL: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "107b44966888ffed875036275bb793a7e34c4805ce3ea02e2e9a4041e9f64b79",
+        "b9c7be2fc2e4e0da5c262bd518589c02332e7e39a277dcdc2bde1d024dd35676",
     ),
     (
         "outputs/fastq/reads-main/S1_R1.fastq.gz",
@@ -387,7 +414,7 @@ const MANY_LOCI_PCR_CLONAL: &[(&str, &str)] = &[
     ),
     (
         "outputs/truth.vcf",
-        "1abd7975c81243361f2c5991851a7a6e6f3dc262d8784cc2bd236a5cc37c9f0d",
+        "c57a256053599b02546f36de136083c952129684ede82e984e6463ad9764396d",
     ),
     (
         "population_snvs.metadata.json",
@@ -406,7 +433,7 @@ const MANY_LOCI_PCR_CLONAL: &[(&str, &str)] = &[
 const MANY_LOCI_PCR_CLONAL_DOCUMENTS: &[(&str, &str)] = &[
     (
         "effective-config.json",
-        "deb390d8f496e75858e6ff51ba9b12891b47093ee201ad2a1ee833d79f190595",
+        "1d9eaf6ea5cea62157a0c4fd768688a23642ef57cfa4ee092abfe76559361a31",
     ),
     (
         "inputs/config/general.toml",
@@ -414,7 +441,7 @@ const MANY_LOCI_PCR_CLONAL_DOCUMENTS: &[(&str, &str)] = &[
     ),
     (
         "manifest.json",
-        "815dd89c2c3b8c1d4ef60b80054f29568f23d8a5bb295613e4b0e3ba9d82a87f",
+        "f35c4effc82ffb4a1cd58011e6ca0e23ae24f355c0163868c45fd0cb25c9fd3e",
     ),
     (
         "repeat_alleles.tsv",
@@ -436,23 +463,23 @@ const MANY_LOCI_PCR_CLONAL_DOCUMENTS: &[(&str, &str)] = &[
 const REVIEW_FIXTURES: &[(&str, &str)] = &[
     (
         "20248",
-        "7793fa1fdfaf6bcbecb2cf250d5fb0a46e3244217234f259bf1bbd02074991d4",
+        "1d830bd88487408e9048c3eba8cc2ff9d8048049aa9081842810ca65738aaf0b",
     ),
     (
         "40045",
-        "b393aa500f566c6a7c2387238c9a3b96dd6e2886d50848d82512bcdd78b74263",
+        "079653dac35cc29e1f6c0f3b4fdc539de3b0cde5162b8c81d3558a9eb2789fe2",
     ),
     (
         "impure-tract",
-        "412a668efe858cb6b8135c020aa87420622e4fb2e8f4b9a8eeeea11a5b34b651",
+        "8754e7160fb578c2131745ee3e4bc6f2244467f1a528fecc09ecfe6deb44df57",
     ),
     (
         "r03",
-        "e9af72876afa8bad10d72b08dcd805f3d4ae62a156e0e7df56504ecdf62de4b9",
+        "629498633c996560b58c7b45f25373553fbf21d8d492297b6971827af55b75c2",
     ),
     (
         "rb-over-alt-1831",
-        "9b477ba46a984344a6808858508b8aa24b90550626b20ceb809677a41c92b43a",
+        "ceac656ea4204e560021ee3e32cd2d391b0340cecafad3b78ca61cc4ca0286e0",
     ),
     (
         "v-136",
@@ -460,23 +487,23 @@ const REVIEW_FIXTURES: &[(&str, &str)] = &[
     ),
     (
         "v-163",
-        "57a029dffc4e7e0064f1adf50309fa7619d5e5502bdd34509b40434b16d43801",
+        "a30abb609b7dc63b3c5109702c7e238e69bc7c0d1b9d0a130fd96c72e0d9ae5a",
     ),
     (
         "v-175",
-        "b4bdfe2f92b3fb869867654ee706f2161fe57be3e1319fcd443b5bc9803307ee",
+        "cddc9034636f096edd4d0e3c8263c3c88fe7a826318d200adde3cc3ff643db82",
     ),
     (
         "w-atreg-4",
-        "975a0c02fc6d60ecdb81320beb69d6200da79a5e23e22c39655e830087e7586c",
+        "f5cb28f52074813ec5cb9274ec0941c9a79e64a78227cc4be652de083714a2d8",
     ),
     (
         "w-bound-0",
-        "1d8e0cc8fde4a0c63933546be353586befa62a6ac53bc79c953d1a8f4040623c",
+        "a48a1dd0d119e160880aec3ff923706db6ef6c35484f2d3547446045203ce58f",
     ),
     (
         "w-cap-2090",
-        "c5642507fe7f8aa323d04bf39fde03ceb3af19a1064c49f18585848257bb6477",
+        "a4feee36616ec262c904db3179dcc279ddc5c7f6ceefaffe6af2c148168b9fef",
     ),
     (
         "w-flankdel-5",
@@ -496,15 +523,15 @@ const REVIEW_FIXTURES: &[(&str, &str)] = &[
     ),
     (
         "x-12168",
-        "9f0ca1c82076b1f980784c9415b26eb8fc2456538dd22e3d99caafca9ed07210",
+        "86bfe088f7f6af2f1037dc092d076aa60876703731f91b91e63ff302e5e82212",
     ),
     (
         "x-1392",
-        "11cc7436dfd041ceda2c2f13165cfa57169cee0b7bc1d8939822ce9c5f79f7ff",
+        "e956cf39095deee2cc32992629f3d9f1c3643ff21ae3eb6978173864e99ccfe4",
     ),
     (
         "x-14771",
-        "12c20bd917ed6f1b73d6b284ba1fcc07ed513ba21e7aad9defe081312206950b",
+        "31ed1fff88d7c76faf535fba3505ff4e90ba9ce19a3495fd95cf5b84c1a07c31",
     ),
     (
         "x3338",
@@ -525,23 +552,23 @@ const REVIEW_FIXTURES: &[(&str, &str)] = &[
 const REVIEW_FIXTURES_DOCUMENTS: &[(&str, &str)] = &[
     (
         "20248",
-        "e1bdf8af95adaf2c634eb7e1948c082c4b2a1ee4041f0591e8d49b08d45415ca",
+        "41a2ada27bca7afc23235d6832e32130b876aaf3be80ade6ea81d737a5a65bb6",
     ),
     (
         "40045",
-        "05346806d2250e1c78bee5499ac0117b5cf44517e34b77a01bd25b6c0408e8e3",
+        "e7a64972ded9ccfb8afffb78fc1ac03171e84d1a4e4323ac46fabd7eb605000d",
     ),
     (
         "impure-tract",
-        "c0994d372c5b318188a81ef81db321cb2e1636eeb5cab901d6bb0a40be4352c5",
+        "a148c47c667e4cb9c9193a20fab5c967c940c8a8f1ba399b0f701c964512d475",
     ),
     (
         "r03",
-        "e285ca413ed522d074bb0357c6ceac520ca12ec57db81cc9644c8c7524dbe5d3",
+        "d9567564b6fcb74eab3ef332afd86b685378e5f1adc5903c9e272a65c4b6d443",
     ),
     (
         "rb-over-alt-1831",
-        "7f35a77477af258a6196580385779cf8c90d69909060703b3dec11a0b6668522",
+        "80fb71fac5eeada98774476cb5f5b3e64764244f8dcfe0c72cc9ee7b7b1b0164",
     ),
     (
         "v-136",
@@ -549,23 +576,23 @@ const REVIEW_FIXTURES_DOCUMENTS: &[(&str, &str)] = &[
     ),
     (
         "v-163",
-        "b9f20ec13651ed0babfcde92c5686f65be3224f94b10139c917cd3688f4110fe",
+        "db0fa4d41f3ab6b2f20718ce4ce82db25bf610d2f75459ada48bd12d8d95e3c5",
     ),
     (
         "v-175",
-        "ec39fc6ace4e1355b9a7a85c37c007af883c891f5a5f12de711f17cd536262a4",
+        "b285a60a895f71df2ad54ac5c349204a8eea98dad9a026963267c305e908e8f7",
     ),
     (
         "w-atreg-4",
-        "b7d8f7fdb963d3344b1cc9f08e5b0b7a4f5a62edc8ddd7ee4e7d489bca990a8f",
+        "f2ce62244b40df0984fafc0786f6e50ffa5f62b4dd69acc32d1c30ddad5bc4c1",
     ),
     (
         "w-bound-0",
-        "ac2e0a590bc78c74b3f7448af49ceef5e0e1040a17dba303f3516a610afef254",
+        "e115c4cc674faffda8074a6bf80541e47fc637c91ccae78c6c8780607a144a6a",
     ),
     (
         "w-cap-2090",
-        "22dc19d468cc72726f984fcfa6dbafad40ce1b0a1b63b2ea04e4764591834206",
+        "e864ba3078ad594f4f36f6715679ec908f2dd6edf72b018ceb082bd76da21256",
     ),
     (
         "w-flankdel-5",
@@ -585,15 +612,15 @@ const REVIEW_FIXTURES_DOCUMENTS: &[(&str, &str)] = &[
     ),
     (
         "x-12168",
-        "802a11c63b658cd306188dedd9f231fe5f6935d0f69deb6661aa7a1f38262078",
+        "4160fe52f67a3f502ab6fc31d07f71746d6922ccf680e87c47f434fc2b6ab3b6",
     ),
     (
         "x-1392",
-        "fdd525a734c03853c620f22e7a733977a4279943cd64ba9207231c41dc6fff67",
+        "42dc5d65fef42a55f2b25048dba9c18c83b9c140ae81142b0f36bdca70912e49",
     ),
     (
         "x-14771",
-        "3dcb728d2ed72c046d01d61b9e045f88d75a72ce0ac08ae1dfeaab84f1cc4935",
+        "5633fc5bae52ce0efa8c5ca7afeb25da0993215b42727d5e22737d5b8b980fb0",
     ),
     (
         "x3338",

@@ -1786,41 +1786,56 @@ que la entrega 1 dejó como estado intermedio.*
 
 ### Entrega 3 bis — Base de anclaje en los registros de microsatélite
 
-*Nueva el 04/11/2026, decidido por el responsable el 04/11/2026. Pendiente;
-con su implementador y su revisión, porque cambia todos los VCF con
+*Nueva el 04/11/2026, decidido por el responsable el 04/11/2026. Alcance
+reducido por el responsable el 05/11/2026 al anclaje solo; con su
+implementador y su revisión, porque cambia todos los VCF con
 microsatélites.*
 
-- ☐ **F2.2.28 bis.** Anclaje siempre y alelo de cero repeticiones.
+- ☐ **F2.2.28 bis.** Anclaje siempre.
   - Depende de: F2.2.25 a F2.2.28.
-  - Procede de: decisión del responsable del 04/11/2026; DTC-064, DTC-065,
-    DTC-066 y DTC-105 (se enmiendan con nota fechada).
+  - Procede de: decisiones del responsable del 04/11/2026 y del 05/11/2026;
+    DTC-064, DTC-065, DTC-066 y DTC-105 (se enmiendan con nota fechada).
   - Cambia:
     - **base de anclaje en todos los registros de microsatélite del VCF**: el
       productor del VCF, el oráculo semántico, la anotación de repetición
       (`RUC`, `RB`, que no cuentan la base de anclaje) y la puerta externa con
       `bcftools` 1.24;
-    - **el alelo de cero repeticiones** en la tabla de alelos, la verdad y las
-      lecturas (batería de parejas finales);
     - **el recongelado de las huellas con microsatélites**, con la decisión
-      escrita;
-    - **la deleción del tracto entero pasa de «no cabe» a absorbida**:
-      `CatalogVariant::fits` y la regla de caber del juez del catálogo dejan
-      de excluirla, y la prueba
-      `a_deletion_of_the_whole_tract_does_not_fit_yet` se reescribe;
-    - *nota del 04/11/2026:* **la anotación de repetición del alelo absorbido
-      de una inserción en el borde**. Hoy `T(CA)10` (la inserción `800 G>GT`
-      absorbida en el `(CA)10` de 801..820) se anota `RUC=10.5;RB=21`, porque
-      el alelo es un solo bloque de motivo `CA` con todas sus bases. La
-      revisión adversarial de la entrega 3 pidió `RUC=10;RB=20`. Las dos
-      normas chocan: DTC-064 dice que se anota lo que la copia lleva en el
-      sitio del tracto y que «una inserción en el flanco no es repetición»,
-      y DTC-105 dice que el alelo absorbido es el tracto con la variante
-      aplicada y que su anotación «se deriva de su secuencia, que ya contiene
-      la variante». **Lo decidirá el responsable al planificar este paso**,
-      que rehace de todos modos la anotación de esos registros.
-  - Se comprueba con: lo que fije su plan; como mínimo, un microsatélite con
-    un alelo de cero repeticiones publicado, juzgado y leído, y `bcftools`
-    1.24 aceptando todos los registros anclados.
+      escrita.
+  - Se comprueba con: `bcftools` 1.24 aceptando todos los registros anclados;
+    el registro fundido con una variante en la base de anclaje, que no lleva
+    una segunda ancla; dos microsatélites pegados; un tracto en la primera
+    base del cromosoma, que no llega al VCF.
+  - **Decidido por el responsable el 05/11/2026, a la vista del coste:**
+    - **la deleción que borra el tracto entero sigue sin caber**, ya no como
+      estado intermedio sino como regla: retira el microsatélite detectado
+      —y la deleción se publica como un *indel* corriente— y rechaza el
+      declarado con un mensaje que lo dice. El alelo de cero repeticiones
+      exigiría retocar la verdad, la configuración efectiva, el manifiesto, el
+      tipo interno del tracto y el juez de la verdad, que hoy piden al menos
+      una base, y definir la pureza de un alelo sin bases. La prueba
+      `a_deletion_of_the_whole_tract_does_not_fit_yet` se queda. Anotado como
+      posible mejora futura en el registro de ampliaciones;
+    - **el alelo absorbido de una inserción en el borde se anota entero**:
+      `T(CA)10` —la inserción `800 G>GT` absorbida en el `(CA)10` de
+      801..820— se publica `RUC=10.5;RB=21`, como hasta ahora. VCF 4.5 admite
+      unidades decimales y la secuencia del `ALT` es exacta. Se descartó
+      `RUC=10;RB=20` (decidido el 04/11/2026 y revocado el 05/11/2026):
+      exigía o bien que una inserción en el borde que no repite el motivo no
+      tocara el microsatélite —regla de tocar con bases y motivo, y una copia
+      con alelo sorteado y una inserción corriente pegada a él, combinación
+      que nunca ha existido—, o bien bases fuera de bloque en la verdad, que
+      cambia el contrato de todos los alelos de microsatélite. **Posible
+      mejora futura**, anotada en el registro de ampliaciones.
+  - *Estado del 04/11/2026 (implementador), pendiente de revisión:* **hecho el
+    anclaje siempre** —productor y oráculo semántico por separado, con la base
+    de anclaje dentro del intervalo del alelo con tracto antes de agrupar; la
+    anotación no la cuenta; `bcftools` 1.24 acepta los registros anclados;
+    huellas con microsatélites recongeladas con la decisión escrita en sus
+    ficheros—, con las reglas de borde en la nota de esta fecha de DTC-064: la
+    base ya fuera de todo tracto es el ancla; un microsatélite pegado que
+    alguna copia cambia sale en el mismo registro; un tracto en la primera
+    base no puede darse (etapa `edge` de la detección) y se rechaza.
 
 ### Entrega 4 — Generador de indels y Marimo
 

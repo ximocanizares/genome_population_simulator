@@ -1361,7 +1361,10 @@ fn normalize_path_window<'truth>(
     // alelos del locus en un único registro»—.
     // Se miden en la ventana efectiva, no en el componente: la ventana solo
     // difiere del componente por el ancla, y un ancla que cae en un tracto
-    // amplía la ventana hasta él.
+    // amplía la ventana hasta él. La base de anclaje del registro de
+    // repetición (anclaje siempre, entrega 3 bis) no se pone aquí sino al
+    // agrupar, en `fuse_overlapping_alleles`, para que lo que la pise entre en
+    // su grupo.
     let repeat_blocks = path.repeat_blocks_in(start, end);
     if repeat_blocks.is_empty() {
         trim_common(&mut start, &mut reference, &mut alternate);
@@ -1475,9 +1478,11 @@ fn normalize_direct_insertion<'truth>(
 // de la misma copia no pueden contarse dos veces. Después se recorta y alinea
 // a la izquierda **el registro entero**, como lo hace `bcftools norm` con un
 // registro multialélico. Si el registro contiene un microsatélite hereda su
-// excepción: no se recorta ni se alinea. Que el tracto aparezca entero en el
-// alelo de toda copia lo garantiza `left_alignment_floor`: ningún alelo se
-// alinea hacia dentro de un tracto que alguna copia realiza.
+// excepción: no se recorta ni se alinea, y lleva delante su base de anclaje
+// (anclaje siempre, entrega 3 bis; ver `anchor_tract_window`), que entra en
+// el intervalo del alelo con tracto antes de agrupar. Que el tracto aparezca
+// entero en el alelo de toda copia lo garantiza `left_alignment_floor`:
+// ningún alelo se alinea hacia dentro de un tracto que alguna copia realiza.
 //
 // Un registro alineado a la izquierda puede llegar a pisar otro; entonces los
 // dos grupos se funden y se reconstruyen, hasta que ningún registro pisa otro.
@@ -1541,9 +1546,24 @@ fn fuse_overlapping_alleles<'truth>(
     if alleles.is_empty() {
         return Ok(alleles);
     }
+    // El intervalo de un alelo con tracto lleva ya su base de anclaje, para que
+    // lo que pisa esa base —una variante de otra copia en ella, o el alelo de
+    // un microsatélite pegado cuya última base es— entre en su grupo desde el
+    // principio y el registro se construya una sola vez con todo lo suyo.
     let intervals = alleles
         .iter()
-        .map(vcf_interval)
+        .map(|allele| {
+            let mut span = vcf_interval(allele)?;
+            if !allele.repeat_blocks.is_empty() {
+                anchor_tract_window(&mut span, realized).map_err(|()| {
+                    VcfProjectionError::CannotAnchor {
+                        sequence_id: allele.sequence_id.to_owned(),
+                        position: allele.position,
+                    }
+                })?;
+            }
+            Ok(span)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let mut order = (0..alleles.len()).collect::<Vec<_>>();
     order.sort_by_key(|index| (intervals[*index].start, intervals[*index].end));
@@ -1820,6 +1840,47 @@ fn build_fusion_group<'truth>(
         interval: Some(interval),
         alleles: fused,
     })
+}
+
+/// **La base de anclaje de un registro de repetición** (decisión del
+/// responsable del 04/11/2026, entrega 3 bis del plan de *indels*; DTC-064,
+/// nota de esa fecha).
+///
+/// Todo registro que contiene un tracto lleva, como `freebayes` y GATK, una
+/// base de la referencia **fuera de todo tracto** en su primera posición,
+/// común a `REF` y a cada `ALT` salvo que una copia lleve un cambio en ella.
+/// Así ningún alelo del registro queda vacío, tampoco el de cero
+/// repeticiones. Se aplica al intervalo de cada alelo con tracto antes de
+/// agruparlos, de modo que lo que pisa el ancla entra en su grupo. Tres casos:
+///
+/// - **La primera base ya está fuera de todo tracto** —el alelo de una copia
+///   que funde un cambio anterior al tracto—: esa base **es** el ancla y no se
+///   añade otra. Lo mismo un registro fundido con una variante de otra copia
+///   en la base anterior: el grupo empieza en ella, y esa base cuenta como
+///   ancla aunque esa copia lleve en ella su cambio. El estándar solo exige la
+///   base delante cuando un alelo quedaría vacío, y aquí ninguno lo queda.
+/// - **Si no, se antepone la base anterior.** Si esa base es la última de un
+///   microsatélite pegado que alguna copia realiza, el alelo de esa copia lo
+///   abarca entero —un tracto realizado nunca es igual al de la referencia,
+///   porque entonces no se coloca— y pisa el ancla, de modo que los dos se
+///   funden en un registro que empieza delante de los dos. Si ninguna copia lo
+///   realiza, esa base es de la referencia en todas y sirve de ancla.
+/// - **Un tracto en la primera base del cromosoma no puede darse**: la
+///   detección exige una base A/C/G/T a cada lado de todo tracto (su etapa
+///   `edge`) y todo locus declarado tiene que coincidir con uno detectado. Si
+///   llegara, no hay base anterior y se rechaza (`Err(())`) en vez de tomar la
+///   posterior, como haría la norma VCF para un *indel* en la posición 1.
+fn anchor_tract_window(
+    window: &mut ReferenceSpan,
+    realized: &RealizedTracts<'_>,
+) -> Result<(), ()> {
+    let starts_in_a_tract = realized
+        .containing(window.start, window.start)
+        .any(|tract| tract.start <= window.start && window.start < tract.end);
+    if starts_in_a_tract {
+        window.start = window.start.checked_sub(1).ok_or(())?;
+    }
+    Ok(())
 }
 
 /// Recorte y alineación a la izquierda de un registro **entero**.
@@ -3766,5 +3827,41 @@ mod tests {
             .filter(|tract| tract.start <= 9 && 10 < tract.end)
             .count();
         assert_eq!(found, 0);
+    }
+
+    /// **La base de anclaje de un registro de repetición, en el productor**
+    /// (anclaje siempre, entrega 3 bis; DTC-064, nota del 04/11/2026). Los
+    /// mismos cuatro casos que la prueba del oráculo, escritos aquí a mano: un
+    /// tracto suelto gana la base anterior; una ventana que ya empieza fuera
+    /// de todo tracto no gana nada; el segundo de dos tractos pegados gana la
+    /// última base del primero, cuyo alelo la pisa y se funde con él al
+    /// agrupar; y uno en la primera base de la secuencia se rechaza, cosa que
+    /// **ninguna ejecución alcanza**, dicho sin adornos, porque la detección
+    /// exige una base A/C/G/T a cada lado de todo tracto.
+    #[test]
+    fn a_repeat_window_takes_its_anchor_base() {
+        let blocks = property_blocks();
+        let identity = property_identity(0);
+        let piece = |start, end| PathPiece::Replaced {
+            start,
+            end,
+            bases: "CA",
+            blocks: &blocks[0],
+        };
+        let path = |pieces| CopyPath {
+            identity: &identity,
+            sequence_id: "chr1",
+            pieces,
+        };
+        let anchored = |pieces, start, end| {
+            let path = path(pieces);
+            let realized = RealizedTracts::new(&[&path]);
+            let mut window = ReferenceSpan { start, end };
+            anchor_tract_window(&mut window, &realized).map(|()| (window.start, window.end))
+        };
+        assert_eq!(anchored(vec![piece(5, 9)], 5, 9), Ok((4, 9)));
+        assert_eq!(anchored(vec![piece(5, 9)], 3, 9), Ok((3, 9)));
+        assert_eq!(anchored(vec![piece(2, 5), piece(5, 9)], 5, 9), Ok((4, 9)));
+        assert_eq!(anchored(vec![piece(0, 4)], 0, 4), Err(()));
     }
 }
