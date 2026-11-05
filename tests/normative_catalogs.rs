@@ -85,15 +85,21 @@ const REVIEWED_CONTRACT_FINGERPRINTS: [(&str, &str, &str); 15] = [
         ID_CATALOG_V4,
         "56f47f65cd625ab830ab73247b516a49eb65e6a92b7f2f531804e4183a510b9b",
     ),
+    // Los dos catálogos F5 se recongelaron a propósito el 05/11/2026 (paso
+    // F2.2.34 del plan de indels poblacionales, decisión DP-IND-10 (a) del
+    // responsable, DTC-107): ganaron las filas `site_class` y
+    // `site_indel_shape`, sin tocar ninguna fila anterior. Eran
+    // 5c2a1b68e744cc333c3b28a69263202b9b2cd5acdb4910db54cafcf6ff2fbc81 (v1) y
+    // c6d2487cac44e78305401b00e1afcc1b346517fb4599cd2953e32a90de045a48 (v2).
     (
         "catalogs/f5-rng-catalog-v1.tsv",
         F5_RNG_CATALOG,
-        "5c2a1b68e744cc333c3b28a69263202b9b2cd5acdb4910db54cafcf6ff2fbc81",
+        "b44c8c423bc38f9a74f936d5fa547f82f28c60fb81b4b96c5b850ee06c2fd290",
     ),
     (
         "catalogs/f5-rng-catalog-v2.tsv",
         F5_RNG_CATALOG_V2,
-        "c6d2487cac44e78305401b00e1afcc1b346517fb4599cd2953e32a90de045a48",
+        "eeb2602c3b3d4cb850d090ea4dafafff6c9c4cc30ada9d33143bce1fee9c6cc4",
     ),
     (
         "catalogs/parameter-families-v1.tsv",
@@ -765,7 +771,9 @@ fn f5_rng_catalog_v1_publishes_independent_blake3_and_chacha12_vectors() {
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
-    assert_eq!(rows.len(), 12);
+    // Catorce desde el 05/11/2026: `site_class` y `site_indel_shape`
+    // (DP-IND-10 (a), DTC-107).
+    assert_eq!(rows.len(), 14);
     let mut decisions = BTreeSet::new();
     for row in rows {
         let fields: Vec<_> = row.split('|').collect();
@@ -810,6 +818,8 @@ fn f5_rng_catalog_v1_publishes_independent_blake3_and_chacha12_vectors() {
             "marginal_spectrum",
             "polarity",
             "site_alt",
+            "site_class",
+            "site_indel_shape",
             "swap_proposal",
         ])
     );

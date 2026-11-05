@@ -6,7 +6,8 @@ use genome_population_simulator::identity::{
 use genome_population_simulator::randomness::{
     F5_RNG_CATALOG, F5_RNG_CATALOG_V1, F5_RNG_CATALOG_V2, F5_UNIFORM_INDEX_ALGORITHM,
     F5RandomDecision, RandomWordSource, RootSeed, derive_f5_subseed, f5_bernoulli, f5_bits_53,
-    f5_fisher_yates, f5_matrix_bytes, f5_placed_layout_bytes, f5_uniform_53, f5_uniform_index,
+    f5_categorical_with_source, f5_fisher_yates, f5_matrix_bytes, f5_placed_layout_bytes,
+    f5_uniform_53, f5_uniform_index,
 };
 
 const F5_RNG_CATALOG_V1_TSV: &str = include_str!("../catalogs/f5-rng-catalog-v1.tsv");
@@ -54,7 +55,9 @@ fn f5_rng_catalog_constants_name_the_frozen_contract() {
 }
 
 /// v2 conserva v1 **literal**: misma cabecera salvo el identificador y las
-/// mismas doce filas, seguidas de `block_haplotype_count`.
+/// mismas filas —doce hasta el 05/11/2026 y catorce desde que las dos de los
+/// sitios indel entraron en los dos catálogos (DP-IND-10 (a))—, seguidas de
+/// `block_haplotype_count`.
 ///
 /// Sin esto, una reescritura del material o de una palabra de una decisión
 /// heredada pasaría desapercibida al subir de catálogo, y con ella cambiarían
@@ -101,6 +104,14 @@ fn f5_rng_catalog_v1_has_literal_subseed_and_chacha12_vectors() {
         (
             "site_alt",
             F5RandomDecision::site_alt(&scenario_id, &block_id, &site_id),
+        ),
+        (
+            "site_class",
+            F5RandomDecision::site_class(&scenario_id, &block_id, &site_id),
+        ),
+        (
+            "site_indel_shape",
+            F5RandomDecision::site_indel_shape(&scenario_id, &block_id, &site_id),
         ),
         (
             "marginal_spectrum",
@@ -281,4 +292,48 @@ fn f5_uniform_53_is_the_normative_high_bit_quotient_closed_in_zero_and_open_in_o
         f5_uniform_53(&mut stream),
         (published >> 11) as f64 / TWO_POW_53 as f64
     );
+}
+
+/// La categórica F5 de la longitud de un sitio indel (DTC-107), con palabras
+/// literales: los pesos nulos no son alternativas; una sola alternativa
+/// positiva no consume ninguna palabra; con más, consume **una** y elige el
+/// primer prefijo que supera `U53·total`, de modo que los pesos no necesitan
+/// sumar uno. Sin pesos positivos es un error, no un índice.
+#[test]
+fn the_f5_categorical_skips_zero_weights_and_rescales_by_the_total() {
+    let mut untouched = ScriptedWords {
+        words: vec![],
+        consumed: 0,
+    };
+    assert_eq!(
+        f5_categorical_with_source(&mut untouched, &[0.0, 0.7, 0.0]),
+        Ok(1)
+    );
+    assert_eq!(untouched.consumed, 0, "una sola alternativa no consume");
+
+    // Pesos 0,2 y 0,2 (total 0,4): U = 0,25 da umbral 0,1 → índice 0; U = 0,75
+    // da 0,3 → índice 2. Sin reescalar por el total, U = 0,75 caería fuera de
+    // todo prefijo y saldría siempre el último.
+    let quarter = (1_u64 << 51) << 11;
+    let three_quarters = (3_u64 << 51) << 11;
+    let mut source = ScriptedWords {
+        words: vec![quarter, three_quarters],
+        consumed: 0,
+    };
+    assert_eq!(
+        f5_categorical_with_source(&mut source, &[0.2, 0.0, 0.2]),
+        Ok(0)
+    );
+    assert_eq!(
+        f5_categorical_with_source(&mut source, &[0.2, 0.0, 0.2]),
+        Ok(2)
+    );
+    assert_eq!(source.consumed, 2, "cada sorteo consume una palabra");
+
+    let mut empty = ScriptedWords {
+        words: vec![0],
+        consumed: 0,
+    };
+    assert!(f5_categorical_with_source(&mut empty, &[0.0, 0.0]).is_err());
+    assert!(f5_categorical_with_source(&mut empty, &[0.5, -0.1]).is_err());
 }

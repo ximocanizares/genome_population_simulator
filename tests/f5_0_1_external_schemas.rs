@@ -659,15 +659,65 @@ fn externally_validates_general_scenario_and_profile_in_isolated_bundles() {
     let mut v1_with_distribution = profile.clone();
     v1_with_distribution["haplotype_count_distribution"] =
         json!({"algorithm": "poisson-count-v1", "lambda": 3.0, "h_min": 2, "h_max": 4});
-    assert_external_cases(
-        "profile-metadata-f5-v1.schema.json",
-        &[],
-        vec![
-            (profile.clone(), true),
-            (invalid_profile, false),
-            (v1_with_distribution.clone(), false),
-        ],
-    );
+    // `indel_sites` es opcional y cerrado en las dos versiones (DTC-107,
+    // retoque in situ del 05/11/2026). Cada forma mal escrita cae por su
+    // propio dominio; los extremos se admiten.
+    let indel_sites = json!({
+        "site_fraction": 0.25,
+        "insertion_fraction": 0.34,
+        "length_geometric_p": 0.3,
+        "max_length": 49
+    });
+    let with_indel_sites = |edit: &dyn Fn(&mut Value)| {
+        let mut document = profile.clone();
+        document["indel_sites"] = indel_sites.clone();
+        edit(&mut document["indel_sites"]);
+        document
+    };
+    let indel_cases = vec![
+        (with_indel_sites(&|_| {}), true),
+        (
+            with_indel_sites(&|sites| {
+                *sites = json!({"site_fraction": 0, "insertion_fraction": 1, "length_geometric_p": 1, "max_length": 1});
+            }),
+            true,
+        ),
+        (
+            with_indel_sites(&|sites| {
+                sites.as_object_mut().expect("objeto").remove("max_length");
+            }),
+            false,
+        ),
+        (with_indel_sites(&|sites| sites["extra"] = json!(1)), false),
+        (
+            with_indel_sites(&|sites| sites["site_fraction"] = json!(1.5)),
+            false,
+        ),
+        (
+            with_indel_sites(&|sites| sites["insertion_fraction"] = json!(-0.1)),
+            false,
+        ),
+        (
+            with_indel_sites(&|sites| sites["length_geometric_p"] = json!(0)),
+            false,
+        ),
+        (
+            with_indel_sites(&|sites| sites["max_length"] = json!(50)),
+            false,
+        ),
+        (
+            with_indel_sites(&|sites| sites["max_length"] = json!(0)),
+            false,
+        ),
+        (with_indel_sites(&|sites| *sites = json!([])), false),
+    ];
+    let mut v1_cases = vec![
+        (profile.clone(), true),
+        (invalid_profile, false),
+        (v1_with_distribution.clone(), false),
+    ];
+    v1_cases.extend(indel_cases.iter().cloned());
+    assert_external_cases("profile-metadata-f5-v1.schema.json", &[], v1_cases);
 
     let mut v2 = v1_with_distribution;
     v2["schema_version"] = json!("2");
@@ -691,15 +741,23 @@ fn externally_validates_general_scenario_and_profile_in_isolated_bundles() {
     assert_external_cases(
         "profile-metadata-f5-v2.schema.json",
         &[],
-        vec![
+        [
             (v2, true),
-            (profile, false),
+            (profile.clone(), false),
             (v2_without_distribution, false),
             (v2_with_h_min_below_two, false),
             (v2_with_foreign_sampler, false),
             (v2_at_lambda_ceiling, true),
             (v2_above_lambda_ceiling, false),
-        ],
+        ]
+        .into_iter()
+        .chain(indel_cases.into_iter().map(|(mut document, accepted)| {
+            document["schema_version"] = json!("2");
+            document["haplotype_count_distribution"] =
+                json!({"algorithm": "poisson-count-v1", "lambda": 3.0, "h_min": 2, "h_max": 4});
+            (document, accepted)
+        }))
+        .collect(),
     );
 }
 

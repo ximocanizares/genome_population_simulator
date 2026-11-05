@@ -92,6 +92,27 @@ const _: () = assert!(
     "el sobre por genotipo deja de ser cota superior con esta ploidía máxima"
 );
 
+/// Bytes que v9 concede por base de la ventana de deleción que el layout
+/// pide a la referencia cuando el perfil declara `indel_sites` (DTC-107).
+///
+/// Cada base pedida es una pareja `(ordinal, posición)` de 16 B en la
+/// solicitud y un `StreamedFastaSiteBase` de 48 B con su `SequenceId`
+/// clonado, de hasta 64 B: 128 B en total.
+const F5_INDEL_WINDOW_BASE_BYTES: u64 = 128;
+/// Bytes fijos que v9 concede por sitio a la forma indel que el layout
+/// retiene: la variante del enum y la caja de sus bases, que añaden hasta
+/// `max_length` bytes.
+const F5_INDEL_SITE_FIXED_BYTES: u64 = 64;
+/// Margen por alelo publicado de un sitio indel frente al de un SNP, más el
+/// doble de `max_length`: la fila de `f5-sites.tsv` y el `f5_locus` de un
+/// genotipo llevan `ref` y `alt` de hasta `max_length+1` bases, y una
+/// incidencia de copia publica sus bases dos veces y un fragmento `source`
+/// más, de unos 400 B con identificadores de 64 caracteres.
+const F5_INDEL_ALLELE_MARGIN_BYTES: u64 = 512;
+/// El objeto `indel_sites` que efectivo y manifiesto publican, con sus
+/// cuatro limitaciones: unos 700 B por documento.
+const F5_INDEL_SITES_OBJECT_BYTES: u64 = 4_096;
+
 pub const F5_DEFAULT_MAX_LAYOUT_ATTEMPTS: u64 = 1_000;
 pub const F5_DEFAULT_MAX_HAPLOTYPE_ATTEMPTS: u64 = 100;
 pub const F5_DEFAULT_MAX_SWAP_PROPOSALS: u64 = 100_000;
@@ -1918,6 +1939,15 @@ fn preflight_resolved_f5_resources(
     )?;
     let hs = mul("H*S_bound", h, site_bound_per_block, config)?;
     let block_copy_seats = mul("B*C_total", block_count, c_total, config)?;
+    let (indel_memory_bytes, indel_output_bytes) = indel_site_terms(
+        config,
+        block_count,
+        site_bound_per_block,
+        l_max,
+        c_total,
+        k_bound,
+        g_bound,
+    )?;
     let identity_registry_entries = add_many(
         config,
         "identity_registry_entries",
@@ -1984,6 +2014,7 @@ fn preflight_resolved_f5_resources(
                 config,
             )?,
             F5_SCAN_FIXED_MEMORY_BYTES,
+            indel_memory_bytes,
         ],
     )?;
     // La memoria no es una cuota acumulativa: cada fase conserva solo sus
@@ -2152,6 +2183,7 @@ fn preflight_resolved_f5_resources(
                 config,
             )?,
             truth_bound,
+            indel_output_bytes,
         ],
     )?;
 
@@ -3542,6 +3574,95 @@ fn f5_configuration(
 ) -> Diagnostic {
     Diagnostic::f5_configuration(config.scenario_path().display().to_string(), fields, detail)
 }
+/// **El término indel de `f5-resource-accounting-v9`** (DTC-107,
+/// DP-IND-10 (a)): vale cero sin `indel_sites`, de modo que el mismo nombre
+/// de algoritmo designa dos fórmulas que coinciden sin indels.
+///
+/// - **Memoria.** Las ventanas que el layout pide a la referencia no se
+///   solapan y no salen del bloque, así que un bloque pide como mucho
+///   `min(S_bound·max_length, L_max)` bases, a
+///   [`F5_INDEL_WINDOW_BASE_BYTES`] cada una; y cada sitio retiene su forma
+///   indel, hasta `max_length` bases más [`F5_INDEL_SITE_FIXED_BYTES`].
+/// - **Bytes publicados**, calculados con la longitud máxima de alelo y no
+///   con alelos de una base: `2·max_length` más
+///   [`F5_INDEL_ALLELE_MARGIN_BYTES`] por fila de sitio (`B·S_bound`), por
+///   incidencia de copia (`C_total·K_bound`) y por genotipo (`G_bound`), más
+///   el objeto `indel_sites` de los dos documentos.
+#[allow(clippy::too_many_arguments)]
+fn indel_site_terms(
+    config: &EffectiveF5Config,
+    block_count: u64,
+    site_bound_per_block: u64,
+    l_max: u64,
+    c_total: u64,
+    k_bound: u64,
+    g_bound: u64,
+) -> Result<(u64, u64), Diagnostic> {
+    let Some(indel_sites) = config.profile().indel_sites() else {
+        return Ok((0, 0));
+    };
+    let max_length = indel_sites.max_length();
+    let window_bases = mul(
+        "B*min(S_bound*max_length,L_max)",
+        block_count,
+        mul(
+            "S_bound*max_length",
+            site_bound_per_block,
+            max_length,
+            config,
+        )?
+        .min(l_max),
+        config,
+    )?;
+    let memory = add(
+        "indel_memory_bytes",
+        mul(
+            "128*indel_window_bases",
+            F5_INDEL_WINDOW_BASE_BYTES,
+            window_bases,
+            config,
+        )?,
+        mul(
+            "B*S_bound*(max_length+64)",
+            mul("B*S_bound", block_count, site_bound_per_block, config)?,
+            add(
+                "max_length+64",
+                max_length,
+                F5_INDEL_SITE_FIXED_BYTES,
+                config,
+            )?,
+            config,
+        )?,
+        config,
+    )?;
+    let rows = add_many(
+        config,
+        "B*S_bound+C_total*K_bound+G_bound",
+        [
+            mul("B*S_bound", block_count, site_bound_per_block, config)?,
+            mul("C_total*K_bound", c_total, k_bound, config)?,
+            g_bound,
+        ],
+    )?;
+    let output = add(
+        "indel_output_bytes",
+        F5_INDEL_SITES_OBJECT_BYTES,
+        mul(
+            "(2*max_length+512)*indel_rows",
+            add(
+                "2*max_length+512",
+                mul("2*max_length", 2, max_length, config)?,
+                F5_INDEL_ALLELE_MARGIN_BYTES,
+                config,
+            )?,
+            rows,
+            config,
+        )?,
+        config,
+    )?;
+    Ok((memory, output))
+}
+
 fn resource(config: &EffectiveF5Config, detail: impl Into<String>) -> Diagnostic {
     Diagnostic::resource(
         "GPS-RES-101",

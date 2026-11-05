@@ -102,9 +102,44 @@
           "maximum": 4096
         }
       }
+    },
+    "indel_sites": {
+      "$ref": "#/$defs/indel_sites"
     }
   },
   "$defs": {
+    "indel_sites": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "site_fraction",
+        "insertion_fraction",
+        "length_geometric_p",
+        "max_length"
+      ],
+      "properties": {
+        "site_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "insertion_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "length_geometric_p": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 49
+        }
+      }
+    },
     "id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"

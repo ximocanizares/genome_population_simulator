@@ -696,6 +696,59 @@
         }
       }
     },
+    "indel_sites": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "site_fraction",
+        "insertion_fraction",
+        "length_geometric_p",
+        "max_length",
+        "insertions",
+        "deletions",
+        "snp_fallbacks",
+        "limitations"
+      ],
+      "properties": {
+        "site_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "insertion_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "length_geometric_p": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 49
+        },
+        "insertions": {
+          "$ref": "#/$defs/u64"
+        },
+        "deletions": {
+          "$ref": "#/$defs/u64"
+        },
+        "snp_fallbacks": {
+          "$ref": "#/$defs/u64"
+        },
+        "limitations": {
+          "const": [
+            "Ningún SNP cae dentro de una deleción en la población fundadora: los sitios de un bloque no se solapan, porque la matriz de haplotipos es binaria sitio a sitio (DP-IND-11).",
+            "Un indel que no cabe deja el sitio como SNP y se cuenta en snp_fallbacks: una deleción solo toma las longitudes que caben antes del sitio siguiente, del final del bloque y de la última base de la secuencia y que la dejan alineada a la izquierda, y una inserción no se ancla en la última base de la secuencia.",
+            "Con un perfil de gaps de 1 no hay deleciones: ningún sitio deja bases libres detrás.",
+            "La última base de una inserción se elige entre las tres distintas del ancla para que salga alineada a la izquierda: es un sesgo leve en esa base."
+          ]
+        }
+      }
+    },
     "f5": {
       "type": "object",
       "additionalProperties": false,
@@ -796,6 +849,9 @@
         },
         "id_catalog": {
           "$ref": "#/$defs/catalog"
+        },
+        "indel_sites": {
+          "$ref": "#/$defs/indel_sites"
         }
       }
     }

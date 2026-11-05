@@ -235,6 +235,8 @@ struct Fixture<'a> {
     /// devolver «residual final fuera del soporte factible» **dentro** del
     /// bucle de intentos.
     covered_bases: Option<u64>,
+    /// Objeto `indel_sites` literal del metadata (DTC-107), o `None`.
+    indel_sites: Option<&'a str>,
 }
 
 impl Default for Fixture<'_> {
@@ -257,6 +259,7 @@ impl Default for Fixture<'_> {
             slack: 1,
             scenario_inbreeding: None,
             covered_bases: None,
+            indel_sites: None,
         }
     }
 }
@@ -329,6 +332,13 @@ impl Fixture<'_> {
         let metadata = format!(
             r#"{{"profile_kind":"f5_generation_profile","schema_version":"1","profile_id":"profile","provenance_kind":"user_supplied","source_citation":"test","source_license":null,"source_sha256":null,"files":[{links}]}}"#
         );
+        let metadata = match self.indel_sites {
+            None => metadata,
+            Some(object) => metadata.replace(
+                r#","files":["#,
+                &format!(r#","indel_sites":{object},"files":["#),
+            ),
+        };
         fs::write(profile_directory.join("profile.metadata.json"), &metadata).expect("metadata");
 
         let bases = b"ACGT";
@@ -836,6 +846,42 @@ fn the_published_package_only_names_identities_closed_in_f5_3() {
         derived as u64,
         report.derived_individuals(),
         "los derivados publicados son los que llevan el prefijo de clase"
+    );
+}
+
+/// Con sitios indel (DTC-107) la clausura acredita el paquete igual: las
+/// copias con inserciones y deleciones nombran las mismas identidades
+/// cerradas y la ley de conservación no cambia. La auditoría deserializa cada
+/// registro de verdad contra cuatro campos, de modo que los fragmentos
+/// vigentes partidos por un indel no la alcanzan; esta prueba lo comprueba
+/// sobre un paquete que de verdad los publica.
+#[test]
+fn an_indel_package_passes_the_identity_closure() {
+    let fixture = Fixture {
+        block_count: 4,
+        block_length: 30,
+        gap: 3,
+        slack: 2,
+        bins: vec![(1, 29, 1.0, 0.05)],
+        max_haplotype_attempts: 64,
+        max_swap_proposals: 1024,
+        indel_sites: Some(
+            r#"{"site_fraction":0.5,"insertion_fraction":0.5,"length_geometric_p":0.3,"max_length":6}"#,
+        ),
+        ..Fixture::default()
+    };
+    let package = publish("closed-indels", &fixture);
+    let truth = truth_lines(&package.destination).join("\n");
+    assert!(
+        truth.contains(r#""kind":"inserted""#) && truth.contains(r#""kind":"deletion""#),
+        "el paquete tiene que publicar inserciones y deleciones"
+    );
+    let report = package.audit().expect("clausura auditada");
+    let rows = founders_rows(&package.destination);
+    assert_eq!(report.assignments(), rows.len() as u64);
+    assert_eq!(
+        package.chain.identities.registered_identities(),
+        package.witness.seal().registered_identities() + rows.len(),
     );
 }
 

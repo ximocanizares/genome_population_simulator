@@ -1728,13 +1728,38 @@ pub(crate) fn case_id(
     position_1based: u64,
     alleles: &[TruthAllele],
 ) -> String {
+    case_id_from_allele_key(
+        population,
+        individual,
+        sequence,
+        position_1based,
+        &allele_key_of(alleles),
+    )
+}
+
+/// La clave de alelos de un caso: la de cada alelo, separadas por comas.
+pub(crate) fn allele_key_of(alleles: &[TruthAllele]) -> String {
+    alleles.iter().map(allele_key).collect::<Vec<_>>().join(",")
+}
+
+/// El identificador de caso desde una clave de alelos ya compuesta. La
+/// proyección F5 lo usa para sus casos *indel* (DTC-107), cuya clave
+/// `INS:<evento>:<bases>` o `DEL:<evento>:<inicio>:<fin>` tiene la misma
+/// forma que la de un alelo estructural, con el `SITE_` como evento.
+pub(crate) fn case_id_from_allele_key(
+    population: &str,
+    individual: &str,
+    sequence: &str,
+    position_1based: u64,
+    allele_key: &str,
+) -> String {
     let mut hasher = Sha256::new();
     for value in [
         population,
         individual,
         sequence,
         &position_1based.to_string(),
-        &alleles.iter().map(allele_key).collect::<Vec<_>>().join(","),
+        allele_key,
     ] {
         hasher.update(value.as_bytes());
         hasher.update([0]);

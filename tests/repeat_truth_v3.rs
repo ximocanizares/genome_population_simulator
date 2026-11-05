@@ -465,7 +465,10 @@ fn the_inherited_truth_schemas_are_byte_for_byte_unchanged() {
         ),
         (
             "truth-v2.schema.json",
-            "be53a6b32eb04689bcb4113731bb97f84e57f3566116e98fa2a2500313ba647b",
+            // Retocado in situ el 05/11/2026 (entrega 5 del plan de indels
+            // poblacionales, DTC-107, regla de la etapa alfa): la verdad F5 admite casos `indel` con alelos `insertion` y `deletion` y `ref`/`alt` anclados. Era
+            // be53a6b32eb04689bcb4113731bb97f84e57f3566116e98fa2a2500313ba647b.
+            "ff6175f7f9b4ca76957f15681fa90a4822a00c9b8d322ff721b4ec609bb35299",
         ),
         (
             "truth-v3.schema.json",

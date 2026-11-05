@@ -528,7 +528,28 @@
 # A/C/G/T a cada lado de todo tracto—, y lo dispara la prueba unitaria
 # `a_repeat_allele_enters_its_draft_with_its_anchor_base` con su motivo exacto; el techo
 # no se mueve.
-src/f5_oracle.rs	365	52
+#
+# **Nota del 05/11/2026 (entrega 5 del plan de indels poblacionales: sitios indel en
+# F5, DTC-107).** `src/f5_oracle.rs` pasa de 365 a 387 comprobaciones y el techo de 52 a
+# 55. Las 22 nuevas juzgan los sitios indel: el alelo anclado de `f5-sites.tsv` y de
+# `f5_locus`, la forma SNP o indel anclado, la relectura del FASTA sellado (huella, bases
+# pedidas), la clase, forma y longitud rederivadas y sus tres recuentos, las
+# modificaciones `insertion`/`deletion` de la copia, los fragmentos vigentes rehechos
+# desde ellas y el caso `indel` del recuento. Las dispara con su motivo exacto
+# `every_indel_corruption_dies_of_its_own_cause_and_reason` (más
+# `a_site_beyond_its_reference_is_refused_by_the_reference_reader`,
+# `tests/f5_oracle.rs`); se mutaron en una copia la auditoría entera, la reconstrucción
+# de los fragmentos y el locus del caso, y la prueba murió. Las tres que quedan sin
+# disparar se anotaron como inalcanzables: el `get` de `source` de un fragmento tras su
+# `exact_object`, un fallo de E/S a mitad de la relectura del FASTA (alcanzable: ver la
+# nota siguiente) y una geométrica sin pesos positivos, que el dominio de `p > 0` y
+# `max_length >= 1` impide.
+# **Y en la ronda de la revisión adversarial de la entrega 5 (05/11/2026) el techo baja
+# de 55 a 54.** La revisión demostró que el fallo de E/S a mitad de la relectura del
+# FASTA es alcanzable —una ruta que es un directorio se abre y falla al leer— y la
+# anotación se corrigió; lo dispara la fila «referencia que es un directorio» del
+# corpus con su motivo. Quedan dos inalcanzables anotadas.
+src/f5_oracle.rs	387	54
 src/vcf_semantic_validation.rs	111	22
 src/f5_closure.rs	42	5
 # **El 01/11/2026 (entrega 4 del plan de detección de microsatélites) `src/results.rs`
@@ -549,7 +570,19 @@ src/truth_validation.rs	122	32
 src/truth_schema.rs	70	8
 src/fastq_validation.rs	84	26
 src/population_snvs.rs	157	25
-src/f5_publication.rs	53	10
+# **Nota del 05/11/2026 (entrega 5 del plan de indels poblacionales).**
+# `src/f5_publication.rs` pasa de 53 a 60 comprobaciones y el techo de 10 a 11. Seis
+# nuevas juzgan el objeto `indel_sites` en la puerta del paquete (igualdad entre efectivo
+# y manifiesto, objeto, claves, dominio, recuentos y limitaciones); las dispara con su
+# motivo `the_gate_rejects_each_corruption_of_the_indel_sites_object` y la de la igualdad
+# se mutó en una copia y la prueba murió. La séptima, que el perfil y el layout discrepen
+# en si hay sitios indel al construir la declaración, se anotó como inalcanzable (no lo
+# es: ver la nota siguiente).
+# **Y en la ronda de la revisión adversarial (05/11/2026) el techo vuelve a 10.** La
+# discrepancia entre perfil y layout sí se alcanza: `F5PublicationRequest::new` es
+# pública y acepta el layout de otro escenario. La dispara con su motivo
+# `a_publication_mixing_an_indel_layout_with_a_snp_profile_is_refused`.
+src/f5_publication.rs	60	10
 src/reference_fasta.rs	41	7
 src/reference_reduction_io.rs	55	12
 src/integrity.rs	1	0

@@ -31,9 +31,9 @@ use genome_population_simulator::f5_layout::{
 use genome_population_simulator::f5_oracle::{
     F5_RNG_CATALOG_DECISIONS, F5_RNG_CATALOG_V2_DECISIONS, F5DeclaredAttemptSummary,
     F5DeclaredBounds, F5DeclaredHaplotypeCount, F5DeclaredHaplotypeCountDistribution,
-    F5DeclaredLdBin, F5DeclaredLink, F5DeclaredMode, F5DeclaredRealizedF, F5DeclaredSampling,
-    F5DeclaredSpectrumBand, F5DeclaredSubpopulation, F5DeclaredTruthLink, F5FailureDeclaration,
-    F5GenotypeModel, F5OracleCause, F5OracleRejection, F5PackageDeclaration,
+    F5DeclaredIndelSites, F5DeclaredLdBin, F5DeclaredLink, F5DeclaredMode, F5DeclaredRealizedF,
+    F5DeclaredSampling, F5DeclaredSpectrumBand, F5DeclaredSubpopulation, F5DeclaredTruthLink,
+    F5FailureDeclaration, F5GenotypeModel, F5OracleCause, F5OracleRejection, F5PackageDeclaration,
     audit_f5_failure_package, audit_f5_package, recount_f5_man70,
 };
 use genome_population_simulator::f5_preflight::{
@@ -135,6 +135,8 @@ struct Fixture<'a> {
     /// `(lambda, h_min, h_max)` de la distribución del recuento haplotípico.
     /// `None` escribe un metadata v1 idéntico al de antes de esta ampliación.
     haplotype_count_distribution: Option<(&'a str, u64, u64)>,
+    /// Objeto `indel_sites` literal del metadata (DTC-107), o `None`.
+    indel_sites: Option<&'a str>,
 }
 
 impl Default for Fixture<'_> {
@@ -157,6 +159,7 @@ impl Default for Fixture<'_> {
             slack: 1,
             scenario_inbreeding: None,
             haplotype_count_distribution: None,
+            indel_sites: None,
         }
     }
 }
@@ -232,6 +235,13 @@ impl Fixture<'_> {
             ),
             Some((lambda, minimum, maximum)) => format!(
                 r#"{{"profile_kind":"f5_generation_profile","schema_version":"2","profile_id":"profile","provenance_kind":"user_supplied","source_citation":"test","source_license":null,"source_sha256":null,"haplotype_count_distribution":{{"algorithm":"poisson-count-v1","lambda":{lambda},"h_min":{minimum},"h_max":{maximum}}},"files":[{links}]}}"#
+            ),
+        };
+        let metadata = match self.indel_sites {
+            None => metadata,
+            Some(object) => metadata.replace(
+                r#","files":["#,
+                &format!(r#","indel_sites":{object},"files":["#),
             ),
         };
         fs::write(profile_directory.join("profile.metadata.json"), &metadata).expect("metadata");
@@ -612,6 +622,19 @@ fn declaration_for(published: &Published) -> F5PackageDeclaration {
             }
         }),
         haplotype_counts: declared_haplotype_counts(profile, &chain.search),
+        indel_sites: profile.indel_sites().map(|declared| {
+            let report = chain.layout.indel_report().expect("recuento de clases");
+            F5DeclaredIndelSites {
+                site_fraction: declared.site_fraction(),
+                insertion_fraction: declared.insertion_fraction(),
+                length_geometric_p: declared.length_geometric_p(),
+                max_length: declared.max_length(),
+                insertions: report.insertions(),
+                deletions: report.deletions(),
+                snp_fallbacks: report.snp_fallbacks(),
+                reference_path: config.reference_path().to_path_buf(),
+            }
+        }),
         snp_spectrum: profile
             .snp_spectrum()
             .iter()
@@ -2735,9 +2758,11 @@ fn the_published_rng_catalogues_have_the_decisions_the_oracle_demands() {
             .count()
     };
     assert_eq!(rows(V1), F5_RNG_CATALOG_DECISIONS);
-    assert_eq!(F5_RNG_CATALOG_DECISIONS, 12);
+    // 14 y 15 desde el 05/11/2026: las filas `site_class` y
+    // `site_indel_shape` de los sitios indel (DTC-107, DP-IND-10 (a)).
+    assert_eq!(F5_RNG_CATALOG_DECISIONS, 14);
     assert_eq!(rows(V2), F5_RNG_CATALOG_V2_DECISIONS);
-    assert_eq!(F5_RNG_CATALOG_V2_DECISIONS, 13);
+    assert_eq!(F5_RNG_CATALOG_V2_DECISIONS, 15);
 }
 
 // ---------------------------------------------------------------------------
@@ -3086,8 +3111,17 @@ fn each_truth_copy_rejects_its_corruptions_by_their_own_reason() {
                 edit(|record| record["segments"][0]["modifications"] = 3.into()),
             ),
             (
-                "una modificación que no es un SNP",
-                "solo publica modificaciones SNP",
+                // Desde el 05/11/2026 (DTC-107) F5 admite inserción y
+                // deleción; una clase fuera de las tres sigue rechazándose.
+                "una modificación de clase ajena",
+                "solo publica modificaciones SNP, inserción o deleción",
+                edit(|record| {
+                    record["segments"][0]["modifications"][0]["kind"] = "duplication".into()
+                }),
+            ),
+            (
+                "una deleción con las claves de un SNP",
+                "en lugar de",
                 edit(|record| {
                     record["segments"][0]["modifications"][0]["kind"] = "deletion".into()
                 }),
@@ -3157,8 +3191,10 @@ fn each_truth_copy_rejects_its_corruptions_by_their_own_reason() {
                 edit(|record| record["current_pieces"] = 3.into()),
             ),
             (
+                // Desde el 05/11/2026 (DTC-107) el número de fragmentos se
+                // rehace desde las modificaciones: sin indels, uno.
                 "una copia con dos fragmentos vigentes",
-                "publica un fragmento vigente",
+                "la copia publica 2 fragmentos vigentes y sus modificaciones dan 1",
                 edit(|record| {
                     let first = record["current_pieces"][0].clone();
                     record["current_pieces"] = serde_json::Value::Array(vec![first.clone(), first]);
@@ -3263,9 +3299,17 @@ fn each_truth_genotype_rejects_its_corruptions_by_their_own_reason() {
         &base,
         &[
             (
-                "un caso que no es un SNP",
-                "solo publica casos SNP",
+                // Desde el 05/11/2026 (DTC-107) un caso `indel` es admisible,
+                // pero no sobre un sitio cuyo `ref`/`alt` describe un SNP; y una
+                // clase fuera de las dos se rechaza por sí misma.
+                "un caso SNP declarado indel",
+                "case_kind no es la clase que ref/alt describen",
                 edit(|record| record["case_kind"] = "indel".into()),
+            ),
+            (
+                "un caso de clase ajena",
+                "solo publica casos SNP o indel",
+                edit(|record| record["case_kind"] = "repeat".into()),
             ),
             (
                 "un genotipo de otra referencia",
@@ -3273,8 +3317,9 @@ fn each_truth_genotype_rejects_its_corruptions_by_their_own_reason() {
                 edit(|record| record["reference_id"] = "otra".into()),
             ),
             (
+                // Desde el 05/11/2026 (DTC-107) el locus se deduce de ref/alt.
                 "un locus que mide dos bases",
-                "no mide una base",
+                "el locus no es el que ref/alt fijan en la referencia",
                 edit(|record| {
                     let end = record["locus"]["end"].as_u64().expect("fin");
                     record["locus"]["end"] = (end + 1).into();
@@ -3322,9 +3367,11 @@ fn each_truth_genotype_rejects_its_corruptions_by_their_own_reason() {
                 }),
             ),
             (
+                // Desde el 05/11/2026 (DTC-107) `deletion` e `insertion` son
+                // clases F5; `repeat` sigue siendo ajena.
                 "un alelo de una clase ajena a F5",
                 "ajeno a F5",
-                edit(|record| record["alleles"][0]["kind"] = "deletion".into()),
+                edit(|record| record["alleles"][0]["kind"] = "repeat".into()),
             ),
             (
                 "un sitio que no publica su alelo alternativo",
@@ -5815,4 +5862,623 @@ fn a_block_starting_at_coordinate_zero_is_refused() {
             },
         )],
     );
+}
+
+// ---------------------------------------------------------------------------
+// Sitios indel (DTC-107): el oráculo rederiva clase, forma y longitud
+// ---------------------------------------------------------------------------
+
+/// Bloques de 30 bases con gaps de 3: cada sitio que no es el último deja dos
+/// bases libres detrás, de modo que caben deleciones de una y de dos bases, y
+/// la mitad de los sitios sortea clase indel.
+fn indel_fixture<'a>() -> Fixture<'a> {
+    Fixture {
+        block_count: 4,
+        block_length: 30,
+        gap: 3,
+        slack: 2,
+        bins: vec![(1, 29, 1.0, 0.05)],
+        max_haplotype_attempts: 64,
+        max_swap_proposals: 1024,
+        indel_sites: Some(
+            r#"{"site_fraction":0.5,"insertion_fraction":0.5,"length_geometric_p":0.3,"max_length":6}"#,
+        ),
+        ..Fixture::default()
+    }
+}
+
+/// Auditoría con causa **y** detalle: la causa sola no basta, porque casi
+/// todos los rechazos de este corpus son `Site` o `Truth`.
+fn audit_with_detail(staged: &Staged) -> Result<(), (F5OracleCause, String)> {
+    audit_f5_package(&staged.root, &staged.declaration)
+        .map(|_| ())
+        .map_err(|rejection| {
+            (
+                rejection.cause(),
+                rejection
+                    .diagnostic()
+                    .context()
+                    .get("detail")
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        })
+}
+
+/// La primera fila de `f5-sites.tsv` cuyos `ref`/`alt` cumplen la condición.
+fn site_row(text: &str, condition: impl Fn(&str, &str) -> bool) -> usize {
+    text.lines()
+        .skip(1)
+        .position(|line| {
+            let columns: Vec<&str> = line.split('\t').collect();
+            condition(columns[5], columns[6])
+        })
+        .expect("una fila de sitio que cumple la condición")
+}
+
+/// La primera línea de la verdad que cumple la condición.
+fn truth_line(text: &str, condition: impl Fn(&serde_json::Value) -> bool) -> usize {
+    text.lines()
+        .position(|line| condition(&serde_json::from_str(line).expect("línea JSON")))
+        .expect("una línea de la verdad que cumple la condición")
+}
+
+fn is_insertion_copy(value: &serde_json::Value) -> bool {
+    value["record_type"] == "haplotype_copy"
+        && value["current_pieces"]
+            .as_array()
+            .is_some_and(|pieces| pieces.iter().any(|piece| piece["kind"] == "inserted"))
+}
+
+/// La deleción de una copia que puede alargarse una base sin alcanzar el
+/// ancla de la modificación siguiente: así solo la reconstrucción de los
+/// fragmentos vigentes puede notar que se alargó.
+fn extendable_deletion(value: &serde_json::Value) -> Option<usize> {
+    if value["record_type"] != "haplotype_copy" {
+        return None;
+    }
+    let modifications = value["segments"][0]["modifications"].as_array()?;
+    let anchor = |modification: &serde_json::Value| match modification["kind"].as_str() {
+        Some("snp") => modification["position"]
+            .as_u64()
+            .map(|position| position + 1),
+        Some("insertion") => modification["point"].as_u64(),
+        _ => modification["start"].as_u64(),
+    };
+    (0..modifications.len()).find(|index| {
+        modifications[*index]["kind"] == "deletion"
+            && modifications.get(index + 1).is_none_or(|next| {
+                anchor(next).expect("ancla")
+                    > modifications[*index]["end"].as_u64().expect("fin") + 1
+            })
+    })
+}
+
+fn last_deletion_copy(value: &serde_json::Value) -> bool {
+    extendable_deletion(value).is_some()
+}
+
+/// El índice de la primera modificación de una clase en una copia.
+fn modification_index(value: &serde_json::Value, kind: &str) -> usize {
+    value["segments"][0]["modifications"]
+        .as_array()
+        .expect("modificaciones")
+        .iter()
+        .position(|modification| modification["kind"] == kind)
+        .expect("una modificación de la clase pedida")
+}
+
+/// Una base canónica distinta de la dada.
+fn another_base_char(base: char) -> char {
+    ['A', 'C', 'G', 'T']
+        .into_iter()
+        .find(|candidate| *candidate != base)
+        .expect("otra base")
+}
+
+/// **Cada corrupción de un paquete con sitios indel muere por su causa y su
+/// motivo** (paso F2.2.38).
+///
+/// El paquete de partida se acepta entero. Cada fila muta los bytes de un
+/// artefacto —rehaciendo su enlace, para que la huella no la delate— o la
+/// declaración, y exige el motivo exacto. Las de `f5-sites.tsv` las juzga la
+/// rederivación contra la referencia: una deleción alargada una base es la
+/// mutación de la longitud que el plan pide, vista desde los bytes; la del
+/// productor se ejecuta aparte, mutando el código. Las de la verdad las juzga
+/// la reconstrucción de los fragmentos vigentes y el recuento.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn every_indel_corruption_dies_of_its_own_cause_and_reason() {
+    let published = publish("indel-corpus", &indel_fixture());
+    let pristine = Staged::new(&published, "indel-corpus-pristine");
+    audit_with_detail(&pristine).expect("el paquete con sitios indel es válido");
+    let sites = pristine.text(SITES_PATH);
+    let truth = pristine.text(TRUTH_PATH);
+    drop(pristine);
+
+    let deletion = site_row(&sites, |reference, alternate| {
+        reference.len() > 1 && alternate.len() == 1
+    });
+    let insertion = site_row(&sites, |reference, alternate| {
+        reference.len() == 1 && alternate.len() > 1
+    });
+    let snp = site_row(&sites, |reference, alternate| {
+        reference.len() == 1 && alternate.len() == 1
+    });
+    let insertion_alt = cell(&sites, insertion, 6);
+    let snp_ref = cell(&sites, snp, 5);
+    let snp_alt = cell(&sites, snp, 6);
+    let mut changed_last = insertion_alt.clone();
+    let last = changed_last.pop().expect("ALT");
+    changed_last.push(another_base_char(last));
+
+    let inserted_copy = truth_line(&truth, is_insertion_copy);
+    let deleted_copy = truth_line(&truth, last_deletion_copy);
+    let insertion_genotype = truth_line(&truth, |value| {
+        value["record_type"] == "genotype" && value["alleles"][1]["kind"] == "insertion"
+    });
+    let deletion_genotype = truth_line(&truth, |value| {
+        value["record_type"] == "genotype" && value["alleles"][1]["kind"] == "deletion"
+    });
+
+    let byte_cases: Vec<(&str, &str, F5OracleCause, &str, String)> = vec![
+        (
+            "deleción alargada una base",
+            SITES_PATH,
+            F5OracleCause::Site,
+            "su clase, forma y longitud normativas dan",
+            set_cell(
+                &sites,
+                deletion,
+                5,
+                &format!("{}A", cell(&sites, deletion, 5)),
+            ),
+        ),
+        (
+            "inserción con otra última base",
+            SITES_PATH,
+            F5OracleCause::Site,
+            "su clase, forma y longitud normativas dan",
+            set_cell(&sites, insertion, 6, &changed_last),
+        ),
+        (
+            "REF de un SNP que no es la referencia",
+            SITES_PATH,
+            F5OracleCause::Site,
+            "en su ancla",
+            set_cell(&sites, snp, 5, &other_base(&snp_ref, &snp_alt)),
+        ),
+        (
+            "alelo con una base no canónica",
+            SITES_PATH,
+            F5OracleCause::Site,
+            "no es un alelo anclado canónico",
+            set_cell(&sites, insertion, 6, &format!("{insertion_alt}N")),
+        ),
+        (
+            "inserción cuyo ancla no es la de REF",
+            SITES_PATH,
+            F5OracleCause::Site,
+            "que no es un SNP ni un indel anclado",
+            set_cell(
+                &sites,
+                insertion,
+                6,
+                &format!(
+                    "{}{}",
+                    another_base_char(insertion_alt.chars().next().expect("ancla")),
+                    &insertion_alt[1..]
+                ),
+            ),
+        ),
+        (
+            "deleción alargada una base en su copia",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el fragmento vigente no cubre la misma secuencia",
+            edit_truth_line(&truth, deleted_copy, |copy| {
+                let index = extendable_deletion(copy).expect("deleción alargable");
+                let deletion = &mut copy["segments"][0]["modifications"][index];
+                deletion["end"] = serde_json::json!(deletion["end"].as_u64().expect("fin") + 1);
+            }),
+        ),
+        (
+            "fragmento insertado con otras bases",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el fragmento insertado no es la inserción de su modificación",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                for piece in copy["current_pieces"].as_array_mut().expect("fragmentos") {
+                    if piece["kind"] == "inserted" {
+                        let bases = piece["bases"].as_str().expect("bases").to_owned();
+                        piece["bases"] = serde_json::json!(
+                            bases.chars().map(another_base_char).collect::<String>()
+                        );
+                        break;
+                    }
+                }
+            }),
+        ),
+        (
+            "fragmento insertado de menos",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "fragmentos vigentes y sus modificaciones dan",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                let pieces = copy["current_pieces"].as_array_mut().expect("fragmentos");
+                let index = pieces
+                    .iter()
+                    .position(|piece| piece["kind"] == "inserted")
+                    .expect("fragmento insertado");
+                pieces.remove(index);
+            }),
+        ),
+        (
+            "modificación de una clase desconocida",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "F5 solo publica modificaciones SNP, inserción o deleción",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                let index = modification_index(copy, "insertion");
+                copy["segments"][0]["modifications"][index]["kind"] =
+                    serde_json::json!("duplication");
+            }),
+        ),
+        (
+            "inserción en el punto cero",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "una inserción no se ancla en una base de su secuencia",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                let index = modification_index(copy, "insertion");
+                copy["segments"][0]["modifications"][index]["point"] = serde_json::json!(0);
+            }),
+        ),
+        (
+            "inserción con una base no canónica",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "una inserción no publica bases A/C/G/T",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                let index = modification_index(copy, "insertion");
+                copy["segments"][0]["modifications"][index]["bases"] = serde_json::json!("N");
+            }),
+        ),
+        (
+            "deleción vacía",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "una deleción no quita bases de su secuencia detrás de un ancla",
+            edit_truth_line(&truth, deleted_copy, |copy| {
+                let index = modification_index(copy, "deletion");
+                let start = copy["segments"][0]["modifications"][index]["start"].clone();
+                copy["segments"][0]["modifications"][index]["end"] = start;
+            }),
+        ),
+        (
+            "indel copiado al historial",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el historial no coincide con las modificaciones",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                let index = modification_index(copy, "insertion");
+                let event = copy["segments"][0]["modifications"][index].clone();
+                copy["history"]
+                    .as_array_mut()
+                    .expect("historial")
+                    .push(event);
+            }),
+        ),
+        (
+            "caso indel declarado SNP",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "case_kind no es la clase que ref/alt describen",
+            edit_truth_line(&truth, insertion_genotype, |genotype| {
+                genotype["case_kind"] = serde_json::json!("snp");
+            }),
+        ),
+        (
+            "locus de la deleción corrido",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el locus no es el que ref/alt fijan en la referencia",
+            edit_truth_line(&truth, deletion_genotype, |genotype| {
+                genotype["locus"]["end"] =
+                    serde_json::json!(genotype["locus"]["end"].as_u64().expect("fin") + 1);
+            }),
+        ),
+        (
+            "alelo de inserción con otras bases",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el alelo tipado no es el ALT del locus",
+            edit_truth_line(&truth, insertion_genotype, |genotype| {
+                let bases = genotype["alleles"][1]["bases"]
+                    .as_str()
+                    .expect("bases")
+                    .to_owned();
+                genotype["alleles"][1]["bases"] =
+                    serde_json::json!(bases.chars().map(another_base_char).collect::<String>());
+            }),
+        ),
+        (
+            "alelo de deleción con otro intervalo",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el alelo tipado no es el ALT del locus",
+            edit_truth_line(&truth, deletion_genotype, |genotype| {
+                let start = genotype["alleles"][1]["start"].as_u64().expect("inicio");
+                let end = genotype["alleles"][1]["end"].as_u64().expect("fin");
+                genotype["alleles"][1]["start"] = serde_json::json!(start + 7);
+                genotype["alleles"][1]["end"] = serde_json::json!(end + 9);
+            }),
+        ),
+        (
+            "alelo de inserción con otro evento",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el alelo tipado no es el ALT del locus",
+            edit_truth_line(&truth, insertion_genotype, |genotype| {
+                genotype["alleles"][1]["event_id"] = serde_json::json!("SITE_OTRO");
+            }),
+        ),
+        (
+            "deleción que llega al final de la secuencia",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "una deleción no quita bases de su secuencia detrás de un ancla",
+            edit_truth_line(&truth, deleted_copy, |copy| {
+                let length = copy["segments"][0]["source"]["sequence_length"].clone();
+                let index = extendable_deletion(copy).expect("deleción");
+                copy["segments"][0]["modifications"][index]["end"] = length;
+            }),
+        ),
+        (
+            "inserción detrás de la última base",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "una inserción no se ancla en una base de su secuencia",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                let length = copy["segments"][0]["source"]["sequence_length"].clone();
+                let index = modification_index(copy, "insertion");
+                copy["segments"][0]["modifications"][index]["point"] = length;
+            }),
+        ),
+        (
+            "alelo de deleción con otro evento",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el alelo tipado no es el ALT del locus",
+            edit_truth_line(&truth, deletion_genotype, |genotype| {
+                genotype["alleles"][1]["event_id"] = serde_json::json!("SITE_OTRO");
+            }),
+        ),
+        (
+            "f5_locus con los dos lados largos",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "ref/alt no son un SNP ni un indel anclado",
+            edit_truth_line(&truth, deletion_genotype, |genotype| {
+                let reference = genotype["f5_locus"]["ref"]
+                    .as_str()
+                    .expect("REF")
+                    .to_owned();
+                genotype["f5_locus"]["alt"] = serde_json::json!(format!("{reference}A"));
+            }),
+        ),
+        (
+            "f5_locus con una base no canónica",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "alt no es un alelo anclado canónico",
+            edit_truth_line(&truth, insertion_genotype, |genotype| {
+                let alternate = genotype["f5_locus"]["alt"]
+                    .as_str()
+                    .expect("ALT")
+                    .to_owned();
+                genotype["f5_locus"]["alt"] = serde_json::json!(format!("{alternate}N"));
+            }),
+        ),
+        (
+            "modificación sin clase",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "modificación sin kind",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                let index = modification_index(copy, "insertion");
+                copy["segments"][0]["modifications"][index]
+                    .as_object_mut()
+                    .expect("modificación")
+                    .remove("kind");
+            }),
+        ),
+        (
+            "fragmento insertado de otra fila haplotípica",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el fragmento insertado no repite la procedencia de su modificación",
+            edit_truth_line(&truth, inserted_copy, |copy| {
+                for piece in copy["current_pieces"].as_array_mut().expect("fragmentos") {
+                    if piece["kind"] == "inserted" {
+                        piece["provenance"]["matrix"]["matrix_source_id"] =
+                            serde_json::json!("HAP_OTRO");
+                        break;
+                    }
+                }
+            }),
+        ),
+        (
+            "inserción que repite su alelo",
+            SITES_PATH,
+            F5OracleCause::Site,
+            "un sitio bialélico repite su alelo",
+            set_cell(&sites, insertion, 6, &cell(&sites, insertion, 5)),
+        ),
+        (
+            "case_id de un caso indel",
+            TRUTH_PATH,
+            F5OracleCause::Truth,
+            "el case_id publicado no es el que DTC-061 deriva de su caso",
+            edit_truth_line(&truth, insertion_genotype, |genotype| {
+                genotype["case_id"] = serde_json::json!("CASE_otro");
+            }),
+        ),
+    ];
+    for (name, path, cause, reason, corrupted) in byte_cases {
+        let mut staged = Staged::new(&published, "indel-corpus-byte");
+        assert_ne!(
+            corrupted,
+            staged.text(path),
+            "«{name}» no cambió ningún byte"
+        );
+        staged.rewrite(path, &corrupted);
+        let (observed, detail) = audit_with_detail(&staged)
+            .err()
+            .unwrap_or_else(|| panic!("«{name}» pasó inadvertida"));
+        assert_eq!(observed, cause, "«{name}» murió por {observed:?}: {detail}");
+        assert!(
+            detail.contains(reason),
+            "«{name}» murió por otro motivo: {detail}"
+        );
+    }
+
+    let other_reference = TempDir::new("indel-corpus-reference");
+    let foreign = other_reference.path().join("other.fa");
+    fs::write(&foreign, ">chr1\nACGT\n").expect("otra referencia");
+    type DeclarationEdit = Box<dyn Fn(&mut F5PackageDeclaration)>;
+    let declaration_cases: Vec<(&str, F5OracleCause, &str, DeclarationEdit)> = vec![
+        (
+            "recuento de SNP por no caber cambiado",
+            F5OracleCause::Site,
+            "los sitios rederivados dan",
+            Box::new(|declaration| {
+                declaration
+                    .indel_sites
+                    .as_mut()
+                    .expect("indels")
+                    .snp_fallbacks += 1;
+            }),
+        ),
+        (
+            "otra fracción de sitios indel",
+            F5OracleCause::Site,
+            "su clase, forma y longitud normativas dan",
+            Box::new(|declaration| {
+                declaration
+                    .indel_sites
+                    .as_mut()
+                    .expect("indels")
+                    .site_fraction = 0.0;
+            }),
+        ),
+        (
+            "parámetros fuera de dominio",
+            F5OracleCause::Site,
+            "salen de su dominio",
+            Box::new(|declaration| {
+                declaration.indel_sites.as_mut().expect("indels").max_length = 50;
+            }),
+        ),
+        (
+            "otra referencia",
+            F5OracleCause::Link,
+            "la referencia releída mide",
+            Box::new(move |declaration| {
+                declaration
+                    .indel_sites
+                    .as_mut()
+                    .expect("indels")
+                    .reference_path = foreign.clone();
+            }),
+        ),
+        (
+            // Un directorio se abre, pero su lectura falla a mitad: es el
+            // fallo de E/S de la relectura, alcanzable (revisión de la
+            // entrega 5).
+            "referencia que es un directorio",
+            F5OracleCause::ArtifactMissing,
+            "Is a directory",
+            Box::new(|declaration| {
+                declaration
+                    .indel_sites
+                    .as_mut()
+                    .expect("indels")
+                    .reference_path = std::env::temp_dir();
+            }),
+        ),
+        (
+            "referencia ausente",
+            F5OracleCause::ArtifactMissing,
+            "",
+            Box::new(|declaration| {
+                declaration
+                    .indel_sites
+                    .as_mut()
+                    .expect("indels")
+                    .reference_path = PathBuf::from("/no/existe/ref.fa");
+            }),
+        ),
+    ];
+    for (name, cause, reason, edit) in declaration_cases {
+        let mut staged = Staged::new(&published, "indel-corpus-declaration");
+        edit(&mut staged.declaration);
+        let (observed, detail) = audit_with_detail(&staged)
+            .err()
+            .unwrap_or_else(|| panic!("«{name}» pasó inadvertida"));
+        assert_eq!(observed, cause, "«{name}» murió por {observed:?}: {detail}");
+        assert!(
+            detail.contains(reason),
+            "«{name}» murió por otro motivo: {detail}"
+        );
+    }
+}
+
+/// Un bloque desplazado más allá del final de su secuencia, con sus sitios,
+/// pasa todas las comprobaciones de los TSV —el `BLK_` y el `SITE_` no
+/// dependen de las coordenadas— y solo la relectura de la referencia puede
+/// notar que pide bases que no existen. La huella es la buena: lo que falla
+/// es la coordenada, no el fichero.
+#[test]
+fn a_site_beyond_its_reference_is_refused_by_the_reference_reader() {
+    let published = publish("indel-beyond", &indel_fixture());
+    let mut staged = Staged::new(&published, "indel-beyond-stage");
+    let layout = staged.text(LAYOUT_PATH);
+    let last = layout.lines().count() - 2;
+    let block_id = cell(&layout, last, 0);
+    let shift = 1_000_000_u64;
+    let moved = |text: &str, row: usize, column: usize| {
+        (cell(text, row, column).parse::<u64>().expect("coordenada") + shift).to_string()
+    };
+    let layout = set_cell(&layout, last, 2, &moved(&layout, last, 2));
+    let layout = set_cell(&layout, last, 3, &moved(&layout, last, 3));
+    let mut sites = staged.text(SITES_PATH);
+    for row in 0..sites.lines().count() - 1 {
+        if cell(&sites, row, 0) == block_id {
+            sites = set_cell(&sites, row, 4, &moved(&sites, row, 4));
+        }
+    }
+    staged.rewrite(LAYOUT_PATH, &layout);
+    staged.rewrite(SITES_PATH, &sites);
+    let (cause, detail) = audit_with_detail(&staged).expect_err("bases que no existen");
+    assert_eq!(cause, F5OracleCause::Site, "{detail}");
+    assert!(
+        detail.contains("un sitio pide una base que la referencia no tiene"),
+        "{detail}"
+    );
+}
+
+/// Sin `indel_sites` en la declaración, un `ref` de dos bases no es un alelo
+/// anclado admisible: el lector de siempre exige una base, como antes de esta
+/// ampliación.
+#[test]
+fn without_indel_sites_a_multi_base_allele_is_still_refused() {
+    let published = publish("indel-off", &Fixture::default());
+    let mut staged = Staged::new(&published, "indel-off-stage");
+    let sites = staged.text(SITES_PATH);
+    let corrupted = set_cell(&sites, 0, 5, &format!("{}A", cell(&sites, 0, 5)));
+    staged.rewrite(SITES_PATH, &corrupted);
+    let (cause, detail) = audit_with_detail(&staged).expect_err("dos bases sin indels");
+    assert_eq!(cause, F5OracleCause::Site);
+    assert!(detail.contains("no es una base canónica"), "{detail}");
 }

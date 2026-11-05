@@ -91,9 +91,9 @@ use crate::f5_founders::{
 use crate::f5_layout::{F5BestLayout, F5LayoutFailure, F5PhysicalLayout};
 use crate::f5_oracle::{
     F5_MAN70_RECOUNT_SOURCE, F5DeclaredAttemptSummary, F5DeclaredBounds, F5DeclaredHaplotypeCount,
-    F5DeclaredHaplotypeCountDistribution, F5DeclaredLdBin, F5DeclaredLink, F5DeclaredMode,
-    F5DeclaredRealizedF, F5DeclaredSampling, F5DeclaredSpectrumBand, F5DeclaredSubpopulation,
-    F5DeclaredTruthLink, F5InitializationSummary, F5PackageDeclaration,
+    F5DeclaredHaplotypeCountDistribution, F5DeclaredIndelSites, F5DeclaredLdBin, F5DeclaredLink,
+    F5DeclaredMode, F5DeclaredRealizedF, F5DeclaredSampling, F5DeclaredSpectrumBand,
+    F5DeclaredSubpopulation, F5DeclaredTruthLink, F5InitializationSummary, F5PackageDeclaration,
 };
 use crate::f5_preflight::{
     F5_DEFAULT_MAX_HAPLOTYPE_ATTEMPTS, F5_DEFAULT_MAX_HAPLOTYPE_CELLS,
@@ -182,6 +182,39 @@ const SHARED_OBJECTS: [&str; 9] = [
     "resource_preflight",
     "normalizations",
 ];
+
+/// El aviso obligatorio de DP-IND-11 (DTC-107): lo que la población
+/// fundadora con sitios indel no representa. Se publica, con el recuento de
+/// sitios que quedaron como SNP, en la configuración efectiva y en el
+/// manifiesto de toda ejecución F5 con `indel_sites`.
+pub const F5_INDEL_SITES_LIMITATIONS: [&str; 4] = [
+    "Ningún SNP cae dentro de una deleción en la población fundadora: los sitios de un bloque \
+     no se solapan, porque la matriz de haplotipos es binaria sitio a sitio (DP-IND-11).",
+    "Un indel que no cabe deja el sitio como SNP y se cuenta en snp_fallbacks: una deleción \
+     solo toma las longitudes que caben antes del sitio siguiente, del final del bloque y de la \
+     última base de la secuencia y que la dejan alineada a la izquierda, y una inserción no se \
+     ancla en la última base de la secuencia.",
+    "Con un perfil de gaps de 1 no hay deleciones: ningún sitio deja bases libres detrás.",
+    "La última base de una inserción se elige entre las tres distintas del ancla para que salga \
+     alineada a la izquierda: es un sesgo leve en esa base.",
+];
+
+/// El objeto `indel_sites` que publican los dos documentos, o `None` sin
+/// sitios indel: un escenario que no los declara no gana ninguna clave.
+fn indel_sites_json(declaration: &F5PackageDeclaration) -> Option<Value> {
+    declaration.indel_sites.as_ref().map(|declared| {
+        json!({
+            "site_fraction": declared.site_fraction,
+            "insertion_fraction": declared.insertion_fraction,
+            "length_geometric_p": declared.length_geometric_p,
+            "max_length": declared.max_length,
+            "insertions": declared.insertions,
+            "deletions": declared.deletions,
+            "snp_fallbacks": declared.snp_fallbacks,
+            "limitations": F5_INDEL_SITES_LIMITATIONS,
+        })
+    })
+}
 
 /// `recount_source` obligatorio de REQ-MAN-70, el mismo literal que el
 /// oráculo escribe en cada resumen. No se redeclara: se importa, para que un
@@ -642,6 +675,9 @@ fn effective_document(
         sampling_json(declaration, assignment)?,
     );
     shared.insert_into(&mut f5);
+    if let Some(indel_sites) = indel_sites_json(declaration) {
+        f5.insert("indel_sites".to_owned(), indel_sites);
+    }
     // Inalcanzable: ver la anotación de `SharedContract::build`.
     let source = config.general_path().file_name().ok_or_else(|| {
         document_error(
@@ -935,6 +971,9 @@ fn success_manifest_f5(
                     .collect(),
             ),
         );
+    }
+    if let Some(indel_sites) = indel_sites_json(declaration) {
+        f5.insert("indel_sites".to_owned(), indel_sites);
     }
     f5.insert(
         "attempt_summary".to_owned(),
@@ -1429,7 +1468,10 @@ impl<'a> F5PublicationRequest<'a> {
 
     /// La declaración que el oráculo independiente contrasta contra los bytes
     /// y que el manifiesto copiará.
-    fn declaration(&self, artifacts: &F5SuccessArtifacts) -> F5PackageDeclaration {
+    fn declaration(
+        &self,
+        artifacts: &F5SuccessArtifacts,
+    ) -> Result<F5PackageDeclaration, Diagnostic> {
         let profile = self.config.profile();
         let scenario = self.config.declared_scenario();
         let subpopulations = self
@@ -1459,7 +1501,40 @@ impl<'a> F5PublicationRequest<'a> {
             })
             .collect();
         let truth = artifacts.truth();
-        F5PackageDeclaration {
+        // Los sitios indel (DTC-107) viajan con lo que el layout realizó y con
+        // la referencia **sellada**, que el oráculo relee por su cuenta para
+        // rederivar la longitud de cada deleción.
+        let indel_sites = match (profile.indel_sites(), self.layout.indel_report()) {
+            (Some(declared), Some(report)) => Some(F5DeclaredIndelSites {
+                site_fraction: declared.site_fraction(),
+                insertion_fraction: declared.insertion_fraction(),
+                length_geometric_p: declared.length_geometric_p(),
+                max_length: declared.max_length(),
+                insertions: report.insertions(),
+                deletions: report.deletions(),
+                snp_fallbacks: report.snp_fallbacks(),
+                reference_path: self
+                    .sealed
+                    .receipt()
+                    .reference_identity()?
+                    .normalized_path()
+                    .to_path_buf(),
+            }),
+            (None, None) => None,
+            // Alcanzable: `F5PublicationRequest::new` es pública y no exige que
+            // el layout salga de la misma configuración. La cadena productiva
+            // nunca los mezcla —el layout abre el recuento exactamente cuando el
+            // perfil declara `indel_sites`—, pero una llamada que combine la
+            // configuración de un escenario con el layout de otro llega aquí
+            // (`a_publication_mixing_an_indel_layout_with_a_snp_profile_is_refused`).
+            _ => {
+                return Err(document_error(
+                    F5_EFFECTIVE_CONFIG_PATH,
+                    "indel_sites: el perfil y el layout no coinciden en si hay sitios indel",
+                ));
+            }
+        };
+        Ok(F5PackageDeclaration {
             scenario_id: self.config.scenario_id().to_owned(),
             execution_id: self.execution_id.as_str().to_owned(),
             reference_id: self.config.reference_id().to_owned(),
@@ -1487,6 +1562,7 @@ impl<'a> F5PublicationRequest<'a> {
             } else {
                 Vec::new()
             },
+            indel_sites,
             snp_spectrum: profile
                 .snp_spectrum()
                 .iter()
@@ -1573,7 +1649,7 @@ impl<'a> F5PublicationRequest<'a> {
                 haplotype_attempts_total: self.search.haplotype_attempts_total(),
                 max_attempt_index: self.search.max_attempt_index(),
             },
-        }
+        })
     }
 }
 
@@ -1724,7 +1800,7 @@ where
         )?;
         write_f5_success_artifacts(workspace, &success, identities)?
     };
-    let declaration = request.declaration(&artifacts);
+    let declaration = request.declaration(&artifacts)?;
     let summaries = recount(workspace.payload_root(), &declaration)?;
     let shared = SharedContract::build(request.config, request.sealed)?;
     let effective = effective_document(request, &declaration, &shared)?;
@@ -1960,6 +2036,8 @@ mod gate {
         pub(super) haplotype_count_distribution: Option<Value>,
         #[serde(default)]
         pub(super) haplotype_counts: Option<Vec<Value>>,
+        #[serde(default)]
+        pub(super) indel_sites: Option<Value>,
         #[allow(dead_code)]
         attempt_summary: IgnoredAny,
         pub(super) sampling: Value,
@@ -2055,6 +2133,8 @@ mod gate {
         pub(super) algorithms: Value,
         pub(super) rng_catalog: Value,
         pub(super) id_catalog: Value,
+        #[serde(default)]
+        pub(super) indel_sites: Option<Value>,
     }
 
     #[derive(Deserialize)]
@@ -2533,11 +2613,93 @@ fn verify_effective_equality(
             ));
         }
     }
+    // `indel_sites` (DTC-107) es opcional: los dos documentos lo publican igual
+    // o ninguno lo publica, y cuando está tiene sus ocho claves exactas, con
+    // las cuatro limitaciones del contrato.
+    if effective_f5.indel_sites != manifest.indel_sites {
+        return Err(manifest_error(
+            manifest_path,
+            "/f5/indel_sites: la copia del manifiesto difiere de la efectiva",
+        ));
+    }
+    if let Some(indel_sites) = &manifest.indel_sites {
+        verify_indel_sites_object(manifest_path, indel_sites)?;
+    }
     verify_subpopulation_equality(
         manifest_path,
         &effective_f5.subpopulations,
         &manifest.subpopulations,
     )
+}
+
+/// El objeto `indel_sites` publicado: sus ocho claves exactas, los cuatro
+/// parámetros en su dominio, tres recuentos enteros y las cuatro
+/// limitaciones literales del contrato.
+fn verify_indel_sites_object(manifest_path: &Path, value: &Value) -> Result<(), Diagnostic> {
+    let Some(object) = value.as_object() else {
+        return Err(manifest_error(
+            manifest_path,
+            "/f5/indel_sites: no es un objeto",
+        ));
+    };
+    let keys = object.keys().map(String::as_str).collect::<BTreeSet<_>>();
+    if keys
+        != BTreeSet::from([
+            "deletions",
+            "insertion_fraction",
+            "insertions",
+            "length_geometric_p",
+            "limitations",
+            "max_length",
+            "site_fraction",
+            "snp_fallbacks",
+        ])
+    {
+        return Err(manifest_error(
+            manifest_path,
+            "/f5/indel_sites: faltan o sobran claves",
+        ));
+    }
+    let fraction = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_f64)
+            .is_some_and(|value| (0.0..=1.0).contains(&value))
+    };
+    if !fraction("site_fraction")
+        || !fraction("insertion_fraction")
+        || !object
+            .get("length_geometric_p")
+            .and_then(Value::as_f64)
+            .is_some_and(|value| value > 0.0 && value <= 1.0)
+        || !object
+            .get("max_length")
+            .and_then(Value::as_u64)
+            .is_some_and(|value| {
+                (1..=crate::f5_profile::f5_indel_max_length_ceiling()).contains(&value)
+            })
+    {
+        return Err(manifest_error(
+            manifest_path,
+            "/f5/indel_sites: un parámetro sale de su dominio",
+        ));
+    }
+    if ["insertions", "deletions", "snp_fallbacks"]
+        .iter()
+        .any(|key| object.get(*key).and_then(Value::as_u64).is_none())
+    {
+        return Err(manifest_error(
+            manifest_path,
+            "/f5/indel_sites: un recuento no es un entero no negativo",
+        ));
+    }
+    if object.get("limitations") != Some(&json!(F5_INDEL_SITES_LIMITATIONS)) {
+        return Err(manifest_error(
+            manifest_path,
+            "/f5/indel_sites: las limitaciones no son las del contrato",
+        ));
+    }
+    Ok(())
 }
 
 /// El manifiesto copia cuatro de los seis campos de cada subpoblación

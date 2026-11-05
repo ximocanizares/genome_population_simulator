@@ -43,8 +43,98 @@ pub struct F5Profile {
     snp_spectrum: Vec<WeightedInterval<f64>>,
     haplotype_weights: Vec<f64>,
     haplotype_count_distribution: Option<F5HaplotypeCountDistribution>,
+    indel_sites: Option<F5IndelSites>,
     ld_bins: BTreeMap<String, Vec<LdBin>>,
     normalizations: Vec<F5NormalizationAudit>,
+}
+
+/// Sitios *indel* que el perfil declara (DTC-107, DP-IND-10 (a), DP-IND-11).
+///
+/// Su presencia es lo único que activa la clase por sitio: sin ella F5 hace
+/// exactamente lo de antes y no abre ninguno de los dos ámbitos nuevos. Los
+/// cuatro campos son **obligatorios** y no tienen valor por omisión: el perfil
+/// es un dato estadístico declarado, no se edita en Marimo, y un valor por
+/// omisión exigiría una fuente que ninguna decisión fija (propuesta del paso
+/// F2.2.34, pendiente de la revisión de la entrega 5).
+///
+/// - `site_fraction`: probabilidad de que un sitio sea *indel*, en `[0, 1]`.
+/// - `insertion_fraction`: probabilidad de que un sitio *indel* sea inserción,
+///   en `[0, 1]`.
+/// - `length_geometric_p`: parámetro de la geométrica truncada de la longitud
+///   de la secuencia nueva, en `(0, 1]`.
+/// - `max_length`: longitud máxima de esa secuencia, entre 1 y el umbral
+///   estructural efectivo menos uno (REQ-CONF-55), el mismo techo que el
+///   generador de la matriz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct F5IndelSites {
+    site_fraction: f64,
+    insertion_fraction: f64,
+    length_geometric_p: f64,
+    max_length: u64,
+}
+
+impl F5IndelSites {
+    /// # Errors
+    ///
+    /// El campo que sale de su dominio, con su motivo.
+    pub fn new(
+        site_fraction: f64,
+        insertion_fraction: f64,
+        length_geometric_p: f64,
+        max_length: u64,
+    ) -> Result<Self, (&'static str, &'static str)> {
+        if !site_fraction.is_finite() || !(0.0..=1.0).contains(&site_fraction) {
+            return Err(("site_fraction", "debe ser un número finito en [0, 1]"));
+        }
+        if !insertion_fraction.is_finite() || !(0.0..=1.0).contains(&insertion_fraction) {
+            return Err(("insertion_fraction", "debe ser un número finito en [0, 1]"));
+        }
+        if !length_geometric_p.is_finite()
+            || !(length_geometric_p > 0.0 && length_geometric_p <= 1.0)
+        {
+            return Err(("length_geometric_p", "debe ser un número finito en (0, 1]"));
+        }
+        if !(1..=f5_indel_max_length_ceiling()).contains(&max_length) {
+            return Err((
+                "max_length",
+                "debe estar entre 1 y el umbral estructural efectivo menos uno",
+            ));
+        }
+        Ok(Self {
+            site_fraction,
+            insertion_fraction,
+            length_geometric_p,
+            max_length,
+        })
+    }
+    #[must_use]
+    pub const fn site_fraction(&self) -> f64 {
+        self.site_fraction
+    }
+    #[must_use]
+    pub const fn insertion_fraction(&self) -> f64 {
+        self.insertion_fraction
+    }
+    #[must_use]
+    pub const fn length_geometric_p(&self) -> f64 {
+        self.length_geometric_p
+    }
+    #[must_use]
+    pub const fn max_length(&self) -> u64 {
+        self.max_length
+    }
+}
+
+/// Techo de `max_length`: la longitud máxima **por omisión** de un indel
+/// pequeño, 49, el umbral estructural por omisión menos uno (REQ-CONF-55),
+/// el mismo que el generador de la matriz (DTC-106).
+///
+/// No es el umbral **efectivo** de REQ-CONF-55: devuelve la constante por
+/// omisión. Hoy coinciden porque F5 no expone el umbral; si un día F5 lo
+/// hiciera configurable, este techo tendría que recibir el de la ejecución.
+#[must_use]
+pub fn f5_indel_max_length_ceiling() -> u64 {
+    crate::population_snvs::default_indel_max_length()
 }
 
 /// Distribución declarada del número de haplotipos de **cada** bloque.
@@ -359,6 +449,11 @@ impl F5Profile {
     pub fn haplotype_weights(&self) -> &[f64] {
         &self.haplotype_weights
     }
+    /// Sitios *indel* declarados, o `None` cuando el perfil no los declara.
+    #[must_use]
+    pub const fn indel_sites(&self) -> Option<F5IndelSites> {
+        self.indel_sites
+    }
     /// Distribución por bloque, o `None` cuando el perfil no la declara.
     #[must_use]
     pub const fn haplotype_count_distribution(&self) -> Option<F5HaplotypeCountDistribution> {
@@ -420,7 +515,7 @@ pub(crate) fn load_f5_profile_under_budget(
     ledger: &mut F5ResourceLedger,
 ) -> Result<LoadedF5Profile, Diagnostic> {
     let metadata_limit = ledger.remaining_input_bytes(InputRole::ProfileMetadata)?;
-    let (profile_id, haplotype_count_distribution, links, metadata_identity) =
+    let (profile_id, haplotype_count_distribution, indel_sites, links, metadata_identity) =
         read_profile_metadata(
             metadata_path,
             expected_metadata_sha256,
@@ -581,6 +676,7 @@ pub(crate) fn load_f5_profile_under_budget(
             snp_spectrum,
             haplotype_weights,
             haplotype_count_distribution,
+            indel_sites,
             ld_bins,
             normalizations: vec![
                 block_lengths_audit,
@@ -621,6 +717,7 @@ fn read_bounded(
 type ParsedProfileMetadata = (
     String,
     Option<F5HaplotypeCountDistribution>,
+    Option<F5IndelSites>,
     Vec<ProfileLink>,
     AdmittedInputIdentity,
 );
@@ -688,6 +785,13 @@ fn read_profile_metadata(
     if declares_distribution {
         expected_keys.push("haplotype_count_distribution");
     }
+    // `indel_sites` es opcional en las dos versiones (DTC-107, retoque in
+    // situ por la regla alfa): no cambia la versión ni el conjunto de claves
+    // obligatorias, solo admite una más.
+    let declares_indel_sites = root.contains_key("indel_sites");
+    if declares_indel_sites {
+        expected_keys.push("indel_sites");
+    }
     exact_keys(root, &expected_keys, metadata_path, "metadata")?;
     required_string(root, "profile_kind", metadata_path)?
         .eq("f5_generation_profile")
@@ -695,6 +799,9 @@ fn read_profile_metadata(
         .ok_or_else(|| format_error(metadata_path, "profile_kind", "literal inválido"))?;
     let haplotype_count_distribution = declares_distribution
         .then(|| parse_haplotype_count_distribution(root, metadata_path))
+        .transpose()?;
+    let indel_sites = declares_indel_sites
+        .then(|| parse_indel_sites(root, metadata_path))
         .transpose()?;
     let profile_id = required_id(root, "profile_id", metadata_path)?.to_owned();
     if !matches!(
@@ -771,7 +878,58 @@ fn read_profile_metadata(
     // El escenario declara el SHA del metadata, pero no su tamaño.
     let identity =
         AdmittedInputIdentity::new(identity, None, Some(expected_metadata_sha256.to_owned()))?;
-    Ok((profile_id, haplotype_count_distribution, links, identity))
+    Ok((
+        profile_id,
+        haplotype_count_distribution,
+        indel_sites,
+        links,
+        identity,
+    ))
+}
+
+/// Lee el objeto opcional `indel_sites` (DTC-107): cerrado, con los cuatro
+/// campos obligatorios y sus dominios.
+fn parse_indel_sites(
+    root: &Map<String, Value>,
+    metadata_path: &Path,
+) -> Result<F5IndelSites, Diagnostic> {
+    let entry = object(
+        root.get("indel_sites")
+            .ok_or_else(|| format_error(metadata_path, "indel_sites", "debe ser un objeto"))?,
+        metadata_path,
+        "indel_sites",
+    )?;
+    exact_keys(
+        entry,
+        &[
+            "site_fraction",
+            "insertion_fraction",
+            "length_geometric_p",
+            "max_length",
+        ],
+        metadata_path,
+        "indel_sites",
+    )?;
+    let number = |field: &'static str| {
+        entry.get(field).and_then(Value::as_f64).ok_or_else(|| {
+            format_error(
+                metadata_path,
+                &format!("indel_sites.{field}"),
+                "debe ser un número",
+            )
+        })
+    };
+    let site_fraction = number("site_fraction")?;
+    let insertion_fraction = number("insertion_fraction")?;
+    let length_geometric_p = number("length_geometric_p")?;
+    let max_length = required_u64(entry, "max_length", metadata_path)?;
+    F5IndelSites::new(
+        site_fraction,
+        insertion_fraction,
+        length_geometric_p,
+        max_length,
+    )
+    .map_err(|(field, detail)| format_error(metadata_path, &format!("indel_sites.{field}"), detail))
 }
 
 /// Lee el objeto `haplotype_count_distribution` del metadata v2.
@@ -1733,6 +1891,151 @@ mod tests {
             metadata_with(&root, "2", Some(object));
             let rejection = load(&root).expect_err(object);
             assert!(rejection.contains(needle), "{object}: {rejection}");
+        }
+    }
+
+    /// Inserta un objeto `indel_sites` literal en el metadata de la versión
+    /// dada, que puede llevar ya la distribución.
+    fn metadata_with_indel_sites(
+        root: &Path,
+        version: &str,
+        distribution: Option<&str>,
+        indel_sites: &str,
+    ) {
+        metadata_with(root, version, distribution);
+        let path = root.join("profile.metadata.json");
+        let document = fs::read_to_string(&path).expect("metadata");
+        let anchor = r#","files":["#;
+        let inserted = document.replace(
+            anchor,
+            &format!(r#","indel_sites":{indel_sites},"files":["#),
+        );
+        assert_ne!(inserted, document, "la inserción tiene que insertar");
+        fs::write(&path, inserted).expect("metadata reescrito");
+    }
+
+    const INDEL_SITES: &str = r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":49}"#;
+
+    /// `indel_sites` es opcional y cerrado en las **dos** versiones del
+    /// metadata (DTC-107, retoque in situ): con él, el perfil lleva sus cuatro
+    /// valores; sin él, `None`. Los extremos de cada dominio se admiten: sin
+    /// ese lado positivo, una guarda que rechazase también el extremo pasaría.
+    #[test]
+    fn both_metadata_versions_carry_optional_indel_sites() {
+        let root = fixture();
+        assert_eq!(
+            load_profile(&root)
+                .expect("perfil sin indels")
+                .indel_sites(),
+            None
+        );
+        metadata_with_indel_sites(&root, "1", None, INDEL_SITES);
+        let sites = load_profile(&root)
+            .expect("v1 con indel_sites")
+            .indel_sites()
+            .expect("declarados");
+        assert_eq!(sites.site_fraction(), 0.25);
+        assert_eq!(sites.insertion_fraction(), 0.34);
+        assert_eq!(sites.length_geometric_p(), 0.3);
+        assert_eq!(sites.max_length(), 49);
+
+        write(
+            &root,
+            "haplotype_weights.tsv",
+            "haplotype_rank\tweight\n0\t0.25\n1\t0.25\n2\t0.25\n3\t0.25\n",
+        );
+        metadata_with_indel_sites(&root, "2", Some(POISSON_2_4), INDEL_SITES);
+        let profile = load_profile(&root).expect("v2 con indel_sites");
+        assert!(profile.haplotype_count_distribution().is_some());
+        assert_eq!(
+            profile.indel_sites().map(|sites| sites.max_length()),
+            Some(49)
+        );
+
+        for extreme in [
+            r#"{"site_fraction":0,"insertion_fraction":0,"length_geometric_p":1,"max_length":1}"#,
+            r#"{"site_fraction":1,"insertion_fraction":1,"length_geometric_p":1e-9,"max_length":49}"#,
+        ] {
+            let root = fixture();
+            metadata_with_indel_sites(&root, "1", None, extreme);
+            load_profile(&root).unwrap_or_else(|error| panic!("{extreme}: {error}"));
+        }
+    }
+
+    /// Un `indel_sites` mal formado se rechaza, cada forma por su motivo
+    /// (paso F2.2.34). El motivo exacto es lo que impide que un rechazo
+    /// caiga por una guarda ajena y pase por bueno.
+    #[test]
+    fn a_malformed_indel_sites_object_is_rejected_by_its_own_reason() {
+        for (object, field, detail) in [
+            (
+                "[]",
+                r#"field="indel_sites""#,
+                r#"detail="debe ser un objeto""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":0.3}"#,
+                r#"field="indel_sites""#,
+                r#"detail="faltan o sobran campos""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":4,"extra":1}"#,
+                r#"field="indel_sites""#,
+                r#"detail="faltan o sobran campos""#,
+            ),
+            (
+                r#"{"site_fraction":"0.25","insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":4}"#,
+                r#"field="indel_sites.site_fraction""#,
+                r#"detail="debe ser un número""#,
+            ),
+            (
+                r#"{"site_fraction":1.5,"insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":4}"#,
+                r#"field="indel_sites.site_fraction""#,
+                r#"detail="debe ser un número finito en [0, 1]""#,
+            ),
+            (
+                r#"{"site_fraction":-0.1,"insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":4}"#,
+                r#"field="indel_sites.site_fraction""#,
+                r#"detail="debe ser un número finito en [0, 1]""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":1.01,"length_geometric_p":0.3,"max_length":4}"#,
+                r#"field="indel_sites.insertion_fraction""#,
+                r#"detail="debe ser un número finito en [0, 1]""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":0,"max_length":4}"#,
+                r#"field="indel_sites.length_geometric_p""#,
+                r#"detail="debe ser un número finito en (0, 1]""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":1.5,"max_length":4}"#,
+                r#"field="indel_sites.length_geometric_p""#,
+                r#"detail="debe ser un número finito en (0, 1]""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":0}"#,
+                r#"field="indel_sites.max_length""#,
+                r#"detail="debe estar entre 1 y el umbral estructural efectivo menos uno""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":50}"#,
+                r#"field="indel_sites.max_length""#,
+                r#"detail="debe estar entre 1 y el umbral estructural efectivo menos uno""#,
+            ),
+            (
+                r#"{"site_fraction":0.25,"insertion_fraction":0.34,"length_geometric_p":0.3,"max_length":4.5}"#,
+                r#"field="max_length""#,
+                r#"detail="debe ser u64""#,
+            ),
+        ] {
+            let root = fixture();
+            metadata_with_indel_sites(&root, "1", None, object);
+            let rejection = load(&root).expect_err(object);
+            assert!(
+                rejection.contains(field) && rejection.contains(detail),
+                "{object}: {rejection}"
+            );
         }
     }
 

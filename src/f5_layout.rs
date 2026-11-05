@@ -14,14 +14,14 @@ use crate::f5_preflight::{
     F5_DEFAULT_MAX_LAYOUT_ATTEMPTS, F5EligibleTract, F5OtherResources, SealedF5Admission,
     resolved_target_for_config,
 };
-use crate::f5_profile::F5Profile;
+use crate::f5_profile::{F5IndelSites, F5Profile};
 use crate::identity::{
     ExecutionId, F5BlockId, F5IdentityContext, F5IdentityRegistry, F5SiteId, ReferenceId,
     ScenarioId, SequenceId,
 };
 use crate::randomness::{
-    F5RandomDecision, RandomWordSource, RootSeed, derive_f5_subseed, f5_placed_layout_bytes,
-    f5_uniform_index,
+    F5RandomDecision, RandomWordSource, RootSeed, derive_f5_subseed, f5_bernoulli, f5_categorical,
+    f5_placed_layout_bytes, f5_uniform_index,
 };
 use crate::reference_fasta::stream_fasta_site_bases;
 
@@ -577,8 +577,21 @@ impl F5LayoutSequence {
     }
 }
 
-/// Sitio SNP común a todas las subpoblaciones, todavía sin marginales ni
-/// haplotipos (F5.1.3+).
+/// Forma *indel* de un sitio (DTC-107), anclada en su posición.
+///
+/// Las bases guardadas son las que **no** son el ancla: las insertadas detrás
+/// de ella, o las de la referencia que la deleción quita a continuación. La
+/// forma VCF anclada es `REF = ancla` y `ALT = ancla + insertadas`, o
+/// `REF = ancla + quitadas` y `ALT = ancla`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum F5SiteIndel {
+    Insertion { inserted: Box<[u8]> },
+    Deletion { deleted: Box<[u8]> },
+}
+
+/// Sitio bialélico común a todas las subpoblaciones, todavía sin marginales
+/// ni haplotipos (F5.1.3+). Es SNP salvo que el perfil declare `indel_sites`
+/// y su clase salga *indel* (DTC-107).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct F5LayoutSite {
     site_index: u64,
@@ -586,9 +599,39 @@ pub struct F5LayoutSite {
     position_1based: u64,
     reference_base: u8,
     alternate_base: u8,
+    indel: Option<F5SiteIndel>,
 }
 
 impl F5LayoutSite {
+    /// Forma *indel* del sitio, o `None` si es SNP.
+    #[must_use]
+    pub const fn indel(&self) -> Option<&F5SiteIndel> {
+        self.indel.as_ref()
+    }
+    /// `REF` publicado: la base del sitio, seguida de las bases quitadas si
+    /// es una deleción.
+    #[must_use]
+    pub fn reference_allele(&self) -> Vec<u8> {
+        let mut allele = vec![self.reference_base];
+        if let Some(F5SiteIndel::Deletion { deleted }) = &self.indel {
+            allele.extend_from_slice(deleted);
+        }
+        allele
+    }
+    /// `ALT` publicado: la base alternativa de un SNP, o el ancla seguida de
+    /// las bases insertadas, o el ancla sola en una deleción.
+    #[must_use]
+    pub fn alternate_allele(&self) -> Vec<u8> {
+        match &self.indel {
+            None => vec![self.alternate_base],
+            Some(F5SiteIndel::Insertion { inserted }) => {
+                let mut allele = vec![self.reference_base];
+                allele.extend_from_slice(inserted);
+                allele
+            }
+            Some(F5SiteIndel::Deletion { .. }) => vec![self.reference_base],
+        }
+    }
     #[must_use]
     pub const fn site_index(&self) -> u64 {
         self.site_index
@@ -665,6 +708,38 @@ impl F5LayoutBlock {
 pub struct F5PhysicalLayout {
     blocks: Vec<F5LayoutBlock>,
     successful_attempt_index: u64,
+    indel_report: Option<F5IndelSiteReport>,
+}
+
+/// Recuento de las clases que tomaron los sitios cuando el perfil declara
+/// `indel_sites` (DTC-107, DP-IND-11).
+///
+/// `snp_fallbacks` cuenta los sitios indel que quedaron como SNP por no
+/// caber: su clase salió *indel*, pero si su forma salió deleción no cabía
+/// **ninguna** longitud —por el sitio siguiente, el final del bloque, la
+/// última base de la secuencia o la normalización—, y si salió inserción su
+/// ancla era la última base de la secuencia. Es la cifra que el aviso
+/// obligatorio publica.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct F5IndelSiteReport {
+    insertions: u64,
+    deletions: u64,
+    snp_fallbacks: u64,
+}
+
+impl F5IndelSiteReport {
+    #[must_use]
+    pub const fn insertions(&self) -> u64 {
+        self.insertions
+    }
+    #[must_use]
+    pub const fn deletions(&self) -> u64 {
+        self.deletions
+    }
+    #[must_use]
+    pub const fn snp_fallbacks(&self) -> u64 {
+        self.snp_fallbacks
+    }
 }
 
 /// Resumen canónico del mejor intento de layout agotado.
@@ -811,6 +886,12 @@ impl F5PhysicalLayout {
     pub const fn successful_attempt_index(&self) -> u64 {
         self.successful_attempt_index
     }
+    /// Recuento de clases, o `None` cuando el perfil no declara
+    /// `indel_sites`.
+    #[must_use]
+    pub const fn indel_report(&self) -> Option<F5IndelSiteReport> {
+        self.indel_report
+    }
 }
 
 /// Frontera de producción para el layout F5.1.2.
@@ -916,6 +997,12 @@ struct F5LayoutInputs<'a> {
     max_layout_attempts: u64,
     root_seed: RootSeed,
     identity_context: F5IdentityContext<'a>,
+    indel_sites: Option<F5IndelSites>,
+    /// Longitud de cada secuencia, en orden FASTA (el índice es el ordinal).
+    /// La admisión la sella; los sitios indel la necesitan para no quitar ni
+    /// anclar una inserción en la última base (REQ-IND-40, REQ-IND-41). Las
+    /// pruebas de la mecánica con `sequences` la toman de sus bases.
+    sequence_lengths: &'a [(String, u64)],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -932,6 +1019,7 @@ struct F5StreamedReference<'a> {
 struct ResolvedProductionLayout<'a> {
     length_plan: F5BlockLengthPlan,
     gap_distribution: F5SnpGapDistribution,
+    indel_sites: Option<F5IndelSites>,
     root_seed: RootSeed,
     reference_id: ReferenceId,
     preflight: &'a SealedF5Admission,
@@ -970,6 +1058,7 @@ impl<'a> ResolvedProductionLayout<'a> {
         Ok(Self {
             length_plan,
             gap_distribution,
+            indel_sites: config.profile().indel_sites(),
             root_seed,
             reference_id,
             preflight,
@@ -1003,6 +1092,8 @@ impl<'a> ResolvedProductionLayout<'a> {
                 self.length_plan.scenario_id(),
                 &self.reference_id,
             ),
+            indel_sites: self.indel_sites,
+            sequence_lengths: self.preflight.sequence_lengths(),
         }
     }
 }
@@ -1782,10 +1873,53 @@ fn materialize_attempt(
         positions.push((block.sequence_ordinal, sites));
     }
 
-    let requested_sites = positions
-        .iter()
-        .flat_map(|(ordinal, sites)| sites.iter().map(move |position| (*ordinal, *position)))
-        .collect::<Vec<_>>();
+    // Con `indel_sites`, cada sitio pide además la ventana de referencia que
+    // una deleción suya podría quitar: hasta `max_length` bases, sin tocar el
+    // sitio siguiente ni salirse del bloque (DTC-107). Sin `indel_sites` la
+    // ventana es vacía y la solicitud es exactamente la de siempre.
+    //
+    // Un indel nunca toca la última base de su secuencia: una deleción deja al
+    // menos una base detrás (REQ-IND-41) y una inserción no se ancla en ella
+    // (REQ-IND-40). Por eso el último sitio de un bloque que acaba en el final
+    // de la secuencia solo puede quitar hasta la penúltima base, y un sitio en
+    // la última base no admite ningún indel (`insertion_fits`).
+    let mut windows = Vec::new();
+    let mut insertion_fits = Vec::new();
+    for ((ordinal, sites), draft) in positions.iter().zip(placed) {
+        let sequence_length = if request.indel_sites.is_some() {
+            sequence_length(request, *ordinal).ok_or_else(|| {
+                AttemptMaterialization::Diagnostic(Diagnostic::f5_internal(
+                    scenario_id.as_str(),
+                    "un bloque colocado no tiene longitud de secuencia sellada",
+                ))
+            })?
+        } else {
+            u64::MAX
+        };
+        let last_free = draft.end_1based.min(sequence_length.saturating_sub(1));
+        for (index, position) in sites.iter().enumerate() {
+            let fits = match sites.get(index + 1) {
+                Some(next) => next - position - 1,
+                None => last_free.saturating_sub(*position),
+            };
+            windows.push(
+                request
+                    .indel_sites
+                    .map_or(0, |declared| declared.max_length().min(fits)),
+            );
+            insertion_fits.push(*position < sequence_length);
+        }
+    }
+    let mut requested_sites = Vec::new();
+    let mut window_cursor = windows.iter();
+    for (ordinal, sites) in &positions {
+        for position in sites {
+            let window = window_cursor.next().copied().unwrap_or(0);
+            for offset in 0..=window {
+                requested_sites.push((*ordinal, position + offset));
+            }
+        }
+    }
     let site_bases = if let Some(sequences) = request.sequences {
         requested_sites
             .iter()
@@ -1871,6 +2005,9 @@ fn materialize_attempt(
             "el preflight marcó elegible una base no A/C/G/T",
         )));
     }
+    let mut indel_report = request.indel_sites.map(|_| F5IndelSiteReport::default());
+    let mut windows = windows.into_iter();
+    let mut insertion_fits = insertion_fits.into_iter();
 
     let mut registry = F5IdentityRegistry::default();
     let mut blocks = Vec::with_capacity(placed.len());
@@ -1903,6 +2040,18 @@ fn materialize_attempt(
                     "faltó una base REF tras la recuperación streaming",
                 ))
             })?;
+            let window_length = windows.next().unwrap_or(0);
+            let insertion_fits_here = insertion_fits.next().unwrap_or(false);
+            let mut window = Vec::with_capacity(usize::try_from(window_length).unwrap_or(0));
+            for _ in 0..window_length {
+                let base = resolved_sites.next().ok_or_else(|| {
+                    AttemptMaterialization::Diagnostic(Diagnostic::f5_internal(
+                        scenario_id.as_str(),
+                        "faltó una base de la ventana de deleción tras la recuperación streaming",
+                    ))
+                })?;
+                window.push(base.base);
+            }
             if let Some(previous) = &sequence_id
                 && previous != &resolved.sequence_id
             {
@@ -1935,12 +2084,28 @@ fn materialize_attempt(
                     "el índice ALT no cabe en usize",
                 ))
             })?];
+            let indel = match (request.indel_sites, indel_report.as_mut()) {
+                (Some(declared), Some(report)) => site_indel(
+                    request.root_seed,
+                    scenario_id,
+                    &block_id,
+                    &site_id,
+                    declared,
+                    reference_base,
+                    &window,
+                    insertion_fits_here,
+                    report,
+                )
+                .map_err(AttemptMaterialization::Diagnostic)?,
+                _ => None,
+            };
             sites.push(F5LayoutSite {
                 site_index,
                 site_id,
                 position_1based,
                 reference_base,
                 alternate_base,
+                indel,
             });
         }
         blocks.push(F5LayoutBlock {
@@ -1962,7 +2127,131 @@ fn materialize_attempt(
     Ok(F5PhysicalLayout {
         blocks,
         successful_attempt_index: attempt_index,
+        indel_report,
     })
+}
+
+/// Los pesos de la geométrica truncada en `[1, max_length]`,
+/// `p (1 − p)^(k−1)`, por productos sucesivos para no depender de una `powi`
+/// de plataforma. Es la misma construcción que el generador de la matriz.
+fn f5_geometric_weights(p: f64, max_length: u64) -> Vec<f64> {
+    let mut weights = Vec::with_capacity(usize::try_from(max_length).unwrap_or(0));
+    let mut weight = p;
+    for _ in 0..max_length {
+        weights.push(weight);
+        weight *= 1.0 - p;
+    }
+    weights
+}
+
+/// **Clase y forma de un sitio** cuando el perfil declara `indel_sites`
+/// (DTC-107, DP-IND-11). Devuelve `None` si el sitio sigue siendo SNP.
+///
+/// 1. `site_class`: Bernoulli de `site_fraction`. Si sale SNP, nada más.
+/// 2. `site_indel_shape`, en un solo flujo y en este orden: Bernoulli de
+///    `insertion_fraction` (verdadero, inserción); la longitud; y, en una
+///    inserción, su contenido.
+/// 3. **Deleción**: las longitudes posibles son `1..=window.len()` —la
+///    ventana ya está truncada a lo que cabe sin tocar el `REF` del sitio
+///    siguiente, sin salirse del bloque y sin quitar la última base de la
+///    secuencia— que además la dejan alineada a la izquierda,
+///    `ref[s] ≠ ref[s+k]` (DTC-106); la geométrica se renormaliza entre ellas.
+/// 4. **Inserción**: solo cabe si el ancla no es la última base de la
+///    secuencia (`insertion_fits`); longitud de la geométrica entera; `k − 1`
+///    bases A/C/G/T uniformes y la última entre las tres distintas del ancla,
+///    que es lo que la deja alineada (DTC-106).
+/// 5. Un indel sorteado que no cabe —deleción sin longitud posible o
+///    inserción en la última base— deja el sitio como SNP y **se cuenta** en
+///    `snp_fallbacks`.
+#[allow(clippy::too_many_arguments)]
+fn site_indel(
+    root_seed: RootSeed,
+    scenario_id: &ScenarioId,
+    block_id: &F5BlockId,
+    site_id: &F5SiteId,
+    declared: F5IndelSites,
+    anchor: u8,
+    window: &[u8],
+    insertion_fits: bool,
+    report: &mut F5IndelSiteReport,
+) -> Result<Option<F5SiteIndel>, Diagnostic> {
+    let random = |detail: &str| Diagnostic::f5_internal(scenario_id.as_str(), detail);
+    let mut class_rng = derive_f5_subseed(
+        root_seed,
+        F5RandomDecision::site_class(scenario_id, block_id, site_id),
+    )?
+    .local_rng();
+    if !f5_bernoulli(&mut class_rng, declared.site_fraction())
+        .map_err(|_| random("el sorteo de la clase del sitio recibió una fracción inválida"))?
+    {
+        return Ok(None);
+    }
+    let mut shape_rng = derive_f5_subseed(
+        root_seed,
+        F5RandomDecision::site_indel_shape(scenario_id, block_id, site_id),
+    )?
+    .local_rng();
+    let insertion = f5_bernoulli(&mut shape_rng, declared.insertion_fraction())
+        .map_err(|_| random("el sorteo de inserción o deleción recibió una fracción inválida"))?;
+    let geometric = f5_geometric_weights(declared.length_geometric_p(), declared.max_length());
+    if insertion && !insertion_fits {
+        report.snp_fallbacks += 1;
+        return Ok(None);
+    }
+    if insertion {
+        let length = f5_categorical(&mut shape_rng, &geometric)
+            .map_err(|_| random("el sorteo de la longitud de la inserción falló"))?
+            + 1;
+        let mut inserted = Vec::with_capacity(length);
+        for _ in 1..length {
+            let index = f5_uniform_index(&mut shape_rng, 4)
+                .map_err(|_| random("el sorteo del contenido de la inserción falló"))?;
+            inserted.push(b"ACGT"[usize::try_from(index).unwrap_or(0)]);
+        }
+        let others = (*b"ACGT")
+            .into_iter()
+            .filter(|base| *base != anchor)
+            .collect::<Vec<_>>();
+        let last = f5_uniform_index(&mut shape_rng, 3)
+            .map_err(|_| random("el sorteo de la última base de la inserción falló"))?;
+        inserted.push(others[usize::try_from(last).unwrap_or(0)]);
+        report.insertions += 1;
+        return Ok(Some(F5SiteIndel::Insertion {
+            inserted: inserted.into_boxed_slice(),
+        }));
+    }
+    let weights = geometric
+        .iter()
+        .take(window.len())
+        .zip(window)
+        .map(|(weight, base)| if *base == anchor { 0.0 } else { *weight })
+        .collect::<Vec<_>>();
+    if !weights.iter().any(|weight| *weight > 0.0) {
+        report.snp_fallbacks += 1;
+        return Ok(None);
+    }
+    let length = f5_categorical(&mut shape_rng, &weights)
+        .map_err(|_| random("el sorteo de la longitud de la deleción falló"))?
+        + 1;
+    report.deletions += 1;
+    Ok(Some(F5SiteIndel::Deletion {
+        deleted: window[..length].to_vec().into_boxed_slice(),
+    }))
+}
+
+/// Longitud de la secuencia de un ordinal FASTA: la sellada por la admisión
+/// en producción, la de sus bases en las pruebas de la mecánica.
+fn sequence_length(request: &F5LayoutInputs<'_>, ordinal: u64) -> Option<u64> {
+    if let Some(sequences) = request.sequences {
+        return sequences
+            .iter()
+            .find(|sequence| sequence.sequence_ordinal == ordinal)
+            .and_then(|sequence| u64::try_from(sequence.bases.len()).ok());
+    }
+    request
+        .sequence_lengths
+        .get(usize::try_from(ordinal).ok()?)
+        .map(|(_, length)| *length)
 }
 
 struct F5ResolvedSiteBase {
@@ -2643,6 +2932,18 @@ mod tests {
         max_attempts: u64,
         root: RootSeed,
     ) -> Result<super::F5PhysicalLayout, super::F5LayoutFailure> {
+        run_layout_with_indels(plan, gaps, sequences, tracts, max_attempts, root, None)
+    }
+
+    fn run_layout_with_indels(
+        plan: &F5BlockLengthPlan,
+        gaps: &F5SnpGapDistribution,
+        sequences: &[F5LayoutSequence],
+        tracts: &[F5EligibleTract],
+        max_attempts: u64,
+        root: RootSeed,
+        indel_sites: Option<crate::f5_profile::F5IndelSites>,
+    ) -> Result<super::F5PhysicalLayout, super::F5LayoutFailure> {
         let execution =
             ExecutionId::parse("RUN_AQWGL4DQ5HJMZYWT3U4EDNLTJ4", "test").expect("execution");
         let reference = ReferenceId::parse("reference-main", "test").expect("reference");
@@ -2656,7 +2957,247 @@ mod tests {
             max_layout_attempts: max_attempts,
             root_seed: root,
             identity_context: context,
+            indel_sites,
+            sequence_lengths: &[],
         }))
+    }
+
+    /// Los alelos publicados de un sitio, en la forma VCF anclada.
+    fn alleles(site: &super::F5LayoutSite) -> (String, String) {
+        (
+            String::from_utf8(site.reference_allele()).expect("REF A/C/G/T"),
+            String::from_utf8(site.alternate_allele()).expect("ALT A/C/G/T"),
+        )
+    }
+
+    /// La geometría de un layout con sitios indel, comprobada desde la
+    /// referencia y escrita en la prueba: cada `REF` coincide con las bases
+    /// de la secuencia, **termina antes del sitio siguiente** y no sale del
+    /// bloque; cada forma está alineada a la izquierda.
+    fn assert_indel_geometry(layout: &super::F5PhysicalLayout, bases: &[u8]) {
+        for block in layout.blocks() {
+            let sites = block.sites();
+            for (index, site) in sites.iter().enumerate() {
+                let (reference, alternate) = alleles(site);
+                let start = usize::try_from(site.position_1based() - 1).expect("offset");
+                let last = site.position_1based() + reference.len() as u64 - 1;
+                assert_eq!(
+                    reference.as_bytes(),
+                    &bases[start..start + reference.len()],
+                    "REF de {} no es la referencia",
+                    site.position_1based()
+                );
+                if let Some(next) = sites.get(index + 1) {
+                    assert!(
+                        last < next.position_1based(),
+                        "el REF {reference} de {} pisa el sitio {}",
+                        site.position_1based(),
+                        next.position_1based()
+                    );
+                }
+                assert!(last <= block.end_1based(), "el REF sale del bloque");
+                match site.indel() {
+                    None => assert_ne!(reference, alternate),
+                    Some(super::F5SiteIndel::Deletion { .. }) => {
+                        assert_eq!(alternate.len(), 1);
+                        assert_ne!(
+                            reference.as_bytes()[0],
+                            *reference.as_bytes().last().expect("REF"),
+                            "deleción sin alinear: {reference}"
+                        );
+                    }
+                    Some(super::F5SiteIndel::Insertion { .. }) => {
+                        assert_eq!(reference.len(), 1);
+                        assert_ne!(
+                            reference.as_bytes()[0],
+                            *alternate.as_bytes().last().expect("ALT"),
+                            "inserción sin alinear: {alternate}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn saturated_deletions() -> crate::f5_profile::F5IndelSites {
+        // Fracción 1 y solo deleciones; `p` pequeño hace probables las
+        // longitudes largas, así que sin truncación casi toda deleción
+        // pisaría el sitio siguiente.
+        crate::f5_profile::F5IndelSites::new(1.0, 0.0, 0.05, 49).expect("indel_sites")
+    }
+
+    /// **Perfil saturado** (paso F2.2.35): fracción 1, solo deleciones,
+    /// longitudes largas probables y gaps de 2 y 3 bases. La truncación «cabe
+    /// antes del sitio siguiente» es lo único que impide que dos sitios se
+    /// solapen; quitarla da deleciones que pisan el sitio siguiente y la
+    /// geometría muere. La referencia repite `ACGT`, de modo que la
+    /// normalización deja caber toda longitud que no sea múltiplo de cuatro
+    /// y no tapa la truncación.
+    #[test]
+    fn a_saturated_profile_truncates_every_deletion_before_the_next_site() {
+        let bases = b"ACGT".repeat(256);
+        let plan = fixed_plan(4, 60);
+        let gaps = F5SnpGapDistribution::new(
+            &scenario(),
+            vec![
+                F5BlockLengthBand::new(2, 2, 0.5),
+                F5BlockLengthBand::new(3, 3, 0.5),
+            ],
+        )
+        .expect("gaps");
+        let sequences = [sequence(0, "contig-a", &bases)];
+        let tracts = [F5EligibleTract::new(0, 1, bases.len() as u64)];
+        let layout = run_layout_with_indels(
+            &plan,
+            &gaps,
+            &sequences,
+            &tracts,
+            4,
+            root_for_layout(),
+            Some(saturated_deletions()),
+        )
+        .expect("layout saturado");
+        assert_indel_geometry(&layout, &bases);
+        let report = layout.indel_report().expect("recuento de clases");
+        let sites = layout
+            .blocks()
+            .iter()
+            .map(|block| block.sites().len() as u64)
+            .sum::<u64>();
+        assert_eq!(report.insertions(), 0);
+        assert_eq!(report.deletions() + report.snp_fallbacks(), sites);
+        assert!(report.deletions() > sites / 2, "{report:?}");
+        // Con gaps de 2 y 3 la ventana de un sitio que no es el último vale 1
+        // o 2: hay deleciones de dos bases, y ninguna más larga salvo en el
+        // último sitio de cada bloque.
+        let lengths = layout
+            .blocks()
+            .iter()
+            .flat_map(|block| {
+                block.sites()[..block.sites().len() - 1]
+                    .iter()
+                    .filter_map(|site| match site.indel() {
+                        Some(super::F5SiteIndel::Deletion { deleted }) => Some(deleted.len()),
+                        _ => None,
+                    })
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(lengths, std::collections::BTreeSet::from([1, 2]));
+    }
+
+    /// Con gaps de 1 no cabe ninguna deleción —ni siquiera en el último sitio,
+    /// que cae en el final del bloque— y **cada** sitio cuya clase salió
+    /// deleción queda como SNP y se cuenta. Sobre una referencia homopolímera
+    /// pasa lo mismo con gaps holgados, por la normalización.
+    #[test]
+    fn sites_where_no_deletion_fits_stay_snp_and_are_counted() {
+        let bases = b"ACGT".repeat(64);
+        let plan = fixed_plan(2, 20);
+        let sequences = [sequence(0, "contig-a", &bases)];
+        let tracts = [F5EligibleTract::new(0, 1, bases.len() as u64)];
+        let layout = run_layout_with_indels(
+            &plan,
+            &gap_distribution(1),
+            &sequences,
+            &tracts,
+            4,
+            root_for_layout(),
+            Some(saturated_deletions()),
+        )
+        .expect("layout con gaps de 1");
+        let sites = layout
+            .blocks()
+            .iter()
+            .map(|block| block.sites().len() as u64)
+            .sum::<u64>();
+        assert_eq!(sites, 40);
+        let report = layout.indel_report().expect("recuento");
+        assert_eq!(report.deletions(), 0);
+        assert_eq!(report.snp_fallbacks(), sites);
+        assert!(
+            layout
+                .blocks()
+                .iter()
+                .flat_map(|block| block.sites())
+                .all(
+                    |site| site.indel().is_none() && site.alternate_base() != site.reference_base()
+                )
+        );
+
+        let homopolymer = vec![b'A'; bases.len()];
+        let sequences = [sequence(0, "contig-a", &homopolymer)];
+        let layout = run_layout_with_indels(
+            &plan,
+            &gap_distribution(5),
+            &sequences,
+            &tracts,
+            4,
+            root_for_layout(),
+            Some(saturated_deletions()),
+        )
+        .expect("layout homopolímero");
+        let report = layout.indel_report().expect("recuento");
+        assert_eq!(report.deletions(), 0);
+        assert_eq!(
+            report.snp_fallbacks(),
+            layout
+                .blocks()
+                .iter()
+                .map(|block| block.sites().len() as u64)
+                .sum::<u64>()
+        );
+    }
+
+    /// Las inserciones caben siempre, salen alineadas y con longitud en
+    /// `[1, max_length]`; sin `indel_sites` no hay recuento y la geometría es
+    /// la de siempre, sitio a sitio.
+    #[test]
+    fn insertions_are_anchored_normalized_and_without_indel_sites_nothing_changes() {
+        let bases = b"ACGT".repeat(256);
+        let plan = fixed_plan(4, 60);
+        let gaps = gap_distribution(3);
+        let sequences = [sequence(0, "contig-a", &bases)];
+        let tracts = [F5EligibleTract::new(0, 1, bases.len() as u64)];
+        let insertions = crate::f5_profile::F5IndelSites::new(1.0, 1.0, 0.3, 6).expect("indels");
+        let layout = run_layout_with_indels(
+            &plan,
+            &gaps,
+            &sequences,
+            &tracts,
+            4,
+            root_for_layout(),
+            Some(insertions),
+        )
+        .expect("layout de inserciones");
+        assert_indel_geometry(&layout, &bases);
+        let report = layout.indel_report().expect("recuento");
+        assert_eq!(report.deletions() + report.snp_fallbacks(), 0);
+        let lengths = layout
+            .blocks()
+            .iter()
+            .flat_map(|block| block.sites())
+            .map(|site| match site.indel() {
+                Some(super::F5SiteIndel::Insertion { inserted }) => inserted.len(),
+                other => panic!("sitio sin inserción: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(lengths.len() as u64, report.insertions());
+        assert!(lengths.iter().all(|length| (1..=6).contains(length)));
+        assert!(lengths.iter().any(|length| *length > 1));
+
+        let plain = run_layout(&plan, &gaps, &sequences, &tracts, 4, root_for_layout())
+            .expect("layout sin indels");
+        assert_eq!(plain.indel_report(), None);
+        assert_eq!(plain.blocks().len(), layout.blocks().len());
+        for (left, right) in plain.blocks().iter().zip(layout.blocks()) {
+            for (snp, indel) in left.sites().iter().zip(right.sites()) {
+                assert_eq!(snp.position_1based(), indel.position_1based());
+                assert_eq!(snp.site_id(), indel.site_id());
+                assert_eq!(snp.reference_base(), indel.reference_base());
+                assert_eq!(snp.alternate_base(), indel.alternate_base());
+                assert_eq!(snp.indel(), None);
+            }
+        }
     }
 
     /// Un fallo **dentro** del bucle publica los intentos que consumió, no

@@ -41,10 +41,10 @@ use genome_population_simulator::f5_layout::{
 };
 use genome_population_simulator::f5_oracle::{
     F5DeclaredAttemptSummary, F5DeclaredBounds, F5DeclaredHaplotypeCount,
-    F5DeclaredHaplotypeCountDistribution, F5DeclaredLdBin, F5DeclaredLink, F5DeclaredMode,
-    F5DeclaredRealizedF, F5DeclaredSampling, F5DeclaredSpectrumBand, F5DeclaredSubpopulation,
-    F5DeclaredTruthLink, F5FailureDeclaration, F5OracleCause, F5PackageDeclaration,
-    audit_f5_failure_package, audit_f5_package,
+    F5DeclaredHaplotypeCountDistribution, F5DeclaredIndelSites, F5DeclaredLdBin, F5DeclaredLink,
+    F5DeclaredMode, F5DeclaredRealizedF, F5DeclaredSampling, F5DeclaredSpectrumBand,
+    F5DeclaredSubpopulation, F5DeclaredTruthLink, F5FailureDeclaration, F5OracleCause,
+    F5PackageDeclaration, audit_f5_failure_package, audit_f5_package,
 };
 use genome_population_simulator::f5_preflight::{
     F5OtherResources, SealedF5Admission, recover_sealed_f5_admission,
@@ -162,6 +162,15 @@ struct Fixture<'a> {
     /// devolver «residual final fuera del soporte factible» **dentro** del
     /// bucle de intentos.
     covered_bases: Option<u64>,
+    /// Objeto `indel_sites` literal del metadata (DTC-107), o `None` para un
+    /// metadata idéntico al de antes de esta ampliación.
+    indel_sites: Option<&'a str>,
+    /// Unidad que se repite para formar cada secuencia, o `None` para la
+    /// repetición `ACGT` de siempre.
+    reference_unit: Option<&'a [u8]>,
+    /// Bases `N` añadidas al final de la primera secuencia, que la alargan sin
+    /// darle tramo elegible: así las secuencias pobladas no miden lo mismo.
+    first_sequence_trailing_n: u64,
 }
 
 impl Default for Fixture<'_> {
@@ -185,6 +194,9 @@ impl Default for Fixture<'_> {
             scenario_inbreeding: None,
             haplotype_count_distribution: None,
             covered_bases: None,
+            indel_sites: None,
+            reference_unit: None,
+            first_sequence_trailing_n: 0,
         }
     }
 }
@@ -262,6 +274,13 @@ impl Fixture<'_> {
                 r#"{{"profile_kind":"f5_generation_profile","schema_version":"2","profile_id":"profile","provenance_kind":"user_supplied","source_citation":"test","source_license":null,"source_sha256":null,"haplotype_count_distribution":{{"algorithm":"poisson-count-v1","lambda":{lambda},"h_min":{minimum},"h_max":{maximum}}},"files":[{links}]}}"#
             ),
         };
+        let metadata = match self.indel_sites {
+            None => metadata,
+            Some(object) => metadata.replace(
+                r#","files":["#,
+                &format!(r#","indel_sites":{object},"files":["#),
+            ),
+        };
         fs::write(profile_directory.join("profile.metadata.json"), &metadata).expect("metadata");
 
         let bases = b"ACGT";
@@ -275,12 +294,18 @@ impl Fixture<'_> {
         let mut fasta = String::new();
         let mut lengths = Vec::new();
         for ordinal in 0..self.sequences {
-            let sequence = (0..span)
-                .map(|index| char::from(bases[(index + ordinal as usize) % 4]))
+            let unit: &[u8] = self.reference_unit.unwrap_or(bases);
+            let mut sequence = (0..span)
+                .map(|index| char::from(unit[(index + ordinal as usize) % unit.len()]))
                 .collect::<String>();
+            if ordinal == 0 {
+                sequence.push_str(
+                    &"N".repeat(usize::try_from(self.first_sequence_trailing_n).expect("N")),
+                );
+            }
             let id = format!("chr{}", ordinal + 1);
             fasta.push_str(&format!(">{id}\n{sequence}\n"));
-            lengths.push((id, span as u64));
+            lengths.push((id, sequence.len() as u64));
         }
         for ordinal in 0..self.barren_sequences {
             // Sin base elegible no hay tramo y, por tanto, ningún bloque.
@@ -657,6 +682,19 @@ fn declaration_from_published(package: &Package) -> F5PackageDeclaration {
                     .collect()
             })
             .unwrap_or_default(),
+        // Los parámetros y recuentos se releen del manifiesto; la ruta de la
+        // referencia, de la configuración admitida, porque ningún documento
+        // publicado la lleva entera.
+        indel_sites: f5.get("indel_sites").map(|row| F5DeclaredIndelSites {
+            site_fraction: row["site_fraction"].as_f64().expect("fracción"),
+            insertion_fraction: row["insertion_fraction"].as_f64().expect("fracción"),
+            length_geometric_p: row["length_geometric_p"].as_f64().expect("p"),
+            max_length: number(&row["max_length"]),
+            insertions: number(&row["insertions"]),
+            deletions: number(&row["deletions"]),
+            snp_fallbacks: number(&row["snp_fallbacks"]),
+            reference_path: package.chain.config.reference_path().to_path_buf(),
+        }),
         snp_spectrum: profile
             .snp_spectrum()
             .iter()
@@ -3241,7 +3279,15 @@ const FROZEN_PAYLOAD: [(&str, &str); 8] = [
 /// bytes **no** son comparables entre ejecuciones porque llevan rutas del
 /// árbol de trabajo. Este objeto sí lo es, y es exactamente lo que subir todas
 /// las ejecuciones a v2 habría cambiado sin que ninguna decisión cambiara.
-const FROZEN_V1_CATALOG: &str = r#"{"catalog_id":"f5-rng-catalog-v1","path":"catalogs/f5-rng-catalog-v1.tsv","sha256":"5c2a1b68e744cc333c3b28a69263202b9b2cd5acdb4910db54cafcf6ff2fbc81","size_bytes":8490}"#;
+///
+/// **Recongelado a propósito el 05/11/2026** (paso F2.2.34 del plan de indels
+/// poblacionales; decisión DP-IND-10 (a) del responsable del 03/11/2026,
+/// DTC-107): las dos filas de los sitios indel, `site_class` y
+/// `site_indel_shape`, entraron **en este mismo catálogo**, de modo que
+/// cambian solo su huella y su tamaño; el identificador y la ruta siguen
+/// siendo los de v1. Antes era
+/// `{"catalog_id":"f5-rng-catalog-v1","path":"catalogs/f5-rng-catalog-v1.tsv","sha256":"5c2a1b68e744cc333c3b28a69263202b9b2cd5acdb4910db54cafcf6ff2fbc81","size_bytes":8490}`.
+const FROZEN_V1_CATALOG: &str = r#"{"catalog_id":"f5-rng-catalog-v1","path":"catalogs/f5-rng-catalog-v1.tsv","sha256":"b44c8c423bc38f9a74f936d5fa547f82f28c60fb81b4b96c5b850ee06c2fd290","size_bytes":9670}"#;
 
 /// Un perfil sin distribución declarada publica **los mismos bytes** y sigue
 /// nombrando el catálogo v1.
@@ -3644,4 +3690,796 @@ fn an_admitted_general_always_has_a_directory_and_a_publishable_name() {
         general.file_name().and_then(|name| name.to_str()),
         Some("general.toml")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Sitios indel en la población fundadora (DTC-107, pasos F2.2.36 a F2.2.38)
+// ---------------------------------------------------------------------------
+
+/// Bloques de 30 bases con gaps de 3: cada sitio que no es el último deja dos
+/// bases libres detrás, de modo que caben deleciones de una y de dos bases, y
+/// la mitad de los sitios sortea clase indel. Con dos haplotipos todo sitio es
+/// polimórfico y la r² de cualquier pareja vale 1, que es el objetivo del
+/// único bin.
+fn indel_fixture<'a>() -> Fixture<'a> {
+    Fixture {
+        block_count: 4,
+        block_length: 30,
+        gap: 3,
+        slack: 2,
+        bins: vec![(1, 29, 1.0, 0.05)],
+        max_haplotype_attempts: 64,
+        max_swap_proposals: 1024,
+        indel_sites: Some(
+            r#"{"site_fraction":0.5,"insertion_fraction":0.5,"length_geometric_p":0.3,"max_length":6}"#,
+        ),
+        ..Fixture::default()
+    }
+}
+
+/// Filas de un TSV publicado, sin la cabecera.
+fn tsv_rows(package: &Package, path: &str) -> Vec<Vec<String>> {
+    String::from_utf8(package.bytes(path))
+        .expect("UTF-8")
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').map(str::to_owned).collect())
+        .collect()
+}
+
+/// Las secuencias del FASTA de la configuración, leídas aquí.
+fn reference_sequences(package: &Package) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let text = fs::read_to_string(package.chain.config.reference_path()).expect("FASTA");
+    let mut sequences = std::collections::BTreeMap::new();
+    let mut current = None::<String>;
+    for line in text.lines() {
+        if let Some(header) = line.strip_prefix('>') {
+            current = Some(header.split_whitespace().next().expect("id").to_owned());
+            sequences.insert(current.clone().expect("id"), Vec::new());
+        } else if let Some(id) = &current {
+            sequences
+                .get_mut(id)
+                .expect("secuencia abierta")
+                .extend(line.trim_end().bytes());
+        }
+    }
+    sequences
+}
+
+/// Con `indel_sites` el paquete publica sitios indel que el oráculo ha
+/// rederivado —clase, forma y longitud, contra la referencia—, el objeto
+/// `indel_sites` igual en los dos documentos, con el aviso y el recuento de
+/// sitios que quedaron como SNP, y casos `indel` en la verdad.
+#[test]
+fn an_indel_profile_publishes_rederived_indel_sites_and_their_warning() {
+    let package = publish("indel-sites", &indel_fixture());
+    let manifest = package.manifest();
+    let indel_sites = &manifest["f5"]["indel_sites"];
+    assert_eq!(indel_sites, &package.effective()["f5"]["indel_sites"]);
+    assert_eq!(indel_sites["max_length"], json!(6));
+    assert_eq!(
+        indel_sites["limitations"].as_array().map(Vec::len),
+        Some(4),
+        "el aviso obligatorio viaja con el recuento"
+    );
+    let sites = tsv_rows(&package, "outputs/f5-sites.tsv");
+    let insertions = sites
+        .iter()
+        .filter(|row| row[5].len() == 1 && row[6].len() > 1)
+        .count() as u64;
+    let deletions = sites
+        .iter()
+        .filter(|row| row[5].len() > 1 && row[6].len() == 1)
+        .count() as u64;
+    assert!(insertions > 0 && deletions > 0, "{insertions}/{deletions}");
+    assert_eq!(indel_sites["insertions"], json!(insertions));
+    assert_eq!(indel_sites["deletions"], json!(deletions));
+    // Ninguna deleción pisa el sitio siguiente ni sale del bloque.
+    for pair in sites.windows(2) {
+        if pair[0][0] == pair[1][0] {
+            let end = pair[0][4].parse::<u64>().expect("posición") + pair[0][5].len() as u64 - 1;
+            assert!(end < pair[1][4].parse::<u64>().expect("posición"));
+        }
+    }
+    let truth = String::from_utf8(package.bytes("outputs/truth.jsonl")).expect("UTF-8");
+    let kinds = truth
+        .lines()
+        .filter_map(|line| {
+            let value: Value = serde_json::from_str(line).expect("JSON");
+            value["case_kind"].as_str().map(str::to_owned)
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        kinds,
+        BTreeSet::from(["indel".to_owned(), "snp".to_owned()])
+    );
+}
+
+/// **Reconstrucción independiente de cada copia fundadora** (paso F2.2.36).
+///
+/// La copia se rehace dos veces, sin código del productor: una desde los TSV
+/// publicados —sus bloques, la fila haplotípica asignada y el `ref`/`alt` de
+/// cada sitio donde esa fila lleva el alternativo, aplicados sobre el FASTA de
+/// derecha a izquierda— y otra desde sus `current_pieces` de `truth.jsonl`.
+/// Las dos tienen que dar la misma secuencia. Un SNP aplicado con el alelo
+/// equivocado, una deleción corrida o una inserción con otras bases rompen la
+/// igualdad, y se exige que haya copias con inserciones y con deleciones.
+#[test]
+fn every_founder_copy_is_rebuilt_from_the_published_tsvs_and_the_reference() {
+    let package = publish("indel-rebuild", &indel_fixture());
+    let reference = reference_sequences(&package);
+    let mut alleles_of = std::collections::BTreeMap::new();
+    for row in tsv_rows(&package, "outputs/f5-sites.tsv") {
+        alleles_of
+            .entry(row[0].clone())
+            .or_insert_with(Vec::new)
+            .push((
+                row[4].parse::<u64>().expect("posición"),
+                row[5].clone(),
+                row[6].clone(),
+            ));
+    }
+    let mut haplotypes = std::collections::BTreeMap::new();
+    for row in tsv_rows(&package, "outputs/f5-haplotypes.tsv") {
+        haplotypes.insert(
+            (row[0].clone(), row[1].clone(), row[2].clone()),
+            row[5].clone(),
+        );
+    }
+    let mut from_tsv = std::collections::BTreeMap::<
+        (String, String, String, String),
+        Vec<(u64, String, String)>,
+    >::new();
+    for row in tsv_rows(&package, "outputs/f5-founders.tsv") {
+        let bits = &haplotypes[&(row[0].clone(), row[4].clone(), row[7].clone())];
+        let entry = from_tsv
+            .entry((
+                row[0].clone(),
+                row[1].clone(),
+                row[2].clone(),
+                row[3].clone(),
+            ))
+            .or_default();
+        for (bit, site) in bits.chars().zip(&alleles_of[&row[4]]) {
+            if bit == '1' {
+                entry.push(site.clone());
+            }
+        }
+    }
+    let (mut with_insertion, mut with_deletion) = (false, false);
+    let mut rebuilt = std::collections::BTreeMap::new();
+    for ((population, individual, sequence, copy), mut variants) in from_tsv {
+        let mut bases = reference[&sequence].clone();
+        variants.sort_by_key(|(position, _, _)| std::cmp::Reverse(*position));
+        for (position, reference_allele, alternate) in variants {
+            with_insertion |= alternate.len() > 1;
+            with_deletion |= reference_allele.len() > 1;
+            let start = usize::try_from(position - 1).expect("posición");
+            assert_eq!(
+                &bases[start..start + reference_allele.len()],
+                reference_allele.as_bytes(),
+                "el REF publicado no está en la referencia"
+            );
+            bases.splice(start..start + reference_allele.len(), alternate.bytes());
+        }
+        rebuilt.insert((population, individual, sequence, copy), bases);
+    }
+    assert!(
+        with_insertion && with_deletion,
+        "el fixture no lleva indels en las copias"
+    );
+
+    let truth = String::from_utf8(package.bytes("outputs/truth.jsonl")).expect("UTF-8");
+    let mut checked = 0_usize;
+    for line in truth.lines() {
+        let record: Value = serde_json::from_str(line).expect("JSON");
+        if record["record_type"] != "haplotype_copy" {
+            continue;
+        }
+        let identity = &record["identity"];
+        let sequence = identity["sequence_id"]
+            .as_str()
+            .expect("secuencia")
+            .to_owned();
+        let mut bases = Vec::new();
+        for piece in record["current_pieces"].as_array().expect("fragmentos") {
+            if piece["kind"] == "inserted" {
+                bases.extend(piece["bases"].as_str().expect("bases").bytes());
+                continue;
+            }
+            let start = piece["source"]["start"].as_u64().expect("inicio") as usize;
+            let end = piece["source"]["end"].as_u64().expect("fin") as usize;
+            let mut fragment = reference[&sequence][start..end].to_vec();
+            for snp in piece["snps"].as_array().expect("SNP") {
+                let position = snp["position"].as_u64().expect("posición") as usize;
+                assert_eq!(
+                    fragment[position - start],
+                    snp["reference"].as_str().expect("REF").as_bytes()[0]
+                );
+                fragment[position - start] = snp["alternate"].as_str().expect("ALT").as_bytes()[0];
+            }
+            bases.extend(fragment);
+        }
+        let key = (
+            record["founder_membership"]["population_id"]
+                .as_str()
+                .expect("población")
+                .to_owned(),
+            identity["individual_id"]
+                .as_str()
+                .expect("individuo")
+                .to_owned(),
+            sequence,
+            identity["copy_index"].as_u64().expect("copia").to_string(),
+        );
+        assert_eq!(
+            String::from_utf8(bases).expect("A/C/G/T"),
+            String::from_utf8(rebuilt[&key].clone()).expect("A/C/G/T"),
+            "la copia {key:?} de la verdad no es la que los TSV y la referencia dan"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, rebuilt.len());
+}
+
+/// Los tres contratos retocados in situ (DTC-107) aceptan un paquete con
+/// sitios indel —efectivo, manifiesto y cada línea de la verdad— y rechazan
+/// sus formas mal escritas: un `indel_sites` con una clave de más o con las
+/// limitaciones cambiadas, un caso `snp` con `ref` de dos bases, un caso
+/// `indel` con un alelo `snp` y un alelo `insertion` con claves de más.
+#[test]
+fn an_indel_package_validates_against_the_retouched_external_schemas() {
+    let package = publish("indel-schemas", &indel_fixture());
+    let effective = package.effective();
+    let mut extra_key = effective.clone();
+    extra_key["f5"]["indel_sites"]["extra"] = json!(1);
+    let mut changed_warning = effective.clone();
+    changed_warning["f5"]["indel_sites"]["limitations"][0] = json!("otra cosa");
+    assert_external_cases(
+        "effective-config-v5.schema.json",
+        &[],
+        vec![
+            (effective, true),
+            (extra_key, false),
+            (changed_warning, false),
+        ],
+    );
+    assert_external_cases(
+        "manifest-general-v5.schema.json",
+        &[
+            "effective-config-v5.schema.json",
+            "f5-failure-v1.schema.json",
+        ],
+        vec![(package.manifest(), true)],
+    );
+    let truth = String::from_utf8(package.bytes("outputs/truth.jsonl")).expect("UTF-8");
+    let records = truth
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("JSON"))
+        .collect::<Vec<_>>();
+    let snp_case = records
+        .iter()
+        .find(|record| record["case_kind"] == "snp")
+        .expect("caso SNP")
+        .clone();
+    let insertion_case = records
+        .iter()
+        .find(|record| record["alleles"][1]["kind"] == "insertion")
+        .expect("caso de inserción")
+        .clone();
+    let mut wide_snp = snp_case.clone();
+    wide_snp["f5_locus"]["ref"] = json!("AC");
+    let mut snp_allele_in_indel = insertion_case.clone();
+    snp_allele_in_indel["alleles"][1] = json!({"kind": "snp", "base": "A"});
+    let mut insertion_with_extra = insertion_case.clone();
+    insertion_with_extra["alleles"][1]["final_haplotype_bases"] = json!("ACGT");
+    let mut cases = records
+        .into_iter()
+        .map(|record| (record, true))
+        .collect::<Vec<_>>();
+    cases.extend([
+        (wide_snp, false),
+        (snp_allele_in_indel, false),
+        (insertion_with_extra, false),
+    ]);
+    assert_external_cases("truth-v2.schema.json", &[], cases);
+}
+
+/// **Fixture saturado con `max_length` máximo** (paso F2.2.37): todo sitio es
+/// indel, `p` casi nulo reparte las longitudes casi uniformes hasta 49, y los gaps
+/// de 50 dejan caber deleciones de hasta 49. `with_indels = false` escribe el
+/// mismo escenario sin `indel_sites`: el layout, la búsqueda y los fundadores
+/// son idénticos —la clase se decide después de colocar los sitios—, de modo
+/// que la diferencia de bytes entre los dos paquetes es exactamente lo que
+/// los alelos indel añaden.
+fn saturated_indel_fixture<'a>(with_indels: bool) -> Fixture<'a> {
+    Fixture {
+        block_count: 4,
+        block_length: 200,
+        gap: 50,
+        slack: 2,
+        bins: vec![(1, 199, 1.0, 0.05)],
+        max_haplotype_attempts: 64,
+        max_swap_proposals: 1024,
+        indel_sites: with_indels.then_some(
+            r#"{"site_fraction":1,"insertion_fraction":0.5,"length_geometric_p":1e-9,"max_length":49}"#,
+        ),
+        ..Fixture::default()
+    }
+}
+
+/// Bytes de todo lo publicado: los siete TSV, la verdad y los dos documentos.
+fn published_bytes(package: &Package) -> u64 {
+    let mut found = BTreeSet::new();
+    collect_files(&package.destination, &package.destination, &mut found);
+    found
+        .iter()
+        .map(|relative| package.bytes(relative).len() as u64)
+        .sum()
+}
+
+/// **La cota de bytes publicados con la longitud máxima de alelo** (paso
+/// F2.2.37, DTC-107).
+///
+/// Tres afirmaciones:
+///
+/// 1. Con `max_length` máximo, la cota sellada no queda por debajo de lo
+///    publicado, en los dos escenarios.
+/// 2. Lo más ancho que un alelo indel publica cabe en su sobre: la fila más
+///    ancha de `f5-sites.tsv` en los 1024 B por fila y el genotipo indel más
+///    ancho en los 4096 B por genotipo.
+/// 3. El término indel es el que DTC-107 fija: `2·max_length + 512` bytes por
+///    fila de sitio, por incidencia de copia y por genotipo, más el objeto
+///    `indel_sites`, y cero sin `indel_sites`.
+///
+/// **Lo que esta prueba no puede hacer, dicho sin adornos.** El plan pedía
+/// que, con la cota de hoy (alelos de una base), «el juez encuentre lo
+/// realizado por encima de lo acotado». No ocurre, y se comprobó: la cota v9
+/// ya era holgada para estos alelos —sobres de 1024 B por fila, 2048 B por
+/// incidencia y 4096 B por genotipo, más una constante de 1 MiB— y lo
+/// publicado con alelos de hasta 50 bases queda muy por debajo. Tampoco sirve
+/// comparar con el mismo escenario sin indels: una deleción publica **menos**
+/// que un SNP —no tiene hito de historial ni SNP vigente—, y el paquete con
+/// indels medido aquí ocupa menos bytes que el de solo SNP. Las afirmaciones
+/// (1) y (2) pasan por tanto con o sin el término nuevo; la que muere con la
+/// cota de hoy es la (3), que fija el término por su fórmula.
+#[test]
+fn the_output_bound_covers_the_longest_indel_alleles() {
+    let with = publish("saturated-indels", &saturated_indel_fixture(true));
+    let without = publish("saturated-snps", &saturated_indel_fixture(false));
+    let sites = tsv_rows(&with, "outputs/f5-sites.tsv");
+    assert!(
+        sites.iter().any(|row| row[6].len() > 40) && sites.iter().any(|row| row[5].len() > 20),
+        "el fixture tiene que publicar inserciones y deleciones largas"
+    );
+    // (1)
+    for package in [&with, &without] {
+        let realized = published_bytes(package);
+        let bound = package.chain.sealed.output_bytes();
+        assert!(
+            realized <= bound,
+            "se publican {realized} bytes y la cota es {bound}"
+        );
+    }
+    // (2)
+    let widest_site_row = String::from_utf8(with.bytes("outputs/f5-sites.tsv"))
+        .expect("UTF-8")
+        .lines()
+        .map(|line| line.len() + 1)
+        .max()
+        .expect("filas");
+    assert!(widest_site_row <= 1024, "{widest_site_row}");
+    let widest_indel_genotype = String::from_utf8(with.bytes("outputs/truth.jsonl"))
+        .expect("UTF-8")
+        .lines()
+        .filter(|line| line.contains(r#""case_kind":"indel""#))
+        .map(|line| line.len() + 1)
+        .max()
+        .expect("genotipos indel");
+    assert!(widest_indel_genotype <= 4096, "{widest_indel_genotype}");
+    // (3) `B` se cuenta en el layout publicado; `C_total = fundadores·ploidía`,
+    // `K_bound = B·S_bound` y `G_bound = fundadores·K_bound`.
+    let sealed = &with.chain.sealed;
+    let blocks = tsv_rows(&with, "outputs/f5-block-layout.tsv").len() as u64;
+    let founders = 1_u64;
+    let ploidy = 2_u64;
+    let site_rows = blocks * sealed.site_bound_per_block();
+    let incidences = founders * ploidy * site_rows;
+    let genotypes = founders * site_rows;
+    let expected_term = (2 * 49 + 512) * (site_rows + incidences + genotypes) + 4096;
+    assert_eq!(
+        sealed.output_bytes() - without.chain.sealed.output_bytes(),
+        expected_term,
+        "el término indel de los bytes publicados no es el de DTC-107"
+    );
+}
+
+/// La memoria del layout con ventanas de deleción largas cabe en lo que el
+/// término indel añade a la memoria sellada (paso F2.2.37). Se mide con el
+/// asignador contador: el pico del layout con `indel_sites` menos el del
+/// mismo escenario sin ellos. Sin el término —memoria de hoy—, el exceso no
+/// cabe en cero y la prueba muere.
+#[test]
+fn the_working_memory_bound_covers_the_deletion_windows() {
+    let execution = ExecutionId::parse(EXECUTION, "test").expect("ejecución");
+    let mut peaks = Vec::new();
+    for with_indels in [true, false] {
+        let root = temporary(&format!("indel-window-peak-{with_indels}"));
+        fs::create_dir_all(&root).expect("raíz");
+        let (general, _) = saturated_indel_fixture(with_indels).write(&root);
+        let config = load_and_validate_f5_config(&general).expect("configuración");
+        let sealed = recover_sealed_f5_admission(&config, F5OtherResources::default())
+            .expect("admisión sellada");
+        let (layout, peak) = peak_bytes(|| {
+            build_f5_physical_layout(
+                F5LayoutRequest::new(&config, &sealed, &execution).expect("solicitud"),
+            )
+        });
+        layout.expect("layout");
+        peaks.push((peak, sealed.working_memory_bytes()));
+        fs::remove_dir_all(&root).expect("retirar");
+    }
+    let (with_peak, with_bound) = peaks[0];
+    let (without_peak, without_bound) = peaks[1];
+    let added = with_peak.saturating_sub(without_peak);
+    assert!(added > 0, "las ventanas no se notan en el pico: {peaks:?}");
+    assert!(
+        added <= with_bound - without_bound,
+        "las ventanas añaden {added} bytes al pico y el término indel solo {}",
+        with_bound - without_bound
+    );
+}
+
+/// **La puerta del paquete juzga `indel_sites` en los dos documentos**
+/// (paso F2.2.38). Cada corrupción se escribe en el manifiesto —o en los dos
+/// documentos, cuando lo que se prueba es la forma del objeto y no la
+/// igualdad— y se exige el motivo exacto: las dos copias distintas, una clave
+/// de más, un parámetro fuera de dominio, un recuento que no es entero y
+/// unas limitaciones que no son las del contrato.
+#[test]
+fn the_gate_rejects_each_corruption_of_the_indel_sites_object() {
+    let package = publish("indel-gate", &indel_fixture());
+    let records = package.records();
+    verify_published_f5_package(
+        &package.destination,
+        &package.destination.join(F5_MANIFEST_PATH),
+        &records,
+    )
+    .expect("el paquete íntegro pasa la puerta");
+    type Edit = fn(&mut Value);
+    let cases: [(&str, bool, &str, Edit); 8] = [
+        (
+            "objeto que no es un objeto",
+            true,
+            "/f5/indel_sites: no es un objeto",
+            |object| *object = json!(5),
+        ),
+        (
+            "copias distintas",
+            false,
+            "/f5/indel_sites: la copia del manifiesto difiere de la efectiva",
+            |object| object["insertions"] = json!(object["insertions"].as_u64().expect("u64") + 1),
+        ),
+        (
+            "objeto ausente del manifiesto",
+            false,
+            "/f5/indel_sites: la copia del manifiesto difiere de la efectiva",
+            |object| *object = Value::Null,
+        ),
+        (
+            "clave de más",
+            true,
+            "/f5/indel_sites: faltan o sobran claves",
+            |object| object["extra"] = json!(1),
+        ),
+        (
+            "parámetro fuera de dominio",
+            true,
+            "/f5/indel_sites: un parámetro sale de su dominio",
+            |object| object["max_length"] = json!(50),
+        ),
+        (
+            "fracción de sitios fuera de dominio",
+            true,
+            "/f5/indel_sites: un parámetro sale de su dominio",
+            |object| object["site_fraction"] = json!(1.5),
+        ),
+        (
+            "recuento que no es entero",
+            true,
+            "/f5/indel_sites: un recuento no es un entero no negativo",
+            |object| object["snp_fallbacks"] = json!(-1),
+        ),
+        (
+            "limitaciones cambiadas",
+            true,
+            "/f5/indel_sites: las limitaciones no son las del contrato",
+            |object| object["limitations"][0] = json!("otra cosa"),
+        ),
+    ];
+    for (name, both, reason, edit) in cases {
+        let staged = temporary("indel-gate-stage");
+        copy_tree(&package.destination, &staged);
+        let mut documents = vec![F5_MANIFEST_PATH];
+        if both {
+            documents.push(F5_EFFECTIVE_CONFIG_PATH);
+        }
+        for document in documents {
+            let path = staged.join(document);
+            let mut value: Value =
+                serde_json::from_slice(&fs::read(&path).expect("leer")).expect("JSON");
+            if value["f5"]["indel_sites"].is_null() {
+                panic!("{name}: el documento no publica indel_sites");
+            }
+            edit(&mut value["f5"]["indel_sites"]);
+            if value["f5"]["indel_sites"].is_null() {
+                value["f5"]
+                    .as_object_mut()
+                    .expect("f5")
+                    .remove("indel_sites");
+            }
+            fs::write(&path, serde_json::to_vec(&value).expect("serializar")).expect("escribir");
+        }
+        let rejection =
+            verify_published_f5_package(&staged, &staged.join(F5_MANIFEST_PATH), &records)
+                .expect_err(name);
+        let detail = rejection
+            .context()
+            .get("detail")
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            detail.contains(reason),
+            "«{name}» murió por otro motivo: {detail}"
+        );
+        fs::remove_dir_all(&staged).expect("retirar");
+    }
+}
+
+/// Dos secuencias de 30 bases con un bloque de 30 cada una: el último sitio de
+/// cada bloque cae junto al final de la secuencia, que es lo que el hallazgo de
+/// la revisión de la entrega 5 dejaba pasar.
+fn sequence_end_fixture<'a>(gap: u64, indel_sites: &'a str) -> Fixture<'a> {
+    Fixture {
+        block_count: 2,
+        block_length: 30,
+        sequences: 2,
+        gap,
+        slack: 1,
+        bins: vec![(1, 29, 1.0, 0.05)],
+        max_haplotype_attempts: 64,
+        max_swap_proposals: 1024,
+        indel_sites: Some(indel_sites),
+        ..Fixture::default()
+    }
+}
+
+/// **Un indel nunca toca la última base de su secuencia** (REQ-IND-40,
+/// REQ-IND-41; hallazgo medio de la revisión de la entrega 5).
+///
+/// Por la vía completa, con el oráculo. Con solo deleciones y gaps de 3, el
+/// último sitio de cada bloque cae en la base 28 y antes podía quitar la 29 y
+/// la 30 (`ACG`/`A`): ahora solo la 29, y ningún `REF` llega a la última base.
+/// Con solo inserciones y gaps de 29, el último sitio cae en la base 30 y antes
+/// anclaba en ella una inserción (`G`/`GAGTA`): ahora queda como SNP y se
+/// cuenta en `snp_fallbacks`, uno por secuencia.
+#[test]
+fn an_indel_never_touches_the_last_base_of_its_sequence() {
+    let deletions = publish(
+        "sequence-end-deletions",
+        &sequence_end_fixture(
+            3,
+            r#"{"site_fraction":1,"insertion_fraction":0,"length_geometric_p":0.05,"max_length":49}"#,
+        ),
+    );
+    let rows = tsv_rows(&deletions, "outputs/f5-sites.tsv");
+    let mut reaches_penultimate = false;
+    for row in &rows {
+        let position = row[4].parse::<u64>().expect("posición");
+        let last = position + row[5].len() as u64 - 1;
+        assert!(
+            last < 30,
+            "{row:?}: el REF llega a la última base de la secuencia"
+        );
+        reaches_penultimate |= row[5].len() > 1 && last == 29;
+    }
+    assert!(
+        reaches_penultimate,
+        "el fixture tiene que llevar una deleción hasta la penúltima base"
+    );
+
+    let insertions = publish(
+        "sequence-end-insertions",
+        &sequence_end_fixture(
+            29,
+            r#"{"site_fraction":1,"insertion_fraction":1,"length_geometric_p":0.3,"max_length":6}"#,
+        ),
+    );
+    let rows = tsv_rows(&insertions, "outputs/f5-sites.tsv");
+    let at_end = rows.iter().filter(|row| row[4] == "30").collect::<Vec<_>>();
+    assert_eq!(
+        at_end.len(),
+        2,
+        "un sitio en la última base de cada secuencia"
+    );
+    assert!(
+        at_end
+            .iter()
+            .all(|row| row[5].len() == 1 && row[6].len() == 1),
+        "ningún indel se ancla en la última base: {at_end:?}"
+    );
+    let manifest = insertions.manifest();
+    assert_eq!(manifest["f5"]["indel_sites"]["snp_fallbacks"], json!(2));
+    assert_eq!(manifest["f5"]["indel_sites"]["insertions"], json!(2));
+}
+
+/// **Cada sitio se acota con la longitud de su propia secuencia**, no con la
+/// de otra. La prueba anterior usa dos secuencias de 30 bases y no distingue
+/// si el productor lee la longitud sellada de la secuencia equivocada (la
+/// mutación «longitud de la primera secuencia» sobrevivía). Aquí `chr1` mide
+/// 30 + 20 bases, con las 20 últimas `N` (sin tramo elegible), y `chr2` mide
+/// 30: si `chr2` heredara la longitud de `chr1`, su último sitio podría quitar
+/// la base 30 y el oráculo, que mide cada secuencia por su cuenta, rechazaría
+/// la publicación. Verificada fallando contra esa mutación (verificación de la
+/// raíz de la entrega 5).
+#[test]
+fn each_site_is_bounded_by_the_length_of_its_own_sequence() {
+    let package = publish(
+        "sequence-end-unequal-lengths",
+        &Fixture {
+            first_sequence_trailing_n: 20,
+            ..sequence_end_fixture(
+                3,
+                r#"{"site_fraction":1,"insertion_fraction":0,"length_geometric_p":0.05,"max_length":49}"#,
+            )
+        },
+    );
+    let rows = tsv_rows(&package, "outputs/f5-sites.tsv");
+    let mut chr2_reaches_penultimate = false;
+    for row in rows.iter().filter(|row| row[3] == "chr2") {
+        let position = row[4].parse::<u64>().expect("posición");
+        let last = position + row[5].len() as u64 - 1;
+        assert!(last < 30, "{row:?}: el REF llega a la última base de chr2");
+        chr2_reaches_penultimate |= row[5].len() > 1 && last == 29;
+    }
+    assert!(
+        chr2_reaches_penultimate,
+        "el fixture tiene que llevar una deleción de chr2 hasta su penúltima base"
+    );
+}
+
+/// Con una sola longitud posible la categórica **no consume azar**, y el
+/// contenido de la inserción sale de la palabra siguiente (DTC-107). Dos
+/// perfiles lo fuerzan por los dos caminos: `max_length = 1` (una sola
+/// longitud) y `length_geometric_p = 1` (solo el primer peso es positivo).
+/// Los dos se publican por la vía completa, con el oráculo: si el productor o
+/// el oráculo consumieran una palabra de más, el contenido de las inserciones
+/// dejaría de coincidir y la publicación moriría.
+#[test]
+fn a_single_possible_length_consumes_no_randomness() {
+    for (label, indel_sites) in [
+        (
+            "single-length-max-one",
+            r#"{"site_fraction":1,"insertion_fraction":1,"length_geometric_p":0.3,"max_length":1}"#,
+        ),
+        (
+            "single-length-p-one",
+            r#"{"site_fraction":1,"insertion_fraction":1,"length_geometric_p":1,"max_length":6}"#,
+        ),
+    ] {
+        let package = publish(
+            label,
+            &Fixture {
+                indel_sites: Some(indel_sites),
+                ..indel_fixture()
+            },
+        );
+        let sites = tsv_rows(&package, "outputs/f5-sites.tsv");
+        assert!(
+            sites.iter().any(|row| row[6].len() == 2),
+            "{label}: el perfil tiene que publicar inserciones de una base"
+        );
+        assert!(sites.iter().all(|row| row[6].len() <= 2), "{label}");
+    }
+}
+
+/// **Las deleciones salen alineadas a la izquierda sobre una referencia que
+/// no es la repetición `ACGT`** (DTC-106, DTC-107). Con tramos homopoliméricos
+/// de cuatro bases y ventanas de hasta cinco, muchas longitudes dejarían la
+/// deleción desplazable a la izquierda (`ref[s] = ref[s+k]`) y tienen que
+/// quedar fuera del sorteo. Se publica por la vía completa: el oráculo rehace
+/// el filtro por su cuenta, de modo que si el productor o el oráculo lo
+/// perdieran, uno de los dos sortearía otra longitud y la publicación
+/// moriría; además se comprueba aquí, desde los bytes, que ninguna deleción
+/// publicada es desplazable.
+#[test]
+fn deletions_are_left_aligned_on_a_homopolymer_reference() {
+    let package = publish(
+        "homopolymer-deletions",
+        &Fixture {
+            block_count: 4,
+            block_length: 60,
+            gap: 6,
+            slack: 2,
+            bins: vec![(1, 59, 1.0, 0.05)],
+            max_haplotype_attempts: 64,
+            max_swap_proposals: 1024,
+            indel_sites: Some(
+                r#"{"site_fraction":1,"insertion_fraction":0,"length_geometric_p":0.05,"max_length":49}"#,
+            ),
+            reference_unit: Some(b"AAAACCCCGGGGTTTT"),
+            ..Fixture::default()
+        },
+    );
+    let sites = tsv_rows(&package, "outputs/f5-sites.tsv");
+    let deletions = sites
+        .iter()
+        .filter(|row| row[5].len() > 1)
+        .collect::<Vec<_>>();
+    assert!(
+        deletions.len() > 4,
+        "el fixture tiene que publicar deleciones"
+    );
+    for row in &deletions {
+        let reference = row[5].as_bytes();
+        assert_ne!(
+            reference[0],
+            reference[reference.len() - 1],
+            "deleción desplazable a la izquierda: {row:?}"
+        );
+    }
+    // Control: hay deleciones de más de una base, de modo que el filtro no se
+    // limita a la longitud uno.
+    assert!(deletions.iter().any(|row| row[5].len() > 2));
+}
+
+/// Una solicitud de publicación que combina la configuración y la admisión de
+/// un escenario sin sitios indel con el layout de uno que los tiene se rechaza
+/// al construir la declaración (revisión de la entrega 5: la comprobación,
+/// anotada antes como inalcanzable, se alcanza porque
+/// `F5PublicationRequest::new` es pública).
+#[test]
+fn a_publication_mixing_an_indel_layout_with_a_snp_profile_is_refused() {
+    let root = temporary("mixed-indel-request");
+    fs::create_dir_all(&root).expect("raíz");
+    let indel_root = root.join("indels");
+    let plain_root = root.join("plain");
+    fs::create_dir_all(&indel_root).expect("raíz");
+    fs::create_dir_all(&plain_root).expect("raíz");
+    let indel = build_chain(&indel_root, &indel_fixture());
+    let mut plain = build_chain(
+        &plain_root,
+        &Fixture {
+            indel_sites: None,
+            ..indel_fixture()
+        },
+    );
+    let destination = plain_root.join("published");
+    let workspace = ExecutionWorkspace::create(&destination).expect("provisional");
+    let execution = ExecutionId::parse(EXECUTION, "test").expect("ejecución");
+    let request = F5PublicationRequest::new(
+        &plain.config,
+        &plain.sealed,
+        &execution,
+        &indel.layout,
+        &indel.search,
+        &indel.assignment,
+    )
+    .expect("solicitud");
+    let failure = publish_f5_success(workspace, &request, &mut plain.identities, |_, _| {
+        Ok(Vec::new())
+    })
+    .expect_err("perfil sin indels y layout con indels");
+    let diagnostic = failure.into_diagnostic();
+    assert_eq!(diagnostic.code(), "GPS-FMT-006");
+    assert!(
+        diagnostic
+            .context()
+            .get("detail")
+            .is_some_and(|detail| detail.contains("el perfil y el layout no coinciden")),
+        "{diagnostic:?}"
+    );
+    drop(indel);
+    drop(plain);
+    let _ = fs::remove_dir_all(&root);
 }

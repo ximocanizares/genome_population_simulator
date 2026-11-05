@@ -781,6 +781,16 @@ enum F5RandomDecisionKind<'a> {
         block_id: &'a F5BlockId,
         site_id: &'a F5SiteId,
     },
+    SiteClass {
+        scenario_id: &'a ScenarioId,
+        block_id: &'a F5BlockId,
+        site_id: &'a F5SiteId,
+    },
+    SiteIndelShape {
+        scenario_id: &'a ScenarioId,
+        block_id: &'a F5BlockId,
+        site_id: &'a F5SiteId,
+    },
     MarginalSpectrum {
         scenario_id: &'a ScenarioId,
         population_id: &'a PopulationId,
@@ -881,6 +891,34 @@ impl<'a> F5RandomDecision<'a> {
         site_id: &'a F5SiteId,
     ) -> Self {
         Self(F5RandomDecisionKind::SiteAlt {
+            scenario_id,
+            block_id,
+            site_id,
+        })
+    }
+    /// Clase del sitio —SNP o *indel*— cuando el perfil declara
+    /// `indel_sites` (DTC-107): un Bernoulli de `site_fraction` por sitio.
+    #[must_use]
+    pub const fn site_class(
+        scenario_id: &'a ScenarioId,
+        block_id: &'a F5BlockId,
+        site_id: &'a F5SiteId,
+    ) -> Self {
+        Self(F5RandomDecisionKind::SiteClass {
+            scenario_id,
+            block_id,
+            site_id,
+        })
+    }
+    /// Forma de un sitio *indel* (DTC-107): inserción o deleción, longitud y
+    /// contenido de la inserción, en este orden y en un solo flujo.
+    #[must_use]
+    pub const fn site_indel_shape(
+        scenario_id: &'a ScenarioId,
+        block_id: &'a F5BlockId,
+        site_id: &'a F5SiteId,
+    ) -> Self {
+        Self(F5RandomDecisionKind::SiteIndelShape {
             scenario_id,
             block_id,
             site_id,
@@ -1074,6 +1112,32 @@ impl<'a> F5RandomDecision<'a> {
                     ("stage", "site_alt".to_owned()),
                 ]);
                 ("site_alt", None)
+            }
+            F5RandomDecisionKind::SiteClass {
+                scenario_id,
+                block_id,
+                site_id,
+            } => {
+                components.extend([
+                    ("scenario_id", scenario_id.as_str().to_owned()),
+                    ("block_id", block_id.as_str().to_owned()),
+                    ("site_id", site_id.as_str().to_owned()),
+                    ("stage", "site_class".to_owned()),
+                ]);
+                ("site_class", None)
+            }
+            F5RandomDecisionKind::SiteIndelShape {
+                scenario_id,
+                block_id,
+                site_id,
+            } => {
+                components.extend([
+                    ("scenario_id", scenario_id.as_str().to_owned()),
+                    ("block_id", block_id.as_str().to_owned()),
+                    ("site_id", site_id.as_str().to_owned()),
+                    ("stage", "site_indel_shape".to_owned()),
+                ]);
+                ("site_indel_shape", None)
             }
             F5RandomDecisionKind::MarginalSpectrum {
                 scenario_id,
@@ -1349,6 +1413,72 @@ pub(crate) fn f5_bernoulli_with_source(
     }
     let threshold = (probability * F5_FIFTY_THREE_BIT_BOUND as f64).floor() as u64;
     Ok(f5_bits_53(rng) < threshold)
+}
+
+/// Categórica F5 sobre pesos no negativos, no necesariamente normalizados
+/// (DTC-107: la longitud de un sitio *indel*).
+///
+/// Los pesos nulos no son alternativas. Con una sola alternativa positiva no
+/// abre ni avanza el RNG. Con más, consume **una** palabra: `U = U53`,
+/// umbral `U × total` con el total compensado de Neumaier, y devuelve el
+/// primer índice cuyo prefijo compensado supera el umbral; el último índice
+/// positivo absorbe el residuo de redondeo.
+///
+/// # Errors
+///
+/// `InvalidProbability` si algún peso no es finito o es negativo, o si no
+/// queda ningún peso positivo.
+pub fn f5_categorical(rng: &mut LocalRng, weights: &[f64]) -> Result<usize, RandomSamplingError> {
+    f5_categorical_with_source(rng, weights)
+}
+
+pub fn f5_categorical_with_source(
+    rng: &mut impl RandomWordSource,
+    weights: &[f64],
+) -> Result<usize, RandomSamplingError> {
+    let neumaier = |sum: &mut f64, compensation: &mut f64, value: f64| {
+        let next = *sum + value;
+        *compensation += if sum.abs() >= value.abs() {
+            (*sum - next) + value
+        } else {
+            (value - next) + *sum
+        };
+        *sum = next;
+        *sum + *compensation
+    };
+    let mut total = 0.0_f64;
+    let mut compensation = 0.0_f64;
+    let mut positive = 0_usize;
+    let mut last = None;
+    for (index, weight) in weights.iter().enumerate() {
+        if !weight.is_finite() || *weight < 0.0 {
+            return Err(RandomSamplingError::InvalidProbability);
+        }
+        if *weight > 0.0 {
+            neumaier(&mut total, &mut compensation, *weight);
+            positive += 1;
+            last = Some(index);
+        }
+    }
+    let last = last.ok_or(RandomSamplingError::InvalidProbability)?;
+    if positive == 1 {
+        return Ok(last);
+    }
+    let total = total + compensation;
+    if !total.is_finite() || total <= 0.0 {
+        return Err(RandomSamplingError::NumericFailure);
+    }
+    let threshold = f5_uniform_53(rng) * total;
+    let mut cumulative = 0.0_f64;
+    let mut cumulative_compensation = 0.0_f64;
+    for (index, weight) in weights.iter().enumerate() {
+        if *weight > 0.0
+            && threshold < neumaier(&mut cumulative, &mut cumulative_compensation, *weight)
+        {
+            return Ok(index);
+        }
+    }
+    Ok(last)
 }
 
 pub fn f5_fisher_yates<T>(rng: &mut LocalRng, values: &mut [T]) -> Result<(), RandomSamplingError> {

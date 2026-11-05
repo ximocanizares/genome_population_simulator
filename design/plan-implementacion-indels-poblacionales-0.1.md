@@ -1993,7 +1993,7 @@ microsatélites.*
 Toca los contratos de F5.1, F5.2, F5.4 y F5.5, cerrados. Todo lo nuevo se
 activa solo con `indel_sites` en el perfil.
 
-- ☐ **F2.2.34.** Perfil con `indel_sites` y catálogo de azar F5.
+- ☑ **F2.2.34.** Perfil con `indel_sites` y catálogo de azar F5.
   - Depende de: F2.2.13.
   - Procede de: DP-IND-10 (según), DTC-107.
   - Cambia: `src/f5_profile.rs`, `schemas/profile-metadata-f5-v1.schema.json`
@@ -2006,7 +2006,17 @@ activa solo con `indel_sites` en el perfil.
     huellas de los dos catálogos en `tests/normative_catalogs.rs` cambian
     **solo** en la huella y el tamaño del catálogo, comprobado comparando el documento antes y
     después.
-- ☐ **F2.2.35.** Clase de sitio y forma del *indel*.
+  - *Hecho el 05/11/2026 (entrega 5, sin commit).* `indel_sites` cerrado y
+    opcional en los metadatos v1 y v2, con **los cuatro campos obligatorios y
+    sin valor por omisión** (propuesta para la revisión): `site_fraction` y
+    `insertion_fraction` en `[0, 1]`, `length_geometric_p` en `(0, 1]` y
+    `max_length` entre 1 y 49. Dos filas nuevas en los dos catálogos,
+    `site_class` y `site_indel_shape`, delante de `block_haplotype_count` en
+    v2; ninguna fila anterior cambia. `FROZEN_V1_CATALOG` y las huellas de los
+    dos catálogos cambian solo en huella y tamaño (comparado contra el
+    documento de `HEAD`); las ocho huellas de `tests/f5_publication.rs` no se
+    mueven.
+- ☑ **F2.2.35.** Clase de sitio y forma del *indel*.
   - Depende de: F2.2.34.
   - Procede de: DP-IND-11.
   - Cambia: `src/f5_layout.rs` (después de colocar los sitios),
@@ -2015,7 +2025,21 @@ activa solo con `indel_sites` en el perfil.
     truncación «cabe antes del sitio siguiente» se ejerce; quitarla → dos
     sitios solapados y la prueba muere. Se publica cuántos sitios quedaron SNV
     por no caber.
-- ☐ **F2.2.36.** Fundadores, sitios y verdad F5.
+  - *Hecho el 05/11/2026.* La clase y la forma se deciden dentro de la
+    materialización del intento que ya colocó los sitios, sobre la misma pasada
+    de la referencia: cada sitio pide además su ventana (lo que cabe antes del
+    sitio siguiente o del final del bloque, acotado por `max_length`). Solo
+    las deleciones dependen de la ventana; un sitio cuya deleción no cabe queda
+    SNP con el alternativo de `site_alt` y se cuenta (`snp_fallbacks`).
+    *Corregido el mismo día tras la revisión adversarial (hallazgo medio):*
+    ningún indel toca la última base de su secuencia (REQ-IND-40/41); la
+    ventana del último sitio se acota también por ella y una inserción en esa
+    base queda como SNP. `snp_fallbacks` cuenta los sitios indel que quedaron
+    como SNP por no caber, deleciones o inserciones. Prueba:
+    `an_indel_never_touches_the_last_base_of_its_sequence`.
+    Pruebas: `a_saturated_profile_truncates_every_deletion_before_the_next_site`
+    y `sites_where_no_deletion_fits_stay_snp_and_are_counted`.
+- ☑ **F2.2.36.** Fundadores, sitios y verdad F5.
   - Depende de: F2.2.35.
   - Procede de: REQ-EVO-77 (enmendado), DP-IND-10.
   - Cambia: `src/f5_founders.rs`, `src/f5_artifacts.rs`,
@@ -2023,7 +2047,17 @@ activa solo con `indel_sites` en el perfil.
     situ), `src/truth_schema.rs`.
   - Se comprueba con: reconstrucción independiente de cada copia fundadora
     desde los TSV publicados y la referencia.
-- ☐ **F2.2.37.** Admisión de recursos.
+  - *Hecho el 05/11/2026.* Un indel fundador es una modificación heredada
+    del segmento (inserción en `point` = ancla; deleción `[start, end)` de las
+    bases quitadas), parte los fragmentos vigentes y **no entra en el
+    historial**, que sigue con los SNP: DTC-061 dice que un indel activo no
+    duplica obligatoriamente una modificación heredada, y aquí no se duplica. El genotipo es
+    `case_kind = "indel"` con alelo `insertion`/`deletion` de forma F5
+    (`event_id` = `SITE_`), locus en coordenadas de la referencia y `case_id`
+    con la clave `INS:`/`DEL:` de DTC-061. *No se tocó `src/truth_schema.rs`*:
+    la verdad F5 no pasa por él. Prueba:
+    `every_founder_copy_is_rebuilt_from_the_published_tsvs_and_the_reference`.
+- ☑ **F2.2.37.** Admisión de recursos.
   - Depende de: F2.2.36.
   - Procede de: REQ-EVO-77, DTC-089 (admisión), DP-IND-10.
   - Cambia: `src/f5_admission.rs`, `src/f5_preflight.rs`.
@@ -2031,13 +2065,30 @@ activa solo con `indel_sites` en el perfil.
     realizado en el fixture saturado con `max_length` máximo; con la cota de
     hoy (`v9`, alelos de una base) sobre ese fixture, el juez encuentra lo
     realizado por encima de lo acotado y la prueba muere.
-- ☐ **F2.2.38.** Oráculo F5, verificación del paquete y auditoría de cierre.
+  - *Hecho el 05/11/2026, con una premisa del plan que no se sostiene.* El
+    término indel de v9 (cero sin `indel_sites`) tiene dos partes: memoria de
+    las ventanas y de las formas retenidas, y bytes publicados con la longitud
+    máxima de alelo. **La cota de hoy no queda por debajo de lo realizado** en
+    el fixture saturado: sus sobres (1024 B por fila, 2048 B por incidencia,
+    4096 B por genotipo, 1 MiB fijo) ya cubren alelos de 50 bases, y un
+    paquete con deleciones publica incluso menos que el de solo SNP. La prueba
+    que muere con la cota de hoy es la de memoria (las ventanas se miden con el
+    asignador) y la que fija el término de bytes por su fórmula; lo dice el
+    docstring de `the_output_bound_covers_the_longest_indel_alleles`.
+- ☑ **F2.2.38.** Oráculo F5, verificación del paquete y auditoría de cierre.
   - Depende de: F2.2.37.
   - Procede de: DTC-089 (oráculo), F5.4/F5.5.
   - Cambia: `src/f5_oracle.rs`, `src/f5_publication.rs`, `src/f5_closure.rs`,
     baseline de la puerta de cobertura de los tres módulos.
   - Se comprueba con: mutación en el productor de la longitud de la deleción →
     el oráculo la rechaza; `check-guard-coverage.sh` sin regresión.
+  - *Hecho el 05/11/2026.* El oráculo relee el FASTA sellado con su propio
+    lector (ruta y huella en la declaración), rederiva clase, forma, longitud y
+    contenido de cada sitio y los tres recuentos, reconstruye los fragmentos
+    vigentes desde las modificaciones y juzga los casos `indel`. La puerta del
+    paquete exige `indel_sites` igual en los dos documentos, cerrado y con las
+    cuatro limitaciones. La clausura no cambia (lee cuatro campos de cada
+    copia); se comprueba con un paquete con indels.
 
 > Revisión de la entrega 5: revisión adversarial única de F5.
 

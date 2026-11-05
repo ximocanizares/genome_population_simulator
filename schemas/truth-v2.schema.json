@@ -949,6 +949,55 @@
               }
             }
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "event_id",
+            "bases"
+          ],
+          "properties": {
+            "kind": {
+              "const": "insertion"
+            },
+            "event_id": {
+              "$ref": "#/$defs/id"
+            },
+            "bases": {
+              "type": "string",
+              "pattern": "^[ACGT]{1,49}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "event_id",
+            "start",
+            "end"
+          ],
+          "properties": {
+            "kind": {
+              "const": "deletion"
+            },
+            "event_id": {
+              "$ref": "#/$defs/id"
+            },
+            "start": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 18446744073709551615
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 18446744073709551615
+            }
+          }
         }
       ]
     },
@@ -981,7 +1030,10 @@
           "$ref": "#/$defs/id"
         },
         "case_kind": {
-          "const": "snp"
+          "enum": [
+            "snp",
+            "indel"
+          ]
         },
         "locus": {
           "$ref": "#/$defs/locus"
@@ -1031,14 +1083,71 @@
               "$ref": "#/$defs/id"
             },
             "ref": {
-              "$ref": "#/$defs/base"
+              "$ref": "#/$defs/f5_allele"
             },
             "alt": {
-              "$ref": "#/$defs/base"
+              "$ref": "#/$defs/f5_allele"
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "case_kind": {
+                "const": "snp"
+              }
+            },
+            "required": [
+              "case_kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "f5_locus": {
+                "properties": {
+                  "ref": {
+                    "$ref": "#/$defs/base"
+                  },
+                  "alt": {
+                    "$ref": "#/$defs/base"
+                  }
+                }
+              },
+              "alleles": {
+                "items": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "reference",
+                        "snp"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "alleles": {
+                "items": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "reference",
+                        "insertion",
+                        "deletion"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "base": {
       "enum": [
@@ -1047,6 +1156,10 @@
         "G",
         "T"
       ]
+    },
+    "f5_allele": {
+      "type": "string",
+      "pattern": "^[ACGT]{1,50}$"
     },
     "u64": {
       "type": "integer",

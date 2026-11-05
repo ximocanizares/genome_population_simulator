@@ -319,6 +319,9 @@
             }
           }
         },
+        "indel_sites": {
+          "$ref": "effective-config-v5.schema.json#/$defs/indel_sites"
+        },
         "attempt_summary": {
           "type": "object",
           "additionalProperties": false,

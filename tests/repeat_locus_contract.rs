@@ -1755,7 +1755,10 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
         ),
         (
             "effective-config-v5.schema.json",
-            "71f3758fbae8603103aecb7c1851812e6571d7627ce07c50f56748db88e8d9e5",
+            // Retocado in situ el 05/11/2026 (entrega 5 del plan de indels
+            // poblacionales, DTC-107, regla de la etapa alfa): el objeto f5 admite el bloque opcional `indel_sites`, con el aviso y el recuento. Era
+            // 71f3758fbae8603103aecb7c1851812e6571d7627ce07c50f56748db88e8d9e5.
+            "401b991b0aa45174ca8c1876fd17db43ef144128a268728b6ede534b2a40aa08",
         ),
         (
             "f5-failure-v1.schema.json",
@@ -1809,15 +1812,24 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
         ),
         (
             "manifest-general-v5.schema.json",
-            "aad34baa98c7b4d3c0c39863582f2574364f5e3ec4f175cac1c15fde0428f036",
+            // Retocado in situ el 05/11/2026 (entrega 5 del plan de indels
+            // poblacionales, DTC-107, regla de la etapa alfa): el éxito admite el mismo bloque opcional `indel_sites` que la efectiva. Era
+            // aad34baa98c7b4d3c0c39863582f2574364f5e3ec4f175cac1c15fde0428f036.
+            "6fe43e2eecd6461903628aa85250d0bb2eab8490f9cd200253c203b3a55907fd",
         ),
         (
             "profile-metadata-f5-v1.schema.json",
-            "dd37390bba5cafe6e557082bbada84a31f8f9ca4bb59314931add950a12fef0f",
+            // Retocado in situ el 05/11/2026 (entrega 5 del plan de indels
+            // poblacionales, DTC-107, regla de la etapa alfa): el metadata admite el objeto opcional `indel_sites`. Era
+            // dd37390bba5cafe6e557082bbada84a31f8f9ca4bb59314931add950a12fef0f.
+            "5e7e2559a2d90d54577b4d9c7cd1612dfb06cce79eca25d19503aa0995402e8b",
         ),
         (
             "profile-metadata-f5-v2.schema.json",
-            "c9966c583682016f0347f6499060e20b98a87038e1afa39d84c672415f6cc6b3",
+            // Retocado in situ el 05/11/2026 (entrega 5 del plan de indels
+            // poblacionales, DTC-107, regla de la etapa alfa): el metadata admite el objeto opcional `indel_sites`. Era
+            // c9966c583682016f0347f6499060e20b98a87038e1afa39d84c672415f6cc6b3.
+            "5a5798b0bfd501430435998ae90879814039e31f9cfe6947011b16c412e79d73",
         ),
         (
             "reference-reduction-map-v1.schema.json",
@@ -1829,7 +1841,10 @@ fn the_inherited_schemas_are_byte_for_byte_unchanged() {
         ),
         (
             "truth-v2.schema.json",
-            "be53a6b32eb04689bcb4113731bb97f84e57f3566116e98fa2a2500313ba647b",
+            // Retocado in situ el 05/11/2026 (entrega 5 del plan de indels
+            // poblacionales, DTC-107, regla de la etapa alfa): la verdad F5 admite casos `indel` con alelos `insertion` y `deletion` y `ref`/`alt` anclados. Era
+            // be53a6b32eb04689bcb4113731bb97f84e57f3566116e98fa2a2500313ba647b.
+            "ff6175f7f9b4ca76957f15681fa90a4822a00c9b8d322ff721b4ec609bb35299",
         ),
         // Histórica desde el 30/09/2026: la sustituye la 5, sin la copia
         // entera del haplotipo en los alelos estructurales.

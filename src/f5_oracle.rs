@@ -26,7 +26,15 @@
 //!   Las demás —longitudes, posiciones y huecos del layout, columnas
 //!   iniciales, propuestas de intercambio, muestreo fundador, F, desempates de
 //!   cuota y permutación controlada— no publican alguno de sus componentes y
-//!   quedan fuera.
+//!   quedan fuera. Desde el 05/11/2026 (DTC-107), cuando el perfil declara
+//!   `indel_sites`, rederiva además `site_class` y `site_indel_shape` de cada
+//!   sitio: su clase, su forma y su longitud.
+//! - **La referencia, solo con sitios indel.** La longitud de una deleción se
+//!   sortea entre las que caben y la dejan alineada, y eso depende de bases
+//!   que ningún TSV publica. Con `indel_sites`, el oráculo relee el FASTA
+//!   sellado **con su propio lector** —ruta en la declaración, huella exigida
+//!   igual a `reference_sha256`— y toma solo las bases de cada ancla y de su
+//!   ventana. Sin `indel_sites` no abre la referencia, como siempre.
 //! - **Aritmética DTC-089.** Neumaier propio para `p_hat`, `p_hat_ij`, `D`,
 //!   `r²`, medias por bin y errores, con la misma agrupación literal que fija
 //!   la decisión, de modo que la comparación es bit a bit.
@@ -156,16 +164,22 @@ pub const F5_ORACLE_ID_CATALOG: &str = "id-catalog-v4";
 /// exactamente cuando el perfil declara la distribución del recuento
 /// haplotípico, porque solo entonces puede abrirse `block_haplotype_count`.
 /// El oráculo valida los dos ficheros congelados antes de usar su propia
-/// criptografía, de modo que rederiva los trece vectores aunque el paquete
-/// que juzga use solo doce.
+/// criptografía, de modo que rederiva los quince vectores aunque el paquete
+/// que juzga use solo catorce.
 pub const F5_ORACLE_RNG_CATALOG: &str = "f5-rng-catalog-v1";
 pub const F5_ORACLE_RNG_CATALOG_V2: &str = "f5-rng-catalog-v2";
-/// Decisiones exactas de `f5-rng-catalog-v1`: las tres que este módulo
-/// rederiva y las nueve que declara creídas.
-pub const F5_RNG_CATALOG_DECISIONS: usize = 12;
-/// Decisiones exactas de `f5-rng-catalog-v2`: las doce de v1 y
+/// Decisiones exactas de `f5-rng-catalog-v1`: las cinco que este módulo
+/// rederiva —`site_alt`, `marginal_spectrum`, `polarity` y, desde el
+/// 05/11/2026 (DTC-107, DP-IND-10 (a)), `site_class` y `site_indel_shape`— y
+/// las nueve que declara creídas.
+pub const F5_RNG_CATALOG_DECISIONS: usize = 14;
+/// Decisiones exactas de `f5-rng-catalog-v2`: las catorce de v1 y
 /// `block_haplotype_count`, que este módulo también rederiva.
-pub const F5_RNG_CATALOG_V2_DECISIONS: usize = 13;
+pub const F5_RNG_CATALOG_V2_DECISIONS: usize = 15;
+/// Techo de `max_length` de un sitio *indel*: el umbral estructural por
+/// omisión (50, REQ-CONF-55) menos uno. Literal propio del oráculo: no lee el
+/// del productor.
+const ORACLE_INDEL_MAX_LENGTH_CEILING: u64 = 49;
 /// Los nueve objetos fijos que `json_rows_bound` reserva al manifiesto.
 const F5_MANIFEST_FIXED_OBJECTS: u64 = 9;
 
@@ -459,6 +473,27 @@ pub struct F5DeclaredTruthLink {
     pub sha256: String,
 }
 
+/// Sitios *indel* que el perfil declara (DTC-107) y lo que la ejecución
+/// afirma haber realizado con ellos.
+///
+/// Los cuatro parámetros salen del perfil; los tres recuentos son los que el
+/// manifiesto publica y el oráculo **rederiva** sitio a sitio. Para eso
+/// necesita la referencia: la longitud de una deleción se sortea entre las
+/// que caben y la dejan alineada, y eso depende de bases que ningún TSV
+/// publica. `reference_path` es el FASTA sellado; el oráculo lo relee con su
+/// propio lector y exige que su SHA-256 sea `reference_sha256`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct F5DeclaredIndelSites {
+    pub site_fraction: f64,
+    pub insertion_fraction: f64,
+    pub length_geometric_p: f64,
+    pub max_length: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+    pub snp_fallbacks: u64,
+    pub reference_path: std::path::PathBuf,
+}
+
 /// Cotas y presupuestos que la admisión selló y el paquete debe respetar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct F5DeclaredBounds {
@@ -502,6 +537,9 @@ pub struct F5PackageDeclaration {
     /// se lo cree, lo rederiva del ámbito `block_haplotype_count` y lo compara
     /// contra esta lista y contra las filas de `f5-haplotypes.tsv`.
     pub haplotype_counts: Vec<F5DeclaredHaplotypeCount>,
+    /// Sitios *indel*, o `None` cuando el perfil no los declara y todo sitio
+    /// es SNP, como siempre.
+    pub indel_sites: Option<F5DeclaredIndelSites>,
     pub snp_spectrum: Vec<F5DeclaredSpectrumBand>,
     pub subpopulations: Vec<F5DeclaredSubpopulation>,
     pub sampling: Vec<F5DeclaredSampling>,
@@ -1171,6 +1209,23 @@ impl SubseedOracle {
             .ok_or_else(|| catalog_reject("el selector ALT salió de las tres alternativas"))
     }
 
+    /// Flujo de una decisión por sitio —`site_class` o `site_indel_shape`
+    /// (DTC-107)—, con los mismos tres componentes publicados que
+    /// `site_alt`.
+    fn site_stream(&self, block_id: &str, site_id: &str, stage: &str) -> Checked<ChaCha12Rng> {
+        let components = vec![
+            ("scenario_id", self.scenario_id.clone()),
+            ("block_id", block_id.to_owned()),
+            ("site_id", site_id.to_owned()),
+            ("stage", stage.to_owned()),
+        ];
+        let material = canonical_material(&self.root, &components)?;
+        Ok(ChaCha12Rng::from_seed(blake3::derive_key(
+            SUBSEED_CONTEXT,
+            &material,
+        )))
+    }
+
     /// Polaridad de un sitio: `positive` sin consumir entropía en el sitio 0 y
     /// Bernoulli(0,5) sobre su propio ChaCha12 en cualquier otro.
     fn polarity(
@@ -1575,6 +1630,26 @@ impl<R: BufRead> TsvCursor<R> {
         Ok(value)
     }
 
+    /// Alelo anclado de `f5-sites.tsv` (DTC-107): A/C/G/T, no vacío y no
+    /// más largo que una base más el techo de `max_length`.
+    fn allele(&self, cause: F5OracleCause, index: usize) -> Checked<String> {
+        let value = self.field(index);
+        if value.is_empty()
+            || value.len() > 1 + ORACLE_INDEL_MAX_LENGTH_CEILING as usize
+            || !value
+                .bytes()
+                .all(|byte| matches!(byte, b'A' | b'C' | b'G' | b'T'))
+        {
+            return Err(reject(
+                cause,
+                self.path,
+                "allele",
+                format!("{value:?} no es un alelo anclado canónico"),
+            ));
+        }
+        Ok(value.to_owned())
+    }
+
     fn base(&self, cause: F5OracleCause, index: usize) -> Checked<char> {
         let value = self.field(index);
         let mut characters = value.chars();
@@ -1703,6 +1778,24 @@ fn number(object: &Map<String, Value>, what: &str, key: &str) -> Checked<u64> {
         .get(key)
         .and_then(Value::as_u64)
         .ok_or_else(|| truth_reject(what, format!("{key} no es un entero no negativo")))
+}
+
+/// Alelo anclado de `f5_locus`: A/C/G/T y no vacío, con el mismo techo de
+/// longitud que `f5-sites.tsv`.
+fn anchored_allele(object: &Map<String, Value>, what: &str, key: &str) -> Checked<String> {
+    let value = text(object, what, key)?;
+    if value.is_empty()
+        || value.len() > 1 + ORACLE_INDEL_MAX_LENGTH_CEILING as usize
+        || !value
+            .bytes()
+            .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+    {
+        return Err(truth_reject(
+            what,
+            format!("{key} no es un alelo anclado canónico"),
+        ));
+    }
+    Ok(value)
 }
 
 fn single_base(object: &Map<String, Value>, what: &str, key: &str) -> Checked<char> {
@@ -1916,13 +2009,14 @@ fn read_copy_identity(value: &Value, what: &str) -> Checked<CopyKey> {
     })
 }
 
-/// Un SNP de copia ya validado en sus tres vistas.
+/// Un alelo alternativo de copia ya validado en todas sus vistas: un SNP
+/// en su posición, o un *indel* (DTC-107) anclado en la base
+/// `position_1based`.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct CopySnp {
     site_id: String,
     position_1based: u64,
-    reference_base: char,
-    alternate_base: char,
+    shape: AlleleShape,
 }
 
 /// Una `haplotype_copy` completa, ya comprobada contra sí misma.
@@ -2010,6 +2104,19 @@ fn read_snp_provenance(
 }
 
 fn read_segment_source(value: &Value, identity: &CopyKey) -> Checked<u64> {
+    let (start, end, length) = read_source_interval(value, identity)?;
+    if start != 0 || end != length {
+        return Err(truth_reject(
+            "copy.segment.source",
+            "el segmento no cubre la secuencia completa",
+        ));
+    }
+    Ok(length)
+}
+
+/// Fuente de un fragmento: `[start, end)` de la secuencia de la copia, no
+/// vacío y dentro de ella.
+fn read_source_interval(value: &Value, identity: &CopyKey) -> Checked<(u64, u64, u64)> {
     let source = exact_object(
         value,
         "copy.segment.source",
@@ -2042,13 +2149,131 @@ fn read_segment_source(value: &Value, identity: &CopyKey) -> Checked<u64> {
     let start = number(source, "copy.segment.source", "start")?;
     let end = number(source, "copy.segment.source", "end")?;
     let length = number(source, "copy.segment.source", "sequence_length")?;
-    if start != 0 || end != length || length == 0 {
+    if start >= end || end > length {
         return Err(truth_reject(
             "copy.segment.source",
-            "el segmento no cubre la secuencia completa",
+            "el intervalo de la fuente está vacío o sale de su secuencia",
         ));
     }
-    Ok(length)
+    Ok((start, end, length))
+}
+
+/// Un fragmento vigente esperado: el intervalo `[start, end)` de la fuente
+/// con los índices de sus SNP, o `None` y el índice de la inserción.
+type ExpectedPiece = (Option<(u64, u64)>, Vec<usize>);
+
+/// Una modificación heredada de copia fundadora: SNP, inserción o deleción
+/// (DTC-107), con sus claves exactas y dentro de su secuencia. Devuelve el
+/// objeto, el sitio, el ancla 1-based y la forma.
+fn read_modification(
+    value: &Value,
+    sequence_length: u64,
+) -> Checked<(&Map<String, Value>, String, u64, AlleleShape)> {
+    let kind = value
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| truth_reject("copy.modification", "modificación sin kind"))?;
+    match kind {
+        "snp" => {
+            let modification = exact_object(
+                value,
+                "copy.modification",
+                &[
+                    "kind",
+                    "event_id",
+                    "position",
+                    "reference",
+                    "alternate",
+                    "provenance",
+                ],
+            )?;
+            let site_id = text(modification, "copy.modification", "event_id")?;
+            let position = number(modification, "copy.modification", "position")?;
+            if position >= sequence_length {
+                return Err(truth_reject(
+                    "copy.modification",
+                    "un SNP cae fuera de su secuencia",
+                ));
+            }
+            let reference = single_base(modification, "copy.modification", "reference")?;
+            let alternate = single_base(modification, "copy.modification", "alternate")?;
+            if reference == alternate {
+                return Err(truth_reject(
+                    "copy.modification",
+                    "un SNP publica el mismo alelo dos veces",
+                ));
+            }
+            Ok((
+                modification,
+                site_id,
+                position + 1,
+                AlleleShape::Snp {
+                    reference,
+                    alternate,
+                },
+            ))
+        }
+        "insertion" => {
+            let modification = exact_object(
+                value,
+                "copy.modification",
+                &["kind", "event_id", "point", "bases", "provenance"],
+            )?;
+            let site_id = text(modification, "copy.modification", "event_id")?;
+            let point = number(modification, "copy.modification", "point")?;
+            let bases = text(modification, "copy.modification", "bases")?;
+            if point == 0 || point >= sequence_length {
+                return Err(truth_reject(
+                    "copy.modification",
+                    "una inserción no se ancla en una base de su secuencia",
+                ));
+            }
+            if bases.is_empty()
+                || !bases
+                    .bytes()
+                    .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+            {
+                return Err(truth_reject(
+                    "copy.modification",
+                    "una inserción no publica bases A/C/G/T",
+                ));
+            }
+            Ok((
+                modification,
+                site_id,
+                point,
+                AlleleShape::Insertion { bases },
+            ))
+        }
+        "deletion" => {
+            let modification = exact_object(
+                value,
+                "copy.modification",
+                &["kind", "event_id", "start", "end", "provenance"],
+            )?;
+            let site_id = text(modification, "copy.modification", "event_id")?;
+            let start = number(modification, "copy.modification", "start")?;
+            let end = number(modification, "copy.modification", "end")?;
+            if start == 0 || end <= start || end >= sequence_length {
+                return Err(truth_reject(
+                    "copy.modification",
+                    "una deleción no quita bases de su secuencia detrás de un ancla",
+                ));
+            }
+            Ok((
+                modification,
+                site_id,
+                start,
+                AlleleShape::Deletion {
+                    length: end - start,
+                },
+            ))
+        }
+        _ => Err(truth_reject(
+            "copy.modification",
+            "F5 solo publica modificaciones SNP, inserción o deleción",
+        )),
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2163,49 +2388,20 @@ fn read_truth_copy(value: &Value, header: &TruthHeader) -> Checked<TruthCopy> {
         .and_then(Value::as_array)
         .ok_or_else(|| truth_reject("copy.segment", "modifications no es una lista"))?
     {
-        let modification = exact_object(
-            value,
-            "copy.modification",
-            &[
-                "kind",
-                "event_id",
-                "position",
-                "reference",
-                "alternate",
-                "provenance",
-            ],
-        )?;
-        if text(modification, "copy.modification", "kind")? != "snp" {
-            return Err(truth_reject(
-                "copy.modification",
-                "F5 solo publica modificaciones SNP",
-            ));
-        }
-        let site_id = text(modification, "copy.modification", "event_id")?;
-        let position = number(modification, "copy.modification", "position")?;
-        if position >= sequence_length {
-            return Err(truth_reject(
-                "copy.modification",
-                "un SNP cae fuera de su secuencia",
-            ));
-        }
-        let reference_base = single_base(modification, "copy.modification", "reference")?;
-        let alternate_base = single_base(modification, "copy.modification", "alternate")?;
-        if reference_base == alternate_base {
-            return Err(truth_reject(
-                "copy.modification",
-                "un SNP publica el mismo alelo dos veces",
-            ));
-        }
-        // Orden **estrictamente** creciente: `last.position_1based` es
-        // `anterior_0based + 1` y `position` es la coordenada 0-based de esta
-        // modificación, de modo que la comparación es `anterior >= actual` y
-        // dos modificaciones en la misma posición se rechazan aquí, no aguas
-        // abajo.
-        if snps
-            .last()
-            .is_some_and(|last| last.position_1based > position)
-        {
+        let (modification, site_id, position_1based, shape) =
+            read_modification(value, sequence_length)?;
+        // Orden **estrictamente** creciente del ancla, y ninguna deleción
+        // puede llegar al ancla siguiente: los sitios de un bloque no se
+        // solapan (DP-IND-11). Para un SNP, `last.position_1based` es
+        // `anterior_0based + 1`, así que dos modificaciones en la misma
+        // posición se rechazan aquí.
+        if snps.last().is_some_and(|last| {
+            let reach = match last.shape {
+                AlleleShape::Deletion { length } => last.position_1based + length,
+                _ => last.position_1based,
+            };
+            reach >= position_1based
+        }) {
             return Err(truth_reject(
                 "copy.modification",
                 "las modificaciones no llegan por posición ascendente",
@@ -2219,98 +2415,171 @@ fn read_truth_copy(value: &Value, header: &TruthHeader) -> Checked<TruthCopy> {
         )?);
         snps.push(CopySnp {
             site_id,
-            position_1based: position + 1,
-            reference_base,
-            alternate_base,
+            position_1based,
+            shape,
         });
     }
 
+    // Los fragmentos vigentes se rehacen **desde las modificaciones**, con
+    // la regla de DTC-107, y se exigen literalmente: un fragmento `source`
+    // por tramo de referencia entre *indels*, con los SNP que caen en él, y un
+    // `inserted` por inserción. Sin *indels* es el único fragmento de siempre.
     let pieces = object
         .get("current_pieces")
         .and_then(Value::as_array)
         .ok_or_else(|| truth_reject("copy", "current_pieces no es una lista"))?;
-    if pieces.len() != 1 {
+    let mut expected_pieces: Vec<ExpectedPiece> = Vec::new();
+    let mut start = 0_u64;
+    let mut open: Vec<usize> = Vec::new();
+    for (index, snp) in snps.iter().enumerate() {
+        match &snp.shape {
+            AlleleShape::Snp { .. } => open.push(index),
+            AlleleShape::Insertion { .. } => {
+                expected_pieces.push((
+                    Some((start, snp.position_1based)),
+                    std::mem::take(&mut open),
+                ));
+                expected_pieces.push((None, vec![index]));
+                start = snp.position_1based;
+            }
+            AlleleShape::Deletion { length } => {
+                expected_pieces.push((
+                    Some((start, snp.position_1based)),
+                    std::mem::take(&mut open),
+                ));
+                start = snp.position_1based + length;
+            }
+        }
+    }
+    if start < sequence_length {
+        expected_pieces.push((Some((start, sequence_length)), open));
+    }
+    if pieces.len() != expected_pieces.len() {
         return Err(truth_reject(
             "copy.current_pieces",
-            "una copia fundadora publica un fragmento vigente",
+            format!(
+                "la copia publica {} fragmentos vigentes y sus modificaciones dan {}",
+                pieces.len(),
+                expected_pieces.len()
+            ),
         ));
     }
-    let piece = exact_object(&pieces[0], "copy.piece", &["kind", "source", "snps"])?;
-    if text(piece, "copy.piece", "kind")? != "source" {
-        return Err(truth_reject(
-            "copy.piece",
-            "el fragmento vigente no procede de la referencia",
-        ));
-    }
-    if read_segment_source(
-        piece
-            .get("source")
-            // Inalcanzable: el `exact_object` de arriba ya exigió esta clave, de modo
-            // que `get` nunca devuelve `None`. Ninguna prueba la ejercita.
-            .ok_or_else(|| truth_reject("copy.piece", "sin source"))?,
-        &identity,
-    )? != sequence_length
-    {
-        return Err(truth_reject(
-            "copy.piece",
-            "el fragmento vigente no cubre la misma secuencia",
-        ));
-    }
-    let listed = piece
-        .get("snps")
-        .and_then(Value::as_array)
-        .ok_or_else(|| truth_reject("copy.piece", "snps no es una lista"))?;
-    if listed.len() != snps.len() {
-        return Err(truth_reject(
-            "copy.piece",
-            "el fragmento vigente y las modificaciones no traen los mismos SNP",
-        ));
-    }
-    for (position, value) in listed.iter().enumerate() {
-        let snp = exact_object(
-            value,
-            "copy.piece.snp",
-            &[
-                "event_id",
-                "position",
-                "reference",
-                "alternate",
-                "provenance",
-            ],
-        )?;
-        let site_id = text(snp, "copy.piece.snp", "event_id")?;
-        let expected = &snps[position];
-        if site_id != expected.site_id
-            || number(snp, "copy.piece.snp", "position")? + 1 != expected.position_1based
-            || single_base(snp, "copy.piece.snp", "reference")? != expected.reference_base
-            || single_base(snp, "copy.piece.snp", "alternate")? != expected.alternate_base
-        {
-            return Err(truth_reject(
-                "copy.piece.snp",
-                "el fragmento vigente y las modificaciones describen alelos distintos",
-            ));
-        }
-        if read_snp_provenance(snp, &site_id, &population_id, &matrix_source_id)?
-            != haplotype_ids[position]
-        {
-            return Err(truth_reject(
-                "copy.piece.snp",
-                "el fragmento vigente no repite la procedencia de su modificación",
-            ));
+    for (value, (interval, members)) in pieces.iter().zip(&expected_pieces) {
+        match interval {
+            Some((expected_start, expected_end)) => {
+                let piece = exact_object(value, "copy.piece", &["kind", "source", "snps"])?;
+                if text(piece, "copy.piece", "kind")? != "source" {
+                    return Err(truth_reject(
+                        "copy.piece",
+                        "el fragmento vigente no procede de la referencia",
+                    ));
+                }
+                let (piece_start, piece_end, piece_length) = read_source_interval(
+                    piece
+                        .get("source")
+                        // Inalcanzable: el `exact_object` de arriba ya exigió esta clave, de modo
+                        // que `get` nunca devuelve `None`. Ninguna prueba la ejercita.
+                        .ok_or_else(|| truth_reject("copy.piece", "sin source"))?,
+                    &identity,
+                )?;
+                if (piece_start, piece_end, piece_length)
+                    != (*expected_start, *expected_end, sequence_length)
+                {
+                    return Err(truth_reject(
+                        "copy.piece",
+                        "el fragmento vigente no cubre la misma secuencia",
+                    ));
+                }
+                let listed = piece
+                    .get("snps")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| truth_reject("copy.piece", "snps no es una lista"))?;
+                if listed.len() != members.len() {
+                    return Err(truth_reject(
+                        "copy.piece",
+                        "el fragmento vigente y las modificaciones no traen los mismos SNP",
+                    ));
+                }
+                for (value, member) in listed.iter().zip(members) {
+                    let snp = exact_object(
+                        value,
+                        "copy.piece.snp",
+                        &[
+                            "event_id",
+                            "position",
+                            "reference",
+                            "alternate",
+                            "provenance",
+                        ],
+                    )?;
+                    let site_id = text(snp, "copy.piece.snp", "event_id")?;
+                    let expected = &snps[*member];
+                    let published = AlleleShape::Snp {
+                        reference: single_base(snp, "copy.piece.snp", "reference")?,
+                        alternate: single_base(snp, "copy.piece.snp", "alternate")?,
+                    };
+                    if site_id != expected.site_id
+                        || number(snp, "copy.piece.snp", "position")? + 1
+                            != expected.position_1based
+                        || published != expected.shape
+                    {
+                        return Err(truth_reject(
+                            "copy.piece.snp",
+                            "el fragmento vigente y las modificaciones describen alelos distintos",
+                        ));
+                    }
+                    if read_snp_provenance(snp, &site_id, &population_id, &matrix_source_id)?
+                        != haplotype_ids[*member]
+                    {
+                        return Err(truth_reject(
+                            "copy.piece.snp",
+                            "el fragmento vigente no repite la procedencia de su modificación",
+                        ));
+                    }
+                }
+            }
+            None => {
+                let piece = exact_object(value, "copy.piece", &["kind", "bases", "provenance"])?;
+                let member = members[0];
+                let expected = &snps[member];
+                let published = AlleleShape::Insertion {
+                    bases: text(piece, "copy.piece", "bases")?,
+                };
+                if text(piece, "copy.piece", "kind")? != "inserted" || published != expected.shape {
+                    return Err(truth_reject(
+                        "copy.piece",
+                        "el fragmento insertado no es la inserción de su modificación",
+                    ));
+                }
+                if read_snp_provenance(piece, &expected.site_id, &population_id, &matrix_source_id)?
+                    != haplotype_ids[member]
+                {
+                    return Err(truth_reject(
+                        "copy.piece",
+                        "el fragmento insertado no repite la procedencia de su modificación",
+                    ));
+                }
+            }
         }
     }
 
+    // El historial conserva solo los SNP (DTC-107): un *indel* fundador es
+    // una modificación heredada que, como permite DTC-061 («no duplica
+    // obligatoriamente»), no se repite en el historial.
     let history = object
         .get("history")
         .and_then(Value::as_array)
         .ok_or_else(|| truth_reject("copy", "history no es una lista"))?;
-    if history.len() != snps.len() {
+    let snp_members: Vec<usize> = (0..snps.len())
+        .filter(|index| matches!(snps[*index].shape, AlleleShape::Snp { .. }))
+        .collect();
+    if history.len() != snp_members.len() {
         return Err(truth_reject(
             "copy.history",
             "el historial no coincide con las modificaciones",
         ));
     }
-    for (position, value) in history.iter().enumerate() {
+    for (value, member) in history.iter().zip(&snp_members) {
         let event = exact_object(
             value,
             "copy.history",
@@ -2320,7 +2589,7 @@ fn read_truth_copy(value: &Value, header: &TruthHeader) -> Checked<TruthCopy> {
             return Err(truth_reject("copy.history", "F5 solo publica hitos SNP"));
         }
         let site_id = text(event, "copy.history", "event_id")?;
-        let expected = &snps[position];
+        let expected = &snps[*member];
         if site_id != expected.site_id
             || number(event, "copy.history", "position")? + 1 != expected.position_1based
         {
@@ -2330,7 +2599,7 @@ fn read_truth_copy(value: &Value, header: &TruthHeader) -> Checked<TruthCopy> {
             ));
         }
         if read_snp_provenance(event, &site_id, &population_id, &matrix_source_id)?
-            != haplotype_ids[position]
+            != haplotype_ids[*member]
         {
             return Err(truth_reject(
                 "copy.history",
@@ -2361,8 +2630,8 @@ pub struct F5RecountedLocus {
     site_id: String,
     sequence_id: String,
     position_1based: u64,
-    reference_base: char,
-    alternate_base: char,
+    reference_allele: String,
+    alternate_allele: String,
     individual_count: u64,
     counts: Vec<u64>,
     frequencies: Vec<f64>,
@@ -2389,13 +2658,16 @@ impl F5RecountedLocus {
     pub const fn position_1based(&self) -> u64 {
         self.position_1based
     }
+    /// `ref` del locus: una base en un SNP, la forma VCF anclada en un sitio
+    /// *indel* (DTC-107).
     #[must_use]
-    pub const fn reference_base(&self) -> char {
-        self.reference_base
+    pub fn reference_allele(&self) -> &str {
+        &self.reference_allele
     }
+    /// `alt` del locus, con la misma convención que `reference_allele`.
     #[must_use]
-    pub const fn alternate_base(&self) -> char {
-        self.alternate_base
+    pub fn alternate_allele(&self) -> &str {
+        &self.alternate_allele
     }
     #[must_use]
     pub const fn individual_count(&self) -> u64 {
@@ -2462,12 +2734,15 @@ impl F5Man70Recount {
     }
 }
 
+/// `case_id` de DTC-061 reimplementado. La clave de alelos es
+/// `REF,SNP:<base>` en un SNP y, en un sitio *indel* (DTC-107),
+/// `REF,INS:<SITE_>:<bases>` o `REF,DEL:<SITE_>:<inicio>:<fin>`.
 fn case_id_oracle(
     population_id: &str,
     individual_id: &str,
     sequence_id: &str,
     position_1based: u64,
-    alternate_base: char,
+    allele_key: &str,
 ) -> String {
     let mut hasher = Sha256::new();
     for value in [
@@ -2475,7 +2750,7 @@ fn case_id_oracle(
         individual_id,
         sequence_id,
         &position_1based.to_string(),
-        &format!("REF,SNP:{alternate_base}"),
+        allele_key,
     ] {
         hasher.update(value.as_bytes());
         hasher.update([0]);
@@ -2718,8 +2993,8 @@ pub fn recount_f5_man70(truth_path: &Path) -> Checked<F5Man70Recount> {
                         site_id: placed.site_id.clone(),
                         sequence_id: placed.sequence_id.clone(),
                         position_1based: placed.position_1based,
-                        reference_base: placed.reference_base,
-                        alternate_base: placed.alternate_base,
+                        reference_allele: placed.reference_allele.clone(),
+                        alternate_allele: placed.alternate_allele.clone(),
                         individual_count: population.individual_count,
                         counts: vec![0; usize::from(ploidy) + 1],
                         frequencies: Vec::new(),
@@ -2737,8 +3012,8 @@ pub fn recount_f5_man70(truth_path: &Path) -> Checked<F5Man70Recount> {
                 if locus.site_id != placed.site_id
                     || locus.sequence_id != placed.sequence_id
                     || locus.position_1based != placed.position_1based
-                    || locus.reference_base != placed.reference_base
-                    || locus.alternate_base != placed.alternate_base
+                    || locus.reference_allele != placed.reference_allele
+                    || locus.alternate_allele != placed.alternate_allele
                     || locus.block_id != placed.block_id
                 {
                     return Err(truth_reject(
@@ -2830,8 +3105,8 @@ struct PlacedGenotype {
     sequence_id: String,
     individual_id: String,
     position_1based: u64,
-    reference_base: char,
-    alternate_base: char,
+    reference_allele: String,
+    alternate_allele: String,
     alternate_dosage: u64,
 }
 
@@ -2866,8 +3141,12 @@ fn recount_genotype(
             "f5_locus",
         ],
     )?;
-    if text(object, "genotype", "case_kind")? != "snp" {
-        return Err(truth_reject("genotype", "F5 solo publica casos SNP"));
+    let case_kind = text(object, "genotype", "case_kind")?;
+    if case_kind != "snp" && case_kind != "indel" {
+        return Err(truth_reject(
+            "genotype",
+            "F5 solo publica casos SNP o indel",
+        ));
     }
     let reference_id = text(object, "genotype", "reference_id")?;
     if reference_id != header.reference_id {
@@ -2888,12 +3167,6 @@ fn recount_genotype(
     )?;
     let start = number(locus, "genotype.locus", "start")?;
     let end = number(locus, "genotype.locus", "end")?;
-    if end != start + 1 {
-        return Err(truth_reject(
-            "genotype.locus",
-            "el locus SNP no mide una base",
-        ));
-    }
     let sequence_id = text(locus, "genotype.locus", "sequence_id")?;
     let f5_locus = exact_object(
         object
@@ -2907,12 +3180,42 @@ fn recount_genotype(
     let population_id = text(f5_locus, "genotype.f5_locus", "population_id")?;
     let block_id = text(f5_locus, "genotype.f5_locus", "block_id")?;
     let site_id = text(f5_locus, "genotype.f5_locus", "site_id")?;
-    let reference_base = single_base(f5_locus, "genotype.f5_locus", "ref")?;
-    let alternate_base = single_base(f5_locus, "genotype.f5_locus", "alt")?;
-    if reference_base == alternate_base {
+    let reference_allele = anchored_allele(f5_locus, "genotype.f5_locus", "ref")?;
+    let alternate_allele = anchored_allele(f5_locus, "genotype.f5_locus", "alt")?;
+    if reference_allele == alternate_allele {
         return Err(truth_reject(
             "genotype.f5_locus",
             "f5_locus repite el alelo",
+        ));
+    }
+    if (reference_allele.len() > 1 || alternate_allele.len() > 1)
+        && (reference_allele.len() > 1 && alternate_allele.len() > 1
+            || reference_allele.as_bytes()[0] != alternate_allele.as_bytes()[0])
+    {
+        return Err(truth_reject(
+            "genotype.f5_locus",
+            "ref/alt no son un SNP ni un indel anclado",
+        ));
+    }
+    // El locus y la clase del caso se deducen de `ref`/`alt`, con la regla de
+    // `schemas/truth-v4.md` (DTC-107): un SNP ocupa su base; una inserción es
+    // el punto vacío detrás del ancla; una deleción, las bases que quita.
+    let shape = allele_shape(&reference_allele, &alternate_allele);
+    let (expected_kind, position_1based, expected_end) = match &shape {
+        AlleleShape::Snp { .. } => ("snp", start + 1, start + 1),
+        AlleleShape::Insertion { .. } => ("indel", start, start),
+        AlleleShape::Deletion { length } => ("indel", start, start + length),
+    };
+    if case_kind != expected_kind {
+        return Err(truth_reject(
+            "genotype",
+            "case_kind no es la clase que ref/alt describen",
+        ));
+    }
+    if end != expected_end || position_1based == 0 {
+        return Err(truth_reject(
+            "genotype.locus",
+            "el locus no es el que ref/alt fijan en la referencia",
         ));
     }
     let population = header.population(&population_id).ok_or_else(|| {
@@ -2937,9 +3240,37 @@ fn recount_genotype(
             "reference" => {
                 exact_object(allele, "genotype.allele", &["kind"])?;
             }
-            "snp" => {
-                let snp = exact_object(allele, "genotype.allele", &["kind", "base"])?;
-                if single_base(snp, "genotype.allele", "base")? != alternate_base {
+            "snp" | "insertion" | "deletion" => {
+                let typed = match kind {
+                    "snp" => {
+                        let snp = exact_object(allele, "genotype.allele", &["kind", "base"])?;
+                        let base = single_base(snp, "genotype.allele", "base")?;
+                        matches!(shape, AlleleShape::Snp { alternate, .. } if alternate == base)
+                    }
+                    "insertion" => {
+                        let insertion = exact_object(
+                            allele,
+                            "genotype.allele",
+                            &["kind", "event_id", "bases"],
+                        )?;
+                        text(insertion, "genotype.allele", "event_id")? == site_id
+                            && AlleleShape::Insertion {
+                                bases: text(insertion, "genotype.allele", "bases")?,
+                            } == shape
+                    }
+                    _ => {
+                        let deletion = exact_object(
+                            allele,
+                            "genotype.allele",
+                            &["kind", "event_id", "start", "end"],
+                        )?;
+                        text(deletion, "genotype.allele", "event_id")? == site_id
+                            && matches!(shape, AlleleShape::Deletion { .. })
+                            && number(deletion, "genotype.allele", "start")? == start
+                            && number(deletion, "genotype.allele", "end")? == end
+                    }
+                };
+                if !typed {
                     return Err(truth_reject(
                         "genotype.allele",
                         "el alelo tipado no es el ALT del locus",
@@ -3076,12 +3407,17 @@ fn recount_genotype(
     }
 
     let declared_case = text(object, "genotype", "case_id")?;
+    let allele_key = match &shape {
+        AlleleShape::Snp { alternate, .. } => format!("REF,SNP:{alternate}"),
+        AlleleShape::Insertion { bases } => format!("REF,INS:{site_id}:{bases}"),
+        AlleleShape::Deletion { .. } => format!("REF,DEL:{site_id}:{start}:{end}"),
+    };
     let expected_case = case_id_oracle(
         &population_id,
         &individual_id,
         &sequence_id,
-        start + 1,
-        alternate_base,
+        position_1based,
+        &allele_key,
     );
     if declared_case != expected_case {
         return Err(truth_reject(
@@ -3096,9 +3432,9 @@ fn recount_genotype(
         site_id,
         sequence_id,
         individual_id,
-        position_1based: start + 1,
-        reference_base,
-        alternate_base,
+        position_1based,
+        reference_allele,
+        alternate_allele,
         alternate_dosage: from_carriers[alternate_index],
     })
 }
@@ -3128,8 +3464,54 @@ struct BlockRow {
 struct SiteRow {
     site_id: String,
     position_1based: u64,
-    reference_base: char,
-    alternate_base: char,
+    /// `ref` y `alt` publicados: una base cada uno en un SNP; la forma VCF
+    /// anclada en un sitio *indel* (DTC-107).
+    reference_allele: String,
+    alternate_allele: String,
+}
+
+impl SiteRow {
+    /// La forma del alelo alternativo que una copia portadora lleva.
+    fn shape(&self) -> AlleleShape {
+        allele_shape(&self.reference_allele, &self.alternate_allele)
+    }
+}
+
+/// Forma de un alelo alternativo, deducida de `ref`/`alt` anclados.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum AlleleShape {
+    Snp {
+        reference: char,
+        alternate: char,
+    },
+    /// Bases insertadas detrás del ancla.
+    Insertion {
+        bases: String,
+    },
+    /// Bases quitadas detrás del ancla.
+    Deletion {
+        length: u64,
+    },
+}
+
+/// Deduce la forma de `ref`/`alt`, que el lector ya validó: o dos bases, o
+/// un ancla común y un lado más largo.
+fn allele_shape(reference: &str, alternate: &str) -> AlleleShape {
+    let anchor = reference.chars().next().unwrap_or('N');
+    if reference.len() == 1 && alternate.len() == 1 {
+        AlleleShape::Snp {
+            reference: anchor,
+            alternate: alternate.chars().next().unwrap_or('N'),
+        }
+    } else if reference.len() == 1 {
+        AlleleShape::Insertion {
+            bases: alternate[1..].to_owned(),
+        }
+    } else {
+        AlleleShape::Deletion {
+            length: reference.len() as u64 - 1,
+        }
+    }
 }
 
 /// Geometría reconstruida desde `f5-block-layout.tsv` y `f5-sites.tsv`.
@@ -3198,6 +3580,7 @@ fn read_layout(
     oracle: &IdOracle,
     subseeds: &SubseedOracle,
     bounds: &F5DeclaredBounds,
+    indel_sites_declared: bool,
 ) -> Checked<Geometry> {
     let path = F5_TSV_CONTRACTS[BLOCK_LAYOUT].path();
     let mut cursor = TsvCursor::open(open_artifact(payload_root, path)?, BLOCK_LAYOUT)?;
@@ -3394,31 +3777,64 @@ fn read_layout(
                 "las posiciones no crecen dentro del bloque",
             ));
         }
-        let reference_base = cursor.base(F5OracleCause::Site, 5)?;
-        let alternate_base = cursor.base(F5OracleCause::Site, 6)?;
-        if reference_base == alternate_base {
-            return Err(reject(
-                F5OracleCause::Site,
-                path,
-                "alleles",
-                "un sitio bialélico repite su alelo",
-            ));
-        }
-        // El ALT no se cree: lo sortea `site_alt` entre las tres bases
-        // distintas de REF y sus tres componentes están publicados.
-        let expected_alternate =
-            subseeds.alternate_base(&block.block_id, cursor.field(2), reference_base)?;
-        if alternate_base != expected_alternate {
-            return Err(reject(
-                F5OracleCause::Site,
-                path,
-                "alt",
-                format!(
-                    "el sitio {} publica {alternate_base} y su selector normativo sortea {expected_alternate}",
-                    cursor.field(2)
-                ),
-            ));
-        }
+        let (reference_allele, alternate_allele) = if indel_sites_declared {
+            // Con `indel_sites` (DTC-107) `ref`/`alt` son cadenas ancladas:
+            // dos bases, o un ancla común y un lado más largo. La clase y la
+            // forma se rederivan después, contra la referencia, en
+            // `audit_indel_sites`, que también rederiva el ALT de los SNP.
+            let reference = cursor.allele(F5OracleCause::Site, 5)?;
+            let alternate = cursor.allele(F5OracleCause::Site, 6)?;
+            if reference == alternate {
+                return Err(reject(
+                    F5OracleCause::Site,
+                    path,
+                    "alleles",
+                    "un sitio bialélico repite su alelo",
+                ));
+            }
+            if (reference.len() > 1 || alternate.len() > 1)
+                && (reference.len() > 1 && alternate.len() > 1
+                    || reference.as_bytes()[0] != alternate.as_bytes()[0])
+            {
+                return Err(reject(
+                    F5OracleCause::Site,
+                    path,
+                    "alleles",
+                    format!(
+                        "el sitio {} publica {reference}/{alternate}, que no es un SNP ni un indel anclado",
+                        cursor.field(2)
+                    ),
+                ));
+            }
+            (reference, alternate)
+        } else {
+            let reference_base = cursor.base(F5OracleCause::Site, 5)?;
+            let alternate_base = cursor.base(F5OracleCause::Site, 6)?;
+            if reference_base == alternate_base {
+                return Err(reject(
+                    F5OracleCause::Site,
+                    path,
+                    "alleles",
+                    "un sitio bialélico repite su alelo",
+                ));
+            }
+            // El ALT no se cree: lo sortea `site_alt` entre las tres bases
+            // distintas de REF y sus tres componentes están publicados.
+            let expected_alternate =
+                subseeds.alternate_base(&block.block_id, cursor.field(2), reference_base)?;
+            if alternate_base != expected_alternate {
+                return Err(reject(
+                    F5OracleCause::Site,
+                    path,
+                    "alt",
+                    format!(
+                        "el sitio {} publica {alternate_base} y su selector normativo sortea {expected_alternate}",
+                        cursor.field(2)
+                    ),
+                ));
+            }
+            (reference_base.to_string(), alternate_base.to_string())
+        };
         if slot.len() as u64 >= bounds.site_bound_per_block {
             return Err(resource_reject(
                 path,
@@ -3431,8 +3847,8 @@ fn read_layout(
         slot.push(SiteRow {
             site_id: cursor.field(2).to_owned(),
             position_1based: position,
-            reference_base,
-            alternate_base,
+            reference_allele,
+            alternate_allele,
         });
     }
     if sites.iter().any(Vec::is_empty) {
@@ -3455,6 +3871,376 @@ fn read_layout(
         layout_rows,
         site_rows,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Sitios indel (DTC-107): clase, forma y longitud rederivadas
+// ---------------------------------------------------------------------------
+
+/// Bernoulli DTC-089 reimplementado: los extremos no consumen; si no, los 53
+/// bits altos de una palabra se comparan con `floor(p · 2^53)`.
+fn oracle_bernoulli(rng: &mut ChaCha12Rng, probability: f64) -> bool {
+    if probability <= 0.0 {
+        return false;
+    }
+    if probability >= 1.0 {
+        return true;
+    }
+    let threshold = (probability * FIFTY_THREE_BIT_BOUND as f64).floor() as u64;
+    (rng.next_u64() >> 11) < threshold
+}
+
+/// Categórica de la longitud de un sitio *indel*, transcrita de DTC-107: los
+/// pesos nulos no cuentan; una sola alternativa no consume; si no, `U53` por
+/// el total compensado y el primer prefijo compensado que lo supera, con el
+/// último positivo como residuo. `None` si no hay ningún peso positivo.
+fn oracle_categorical(rng: &mut ChaCha12Rng, weights: &[f64]) -> Option<usize> {
+    let positive: Vec<usize> = (0..weights.len())
+        .filter(|index| weights[*index] > 0.0)
+        .collect();
+    let last = *positive.last()?;
+    if positive.len() == 1 {
+        return Some(last);
+    }
+    let total = neumaier_total(positive.iter().map(|index| weights[*index]));
+    let threshold = uniform_53(rng) * total;
+    let mut prefix = Neumaier::default();
+    for index in positive {
+        prefix.add(weights[index]);
+        if threshold < prefix.total() {
+            return Some(index);
+        }
+    }
+    Some(last)
+}
+
+/// La geométrica truncada `p (1 − p)^(k − 1)`, `k = 1..=max_length`, por
+/// productos sucesivos.
+fn oracle_geometric(p: f64, max_length: u64) -> Vec<f64> {
+    let mut weights = Vec::new();
+    let mut weight = p;
+    for _ in 0..max_length {
+        weights.push(weight);
+        weight *= 1.0 - p;
+    }
+    weights
+}
+
+/// Bases de referencia pedidas por secuencia: posiciones 1-based ordenadas y
+/// la base leída en cada una.
+type ReferenceRequests = BTreeMap<String, (Vec<u64>, Vec<u8>)>;
+
+/// Relee el FASTA sellado **con su propio lector**, sin llamar al del
+/// productor: un estado por byte —cabecera, salto de línea, base—, la huella
+/// de todo el fichero y solo las bases pedidas. Exige que la huella sea la
+/// declarada y que cada base pedida exista.
+fn oracle_reference_bases(
+    path: &Path,
+    expected_sha256: &str,
+    requests: &mut ReferenceRequests,
+) -> Checked<BTreeMap<String, u64>> {
+    let mut lengths = BTreeMap::new();
+    let file = File::open(path).map_err(|error| {
+        reject(
+            F5OracleCause::ArtifactMissing,
+            "reference",
+            "path",
+            format!("{}: {error}", path.display()),
+        )
+    })?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 65_536];
+    let mut at_line_start = true;
+    let mut in_header = false;
+    let mut header = Vec::new();
+    let mut header_done = false;
+    let mut current: Option<String> = None;
+    let mut position = 0_u64;
+    let mut cursor = 0_usize;
+    loop {
+        // Alcanzable: una ruta que es un directorio se abre y falla al leer
+        // («referencia que es un directorio», en el corpus de sitios indel).
+        let read = reader.read(&mut buffer).map_err(|error| {
+            reject(
+                F5OracleCause::ArtifactMissing,
+                "reference",
+                "read",
+                error.to_string(),
+            )
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        for byte in &buffer[..read] {
+            if in_header {
+                if *byte == b'\n' {
+                    if let Some(previous) = current.take() {
+                        lengths.insert(previous, position);
+                    }
+                    current = Some(String::from_utf8_lossy(&header).into_owned());
+                    header.clear();
+                    header_done = false;
+                    in_header = false;
+                    at_line_start = true;
+                    position = 0;
+                    cursor = 0;
+                } else if byte.is_ascii_whitespace() {
+                    header_done = true;
+                } else if !header_done {
+                    header.push(*byte);
+                }
+                continue;
+            }
+            if at_line_start && *byte == b'>' {
+                in_header = true;
+                at_line_start = false;
+                continue;
+            }
+            if *byte == b'\n' {
+                at_line_start = true;
+                continue;
+            }
+            if *byte == b'\r' {
+                continue;
+            }
+            at_line_start = false;
+            position += 1;
+            if let Some((positions, bases)) = current.as_ref().and_then(|id| requests.get_mut(id))
+                && positions.get(cursor) == Some(&position)
+            {
+                bases[cursor] = byte.to_ascii_uppercase();
+                cursor += 1;
+            }
+        }
+    }
+    if let Some(last) = current.take() {
+        lengths.insert(last, position);
+    }
+    let observed = format!("{:x}", hasher.finalize());
+    if observed != expected_sha256 {
+        return Err(reject(
+            F5OracleCause::Link,
+            "reference",
+            "sha256",
+            format!(
+                "la referencia releída mide {observed} y la declaración sella {expected_sha256}"
+            ),
+        ));
+    }
+    if requests.values().any(|(_, bases)| bases.contains(&0)) {
+        return Err(reject(
+            F5OracleCause::Site,
+            "reference",
+            "position_1based",
+            "un sitio pide una base que la referencia no tiene",
+        ));
+    }
+    Ok(lengths)
+}
+
+/// **Clase, forma y longitud de cada sitio, rederivadas** (DTC-107).
+///
+/// Para cada sitio, en el orden de su bloque: su ventana es lo que cabe sin
+/// tocar el sitio siguiente ni salirse del bloque, acotada por `max_length`;
+/// sus bases salen del FASTA releído. Con ellas se rehace lo que el productor
+/// sorteó —`site_class`, y en un sitio *indel* `site_indel_shape`: inserción
+/// o deleción, longitud y contenido— y se exige que `ref`/`alt` publicados
+/// sean exactamente eso. Un sitio cuya deleción no cabe queda como SNP y su
+/// ALT es el de `site_alt`. Los tres recuentos se comparan con los
+/// declarados. Es una transcripción, con la salvedad de independencia que
+/// DTC-089 ya declara para H.
+#[allow(clippy::too_many_lines)]
+fn audit_indel_sites(
+    declaration: &F5PackageDeclaration,
+    geometry: &Geometry,
+    subseeds: &SubseedOracle,
+) -> Checked<()> {
+    let Some(declared) = &declaration.indel_sites else {
+        return Ok(());
+    };
+    let path = F5_TSV_CONTRACTS[SITES].path();
+    if !(0.0..=1.0).contains(&declared.site_fraction)
+        || !(0.0..=1.0).contains(&declared.insertion_fraction)
+        || !(declared.length_geometric_p > 0.0 && declared.length_geometric_p <= 1.0)
+        || !(1..=ORACLE_INDEL_MAX_LENGTH_CEILING).contains(&declared.max_length)
+    {
+        return Err(reject(
+            F5OracleCause::Site,
+            "effective-config.json#/f5/indel_sites",
+            "indel_sites",
+            "los parámetros declarados salen de su dominio",
+        ));
+    }
+    // Ventanas: lo que cabe detrás de cada ancla.
+    let mut windows: Vec<Vec<u64>> = Vec::with_capacity(geometry.blocks.len());
+    let mut requests: ReferenceRequests = BTreeMap::new();
+    for (block, sites) in geometry.blocks.iter().zip(&geometry.sites) {
+        let mut block_windows = Vec::with_capacity(sites.len());
+        let entry = requests.entry(block.sequence_id.clone()).or_default();
+        for (index, site) in sites.iter().enumerate() {
+            let fits = sites
+                .get(index + 1)
+                .map_or(block.end_1based - site.position_1based, |next| {
+                    next.position_1based - site.position_1based - 1
+                });
+            let window = fits.min(declared.max_length);
+            block_windows.push(window);
+            for offset in 0..=window {
+                entry.0.push(site.position_1based + offset);
+            }
+        }
+        windows.push(block_windows);
+    }
+    for (positions, bases) in requests.values_mut() {
+        positions.sort_unstable();
+        positions.dedup();
+        *bases = vec![0; positions.len()];
+    }
+    let sequence_lengths = oracle_reference_bases(
+        &declared.reference_path,
+        &declaration.reference_sha256,
+        &mut requests,
+    )?;
+    let base_at = |sequence_id: &str, position: u64| -> u8 {
+        requests
+            .get(sequence_id)
+            .and_then(|(positions, bases)| {
+                positions
+                    .binary_search(&position)
+                    .ok()
+                    .map(|index| bases[index])
+            })
+            .unwrap_or(0)
+    };
+    let geometric = oracle_geometric(declared.length_geometric_p, declared.max_length);
+    let (mut insertions, mut deletions, mut fallbacks) = (0_u64, 0_u64, 0_u64);
+    for ((block, sites), block_windows) in geometry.blocks.iter().zip(&geometry.sites).zip(&windows)
+    {
+        for (site, window) in sites.iter().zip(block_windows) {
+            let anchor = base_at(&block.sequence_id, site.position_1based);
+            let published = (
+                site.reference_allele.as_str(),
+                site.alternate_allele.as_str(),
+            );
+            if site.reference_allele.as_bytes()[0] != anchor {
+                return Err(reject(
+                    F5OracleCause::Site,
+                    path,
+                    "ref",
+                    format!(
+                        "el sitio {} publica REF {} y la referencia tiene {} en su ancla",
+                        site.site_id,
+                        site.reference_allele,
+                        char::from(anchor)
+                    ),
+                ));
+            }
+            // Un indel nunca toca la última base de la secuencia
+            // (REQ-IND-40, REQ-IND-41): la ventana pedida se acota aquí, con
+            // la longitud que este lector midió, y una inserción no cabe en un
+            // ancla que sea esa última base.
+            let sequence_length = sequence_lengths
+                .get(&block.sequence_id)
+                .copied()
+                .unwrap_or(0);
+            let window = (*window).min(
+                sequence_length
+                    .saturating_sub(1)
+                    .saturating_sub(site.position_1based),
+            );
+            let insertion_fits = site.position_1based < sequence_length;
+            let window_bases: Vec<u8> = (1..=window)
+                .map(|offset| base_at(&block.sequence_id, site.position_1based + offset))
+                .collect();
+            let mut class = subseeds.site_stream(&block.block_id, &site.site_id, "site_class")?;
+            let mut expected: Option<(String, String)> = None;
+            if oracle_bernoulli(&mut class, declared.site_fraction) {
+                let mut shape =
+                    subseeds.site_stream(&block.block_id, &site.site_id, "site_indel_shape")?;
+                let anchor_text = char::from(anchor).to_string();
+                let insertion = oracle_bernoulli(&mut shape, declared.insertion_fraction);
+                if insertion && !insertion_fits {
+                    fallbacks += 1;
+                } else if insertion {
+                    // Inalcanzable porque: el dominio de arriba exige `p > 0` y
+                    // `max_length >= 1`, y el primer peso de la geométrica es `p`.
+                    let length = oracle_categorical(&mut shape, &geometric).ok_or_else(|| {
+                        catalog_reject("la geométrica declarada no tiene ningún peso positivo")
+                    })? + 1;
+                    let mut alternate = anchor_text.clone();
+                    for _ in 1..length {
+                        alternate.push(['A', 'C', 'G', 'T'][uniform_index(&mut shape, 4) as usize]);
+                    }
+                    let others: Vec<char> = ['A', 'C', 'G', 'T']
+                        .into_iter()
+                        .filter(|base| *base != char::from(anchor))
+                        .collect();
+                    alternate.push(others[uniform_index(&mut shape, 3) as usize]);
+                    insertions += 1;
+                    expected = Some((anchor_text, alternate));
+                } else {
+                    let weights: Vec<f64> = geometric
+                        .iter()
+                        .zip(&window_bases)
+                        .map(|(weight, base)| if *base == anchor { 0.0 } else { *weight })
+                        .collect();
+                    match oracle_categorical(&mut shape, &weights) {
+                        Some(index) => {
+                            let mut reference = anchor_text.clone();
+                            reference.extend(
+                                window_bases[..=index].iter().map(|base| char::from(*base)),
+                            );
+                            deletions += 1;
+                            expected = Some((reference, anchor_text));
+                        }
+                        None => fallbacks += 1,
+                    }
+                }
+            }
+            let expected = match expected {
+                Some(alleles) => alleles,
+                None => {
+                    let alternate = subseeds.alternate_base(
+                        &block.block_id,
+                        &site.site_id,
+                        char::from(anchor),
+                    )?;
+                    (char::from(anchor).to_string(), alternate.to_string())
+                }
+            };
+            if (expected.0.as_str(), expected.1.as_str()) != published {
+                return Err(reject(
+                    F5OracleCause::Site,
+                    path,
+                    "alleles",
+                    format!(
+                        "el sitio {} publica {}/{} y su clase, forma y longitud normativas dan {}/{}",
+                        site.site_id, published.0, published.1, expected.0, expected.1
+                    ),
+                ));
+            }
+        }
+    }
+    if (insertions, deletions, fallbacks)
+        != (
+            declared.insertions,
+            declared.deletions,
+            declared.snp_fallbacks,
+        )
+    {
+        return Err(reject(
+            F5OracleCause::Site,
+            "effective-config.json#/f5/indel_sites",
+            "counts",
+            format!(
+                "se declaran {}/{}/{} inserciones, deleciones y SNP por no caber, y los sitios rederivados dan {insertions}/{deletions}/{fallbacks}",
+                declared.insertions, declared.deletions, declared.snp_fallbacks
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Crea las `N_pop * B` unidades vacías, en la clave publicada.
@@ -4936,8 +5722,7 @@ fn close_copy_group(
                     CopySnp {
                         site_id: site.site_id.clone(),
                         position_1based: site.position_1based,
-                        reference_base: site.reference_base,
-                        alternate_base: site.alternate_base,
+                        shape: site.shape(),
                     },
                     row.haplotype_id.clone(),
                 ));
@@ -5846,7 +6631,14 @@ pub fn audit_f5_package(
     audit_normalizations(declaration)?;
     let output_bytes = audit_links(payload_root, declaration)?;
 
-    let geometry = read_layout(payload_root, &ids, &subseeds, &declaration.bounds)?;
+    let geometry = read_layout(
+        payload_root,
+        &ids,
+        &subseeds,
+        &declaration.bounds,
+        declaration.indel_sites.is_some(),
+    )?;
+    audit_indel_sites(declaration, &geometry, &subseeds)?;
     let by_id = sites_by_id(&geometry);
     let mut units = build_units(declaration, &geometry);
     let attempt_rows = read_attempts(payload_root, declaration, &geometry, &mut units)?;
@@ -6156,8 +6948,8 @@ fn build_summaries(
                 || locus.site_id != site.site_id
                 || locus.sequence_id != geometry.blocks[unit.block_index as usize].sequence_id
                 || locus.position_1based != site.position_1based
-                || locus.reference_base != site.reference_base
-                || locus.alternate_base != site.alternate_base
+                || locus.reference_allele != site.reference_allele
+                || locus.alternate_allele != site.alternate_allele
                 || locus.individual_count != census.individual_count
             {
                 return Err(reject(

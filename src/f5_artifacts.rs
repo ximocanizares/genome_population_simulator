@@ -83,7 +83,7 @@ use crate::f5_founders::{
     F5BlockAssignment, F5FounderAssignment, F5FounderIdentities, f5_haplotype_alleles,
 };
 use crate::f5_haplotypes::{F5AlleleMatrix, f5_block_haplotype_weights};
-use crate::f5_layout::{F5LayoutBlock, F5PhysicalLayout};
+use crate::f5_layout::{F5LayoutBlock, F5PhysicalLayout, F5SiteIndel};
 use crate::f5_preflight::{
     F5_DEFAULT_MAX_HAPLOTYPE_ATTEMPTS, F5_DEFAULT_MAX_SWAP_PROPOSALS, F5OtherResources,
     SealedF5Admission,
@@ -94,7 +94,7 @@ use crate::identity::{
     SequenceId,
 };
 use crate::publication::ExecutionWorkspace;
-use crate::truth_projection::case_id;
+use crate::truth_projection::case_id_from_allele_key;
 use crate::truth_schema::{
     TRUTH_COORDINATE_CONVENTION, TRUTH_DOCUMENT_KIND, TruthAllele, TruthSourceKind,
 };
@@ -1009,8 +1009,10 @@ fn write_sites(
                 {
                     return Err(internal(config, "un sitio cae fuera de su bloque"));
                 }
-                let reference = canonical_base(config, site.reference_base())?;
-                let alternate = canonical_base(config, site.alternate_base())?;
+                // Desde DTC-107 `ref` y `alt` son cadenas en la forma VCF
+                // anclada; un SNP sigue publicando una base en cada una.
+                let reference = canonical_allele(config, site.reference_allele())?;
+                let alternate = canonical_allele(config, site.alternate_allele())?;
                 if reference == alternate {
                     return Err(internal(
                         config,
@@ -1346,14 +1348,25 @@ fn write_attempts(
 // `f5-founders.tsv` y `truth.jsonl` v2: una sola pasada de asignaciones
 // ---------------------------------------------------------------------------
 
-/// Un SNP que una copia lleva, tal como la proyección lo publica tres veces
-/// —modificación del segmento, SNP vigente del fragmento e hito del historial—.
+/// Un alelo alternativo que una copia lleva. Un SNP se publica tres veces
+/// —modificación del segmento, SNP vigente del fragmento e hito del
+/// historial—; un *indel* (DTC-107) dos: modificación del segmento y corte o
+/// fragmento insertado de los fragmentos vigentes.
 struct CopySnp {
     position_1based: u64,
     reference_base: &'static str,
     alternate_base: &'static str,
+    indel: Option<CopyIndel>,
     site_id: F5SiteId,
     haplotype_id: F5HaplotypeId,
+}
+
+/// La forma *indel* de un alelo de copia, en coordenadas de la referencia.
+enum CopyIndel {
+    /// Bases insertadas detrás del ancla.
+    Insertion(String),
+    /// Número de bases quitadas detrás del ancla.
+    Deletion(u64),
 }
 
 /// La copia cuyo registro se está componiendo.
@@ -1601,6 +1614,7 @@ fn collect_copy_snps(
                 position_1based: site.position_1based(),
                 reference_base: canonical_base(config, site.reference_base())?,
                 alternate_base: canonical_base(config, site.alternate_base())?,
+                indel: copy_indel(config, site.indel())?,
                 site_id: site.site_id().clone(),
                 haplotype_id: haplotype_id.clone(),
             });
@@ -1659,31 +1673,31 @@ fn flush_copy(
     let sequence_id = copy.sequence_id.as_str();
     let population_id = copy.population_id.as_str();
 
-    put(writer, br#"{"current_pieces":[{"kind":"source","snps":["#)?;
-    for (index, snp) in stream.snps.iter().enumerate() {
-        if index > 0 {
-            put(writer, b",")?;
-        }
-        put(writer, br#"{"alternate":"#)?;
-        put_string(writer, snp.alternate_base)?;
-        put(writer, br#","event_id":"#)?;
-        put_string(writer, snp.site_id.as_str())?;
-        put(writer, br#","position":"#)?;
-        put_number(writer, snp.position_1based - 1)?;
-        put(writer, br#","provenance":"#)?;
-        put_snp_provenance(writer, snp, population_id, profile_id)?;
-        put(writer, br#","reference":"#)?;
-        put_string(writer, snp.reference_base)?;
-        put(writer, b"}")?;
-    }
-    put(writer, br#"],"source":"#)?;
-    put_segment_source(writer, reference_id, sequence_id, length)?;
-    put(writer, br#"}],"founder_membership":{"founder_copy_id":"#)?;
+    put(writer, br#"{"current_pieces":["#)?;
+    put_current_pieces(
+        writer,
+        &stream.snps,
+        reference_id,
+        sequence_id,
+        length,
+        population_id,
+        profile_id,
+    )?;
+    put(writer, br#"],"founder_membership":{"founder_copy_id":"#)?;
     put_string(writer, copy.founder_copy_id.as_str())?;
     put(writer, br#","population_id":"#)?;
     put_string(writer, population_id)?;
     put(writer, br#"},"history":["#)?;
-    for (index, snp) in stream.snps.iter().enumerate() {
+    // El historial conserva solo los SNP, como siempre. Un *indel* fundador
+    // es una modificación heredada del segmento (DTC-107), y DTC-061 dice que
+    // un indel activo no duplica obligatoriamente una modificación heredada:
+    // aquí no se duplica.
+    for (index, snp) in stream
+        .snps
+        .iter()
+        .filter(|snp| snp.indel.is_none())
+        .enumerate()
+    {
         if index > 0 {
             put(writer, b",")?;
         }
@@ -1720,6 +1734,10 @@ fn flush_copy(
         if index > 0 {
             put(writer, b",")?;
         }
+        if let Some(indel) = &snp.indel {
+            put_indel_modification(writer, snp, indel, population_id, profile_id)?;
+            continue;
+        }
         put(writer, br#"{"alternate":"#)?;
         put_string(writer, snp.alternate_base)?;
         put(writer, br#","event_id":"#)?;
@@ -1748,8 +1766,20 @@ fn put_segment_source(
     sequence_id: &str,
     length: u64,
 ) -> Result<(), Diagnostic> {
+    put_source_interval(writer, reference_id, sequence_id, 0, length, length)
+}
+
+/// Fuente de un fragmento: el intervalo `[start, end)` de la secuencia.
+fn put_source_interval(
+    writer: &mut impl Write,
+    reference_id: &str,
+    sequence_id: &str,
+    start: u64,
+    end: u64,
+    length: u64,
+) -> Result<(), Diagnostic> {
     put(writer, br#"{"end":"#)?;
-    put_number(writer, length)?;
+    put_number(writer, end)?;
     put(writer, br#","reference_id":"#)?;
     put_string(writer, reference_id)?;
     put(writer, br#","sequence_id":"#)?;
@@ -1758,7 +1788,164 @@ fn put_segment_source(
     put_number(writer, length)?;
     put(writer, br#","source":"#)?;
     put_source_ref(writer, TruthSourceKind::Reference, reference_id)?;
-    put(writer, br#","start":0}"#)
+    put(writer, br#","start":"#)?;
+    put_number(writer, start)?;
+    put(writer, b"}")
+}
+
+/// Los fragmentos vigentes de una copia, recorriendo sus alelos en orden de
+/// coordenada.
+///
+/// Sin *indels* es exactamente lo de siempre: un fragmento `source` con la
+/// secuencia entera y todos sus SNP. Cada *indel* (DTC-107) corta el
+/// fragmento en curso detrás de su ancla: una inserción añade un fragmento
+/// `inserted` con sus bases y el siguiente `source` empieza en el mismo
+/// punto; una deleción hace que el siguiente empiece `k` bases después. Un
+/// indel nunca toca la última base de la secuencia (REQ-IND-40, REQ-IND-41),
+/// así que el fragmento final nunca queda vacío; la guarda `start < length`
+/// se conserva como defensa y no escribe un fragmento vacío. Los SNP de cada
+/// fragmento son los suyos, en coordenadas de la referencia.
+fn put_current_pieces(
+    writer: &mut impl Write,
+    variants: &[CopySnp],
+    reference_id: &str,
+    sequence_id: &str,
+    length: u64,
+    population_id: &str,
+    profile_id: &str,
+) -> Result<(), Diagnostic> {
+    let piece = SourcePiece {
+        reference_id,
+        sequence_id,
+        length,
+        population_id,
+        profile_id,
+    };
+    let mut start = 0_u64;
+    let mut piece_snps: Vec<&CopySnp> = Vec::new();
+    let mut first = true;
+    for variant in variants {
+        match &variant.indel {
+            None => piece_snps.push(variant),
+            Some(indel) => {
+                // El ancla es la base `position_1based`: el fragmento en
+                // curso la incluye y el *indel* va detrás.
+                piece.put(
+                    writer,
+                    &mut first,
+                    start,
+                    variant.position_1based,
+                    &piece_snps,
+                )?;
+                piece_snps.clear();
+                match indel {
+                    CopyIndel::Insertion(bases) => {
+                        put(writer, br#",{"bases":"#)?;
+                        put_string(writer, bases)?;
+                        put(writer, br#","kind":"inserted","provenance":"#)?;
+                        put_snp_provenance(writer, variant, population_id, profile_id)?;
+                        put(writer, b"}")?;
+                        start = variant.position_1based;
+                    }
+                    CopyIndel::Deletion(deleted) => {
+                        start = variant.position_1based + deleted;
+                    }
+                }
+            }
+        }
+    }
+    if start < length {
+        piece.put(writer, &mut first, start, length, &piece_snps)?;
+    }
+    Ok(())
+}
+
+/// Lo común a todos los fragmentos `source` de una copia.
+struct SourcePiece<'a> {
+    reference_id: &'a str,
+    sequence_id: &'a str,
+    length: u64,
+    population_id: &'a str,
+    profile_id: &'a str,
+}
+
+impl SourcePiece<'_> {
+    fn put(
+        &self,
+        writer: &mut impl Write,
+        first: &mut bool,
+        start: u64,
+        end: u64,
+        snps: &[&CopySnp],
+    ) -> Result<(), Diagnostic> {
+        if !*first {
+            put(writer, b",")?;
+        }
+        *first = false;
+        put(writer, br#"{"kind":"source","snps":["#)?;
+        for (index, snp) in snps.iter().enumerate() {
+            if index > 0 {
+                put(writer, b",")?;
+            }
+            put(writer, br#"{"alternate":"#)?;
+            put_string(writer, snp.alternate_base)?;
+            put(writer, br#","event_id":"#)?;
+            put_string(writer, snp.site_id.as_str())?;
+            put(writer, br#","position":"#)?;
+            put_number(writer, snp.position_1based - 1)?;
+            put(writer, br#","provenance":"#)?;
+            put_snp_provenance(writer, snp, self.population_id, self.profile_id)?;
+            put(writer, br#","reference":"#)?;
+            put_string(writer, snp.reference_base)?;
+            put(writer, b"}")?;
+        }
+        put(writer, br#"],"source":"#)?;
+        put_source_interval(
+            writer,
+            self.reference_id,
+            self.sequence_id,
+            start,
+            end,
+            self.length,
+        )?;
+        put(writer, b"}")
+    }
+}
+
+/// Modificación heredada de un *indel* fundador, en coordenadas de la
+/// referencia (DTC-107): una inserción en el punto `s` —detrás de la base
+/// `s` en 1-based—, o una deleción `[s, s + k)` en 0-based semiabierto.
+fn put_indel_modification(
+    writer: &mut impl Write,
+    variant: &CopySnp,
+    indel: &CopyIndel,
+    population_id: &str,
+    profile_id: &str,
+) -> Result<(), Diagnostic> {
+    match indel {
+        CopyIndel::Insertion(bases) => {
+            put(writer, br#"{"bases":"#)?;
+            put_string(writer, bases)?;
+            put(writer, br#","event_id":"#)?;
+            put_string(writer, variant.site_id.as_str())?;
+            put(writer, br#","kind":"insertion","point":"#)?;
+            put_number(writer, variant.position_1based)?;
+        }
+        CopyIndel::Deletion(deleted) => {
+            put(writer, br#"{"end":"#)?;
+            put_number(writer, variant.position_1based + deleted)?;
+            put(writer, br#","event_id":"#)?;
+            put_string(writer, variant.site_id.as_str())?;
+            put(writer, br#","kind":"deletion""#)?;
+        }
+    }
+    put(writer, br#","provenance":"#)?;
+    put_snp_provenance(writer, variant, population_id, profile_id)?;
+    if matches!(indel, CopyIndel::Deletion(_)) {
+        put(writer, br#","start":"#)?;
+        put_number(writer, variant.position_1based)?;
+    }
+    put(writer, b"}")
 }
 
 /// Procedencia de un SNP fundador: la fila haplotípica de la que salió el
@@ -1837,14 +2024,7 @@ fn stream_genotypes(
         // el único campo de sitio del registro.
         for site_index in by_id.iter().copied() {
             let site = &block.sites()[site_index];
-            let reference_base = canonical_base(config, site.reference_base())?;
-            let alternate_base = canonical_base(config, site.alternate_base())?;
-            let alleles = [
-                TruthAllele::Reference,
-                TruthAllele::Snp {
-                    base: alternate_base.to_owned(),
-                },
-            ];
+            let shape = GenotypeShape::of(config, site)?;
             let mut cursor = 0_usize;
             while cursor < seats.len() {
                 let individual = seats[cursor].individual_id();
@@ -1878,24 +2058,23 @@ fn stream_genotypes(
                 }
                 let record = json!({
                     "record_type": "genotype",
-                    "case_id": case_id(
+                    "case_id": shape.case_id(
                         unit.population_id().as_str(),
                         individual.as_str(),
                         unit.sequence_id().as_str(),
                         site.position_1based(),
-                        &alleles,
                     ),
                     "reference_id": reference_id,
                     "individual_id": individual.as_str(),
-                    "case_kind": "snp",
+                    "case_kind": shape.case_kind,
                     "locus": {
                         "sequence_id": unit.sequence_id().as_str(),
-                        "start": site.position_1based() - 1,
-                        "end": site.position_1based(),
+                        "start": shape.locus.0,
+                        "end": shape.locus.1,
                     },
                     "alleles": [
                         {"kind": "reference"},
-                        {"kind": "snp", "base": alternate_base},
+                        shape.alternate_json,
                     ],
                     "allele_dosages": dosages,
                     "carriers": carriers,
@@ -1903,8 +2082,8 @@ fn stream_genotypes(
                         "population_id": unit.population_id().as_str(),
                         "block_id": unit.block_id().as_str(),
                         "site_id": site.site_id().as_str(),
-                        "ref": reference_base,
-                        "alt": alternate_base,
+                        "ref": shape.reference,
+                        "alt": shape.alternate,
                     },
                 });
                 write_record(writer, &record)?;
@@ -1922,6 +2101,85 @@ fn stream_genotypes(
         ));
     }
     Ok(())
+}
+
+/// Lo que un caso genotípico publica de su sitio.
+///
+/// Un SNP es exactamente lo de siempre. Un sitio *indel* (DTC-107) publica
+/// `case_kind = "indel"`; su locus en coordenadas de la referencia con la
+/// regla de `schemas/truth-v4.md` —el punto vacío `[s, s)` detrás del ancla
+/// para una inserción, las bases quitadas `[s, s + k)` para una deleción—; un
+/// alelo alternativo `insertion` o `deletion` cuyo `event_id` es el `SITE_`
+/// que llevan las modificaciones de sus copias portadoras; y `ref`/`alt` en
+/// la forma VCF anclada.
+struct GenotypeShape {
+    case_kind: &'static str,
+    locus: (u64, u64),
+    alternate_json: Value,
+    reference: String,
+    alternate: String,
+    allele_key: String,
+}
+
+impl GenotypeShape {
+    fn of(
+        config: &EffectiveF5Config,
+        site: &crate::f5_layout::F5LayoutSite,
+    ) -> Result<Self, Diagnostic> {
+        let reference = canonical_allele(config, site.reference_allele())?;
+        let alternate = canonical_allele(config, site.alternate_allele())?;
+        let anchor = site.position_1based();
+        let event_id = site.site_id().as_str();
+        Ok(match site.indel() {
+            None => {
+                let base = canonical_base(config, site.alternate_base())?;
+                Self {
+                    case_kind: "snp",
+                    locus: (anchor - 1, anchor),
+                    alternate_json: json!({"kind": "snp", "base": base}),
+                    allele_key: crate::truth_projection::allele_key_of(&[
+                        TruthAllele::Reference,
+                        TruthAllele::Snp {
+                            base: base.to_owned(),
+                        },
+                    ]),
+                    reference,
+                    alternate,
+                }
+            }
+            Some(F5SiteIndel::Insertion { .. }) => {
+                let bases = alternate[1..].to_owned();
+                Self {
+                    case_kind: "indel",
+                    locus: (anchor, anchor),
+                    allele_key: format!("REF,INS:{event_id}:{bases}"),
+                    alternate_json: json!({"kind": "insertion", "event_id": event_id, "bases": bases}),
+                    reference,
+                    alternate,
+                }
+            }
+            Some(F5SiteIndel::Deletion { deleted }) => {
+                let end = anchor + deleted.len() as u64;
+                Self {
+                    case_kind: "indel",
+                    locus: (anchor, end),
+                    allele_key: format!("REF,DEL:{event_id}:{anchor}:{end}"),
+                    alternate_json: json!({
+                        "kind": "deletion",
+                        "event_id": event_id,
+                        "start": anchor,
+                        "end": end,
+                    }),
+                    reference,
+                    alternate,
+                }
+            }
+        })
+    }
+
+    fn case_id(&self, population: &str, individual: &str, sequence: &str, position: u64) -> String {
+        case_id_from_allele_key(population, individual, sequence, position, &self.allele_key)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1966,6 +2224,41 @@ fn bounded_decimal(config: &EffectiveF5Config, value: f64) -> Result<String, Dia
         ));
     }
     Ok(f5_canonical_decimal(value))
+}
+
+/// Alelo publicado en `f5-sites.tsv` y en `f5_locus`: A/C/G/T, no vacío.
+fn canonical_allele(config: &EffectiveF5Config, allele: Vec<u8>) -> Result<String, Diagnostic> {
+    if allele.is_empty()
+        || !allele
+            .iter()
+            .all(|base| matches!(base, b'A' | b'C' | b'G' | b'T'))
+    {
+        return Err(internal(
+            config,
+            "un sitio publica un alelo vacío o con una base que no es A, C, G ni T",
+        ));
+    }
+    String::from_utf8(allele).map_err(|_| internal(config, "un alelo A/C/G/T no es UTF-8"))
+}
+
+/// La forma de copia de un sitio *indel*, con sus bases ya comprobadas.
+fn copy_indel(
+    config: &EffectiveF5Config,
+    indel: Option<&F5SiteIndel>,
+) -> Result<Option<CopyIndel>, Diagnostic> {
+    Ok(match indel {
+        None => None,
+        Some(F5SiteIndel::Insertion { inserted }) => Some(CopyIndel::Insertion(canonical_allele(
+            config,
+            inserted.to_vec(),
+        )?)),
+        Some(F5SiteIndel::Deletion { deleted }) => {
+            canonical_allele(config, deleted.to_vec())?;
+            Some(CopyIndel::Deletion(u64::try_from(deleted.len()).map_err(
+                |_| internal(config, "una deleción no cabe en u64"),
+            )?))
+        }
+    })
 }
 
 /// Base canónica como literal estático: la proyección la escribe tres veces
