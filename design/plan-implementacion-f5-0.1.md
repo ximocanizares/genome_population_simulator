@@ -4255,3 +4255,103 @@ mismos pesos que después se derivan de su altura—, y la heredada tampoco lo
 era ni tenía prueba. Se restituyen en la forma que sigue valiendo con H
 variable: igualdad exacta con el número de pesos sin distribución declarada, y
 pertenencia a `[h_min, h_max]` con ella.
+
+
+## 14. Cambio de contrato posterior al cierre — sitios *indel* en la población fundadora (05/11/2026)
+
+F5 estaba cerrada y publicada cuando la entrega 5 del plan de los *indels*
+poblacionales (`design/plan-implementacion-indels-poblacionales-0.1.md`, pasos
+F2.2.34 a F2.2.38) añadió los sitios *indel* declarados en el perfil. Todo lo
+nuevo se activa solo con el objeto `indel_sites` en los metadatos del perfil;
+pero **hay un cambio que alcanza a toda ejecución F5, con o sin *indels***, y
+no debe presentarse como un añadido silencioso: la huella y el tamaño del
+catálogo de azar que los documentos publican. Esta sección tiene la forma de la
+sección 14 del plan de repeticiones y PCR; lo que ocurre en F2 (matriz, VCF,
+microsatélites) está en la sección 13 del plan de F2.
+
+**Cómo se midió.** Se compiló el binario del commit `db96283` (base de toda la
+ampliación) y el del commit `1765971` (el último), cada uno en un árbol extraído
+con `git archive` y con su propio directorio de compilación. Las entradas son
+las configuraciones de los **escenarios de `tests/f5_publication.rs`**: se
+ejecutó esa batería entera una vez, conservando los directorios de autoría que
+cada prueba escribe, se descartó todo lo que declara `indel_sites`, se
+eliminaron los duplicados y quedaron **20 entradas distintas** (14 con perfil
+v1 sin distribución, 2 con perfil v2 con distribución del recuento haplotípico,
+y 4 que terminan con un fallo controlado: presupuesto excedido, huella de
+entrada que no coincide, búsqueda de haplotipos agotada y búsqueda de
+disposición agotada). Cada entrada se lanzó con los dos binarios por la línea de
+órdenes (`run`), con la misma ruta de configuración y la misma de salida, y se
+compararon byte a byte todos los ficheros publicados, además del código de
+salida y del mensaje de error. Las sumas SHA-256 de los dos ejecutables fueron
+`ce4e9a55…a8dd` (base) y `f4b940a5…6515` (final).
+
+### 14.1. Qué **no** se reabre
+
+- **Los ocho artefactos de carga útil de un perfil sin distribución declarada**
+  (disposición de bloques, sitios, haplotipos, frecuencias, evaluación de
+  desequilibrio de ligamiento, fundadores, intentos y verdad) **no se mueven**:
+  son idénticos entre los dos binarios en las 16 ejecuciones que terminan, y la
+  prueba `a_profile_without_a_distribution_keeps_its_published_bytes_and_its_v1_catalogue`
+  conserva sus huellas congeladas sin tocar.
+- **Las 4 ejecuciones con fallo controlado** dan el mismo código de salida, el
+  mismo mensaje y el mismo paquete de fallo, byte a byte.
+- **Ninguna fila anterior del catálogo de azar cambia**: las dos filas nuevas
+  (`site_class` y `site_indel_shape`) entran delante de `block_haplotype_count`
+  en el catálogo v2 y al final del v1.
+- **El identificador y la ruta del catálogo siguen siendo los de siempre**
+  (`f5-rng-catalog-v1` y `f5-rng-catalog-v2`), y el algoritmo de la admisión de
+  recursos sigue llamándose `f5-resource-accounting-v9`.
+
+### 14.2. Qué cambia, y por decisión de quién
+
+| Qué | Por qué no contradice lo cerrado | Decisión |
+|---|---|---|
+| Las dos filas de azar de los sitios *indel* entran **en los catálogos v1 y v2 existentes**, no en un catálogo nuevo; cambian la huella y el tamaño del catálogo que publican la configuración efectiva y el manifiesto de **toda** ejecución F5 | Es la opción (a) de DP-IND-10, la que pide la regla de la etapa alfa: retocar en vez de abrir versiones. Los ocho artefactos y la verdad no se mueven; solo los dos documentos raíz | DP-IND-10 (a), decidida por el responsable el 03/11/2026, y DTC-107 (sitios *indel* en la población fundadora); regla alfa del 28/10/2026 (DTC-036, nota); paso F2.2.34, commit `1765971` |
+| La admisión de recursos gana un término que vale cero sin `indel_sites` | Un mismo nombre de algoritmo, `f5-resource-accounting-v9`, designa dos fórmulas que **coinciden sin *indels***; es el coste de la opción (a), aceptado al decidirla | DP-IND-10 (a) y DTC-107 |
+| Los metadatos del perfil v1 y v2, la verdad F5 v2, el contrato `f5-02-sites-v1` y el documento F5 v5 admiten los campos y valores nuevos (`indel_sites`, casos `indel`, alelos como cadenas) | Se retocan in situ por la regla alfa y todos los campos nuevos son opcionales; ningún documento sin `indel_sites` los publica | DP-IND-10 y DTC-107, regla alfa |
+
+### 14.3. Qué bytes se mueven exactamente, medido
+
+Sobre las 16 ejecuciones que terminan con éxito (14 con perfil v1 y 2 con v2),
+los únicos ficheros que difieren son `effective-config.json` y `manifest.json`, y
+en cada uno **solo** `f5.rng_catalog.sha256` y `f5.rng_catalog.size_bytes`. Lo
+demás de esos dos documentos, y los otros ocho ficheros de cada ejecución, son
+idénticos.
+
+| Catálogo | Fichero publicado | Antes | Después |
+|---|---|---|---|
+| v1 (14 ejecuciones) | `catalogs/f5-rng-catalog-v1.tsv` | `5c2a1b68e744cc333c3b28a69263202b9b2cd5acdb4910db54cafcf6ff2fbc81`, 8490 bytes | `b44c8c423bc38f9a74f936d5fa547f82f28c60fb81b4b96c5b850ee06c2fd290`, 9670 bytes |
+| v2 (2 ejecuciones) | `catalogs/f5-rng-catalog-v2.tsv` | `c6d2487cac44e78305401b00e1afcc1b346517fb4599cd2953e32a90de045a48`, 9136 bytes | `eeb2602c3b3d4cb850d090ea4dafafff6c9c4cc30ada9d33143bce1fee9c6cc4`, 10316 bytes |
+
+Los dos catálogos crecen 1180 bytes, que es lo que ocupan las dos filas nuevas.
+
+### 14.4. Dónde vive cada literal
+
+| Sitio | Qué congela | Qué dice hoy |
+|---|---|---|
+| `tests/f5_publication.rs`, `FROZEN_V1_CATALOG` | El objeto `rng_catalog` que publica un perfil v1 sin distribución | La huella y el tamaño de la columna «Después» de v1; el docstring recoge los valores anteriores |
+| `tests/f5_publication.rs`, `FROZEN_PAYLOAD` | Los ocho artefactos de carga útil de ese mismo escenario | **Sin cambios** |
+| `tests/normative_catalogs.rs` | La huella del **fichero** de cada catálogo F5, v1 y v2 | Las de la columna «Después»; el comentario recoge las anteriores. Es el único literal que vigila el v2: ninguna prueba congela el objeto `rng_catalog` publicado con distribución |
+| `catalogs/f5-rng-catalog-v1.tsv` y `-v2.tsv`, `catalogs/README.md` | El contenido canónico y su nota fechada | Con las dos filas nuevas y la nota de la regla alfa |
+| `src/f5_oracle.rs` (`include_str!` de los dos catálogos) | El oráculo valida contra el contenido de los ficheros | Los mismos ficheros, con las dos filas nuevas |
+
+### 14.5. Pruebas y su variante defectuosa
+
+Las variantes se toman de lo que dejaron anotado la entrega 5 y el plan de los
+*indels*; no se repitieron para esta sección.
+
+| Cambio | Prueba | Contra qué muere |
+|---|---|---|
+| Huella del catálogo en toda ejecución F5 | `a_profile_without_a_distribution_keeps_its_published_bytes_and_its_v1_catalogue` y `published_contracts_match_their_reviewed_content` | alterar cualquier byte del fichero del catálogo (quitar una fila, reordenarlas o cambiar su material); **no** discrimina por sí sola que las filas nuevas sean *esas* dos, solo que el fichero es el revisado |
+| Los ocho artefactos no se mueven | `FROZEN_PAYLOAD` en la misma prueba | cambiar la construcción, los pesos efectivos o el orden de filas de un perfil sin distribución |
+| Término de admisión nulo sin `indel_sites` | las pruebas de cota de `tests/f5_publication.rs` (`the_working_memory_bound_covers_the_deletion_windows`, `the_output_bound_covers_the_longest_indel_alleles`) | usar la cota de antes sobre el fixture saturado de deleciones: el juez encuentra la memoria realizada por encima de lo acotado. El docstring de la segunda dice sin adornos que la cota de bytes de la admisión anterior **ya cubría** los alelos largos, de modo que esa prueba solo fija el término por su fórmula |
+| Oráculo F5 rederiva los sitios *indel* | `an_indel_package_validates_against_the_retouched_external_schemas`, `the_gate_rejects_each_corruption_of_the_indel_sites_object` | corromper el objeto `indel_sites` publicado; mutar el productor de la longitud de la deleción (anotado en F2.2.38) |
+
+### 14.6. Evidencia que hay que repetir
+
+Esta comparación **debe repetirse si alguna vez se vuelve a tocar el catálogo de
+azar F5, el documento F5 o la cota de recursos**, porque es la única
+comprobación que distingue una ampliación acotada de una reescritura silenciosa.
+Los árboles, las 20 entradas, las salidas de los dos binarios y el listado de
+diferencias se dejaron el 05/11/2026 en un directorio temporal de la sesión
+(`ind-e6/`), que no es duradero: lo duradero es este procedimiento.

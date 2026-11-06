@@ -2094,7 +2094,7 @@ activa solo con `indel_sites` en el perfil.
 
 ### Entrega 6 — Cierre
 
-- ☐ **F2.2.39.** Comparación de bytes y registro de la reapertura.
+- ☑ **F2.2.39.** Comparación de bytes y registro de la reapertura.
   - Depende de: F2.2.27, F2.2.28, F2.2.33, F2.2.38.
   - Procede de: sección 5; forma de §14 del plan de microsatélites.
   - Cambia: sección 13 nueva en `plan-implementacion-f2-0.1.md` y sección
@@ -2105,12 +2105,53 @@ activa solo con `indel_sites` en el perfil.
     separados, sobre los escenarios de la sección 5: **cero diferencias**
     salvo las anotadas a propósito (huella 8 y, con DP-IND-10 (a), el catálogo
     F5), cada una con su decisión escrita.
-- ☐ **F2.2.40.** Puertas completas.
+  - *Hecho el 05/11/2026 (implementador del cierre; verificado el mismo día
+    por el agente raíz, que repitió la comparación de los ficheros de las dos
+    salidas por su cuenta: mismos ficheros distintos y, en F5, solo la huella
+    y el tamaño del catálogo).* Medido con el binario de `db96283` y el de
+    `1765971`, cada uno en su árbol `git archive` y su directorio de
+    compilación. Resultado completo en la sección 13 del plan de F2 y la
+    sección 14 del plan de F5. En resumen: los cuatro escenarios de la
+    detección, la publicación del recorrido técnico con PCR y los escenarios 5,
+    6 y 9 son **idénticos byte a byte**; 20 entradas de F5 (14 con perfil v1, 2
+    con v2 y 4 con fallo controlado) son idénticas salvo la huella y el tamaño
+    del catálogo de azar en la efectiva y el manifiesto de las 16 que
+    terminan (DP-IND-10 (a), DTC-107). **Con diferencias, todas con su
+    decisión:** el escenario 8 (8 ficheros; absorción, DTF-066 y DTC-105, más
+    anclaje), el escenario 7 (5 ficheros; solo anclaje) y 15 de los 23
+    escenarios de muchos loci (3 ficheros cada uno: VCF, efectiva y manifiesto;
+    solo anclaje y las fusiones que le acompañan, DTC-064 nota del
+    04/11/2026). **Dos diferencias que el plan no anticipaba, ambas del mismo
+    origen que la del anclaje y no una novedad:** (1) en el escenario 7 y en
+    los de muchos loci no se mueven solo «los VCF con registros que empiezan en
+    el primer tracto»: también se **funden** registros (de 40 a 38 en el 7; de
+    18 a 16 en los dos grandes) por la regla de pegados y de variante en la
+    base de anclaje, y la efectiva y el manifiesto cambian en la cifra medida
+    de bases de tracto del VCF; (2) el escenario 8 cambia además **las copias
+    que describe el VCF** (las que ahora llevan el alelo absorbido), que es lo
+    que decidió DTF-066. Los haplotipos que reconstruye cada VCF de los demás
+    escenarios con diferencias son idénticos a los del binario base. Ninguna
+    diferencia quedó sin decisión escrita, y ningún escenario sin *indels* de
+    F5 cambió más que el catálogo. Las entradas, las salidas y los listados
+    (`diferencias.tsv`, `resumen-escenarios.tsv`) están en el directorio
+    temporal `ind-e6/` de la sesión.
+- ☑ **F2.2.40.** Puertas completas.
   - Depende de: F2.2.39.
   - Procede de: `CLAUDE.md` §7.
   - Se comprueba con: las nueve puertas, con `uv sync --frozen` hecho y
     `bcftools`/`tabix` 1.24 en el camino; las dos puertas de script en
     directorios nuevos.
+  - *Hecho el 05/11/2026, después de escribir las secciones de los planes de F2
+    y F5 (esta nota del plan de *indels* es posterior, y ninguna prueba lee
+    este fichero), con `bcftools` y `tabix` 1.24 en el camino y el entorno
+    virtual del proyecto.* Formato y `clippy -D warnings`: sin diferencias ni avisos.
+    `cargo test --workspace --all-targets --locked`: **2369 pasan, 0 fallan,
+    14 ignoradas.** Pruebas de documentación: 2 pasan. Compilación de release
+    para `x86_64-unknown-linux-gnu`: bien. Validadores independientes: **5
+    PASS**. Cobertura de los jueces: sin ningún juez por encima de su techo.
+    `marimo check --strict`: sin avisos. `tests_ui`: 202 pruebas, **solo los
+    dos fallos históricos** (`test_f2_5_vcf_ui` y `test_ui_contract` del evento
+    técnico v2).
 
 > Revisión de cierre: el agente raíz verifica las puertas y las regresiones
 > mutando y restaurando por su cuenta. Commit solo con autorización.
@@ -2216,4 +2257,4 @@ entregas del plan de microsatélites, donde la entrega 1 sería L.
 | 3 | Variantes de la matriz absorbidas como alelos de microsatélite | Frecuencias por población contra la fórmula escrita en la prueba; juez del catálogo sin productor; huella 8 movida con decisión escrita | Doble recuento de longitudes; anotación falsa de un tracto; frecuencias comunes a todas las poblaciones |
 | 4 | Generador y Marimo | Referencia de homopolímeros; ninguna fila toca un tracto con dos semillas; reparto forzado; equivalencia UI→TOML | Filas sin normalizar; sumas mayores que 1; opción sin control |
 | 5 | F5 con sitios *indel* | Huellas F5 intactas salvo lo decidido; oráculo; cota de bytes | Solapes en bloques; cotas falsas |
-| 6 | Reapertura registrada | Diferencias medidas contra el commit base, todas anotadas | Ampliación presentada como añadido silencioso |
+| 6 | Reapertura registrada | Diferencias medidas contra el commit base, todas anotadas: secciones 13 del plan de F2 y 14 del plan de F5; puertas completas el 05/11/2026 | Ampliación presentada como añadido silencioso |

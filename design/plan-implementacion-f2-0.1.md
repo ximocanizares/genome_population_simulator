@@ -564,3 +564,146 @@ El plan puede aprobarse cuando:
 - la trazabilidad conserva 78 cierres exclusivos, 14 compartidos y 9 parciales;
 - una revisión comprueba proporcionalidad y contratos científicos, sin ampliar
   otra vez el modelo de amenaza.
+
+## 13. Cambio de contrato posterior al cierre — indels poblacionales y microsatélites absorbidos (05/11/2026)
+
+Esta sección existe porque F2 estaba cerrada y publicada cuando el plan de los
+*indels* poblacionales (`design/plan-implementacion-indels-poblacionales-0.1.md`,
+pasos F2.2.13 a F2.2.40) tocó la matriz de variantes, los genotipos, la verdad,
+el VCF y la frontera con los microsatélites. Esa ampliación **mueve bytes** en
+escenarios que F2 ya publicaba, y no debe presentarse como un añadido
+silencioso. Tiene la forma de la sección 14 del plan de repeticiones y PCR. Lo
+que ocurre en F5 (población fundadora) está en la sección 14 del plan de F5.
+
+**Cómo se midió.** Se compiló el binario del commit `db96283` (el que cerró el
+plan de detección de microsatélites y es la base de esta ampliación) y el del
+commit `1765971` (el último de la ampliación), cada uno en un árbol extraído
+con `git archive` y con su propio directorio de compilación, nunca en el árbol
+de trabajo. Ambos se ejecutaron sobre las mismas entradas y se compararon **todos**
+los ficheros publicados, byte a byte. Las entradas de los escenarios salen de
+las propias pruebas congeladas (las mismas configuraciones, referencias y
+matrices), con el nombre de los directorios temporales fijado para que las rutas
+publicadas coincidan entre los dos binarios; los dos binarios no se comparan
+con literales de prueba sino entre sí. Las sumas SHA-256 de los dos
+ejecutables fueron `ce4e9a55…a8dd` (base) y `f4b940a5…6515` (final).
+
+### 13.1. Qué **no** se reabre
+
+- **Estos escenarios sin *indels* no cambian un solo byte**, y varios tienen
+  microsatélites detectados: los cuatro de la detección (referencia simulada con matriz
+  generada, referencia suministrada con cambios directos, evento técnico sin
+  PCR y con PCR), la publicación del recorrido técnico con las huellas
+  congeladas de `tests/pcr_frozen_identity.rs`, y los escenarios 5, 6 y 9 de la
+  línea base de *indels* (matriz suministrada multialélica, matriz generada
+  estocástica con coeficiente de consanguinidad `F`, matriz reutilizada)
+  publican exactamente lo que publicaban.
+- **Ninguna subsemilla ni vector de azar existente se mueve.** Los ámbitos
+  nuevos son filas añadidas detrás de las existentes; ninguna fila anterior
+  cambia.
+- **La verdad (`truth.jsonl`), la matriz, el catálogo, la referencia y los
+  FASTQ no cambian** en ninguno de los quince escenarios con microsatélites
+  cuyo VCF se mueve. Y en los quince, los haplotipos que reconstruye el VCF
+  nuevo (aplicando sus registros a la referencia) son **idénticos** a los que
+  reconstruía el VCF anterior: lo que cambia es la forma de escribirlos, no
+  qué copia lleva qué.
+- **Ninguna decisión de F2 se revoca.** Las que se enmiendan lo hacen con nota
+  fechada en su propia decisión.
+
+### 13.2. Qué cambia, y por decisión de quién
+
+| Qué | Por qué no contradice lo cerrado | Decisión |
+|---|---|---|
+| Una fila suministrada de la matriz que cae **dentro de un microsatélite detectado** deja de retirar el tracto y pasa a ser **un alelo más** del locus: el catálogo conserva el tracto, `repeat_alleles.tsv` gana una columna `variant_id` y una fila de origen `population_snvs`, la verdad y el VCF llevan el alelo absorbido | La regla anterior (retirar) era provisional por escrito: REQ-CONF-143 la declaraba así y DTF-066 era la tarea obligatoria que la sustituía | DTF-066 (registrada el 28/10/2026 por el responsable) y DTC-105 (indels pequeños en la matriz, con DP-IND-16 a 20 del 03/11/2026); entrega 3, commit `98c66e5` |
+| **Anclaje siempre:** todo registro VCF de microsatélite lleva delante la base de la referencia anterior al tracto, en `REF` y en cada `ALT`; si esa base es de otro microsatélite pegado el registro abarca los dos, y una variante de otra copia en esa base se funde con él | El estándar VCF pide la base de anclaje cuando un alelo quedaría vacío; así ningún alelo lo queda, tampoco el de cero repeticiones. Las anotaciones de repetición no cuentan esa base y `bcftools` 1.24 acepta los registros | Decisión del responsable del 04/11/2026, con el alcance reducido el 05/11/2026; nota fechada de DTC-064 (y de DTC-065, DTC-066 y DTC-105); entrega 3 bis, commit `16bf226` |
+| La **cifra medida de bases de tracto del VCF** crece en una base por alelo anclado (y por lo que se funde) | Es consecuencia directa del anclaje: la medida cuenta lo que el VCF lleva | DTC-097 (cota de bases de tracto), por la decisión de la fila anterior |
+| Cuatro ámbitos de azar nuevos del generador de *indels* entran en `catalogs/subseed-scopes-v10.tsv`, y `SUBSEED_CATALOG_VERSION` sigue en `"10"` | **Ningún byte publicado se mueve**: la versión que se publica es la misma, y esa versión no entra en la derivación de ninguna subsemilla. Solo cambia la huella del fichero del catálogo | DP-IND-14 y DTC-106, por la regla de la etapa alfa (DTC-036, nota del 28/10/2026); entrega 4, commit `b189264` |
+| Esquemas retocados **in situ** (configuración general v2 y v4; configuración efectiva v4, v5 y v6; manifiesto general v4, v5 y v6; verdad v2; metadatos de perfil F5 v1 y v2) y un esquema nuevo para los metadatos del catálogo de repeticiones | Regla alfa: `v0.2.0-test` no es una publicación y los esquemas se retocan en su versión. Los retoques admiten campos nuevos opcionales; ningún documento de los escenarios sin *indels* los publica | Regla de la etapa alfa (DTC-036, nota del 28/10/2026), con la decisión de cada campo en DTC-105 a DTC-107 |
+
+### 13.3. Qué bytes se mueven exactamente, medido
+
+Todo lo que no figura en esta tabla es idéntico, fichero a fichero.
+
+| Escenario | Resultado |
+|---|---|
+| Los **cuatro de la detección** (8, 10, 15 y 15 ficheros publicados) | **Idénticos, todos los ficheros** |
+| **Publicación del recorrido técnico** de `tests/pcr_frozen_identity.rs` (13 ficheros, FASTQ incluidos) | **Idéntica.** Además la prueba entera, con sus huellas congeladas, da lo mismo en los dos árboles |
+| **Escenario 5** (matriz suministrada multialélica, 12 ficheros), **6** (estocástica con `F`, 10) y **9** (reutilizada, 20) de la línea base de *indels* | **Idénticos** |
+| **Escenario 7** (detección con matriz generada, solo SNV; 14 ficheros) | Difieren **5**: `truth.vcf.gz` (`d1bfc81f…` a `7f95265e…`, 40 a 38 registros), su índice, `repeat_alleles.tsv` (la columna de cifra de bases de tracto del VCF) y la efectiva y el manifiesto. La verdad, la matriz, el catálogo y la referencia son idénticos. Los dos SNV generados que caen justo en la base anterior a un tracto (posiciones 300 y 1800) dejan de tener registro y se funden en el del microsatélite. Causa: anclaje siempre |
+| **Escenario 8** (SNV suministrado dentro de un tracto detectado; 15 ficheros) | Difieren **8**: `repeat_catalog.tsv` (`891e1699…` a `117d997f…`; recupera el `(CA)10` de 801 a 820), `repeat_catalog.metadata.json` (sin tractos retirados, con el alelo absorbido y sus dos limitaciones), `repeat_alleles.tsv` (la fila absorbida), `truth.jsonl` (el SNP de la 810 deja de ser un caso aparte), `truth.vcf.gz` y su índice (un registro de microsatélite anclado en la 800 que lleva el alelo absorbido; antes no había registro en esa zona porque el sorteo de la matriz no daba portadoras), la efectiva y el manifiesto. Causa: absorción (DTF-066) más anclaje. Es la única diferencia en la que **cambian las copias** que describe el VCF, y es lo que decidió DTF-066 |
+| **Muchos loci** de `tests/repeat_scale_frozen_identity.rs` (23 escenarios) | **8 idénticos** (`v-136`, `w-flankdel-5`, `w-min-a`, `w-plain-cross`, `x-11063`, `x3338`, `y-1699`, `y-2813`: su registro de repetición ya empezaba antes del tracto, o no tienen ninguno) y **15 con tres ficheros distintos cada uno**: `truth.vcf`, la efectiva y el manifiesto. Los FASTQ, la verdad, la matriz, el catálogo y la referencia son idénticos |
+
+De los 15 escenarios de muchos loci, 8 conservan el número de registros y solo
+ganan la base de anclaje (`40045`, `impure-tract`, `r03`, `rb-over-alt-1831`,
+`v-163`, `v-175`, `w-bound-0`, `w-cap-2090`), y 7 pierden registros porque
+se funden: los dos de muchos loci (18 a 16 registros, por las dos parejas de
+loci pegados), `20248` (6 a 5), `w-atreg-4` (3 a 2), `x-1392` (5 a 4),
+`x-12168` y `x-14771` (5 a 3). En esos 15 escenarios la efectiva cambia solo en
+`repeat_output_budget` (la cifra de bases de tracto del VCF por locus y las
+dos totales); el manifiesto, solo en las mismas cifras (`repeat_loci.tract_output`)
+y en la huella y el tamaño de los ficheros que cambian. Las huellas del VCF de cada escenario antes y después:
+
+| Escenario de muchos loci | `truth.vcf` antes | después |
+|---|---|---|
+| tartamudeo de base | `20d1e14d…` | `b658bf22…` |
+| PCR con tartamudeo clonal | `d1a6e725…` | `34e5d087…` |
+| `20248` | `ee483a14…` | `e57c95a5…` |
+| `40045` | `75554a40…` | `7131de71…` |
+| `impure-tract` | `b9f1cd5d…` | `ba27a998…` |
+| `r03` | `dea94d49…` | `929dbb56…` |
+| `rb-over-alt-1831` | `9760c9f1…` | `b113e2c9…` |
+| `v-163` | `8a0a4bb3…` | `9456f26c…` |
+| `v-175` | `53e767b6…` | `fc299fc3…` |
+| `w-atreg-4` | `d052d0fa…` | `c7dde7cb…` |
+| `w-bound-0` | `b035a6dc…` | `a4cded59…` |
+| `w-cap-2090` | `17c49b11…` | `a6869268…` |
+| `x-12168` | `ca984bed…` | `bcb9dbef…` |
+| `x-1392` | `201b236a…` | `16782835…` |
+| `x-14771` | `653d90de…` | `f0ebcddc…` |
+
+**Cómo se comprobó que el VCF dice lo mismo.** Para cada uno de los quince
+escenarios y para el 7 se aplicaron los registros de cada VCF, copia por copia,
+a la referencia publicada y se compararon las secuencias resultantes entre el
+binario base y el final: **son idénticas** (16, 6, 4 o 2 haplotipos por
+secuencia según el escenario). En el escenario 8 son distintas y lo esperado:
+las copias que antes no llevaban nada en la 810 llevan ahora el alelo
+absorbido, que es el efecto de DTF-066. La atribución de cada fusión a su
+regla (pisar la base de anclaje, o ser el microsatélite pegado) es la de la
+nota de DTC-064 y la de la cabecera de `tests/repeat_scale_frozen_identity.rs`;
+no se repitió fusión por fusión, y esa es la parte de esta medición que
+descansa en el texto de la decisión y no en un experimento propio.
+
+### 13.4. Dónde vive cada literal
+
+| Sitio | Qué congela | Qué dice hoy |
+|---|---|---|
+| `tests/repeat_detection_frozen_identity.rs` | Los cuatro escenarios de la detección | Sin cambios desde su congelación contra `d101f8f`; la medición de arriba confirma que siguen valiendo |
+| `tests/repeat_scale_frozen_identity.rs` | Los 23 escenarios de muchos loci (resumen de cada tabla normalizada y de los documentos) | Quince recongelados el 04/11/2026 por el anclaje, con la decisión escrita en la cabecera; ocho sin tocar |
+| `tests/indel_baseline_frozen_identity.rs` | Escenarios 5 a 9 de la sección 5 del plan de *indels* | 5, 6 y 9 sin tocar; 8 recongelado el 03/11/2026 (absorción) y 7 y 8 el 04/11/2026 (anclaje), con ambas decisiones en la cabecera |
+| `tests/pcr_frozen_identity.rs` | La publicación sin amplificación y la primera pareja del muestreador | Sin cambios |
+| `tests/subseed_derivation.rs` | La huella del fichero `subseed-scopes-v10.tsv` | De `9509f693…` a `dcb5ef63…` el 05/11/2026 (DP-IND-14, DTC-106); no es un byte publicado |
+
+### 13.5. Pruebas y su variante defectuosa
+
+Las mutaciones que se citan son las que dejaron anotadas las entregas
+respectivas en los docstrings de sus pruebas; no se repitieron para esta
+sección.
+
+| Cambio | Prueba | Contra qué muere |
+|---|---|---|
+| Absorción | `a_saturated_absorbing_locus_follows_the_per_population_formula` (`tests/population_indel_absorption.rs`) y el control del escenario 8 | sumar frecuencias en el alelo duplicado; repartir con el vector común en vez del de cada población; sortear la fila absorbida además como locus de la matriz |
+| Anclaje | `a_record_fused_with_a_snv_on_the_anchor_base_takes_no_second_anchor` | anteponer la ancla al registro ya construido en vez de al intervalo de cada alelo con tracto (el registro fundido empezaría en la 799), en el productor y en el oráculo; y no anclar |
+| Anclaje y pegados | `a_pasted_tract_that_no_copy_changes_lends_its_last_base_as_anchor` | no anclar; anteponer la base al registro ya construido, en el productor y en el oráculo |
+| Pegados no anotables | `a_pasted_compound_that_a_copy_keeps_is_rejected_naming_the_shared_anchor` y `two_pasted_tracts_with_equal_bases_and_different_annotations_are_rejected_naming_the_shared_anchor` (`tests/vcf_overlap_fusion.rs`) | el mensaje anterior, que atribuía el rechazo a una inserción o deleción directa que no existe; derivar la anotación de las bases en vez de por posición |
+| Todo escenario sin *indels* | Las huellas de los ficheros de la tabla 13.4 | cualquier cambio que mueva bytes de una ejecución sin *indels* ni tractos tocados |
+
+### 13.6. Evidencia que hay que repetir
+
+Esta comparación entre el binario del commit base y el final **debe repetirse
+si alguna vez se toca de nuevo el VCF de microsatélite, la absorción o el
+catálogo de ámbitos de azar**, porque es la única comprobación que distingue
+una ampliación acotada de una reescritura silenciosa. Los árboles extraídos,
+las entradas, las salidas de los dos binarios, el listado de diferencias con
+sus huellas (`diferencias.tsv`) y el resumen por escenario
+(`resumen-escenarios.tsv`) se dejaron el 05/11/2026 en un directorio temporal
+de la sesión (`ind-e6/`), que no es duradero: lo duradero es este
+procedimiento.
