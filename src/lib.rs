@@ -72,6 +72,7 @@ pub mod reference_tract_insertion;
 pub mod repeat_catalog_validation;
 pub mod repeat_detection;
 pub mod repeat_genotypes;
+pub mod repeat_planting;
 pub mod repeat_slippage;
 pub mod results;
 pub mod segments;

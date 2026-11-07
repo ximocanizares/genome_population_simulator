@@ -12,13 +12,13 @@ use crate::configuration::{
     DeclaredGcCurveKnot, DeclaredGeneralConfig, DeclaredGeneratedIndels, DeclaredInitialPopulation,
     DeclaredNumber, DeclaredPcr, DeclaredPcrStutter, DeclaredPerCycleSlip, DeclaredPopulationSnvs,
     DeclaredPopulationSnvsGeneration, DeclaredPopulationSnvsPopulation,
-    DeclaredPopulationSnvsRegion, DeclaredReducedReference, DeclaredReductionTarget,
-    DeclaredReference, DeclaredReferenceSource, DeclaredRepeatAdmission, DeclaredRepeatAllele,
-    DeclaredRepeatDetection, DeclaredRepeatInterruption, DeclaredRepeatLocus,
-    DeclaredRepeatSlippage, DeclaredSequence, DeclaredStutter, DeclaredStutterLocusRate,
-    DeclaredStutterMotifRate, DeclaredStutterStep, DeclaredTechnicalEvent,
-    DeclaredTechnicalEventTarget, DeclaredTechnicalLibrary, DeclaredVcfOutput, ExpectedConfigKind,
-    Located, SequenceClass, SourceLocation, semantic_error,
+    DeclaredPopulationSnvsRegion, DeclaredRandomRepeatMotif, DeclaredRandomRepeats,
+    DeclaredReducedReference, DeclaredReductionTarget, DeclaredReference, DeclaredReferenceSource,
+    DeclaredRepeatAdmission, DeclaredRepeatAllele, DeclaredRepeatDetection,
+    DeclaredRepeatInterruption, DeclaredRepeatLocus, DeclaredRepeatSlippage, DeclaredSequence,
+    DeclaredStutter, DeclaredStutterLocusRate, DeclaredStutterMotifRate, DeclaredStutterStep,
+    DeclaredTechnicalEvent, DeclaredTechnicalEventTarget, DeclaredTechnicalLibrary,
+    DeclaredVcfOutput, ExpectedConfigKind, Located, SequenceClass, SourceLocation, semantic_error,
 };
 use crate::diagnostics::Diagnostic;
 use crate::f5_preflight::{
@@ -1941,6 +1941,7 @@ fn parse_reference(
             "max_tract_output_bases",
             "inserted_reference_id",
             "repeat_detection",
+            "random_repeats",
         ]
     } else {
         &["kind", "id", "fasta", "sequences", "composition"]
@@ -1991,6 +1992,15 @@ fn parse_reference(
                     "una referencia suministrada no admite composition",
                 ));
             }
+            // **Con una suministrada la tabla de plantados no existe**
+            // (REQ-CONF-144): se rechaza como cualquier campo desconocido,
+            // igual que hace el esquema, que no la declara en la suministrada.
+            let supplied_known = known
+                .iter()
+                .copied()
+                .filter(|key| *key != "random_repeats")
+                .collect::<Vec<_>>();
+            check_unknown(admitted, table, &supplied_known)?;
             DeclaredReferenceSource::Supplied {
                 fasta: required_string(admitted, table, "fasta")?,
             }
@@ -2054,10 +2064,15 @@ fn parse_reference(
     // decisión del responsable del 28/10/2026): el régimen de loci declarados
     // sin detección se retiró. Se rechaza antes de leer los loci, para que el
     // diagnóstico sea este y no el de un campo del locus.
-    if repeat_detection.is_none() && table.contains_key("repeat_loci") {
+    // La tabla de plantados al azar recibe el mismo diagnóstico (REQ-CONF-144),
+    // nombrando su propia clave.
+    let orphan = ["repeat_loci", "random_repeats"]
+        .into_iter()
+        .find(|key| repeat_detection.is_none() && table.contains_key(*key));
+    if let Some(key) = orphan {
         return Err(semantic_error(
             admitted,
-            "reference.repeat_loci,reference.repeat_detection",
+            format!("reference.{key},reference.repeat_detection"),
             "los loci de repetición, los tractos insertados y los plantados solo existen con la \
              sección de microsatélites: declare [reference.repeat_detection] con su deslizamiento \
              común ([reference.repeat_detection.slippage], por ejemplo model = \"stepwise\" y \
@@ -2085,6 +2100,11 @@ fn parse_reference(
     } else {
         None
     };
+    let random_repeats = if declares_repeats {
+        parse_random_repeats(admitted, table)?
+    } else {
+        None
+    };
     Ok(DeclaredReference {
         id,
         source,
@@ -2094,7 +2114,50 @@ fn parse_reference(
         max_tract_output_bases,
         inserted_reference_id,
         repeat_detection,
+        random_repeats,
     })
+}
+
+/// Lee la tabla de microsatélites plantados al azar (REQ-CONF-144).
+///
+/// Los tres campos de cada fila son obligatorios y sin valor por omisión.
+/// Aquí solo se lee: una tabla sin filas, un motivo inválido, una densidad o
+/// una media fuera de rango y la viabilidad los rechaza la resolución de la
+/// configuración efectiva, nombrando el campo y el valor.
+fn parse_random_repeats(
+    admitted: &AdmittedToml,
+    table: &DeTable<'_>,
+) -> Result<Option<DeclaredRandomRepeats>, Diagnostic> {
+    let Some(section) = optional_table(admitted, table, "random_repeats")? else {
+        return Ok(None);
+    };
+    check_unknown(admitted, section, &["motifs"])?;
+    let mut motifs = Vec::new();
+    for value in optional_array(admitted, section, "motifs")?.unwrap_or_default() {
+        let row = value.get_ref().as_table().ok_or_else(|| {
+            wrong_type(admitted, "reference.random_repeats.motifs", value, "table")
+        })?;
+        check_unknown(admitted, row, &["motif", "per_mb", "mean_extra_copies"])?;
+        for field in ["motif", "per_mb", "mean_extra_copies"] {
+            if !row.contains_key(field) {
+                return Err(semantic_error(
+                    admitted,
+                    format!("reference.random_repeats.motifs.{field}"),
+                    format!(
+                        "cada fila de la tabla de plantados exige motif, per_mb y \
+                         mean_extra_copies, sin valor por omisión; falta {field} en {}",
+                        location(admitted, value.span())
+                    ),
+                ));
+            }
+        }
+        motifs.push(DeclaredRandomRepeatMotif {
+            motif: required_string(admitted, row, "motif")?,
+            per_mb: required_number(admitted, row, "per_mb")?,
+            mean_extra_copies: required_number(admitted, row, "mean_extra_copies")?,
+        });
+    }
+    Ok(Some(DeclaredRandomRepeats { motifs }))
 }
 
 /// Lee la sección de microsatélites (REQ-CONF-142).

@@ -97,6 +97,118 @@ impl ExactDecimal {
         }
     }
 
+    /// El decimal exacto de un `f64` finito y no negativo, leído de su
+    /// representación decimal **más corta que recupera el mismo `f64`** (la
+    /// que escribe `Display` y la que publica un JSON), y no de su valor
+    /// binario. Así, quien solo tiene el número publicado reconstruye el mismo
+    /// decimal que quien leyó el literal. `None` si el valor no es finito o es
+    /// negativo.
+    #[must_use]
+    pub fn from_shortest_f64(value: f64) -> Option<Self> {
+        if !value.is_finite() || value.is_sign_negative() {
+            return None;
+        }
+        // `Display` de `f64` nunca usa notación científica: siempre sale un
+        // literal decimal que la gramática de TOML admite.
+        Self::parse("exact_decimal", &value.to_string()).ok()
+    }
+
+    /// Suma exacta de varios decimales: alinea las potencias de diez y suma
+    /// los coeficientes como cadenas de dígitos, sin pasar por `f64`.
+    #[must_use]
+    pub fn sum<'a>(values: impl IntoIterator<Item = &'a Self>) -> Self {
+        let values = values.into_iter().collect::<Vec<_>>();
+        let Some(exponent10) = values.iter().map(|value| value.exponent10).min() else {
+            return Self {
+                coefficient: "0".to_owned(),
+                exponent10: 0,
+            };
+        };
+        let mut total = "0".to_owned();
+        for value in values {
+            let shift = usize::try_from(value.exponent10 - exponent10).unwrap_or(usize::MAX);
+            let mut aligned = value.coefficient.clone();
+            aligned.extend(std::iter::repeat_n('0', shift));
+            total = add_decimal_strings(&total, &aligned);
+        }
+        let trimmed = total.trim_start_matches('0');
+        Self {
+            coefficient: if trimmed.is_empty() {
+                "0".to_owned()
+            } else {
+                trimmed.to_owned()
+            },
+            exponent10,
+        }
+    }
+
+    /// Calcula `⌊self × multiplicand × 10^shift10 + ½⌋` —el redondeo con el
+    /// medio hacia arriba— sin pasar por `f64`. `None` si el resultado no cabe
+    /// en `u64`.
+    #[must_use]
+    pub fn round_half_up_scaled_product(&self, multiplicand: u64, shift10: i64) -> Option<u64> {
+        let product = multiply_decimal_by_u64(&self.coefficient, multiplicand);
+        if product == "0" {
+            return Some(0);
+        }
+        let exponent = self.exponent10.checked_add(shift10)?;
+        if exponent >= 0 {
+            // Un `u64` tiene como mucho veinte dígitos: no hace falta construir
+            // una cadena mayor para saber que no cabe.
+            let zeros = usize::try_from(exponent).ok()?;
+            if product.len().checked_add(zeros)? > 20 {
+                return None;
+            }
+            let mut integer = product;
+            integer.extend(std::iter::repeat_n('0', zeros));
+            return integer.parse::<u64>().ok();
+        }
+        let decimal_places = usize::try_from(exponent.unsigned_abs()).ok()?;
+        let (quotient, first_fraction_digit) = if decimal_places > product.len() {
+            (0, b'0')
+        } else if decimal_places == product.len() {
+            (0, product.as_bytes()[0])
+        } else {
+            let split = product.len() - decimal_places;
+            (
+                product[..split].parse::<u64>().ok()?,
+                product.as_bytes()[split],
+            )
+        };
+        // La parte fraccionaria es al menos un medio si y solo si su primera
+        // cifra es 5 o más.
+        quotient.checked_add(u64::from(first_fraction_digit >= b'5'))
+    }
+
+    /// El decimal en notación posicional, sin exponente ni ceros sobrantes.
+    #[must_use]
+    pub fn to_plain_string(&self) -> String {
+        if self.exponent10 >= 0 {
+            let zeros = usize::try_from(self.exponent10).unwrap_or(0);
+            if self.coefficient == "0" {
+                return "0".to_owned();
+            }
+            let mut text = self.coefficient.clone();
+            text.extend(std::iter::repeat_n('0', zeros));
+            return text;
+        }
+        let places = usize::try_from(self.exponent10.unsigned_abs()).unwrap_or(usize::MAX);
+        let padded = if self.coefficient.len() <= places {
+            let mut text = "0".repeat(places + 1 - self.coefficient.len());
+            text.push_str(&self.coefficient);
+            text
+        } else {
+            self.coefficient.clone()
+        };
+        let split = padded.len() - places;
+        let fraction = padded[split..].trim_end_matches('0');
+        if fraction.is_empty() {
+            padded[..split].to_owned()
+        } else {
+            format!("{}.{fraction}", &padded[..split])
+        }
+    }
+
     fn compare_with_hundred(&self) -> Ordering {
         if self.coefficient == "0" {
             return Ordering::Less;
@@ -250,6 +362,29 @@ fn multiply_decimal_by_u64(digits: &str, multiplier: u64) -> String {
     String::from_utf8(reversed).expect("only ASCII decimal digits")
 }
 
+fn add_decimal_strings(left: &str, right: &str) -> String {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    let width = left.len().max(right.len());
+    let mut reversed = Vec::with_capacity(width + 1);
+    let mut carry = 0_u8;
+    for index in 0..width {
+        let digit = |bytes: &[u8]| {
+            bytes
+                .len()
+                .checked_sub(index + 1)
+                .map_or(0, |position| bytes[position] - b'0')
+        };
+        let value = digit(left) + digit(right) + carry;
+        reversed.push(value % 10 + b'0');
+        carry = value / 10;
+    }
+    if carry > 0 {
+        reversed.push(carry + b'0');
+    }
+    reversed.reverse();
+    String::from_utf8(reversed).expect("only ASCII decimal digits")
+}
+
 fn ceil_divide_by_power_of_ten(digits: &str, decimal_places: usize) -> Result<u64, Diagnostic> {
     if decimal_places >= digits.len() {
         return Ok(u64::from(digits.bytes().any(|digit| digit != b'0')));
@@ -342,6 +477,50 @@ mod tests {
         assert_eq!(half.floor_product(100).unwrap(), 50);
         let almost_one = ExactDecimal::parse("coverage_fraction", "0.999999999999999999").unwrap();
         assert_eq!(almost_one.floor_product(u64::MAX).unwrap(), u64::MAX - 19);
+    }
+
+    /// **El caso que obliga a la aritmética exacta** (DTC-108, nota del
+    /// 07/11/2026): `0,29 × 50 000 000 / 10⁶ = 14,5`, que redondea a 15; en
+    /// `f64` el producto queda por debajo del medio y sale 14.
+    #[test]
+    fn the_rounded_density_count_is_exact_on_the_half() {
+        let density = ExactDecimal::from_shortest_f64(0.29).unwrap();
+        assert_eq!(
+            density.round_half_up_scaled_product(50_000_000, -6),
+            Some(15)
+        );
+        assert_eq!((0.29_f64 * 50_000_000.0 / 1e6 + 0.5).floor() as u64, 14);
+        let one = ExactDecimal::from_shortest_f64(1.0).unwrap();
+        assert_eq!(one.round_half_up_scaled_product(1_500_000, -6), Some(2));
+        assert_eq!(one.round_half_up_scaled_product(1_499_999, -6), Some(1));
+        assert_eq!(one.round_half_up_scaled_product(499_999, -6), Some(0));
+        assert_eq!(one.round_half_up_scaled_product(500_000, -6), Some(1));
+        assert_eq!(one.round_half_up_scaled_product(u64::MAX, 2), None);
+        let big = ExactDecimal::from_shortest_f64(1e300).unwrap();
+        assert_eq!(big.round_half_up_scaled_product(1, -6), None);
+    }
+
+    #[test]
+    fn the_exact_sum_aligns_powers_of_ten() {
+        let values = [0.1_f64, 0.19, 12.0, 0.005]
+            .map(|value| ExactDecimal::from_shortest_f64(value).unwrap());
+        let total = ExactDecimal::sum(&values);
+        assert_eq!(total.to_plain_string(), "12.295");
+        assert_eq!(ExactDecimal::sum([]).to_plain_string(), "0");
+        assert_eq!(
+            ExactDecimal::from_shortest_f64(1e21)
+                .unwrap()
+                .to_plain_string(),
+            "1000000000000000000000"
+        );
+        assert_eq!(
+            ExactDecimal::from_shortest_f64(0.0007)
+                .unwrap()
+                .to_plain_string(),
+            "0.0007"
+        );
+        assert!(ExactDecimal::from_shortest_f64(f64::NAN).is_none());
+        assert!(ExactDecimal::from_shortest_f64(-1.0).is_none());
     }
 
     #[test]

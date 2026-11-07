@@ -289,6 +289,36 @@ pub struct DeclaredReference {
     /// referencia final (REQ-REF-38); sin ella no hay microsatélites, y el
     /// lector rechaza todo locus declarado.
     pub repeat_detection: Option<DeclaredRepeatDetection>,
+    /// La tabla de microsatélites plantados al azar,
+    /// `[reference.random_repeats]` (REQ-CONF-144). Solo existe en una
+    /// referencia simulada y con la sección de microsatélites; el lector lo
+    /// garantiza. Sin ella no se planta nada.
+    pub random_repeats: Option<DeclaredRandomRepeats>,
+}
+
+/// La tabla de microsatélites plantados al azar tal y como se escribe
+/// (REQ-CONF-144).
+///
+/// Aquí solo se lee: los motivos, las densidades, las medias y la viabilidad
+/// los comprueba la resolución de la configuración efectiva, que nombra el
+/// campo y el valor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeclaredRandomRepeats {
+    /// Las filas `[[reference.random_repeats.motifs]]`, en el orden escrito.
+    /// Puede llegar vacía: la resolución la rechaza nombrando el campo.
+    pub motifs: Vec<DeclaredRandomRepeatMotif>,
+}
+
+/// Una fila de la tabla de microsatélites plantados al azar: los tres campos
+/// son obligatorios y no tienen valor por omisión.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeclaredRandomRepeatMotif {
+    /// El motivo en la fase escrita (`AT` planta `ATAT…`).
+    pub motif: Located<String>,
+    /// Tractos plantados por megabase.
+    pub per_mb: DeclaredNumber,
+    /// Media de copias por encima del suelo de la detección.
+    pub mean_extra_copies: DeclaredNumber,
 }
 
 /// La sección de microsatélites tal y como se escribe (REQ-CONF-142).

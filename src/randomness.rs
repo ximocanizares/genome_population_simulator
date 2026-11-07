@@ -316,6 +316,18 @@ pub enum RuntimeSubseedScope<'a> {
         position_1based: u64,
         reference_base: &'a str,
     },
+    /// Plantado de un microsatélite al azar en **una ventana** de la
+    /// referencia simulada (DTC-108, `ssr-planting-v1`). Una subsemilla por
+    /// ventana, identificada por la secuencia y el inicio de la ventana en base
+    /// uno **dentro de la secuencia** (también cuando se planta por regiones):
+    /// un cambio en una ventana —un declarado que la salta, otro tope— no
+    /// desplaza el azar de las demás (nota del 06/11/2026 en DTC-096).
+    ReferenceRepeatPlanting {
+        scenario_id: &'a str,
+        reference_id: &'a str,
+        sequence_id: &'a str,
+        window_start_1based: u64,
+    },
 }
 
 pub const F1_ACTIVE_SUBSEED_SCOPES: [&str; 2] = ["reference_generation", "reference_reduction"];
@@ -717,6 +729,21 @@ pub fn derive_subseed(
                 ("sequence_id", sequence_id),
                 ("position_1based", &position_1based.to_string()),
                 ("ref", reference_base),
+            ],
+        )?,
+        RuntimeSubseedScope::ReferenceRepeatPlanting {
+            scenario_id,
+            reference_id,
+            sequence_id,
+            window_start_1based,
+        } => canonical_material_v2(
+            root,
+            "reference_repeat_planting",
+            &[
+                ("scenario_id", scenario_id),
+                ("reference_id", reference_id),
+                ("sequence_id", sequence_id),
+                ("window_start_1based", &window_start_1based.to_string()),
             ],
         )?,
     };
@@ -2998,7 +3025,7 @@ fn f4_truncated_normal_with_source(
     }
 }
 
-fn uniform_u64_below_with_source(
+pub(crate) fn uniform_u64_below_with_source(
     rng: &mut impl RandomWordSource,
     n: u64,
 ) -> Result<u64, RandomSamplingError> {
