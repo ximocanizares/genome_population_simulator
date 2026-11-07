@@ -586,6 +586,19 @@ nacido sin desarrollar el 24/09/2026):
   motivos de más de 6 pb y descomponer compuestos automáticamente quedan en
   DTF-064 y DTF-065. Generar microsatélites al azar en genomas simulados es
   posterior (F6.4.6).
+  *Nota del 06/11/2026:* F6.4.6 se desarrolla en
+  [plan-implementacion-microsatelites-azar-0.1.md](./plan-implementacion-microsatelites-azar-0.1.md):
+  el generador de la referencia simulada **planta** tractos al azar, con los
+  motivos y densidades de una tabla declarada, antes del relleno, y la
+  detección de este hito los encuentra (REQ-CONF-144, DTC-108). Solo en la
+  referencia simulada: los loci nuevos por individuo que describía el texto
+  viejo del paso contradicen las tres etapas y pasan a DTF-076. El paso no
+  espera a DP-F6-04: su ámbito de azar se añade como fila al catálogo v10 por
+  la regla alfa. Entrega 0 (normas y huella) en curso. El «paso F6.4.2, hecho»
+  de este párrafo es el del plan de repeticiones
+  (`plan-implementacion-repeticiones-pcr-0.1.md`), la guarda de admisión; el
+  F6.4.2 de `plan-implementacion-f6-0.1.md` es otro y su parte aleatoria
+  remite a F6.4.6.
 
   **Orden y estado.** Este hito se ejecuta **antes** del plan de *indels*
   poblacionales. Entrega 0 (normas y huella de cambios involuntarios) en

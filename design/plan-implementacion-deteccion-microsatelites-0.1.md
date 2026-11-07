@@ -854,6 +854,13 @@ motivo ni con qué ámbito de azar; ni exigir que un plantado al azar coincida
 con uno detectado (con DP-SSR-09 lo hará solo, porque el plantado es un
 declarado).
 
+> *Nota del 06/11/2026.* Lo de «el plantado es un declarado» ya no vale para
+> los plantados **al azar**. El responsable decidió que un tracto plantado al
+> azar que la detección no encuentra se publica y la ejecución sigue: la regla
+> de coincidencia (REQ-REF-40, DTC-103) se enmendó para aplicarse solo a los
+> tractos plantados por un locus declarado. Ver
+> `plan-implementacion-microsatelites-azar-0.1.md` (DP-SSRA-09) y DTC-108.
+
 ---
 
 ## 6. Entregas y pasos

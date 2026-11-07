@@ -14,7 +14,10 @@
   DTC-036 declara que la etapa alfa retoca los esquemas en su versión actual;
   DTC-105 a DTC-107 (03/11/2026, pendientes de aprobación en la revisión de la
   entrega 0 del plan de *indels* poblacionales) fijan los *indels* de la matriz
-  poblacional, su generador y los sitios *indel* de F5
+  poblacional, su generador y los sitios *indel* de F5;
+  DTC-108 (06/11/2026, aprobada por el responsable el 07/11/2026 en la revisión
+  de la entrega 0 del plan de microsatélites al azar) fija el plantado de microsatélites al
+  azar en la referencia simulada
 - **Fecha:** 1 de septiembre de 2026
 - **Especificación de origen:**
   [especificaciones-0.1.md](./especificaciones-0.1.md)
@@ -2417,6 +2420,15 @@ Un locus declarado conserva el que le puso el usuario, y uno declarado que
 imite el patrón y choque con un detectado se rechaza como identificador
 repetido.
 
+**Nota fechada, 06/11/2026 (microsatélites al azar, DTC-108).** El ámbito
+nuevo del plantado, `reference_repeat_planting`, **cumple la misma propiedad**
+a su escala: es una subsemilla por ventana, identificada por la secuencia y el
+inicio de la ventana y no por el orden ni por el número de tractos, de modo que
+añadir o mover un locus declarado solo cambia la ventana que lo contiene (que
+se salta o deja de saltarse) y no el azar de las demás. Un tracto plantado al
+azar que la detección encuentra es un locus detectado más: su identificador
+sale de su propio tramo, como dice el párrafo anterior.
+
 <a id="dtc-097"></a>
 
 ## DTC-097 — Publicación del origen de cada alelo de repetición
@@ -2924,13 +2936,19 @@ intervalo, por búsqueda binaria sobre ese orden: la usan la exclusión del
 generador de SNV (REQ-CONF-143) y el plan de *indels* poblacionales.
 
 **Coincidencia de los declarados (REQ-REF-40).** Un locus declarado, insertado o
-plantado debe coincidir con un tramo detectado: su intervalo se solapa con un
+plantado por un locus declarado debe coincidir con un tramo detectado: su intervalo se solapa con un
 tramo detectado de la misma secuencia —después de criterios, regiones y
 solapes— cuyo motivo es una **rotación** de uno de los suyos. Mandan las
 fronteras del declarado, que **sustituye** a todos los detectados que solapa y
 conserva su identificador y sus alelos. Un compuesto declarado coincide así
 con los tramos de sus motivos aunque alguno no se detecte. Un declarado de 7 o
-más pb queda exento y también sustituye a lo que solapa.
+más pb queda exento y también sustituye a lo que solapa. *Nota fechada,
+06/11/2026 (microsatélites al azar, DP-SSRA-09):* hasta esta fecha la primera
+frase decía «Un locus declarado, insertado o plantado debe coincidir», escrita
+para los tractos que planta un locus declarado. **Un tracto plantado al azar
+(DTC-108) no tiene que coincidir**: es secuencia de la referencia, y si la
+detección no lo encuentra se publica sin locus y la ejecución sigue; exigirlo
+rechazaría según la semilla.
 
 **Identificadores de los detectados:** ver DTC-096. **Versión del algoritmo:**
 `ssr-detection-v1`, que se publica con el catálogo.
@@ -3047,6 +3065,13 @@ aparecen en el metadato solo cuando hay absorciones. Absorbidos de un mismo
 microsatélite que suman más de 1 en una población, pasada la tolerancia de
 DTC-049, no caben; el alelo de la referencia que completa un abanico vacío se
 publica con origen `generated` y frecuencias 0.
+
+**Nota fechada, 06/11/2026 (microsatélites al azar, DTC-108).** Con la tabla
+`random_repeats`, junto al catálogo se escribe `planted_repeats.tsv`, en la
+misma unidad de un paquete fallido, y el juez de este módulo juzga además su
+columna `locus_id` contra el catálogo y el FASTA (REQ-VAL-65). El formato del
+catálogo y el de la tabla de alelos no cambian: un tracto plantado al azar que
+la detección encuentra es una fila más de origen `detected`.
 
 <a id="dtc-105"></a>
 
@@ -3399,6 +3424,19 @@ entre el 43 % y el 48 % de los *indels* en el 4,03 % repetitivo del genoma). Un
 conjunto usado para evaluar detectores de *indels* en homopolímeros cortos
 saldría optimista. Ampliación futura: DTF-068.
 
+**Nota fechada, 06/11/2026 (microsatélites al azar, DP-SSRA-13).** La primera
+frase del párrafo anterior ya era inexacta —en un genoma simulado también
+varían los microsatélites que el relleno produce por casualidad y la detección
+encuentra, de 50 a 182 por megabase según la composición— y el plantado al
+azar de DTC-108 la deja falsa. La limitación publicada
+(`INDEL_GENERATOR_LIMITATIONS[1]`) pasa a decir, una sola vez y sin depender de
+que haya tabla `random_repeats`: «En un genoma simulado solo varían los tractos
+plantados —declarados o al azar— y los microsatélites que el relleno produce
+por casualidad y la detección encuentra.» Mueve **a propósito** los bytes de la
+configuración efectiva de toda ejecución con `generate.indels`; ninguna huella
+congelada cubre un escenario con `generate.indels`. Lo implementa el paso
+F6.4.6.11 del plan; hasta entonces se publica el texto viejo.
+
 <a id="dtc-107"></a>
 
 ## DTC-107 — Sitios *indel* en la población fundadora F5
@@ -3506,3 +3544,164 @@ que quedaron como SNP por no caber**, deleciones o inserciones, no solo
 deleciones. El lector de la verdad del oráculo exige además que una inserción
 tenga una base detrás (`point < longitud`) y que una deleción no llegue al
 final (`end < longitud`).
+
+<a id="dtc-108"></a>
+
+## DTC-108 — Plantado de microsatélites al azar en la referencia simulada
+
+Decisión del responsable del 06/11/2026, que cerró las trece decisiones de la
+sección 3 de
+[plan-implementacion-microsatelites-azar-0.1.md](./plan-implementacion-microsatelites-azar-0.1.md)
+en su opción recomendada. Concreta REQ-CONF-144, REQ-MAN-99 y REQ-VAL-65 y las
+enmiendas de esa fecha de REQ-REF-19, REQ-REF-38, REQ-REF-40, REQ-CONF-56,
+REQ-IND-34, REQ-IND-55 y REQ-UI-17. Enmienda DTC-096, DTC-103, DTC-104 y
+DTC-106 (notas de esta fecha). **Pendiente de aprobación del responsable en la
+revisión de la entrega 0 del plan; sin implementar.**
+
+**Qué se decide.** Es el paso F6.4.6 de la hoja de ruta, en la forma que le dio
+el apartado 5.2 del plan de detección: el generador de la referencia simulada
+**planta** tractos al azar como regiones con su secuencia exacta, junto a los
+de los loci declarados y antes del relleno, y la detección (DTC-103) los
+encuentra después como a cualquier otro. Solo en la referencia simulada: los
+loci nuevos por individuo del texto viejo de F6.4.6 contradicen las tres etapas
+de REQ-REF-38 y pasan a DTF-076.
+
+**El algoritmo, `ssr-planting-v1`.** Por cada secuencia, en el orden de la
+referencia —o, si la sección de microsatélites declara regiones, por cada
+región, en el orden de las secuencias y por inicio—, con `L` su longitud:
+
+1. **Recuento determinista**, sin sorteo: `k = ⌊D × L / 10⁶ + ½⌋`, con `D` la
+   suma de los `per_mb` de la tabla; el medio redondea hacia arriba, como
+   escribe la fórmula. Con `k = 0` no se planta nada en ella. *La forma exacta
+   de la aritmética —suma de `D` en el orden de la tabla, en `f64` con las
+   reglas de DTC-049 o en decimal exacto— no la fija ninguna decisión; la
+   propone el paso F6.4.6.5, que congela un caso en el ½ exacto, y se aprueba
+   en la revisión de la entrega 1.*
+2. **Ventanas**: la `j`-ésima, para `j` de 0 a `k − 1`, es
+   `[⌊j·L/k⌋, ⌊(j+1)·L/k⌋)` en coordenadas de base cero relativas a la
+   secuencia o la región, calculadas con enteros.
+3. **Margen fijo `g = 10`** bases, no declarable y publicado. Una ventana que se
+   solapa con el intervalo de un locus declarado ampliado en `g` por cada lado
+   **se salta**: no recibe tracto, no deriva subsemilla y se cuenta.
+4. **Tope de copias** de un motivo de longitud `m`:
+   `min(max_units, ⌊(⌊L/k⌋ − 2g) / m⌋)`, con `max_units` el tope de unidades
+   de la sección (200 por omisión). **Suelo**: el mínimo de copias de su
+   longitud de motivo (`min_copies`, `[8, 6, 6, 6, 5, 4]` por omisión). Si para
+   algún motivo de la tabla el suelo pasa del tope en alguna secuencia o
+   región con `k > 0`, la configuración se rechaza antes de simular nombrando
+   el motivo, la secuencia o región, `⌊L/k⌋` y `D`.
+5. **Sorteos de cada ventana no saltada, en este orden fijo**, con un generador
+   que arranca de la subsemilla de la ventana:
+   1. el **motivo**, con `categorical-f64-v1` y los `per_mb` como pesos, en el
+      orden de las filas de la tabla;
+   2. la **hebra**, con `bernoulli-v1` de probabilidad 0,5: si sale, se planta
+      el complemento inverso del motivo;
+   3. las **copias extra**, con `categorical-f64-v1` sobre los pesos
+      `p (1 − p)^x` para `x` de 0 al tope menos el suelo, con
+      `p = 1 / (1 + mean_extra_copies)`: la geométrica de media
+      `mean_extra_copies` **truncada**, es decir, renormalizada sobre el
+      intervalo y no pinzada en el tope. Los pesos se calculan por productos
+      sucesivos, como `truncated_geometric_weights` del generador de *indels*;
+      con `mean_extra_copies = 0` el único peso no nulo es el de 0;
+   4. el **inicio**, con `uniform-u64-below-v1` sobre los inicios que dejan el
+      tracto, de `copias × m` bases, entero en la ventana con `g` bases a cada
+      lado.
+
+   Los casos degenerados (una sola categoría, un solo inicio posible) consumen
+   lo que diga la regla de su consumidor en la familia de DTC-072 y DTC-088; el
+   paso F6.4.6.5 lo congela en sus vectores.
+6. El tracto es el motivo plantado repetido `copias` veces, puro y de copias
+   completas, en la fase escrita. Los tractos de todas las ventanas se añaden a
+   las regiones de los loci declarados y el relleno solo toca lo que ninguna
+   cubre (REQ-REF-19).
+
+**Viabilidad sin reintentos.** Por construcción dos tractos no se solapan, cada
+uno queda al menos a `g` del borde de la secuencia y de los declarados, y o cabe siempre
+o no cabe nunca: no hay fallo por espacio agotado ni dependencia de la semilla.
+Con `g = 10`, el prototipo del plan no fundió nunca dos plantados en un locus
+(sección 2.9: 5 384 plantados a la densidad del apéndice A y 21 536 a cuatro
+veces esa densidad, sobre 10 Mb con la composición del tomate). Con `g = 1`
+bastaría para la base A/C/G/T a cada lado que exige REQ-REF-39, pero dos `(A)n`
+separados por una `A` se funden.
+
+**Azar.** Un ámbito nuevo, `reference_repeat_planting`, **una subsemilla por
+ventana**, identificada por el escenario, la referencia, la secuencia y el
+inicio de la ventana en base uno. Se **añade como fila** al final de
+`catalogs/subseed-scopes-v10.tsv`, con derivación 2, como las cuatro del plan
+de *indels*: ninguna fila existente cambia y `SUBSEED_CATALOG_VERSION` sigue en
+`"10"`, por la regla de la etapa alfa (DTC-036, nota del 28/10/2026). Esto
+**retira para este paso el bloqueo por DP-F6-04** (catálogos de azar de F6) que
+anotaba el plan de F6. Un cambio en una ventana —un declarado nuevo que la
+salta, otro tope— no desplaza el azar de las demás (nota de esta fecha en
+DTC-096). **Sin la tabla no se deriva el ámbito ni se toca la lista de
+regiones**, y el relleno consume exactamente las palabras de antes; con ella,
+el relleno cambia a propósito, porque deja de consumir una palabra en cada base
+plantada.
+
+**Coste.** Lineal en el genoma: una derivación por ventana y cuatro sorteos.
+En 1 Gb, la tabla del apéndice A del plan (540,7 tractos por Mb) da unas
+541 000 ventanas; plantar la densidad detectada del tomate, 725 por Mb, unas
+725 000. La validación de regiones del generador, que hoy compara cada región
+con todas las planificadas, pasa a ordenar por secuencia e inicio y comparar
+vecinas (paso F6.4.6.6): con 725 000 regiones serían unos 2,6 × 10¹¹
+comparaciones.
+
+**Relación con la detección.** Un tracto plantado al azar **no tiene que
+coincidir** con un tramo detectado (REQ-REF-40 enmendado; nota de esta fecha en
+DTC-103): si la detección lo encuentra entra en el catálogo con origen
+`detected` y las fronteras del detector —que el relleno puede prolongar: en el
+prototipo, el 53 % de los plantados salió con fronteras distintas—, sin
+identificador propio; si no lo encuentra —en el prototipo, con un 1 % de `N` en
+el relleno, el 2,9 % por quedar pegado a una `N`; sin `N`, ninguno en 26 920—,
+se publica con `.` y la ejecución sigue. La detección no cambia.
+
+**Publicación (REQ-MAN-99).** `planted_repeats.tsv`, una fila por tracto en el
+orden de las secuencias en la referencia y por inicio, con `sequence_id`,
+`start`, `end` (base uno, cerrado), `motif` (el plantado, ya con la hebra),
+`copies` y `locus_id` (el primer locus del catálogo publicado que solapa el
+tracto con un motivo que es rotación del plantado, o `.`); unos 40 bytes por
+fila: unos 22 MB en 1 Gb con la tabla del apéndice A, y 29 MB a 725 por Mb. Se escribe en
+`publish_repeat_catalog`, junto al catálogo, y forma parte de la misma unidad
+en un paquete fallido. La configuración efectiva publica el bloque
+`reference.random_repeats` —tabla declarada, `g`, `ssr-planting-v1`, ámbito y
+versión del catálogo de ámbitos, dónde se planta, recuentos por secuencia
+(ventanas, saltadas, plantados, con locus, sin locus), las tres limitaciones
+palabra por palabra y el enlace con huella a la tabla— y el manifiesto general
+lista el fichero. **Sin la tabla, ni la clave ni el fichero existen.** Sin
+individuos no hay catálogo y todas las filas llevan `.`. Todo se retoca in situ
+en los esquemas vigentes por la regla alfa (pasos F6.4.6.3 y F6.4.6.7).
+
+**Jueces (REQ-VAL-65).** Se amplían los dos que ya existen, sin módulo nuevo en
+la puerta de cobertura (cambian solo sus filas de la línea base): el de los
+recursos publicados (`src/results.rs`), que ya regenera la referencia
+simulada, lee la tabla con una lectora propia, comprueba sus reglas con
+aritmética propia y regenera el FASTA con los declarados y los plantados
+construidos por su cuenta; el del catálogo (`src/repeat_catalog_validation.rs`)
+juzga la columna `locus_id` contra el catálogo y el FASTA. **Ninguno llama al
+plantador**: sería un juez espejo. Su límite, en su documentación: no prueban
+que el sorteo siga la distribución declarada ni que la tabla venga de esa
+semilla.
+
+**Limitaciones publicadas.** (1) Los tractos son puros y de copias completas;
+en el tomate reducido la pureza media de los aceptados es 0,9955 y el 7,5 %
+acaba en copia parcial (interrupciones y copia parcial: DTF-072, que depende de
+DP-F6-07). (2) Las copias por encima del suelo siguen una geométrica; para los
+homopolímeros encaja con el tomate (media extra medida 1,04), y en los motivos
+de 2 y 3 pb la cola real es más larga (media extra 7,0 y 7,5). (3) Dos tractos
+plantados nunca caen en la misma ventana: la posición de cada uno es uniforme,
+pero la distancia entre vecinos no es la de un reparto independiente.
+
+**Lo que no hace.** Plantar en una referencia suministrada (DTF-075),
+densidades distintas por región (DTF-073), perfiles incorporados (DTF-074),
+motivos de siete o más pares de base (DTF-064) ni tractos por debajo del suelo
+(DTF-068). La tabla del apéndice A del plan se publica como ejemplo medido en
+la guía (`uso-con-agentes/`), no como valor por omisión.
+
+**Garantía de bytes.** Sin la tabla, una ejecución publica los mismos bytes que
+el commit `7acd7e9`, salvo el texto de la limitación del generador de *indels*
+que corrige la nota de esta fecha en DTC-106. Lo vigilan las huellas de la
+sección 5 del plan, entre ellas la del escenario 10 —referencia simulada con
+dos loci declarados, uno de un motivo y uno compuesto, y detección—, que
+congela `tests/random_repeats_baseline_frozen_identity.rs` con el binario de
+ese commit compilado aparte. Es una comprobación de cambios **involuntarios**,
+no una obligación de compatibilidad (DTC-036, nota del 28/10/2026).

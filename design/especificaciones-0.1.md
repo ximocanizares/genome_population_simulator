@@ -74,6 +74,29 @@ F2.2.14 a F2.2.40 del plan. No se añade un criterio de aceptación propio
 (el ACE-122 que el plan proponía como opcional): la ampliación se acepta con los
 ACE que modifica.
 
+**Microsatélites al azar en genomas simulados (6 de noviembre de 2026).** Una
+referencia simulada al azar casi no tiene microsatélites: la revisión por casos
+de uso del 05/11/2026 midió unos 100 loci detectados por megabase, frente a
+unos 725 en el tomate. Por decisión del responsable del 06/11/2026, que cerró
+las trece decisiones de la sección 3 de
+[plan-implementacion-microsatelites-azar-0.1.md](./plan-implementacion-microsatelites-azar-0.1.md)
+en su opción recomendada, el generador de la referencia simulada puede
+**plantar tractos al azar** —puros, con los motivos y densidades de una tabla
+declarada— antes del relleno, como ya planta los de los loci declarados, y la
+detección los encuentra después como a cualquier otro. Solo se planta en la
+referencia simulada: **no existen loci de repetición nuevos «por individuo»**,
+porque contradirían las tres etapas de REQ-REF-38 (un microsatélite variable
+tiene que estar en la referencia), y esa idea pasa a DTF-076. Un tracto
+plantado al azar que la detección no encuentra **se publica y la ejecución
+sigue**. Cambian REQ-REF-19, REQ-REF-38, REQ-REF-40, REQ-CONF-56, REQ-IND-34,
+REQ-IND-55 y REQ-UI-17, y se añaden REQ-CONF-144, REQ-MAN-99, REQ-VAL-65 y
+ACE-122 (el número que el plan de *indels* reservaba para un criterio opcional
+que no se añadió, y que por tanto estaba libre); cada requisito cambiado lleva
+una nota fechada con lo que decía antes.
+La decisión técnica es DTC-108. Estos requisitos se redactaron en la entrega 0
+del plan y **los aprobó el responsable el 07/11/2026** en la revisión de esa
+entrega; todavía no están implementados.
+
 **Comparación pareja a pareja de las lecturas finales (27 de octubre de
 2026).** REQ-VAL-03 pedía que cada ejecución reconstruyera de forma
 independiente cada pareja final del FASTQ y la comparara con la esperada antes
@@ -749,13 +772,24 @@ su asignación por fase está en la matriz de trazabilidad.
   referencia ya tiene, y someterlo al umbral convertiría en estructural un
   microsatélite corriente (decisión S-05).
 - **REQ-CONF-56.** La configuración debe permitir definir loci concretos de
-  repeticiones en tándem y generarlos al azar mediante
-  las mismas reglas globales, regionales, individuales y reproducibles de la
-  generación de variantes.
+  repeticiones en tándem y **plantar tractos de repetición al azar en una
+  referencia simulada** (REQ-CONF-144), de forma reproducible, antes de que
+  exista ningún individuo; los loci que salen de esos tractos los encuentra la
+  detección como a cualquier otro.
   **Con detección (REQ-REF-38) hay una tercera procedencia: los loci
   detectados** en la referencia final. Un locus definido a mano deja de ser una
   fuente independiente: ajusta los parámetros de uno detectado (REQ-REF-40).
   Sin la sección de microsatélites no hay loci de ninguna procedencia.
+  *Nota del 06/11/2026 (microsatélites al azar, decisión del responsable de
+  ese día sobre DP-SSRA-01 y la contradicción C-1 del plan): hasta esta fecha
+  la primera frase pedía «definir loci concretos de repeticiones en tándem y
+  generarlos al azar mediante las mismas reglas globales, regionales,
+  individuales y reproducibles de la generación de variantes». Generar un locus
+  nuevo en un individuo y no en la referencia contradice las tres etapas de
+  REQ-REF-38 —no puede existir un microsatélite variable que no esté en la
+  referencia—, de modo que la generación al azar es solo el plantado en la
+  referencia simulada; la parte regional la cubren las regiones de detección
+  (REQ-CONF-144), y los loci nuevos por individuo pasan a DTF-076.*
 - **REQ-CONF-57.** Para cada repetición en tándem, la configuración debe poder indicar
   el motivo repetido, la longitud de la unidad, el número de copias o la longitud
   total y la pureza de la repetición.
@@ -1093,6 +1127,81 @@ su asignación por fase está en la matriz de trazabilidad.
   vez de la posición de la fila. El generador excluye las bases que tocarían un
   microsatélite con esa misma regla. *Párrafo añadido el 03/11/2026; el
   anterior se conserva como historia de la regla provisional.*
+- **REQ-CONF-144.** Una referencia **simulada** debe poder recibir
+  **microsatélites plantados al azar**, declarados en una tabla opcional
+  `[reference.random_repeats]` con una fila
+  `[[reference.random_repeats.motifs]]` por motivo y tres campos obligatorios,
+  sin valor por omisión: `motif`, `per_mb` (tractos plantados por megabase) y
+  `mean_extra_copies` (media de copias por encima del suelo). *Requisito nuevo
+  del 06/11/2026, por decisión del responsable sobre DP-SSRA-02 a DP-SSRA-09
+  del plan de microsatélites al azar; la norma técnica es DTC-108.*
+  - **Admisión.** La tabla solo existe en una referencia simulada: con una
+    suministrada la clave no existe y se rechaza como campo desconocido. Exige
+    la sección de microsatélites de REQ-CONF-142; sin ella se rechaza con el
+    mismo diagnóstico que un locus declarado. Se rechazan antes de simular,
+    nombrando el campo y el valor: una tabla sin filas; un motivo vacío, de
+    siete o más bases o con una base distinta de A, C, G y T; un motivo **no
+    primitivo** (`AA` o `ATAT`, que la detección leería como `A` o `AT`, con
+    otro suelo); dos filas cuyos motivos sean el mismo **salvo rotación o
+    complemento inverso** (`AT` y `TA`, `AC` y `GT`), porque con la hebra
+    sorteada serían el mismo motivo; un `per_mb` no finito o no mayor que 0;
+    y un `mean_extra_copies` no finito o negativo.
+  - **Cuántos.** En cada secuencia —cromosomas y *scaffolds* por igual— se
+    plantan `k = ⌊D × L / 10⁶ + ½⌋` tractos, donde `D` es la suma de los
+    `per_mb` de la tabla y `L` la longitud de la secuencia. El recuento es
+    **determinista**: la misma tabla da siempre el mismo número. Si la sección
+    de microsatélites declara **regiones**, se planta solo dentro de ellas y el
+    cálculo se hace por región, con `L` la longitud de la región; fuera de las
+    regiones no se planta nada, porque nada se detectaría. Un `k` de 0 no
+    planta nada y se publica así. La densidad declarada es la de **tractos
+    plantados**, no la de loci detectados: la detección encuentra además los
+    microsatélites que el relleno produce por casualidad, que dependen de la
+    composición (de 50 a 182 por megabase medidos en el plan, sección 2.9).
+  - **Dónde.** La secuencia (o la región) se parte en `k` **ventanas**
+    consecutivas `[⌊j·L/k⌋, ⌊(j+1)·L/k⌋)`, con un tracto en cada una, entero
+    dentro de ella y con un **margen fijo de 10 bases** a cada lado, que no se
+    declara y se publica. Dos tractos plantados quedan así separados por al
+    menos 20 bases y cada uno a 10 del borde. Una ventana que se solapa con un
+    **locus declarado** ampliado en el margen por cada lado **no recibe
+    tracto** y se cuenta como saltada.
+  - **Cómo es cada tracto.** El motivo se elige con probabilidad proporcional
+    a su `per_mb`; la **hebra**, al 50 %: el motivo tal como se escribe o su
+    complemento inverso, en la fase escrita (`AT` planta `ATAT…`). El número de
+    copias es el **suelo** de la detección para su longitud de motivo (el
+    mínimo de copias de REQ-REF-39, declarable en la sección) más un extra
+    sorteado de una **geométrica de media `mean_extra_copies`, truncada** en el
+    tope: la masa por encima del tope se reparte, no se acumula en él. Con
+    `mean_extra_copies = 0` se planta siempre el suelo. El tracto es **puro y
+    de copias completas**. Su inicio es uniforme entre los que lo dejan entero
+    en su ventana con el margen.
+  - **Tope y viabilidad.** El tope de copias de un motivo es el menor entre el
+    tope de unidades de la sección (`max_units`) y lo que cabe en la ventana
+    más corta, `⌊(⌊L/k⌋ − 20) / longitud del motivo⌋`. Si para algún motivo el
+    suelo no cabe en ese tope, la configuración **se rechaza antes de
+    simular**, nombrando el motivo, la secuencia o región, el tamaño de la
+    ventana más corta y la densidad. Es determinista: o cabe siempre o no cabe
+    nunca; no hay fallo por espacio agotado durante la ejecución ni
+    reintentos (REQ-IND-56 y REQ-IND-57 no se aplican al plantado).
+  - **Orden y azar.** Los tractos al azar entran en la referencia como regiones
+    con su secuencia exacta, junto a los de los loci declarados y **antes del
+    relleno** (REQ-REF-19), en la etapa 1 de REQ-REF-38. El azar es propio de
+    cada ventana, de modo que un cambio en una ventana no mueve las demás
+    (DTC-108). **Sin la tabla no se planta nada** y los bytes publicados son
+    los de antes de este requisito; con ella, el relleno cambia a propósito.
+  - **Relación con la detección.** Un tracto plantado al azar es secuencia de
+    la referencia, no un locus declarado: **no tiene que coincidir** con un
+    tramo detectado (REQ-REF-40), entra en el catálogo, si la detección lo
+    encuentra, con origen `detected` y las fronteras del detector, y no lleva
+    identificador propio. Uno que la detección no encuentra —por ejemplo
+    porque el relleno dejó una `N` pegada a él— **se publica y la ejecución
+    sigue** (REQ-MAN-99).
+  - **Fuera de este requisito**, con su ampliación futura: tractos al azar con
+    interrupciones o con copia final parcial (DTF-072), densidades distintas por
+    región (DTF-073), perfiles incorporados del tipo «como el tomate» (DTF-074),
+    plantado al azar en una referencia suministrada (DTF-075), motivos de siete
+    o más pares de base (DTF-064) y tractos por debajo del suelo de la
+    detección (DTF-068). La tabla medida en el tomate reducido se ofrece **como
+    ejemplo en la guía**, no como valor por omisión.
 - **REQ-IND-66.** El abanico de alelos generado debe simular **tantos linajes
   independientes como copias haplotípicas** tenga la población: una copia, un
   linaje. Cada linaje parte del alelo de la referencia y recibe un número de
@@ -1214,6 +1323,39 @@ su asignación por fase está en la matriz de trazabilidad.
   una población, pasada la tolerancia de DTC-049, no caben (REQ-IND-70). El
   alelo de la referencia que completa un abanico vacío se publica con origen
   `generated` y frecuencias declarada y efectiva 0.
+- **REQ-MAN-99.** Con la tabla de REQ-CONF-144, la ejecución debe publicar
+  **qué tractos plantó al azar** y si la detección los encontró, de modo que se
+  distinga un tracto plantado al azar, uno declarado (origen `declared` en el
+  catálogo) y uno salido por casualidad (un locus del catálogo que no cubre
+  ninguna fila). *Requisito nuevo del 06/11/2026 (DP-SSRA-10 del plan de
+  microsatélites al azar; DTC-108).*
+  - **La tabla `planted_repeats.tsv`**, una fila por tracto plantado al azar,
+    en el orden de las secuencias en la referencia y por inicio, con
+    `sequence_id`, `start` y `end` (base uno, cerrado), `motif` (tal como quedó
+    en la referencia, ya con la hebra), `copies` y `locus_id`: el primer locus
+    del catálogo publicado que solapa el tracto con un motivo que es rotación
+    del plantado, o `.` si no hay ninguno. Las fronteras del locus pueden no ser
+    las del tracto: el relleno puede prolongarlo. La configuración efectiva la
+    enlaza con huella y el manifiesto general la lista con su tamaño y su
+    huella.
+  - **Un bloque `reference.random_repeats` en la configuración efectiva**, con
+    la tabla declarada, el margen, la versión del algoritmo
+    (`ssr-planting-v1`), el nombre del ámbito de azar y la versión del catálogo
+    de ámbitos, dónde se planta (secuencias enteras o regiones de detección),
+    los recuentos por secuencia —ventanas, saltadas por un declarado,
+    plantados, con locus y sin locus— y, palabra por palabra, las
+    **limitaciones del plantado**: los tractos son puros y de copias completas;
+    las copias por encima del suelo siguen una geométrica, cuya cola es más
+    corta que la real en los motivos de 2 y 3 pb; y dos tractos plantados nunca
+    caen en la misma ventana, de modo que la distancia entre vecinos no es la
+    de un reparto independiente.
+  - **Sin la tabla, ni la clave existe en la configuración efectiva ni se
+    escribe el fichero**: los bytes publicados son los de antes. **Sin
+    individuos** no hay catálogo (REQ-MAN-98) y todas las filas llevan `.`; la
+    tabla sigue diciendo dónde está cada tracto. El fichero se escribe junto al
+    catálogo y forma parte de la misma unidad en un paquete fallido. **La
+    verdad y el VCF no cambian**: describen las copias respecto de la
+    referencia, y los loci salen del catálogo como siempre.
 - **REQ-VAL-60.** Un juez independiente debe **rehacer el abanico publicado** —
   desde la referencia publicada, los parámetros publicados y la semilla
   publicada— y contrastarlo con el escrito, alelo a alelo. El de un locus
@@ -1313,6 +1455,29 @@ su asignación por fase está en la matriz de trazabilidad.
   responsable el 03/11/2026:* el juez acepta la tabla de alelos con trece o
   catorce columnas y exige que la columna `variant_id` aparezca exactamente
   cuando hay alelos absorbidos o del SNP escrito a mano.
+- **REQ-VAL-65.** Con la tabla de REQ-CONF-144, los jueces que ya releen lo
+  publicado deben juzgar los **tractos plantados al azar** (REQ-MAN-99) **sin
+  llamar a la función que los planta**, con aritmética propia. *Requisito nuevo
+  del 06/11/2026 (DP-SSRA-11 del plan de microsatélites al azar; DTC-108).*
+  - El **juez de los recursos publicados**, que ya regenera la referencia
+    simulada, debe exigir de la tabla de plantados: cada fila en una secuencia
+    de la referencia y dentro de ella; su longitud, igual a sus copias por la
+    longitud del motivo; su motivo, uno de la tabla declarada o su complemento
+    inverso; sus copias, entre el suelo y el tope de REQ-CONF-144, recalculados;
+    como mucho una fila por ventana, entera dentro de ella con el margen;
+    ninguna en una ventana saltada; tantas filas como ventanas no saltadas; el
+    orden; los recuentos del bloque de la configuración efectiva, iguales a lo
+    que la tabla dice; y la huella de la tabla, igual a la enlazada. Después
+    debe **regenerar el FASTA** con los declarados y los plantados construidos
+    con su propio cálculo, y compararlo base a base con el publicado.
+  - El **juez del catálogo** (REQ-VAL-64) debe exigir de la columna `locus_id`:
+    que un identificador existe en el catálogo publicado, solapa la fila y
+    tiene por motivo una rotación del plantado; y que una fila con `.` no
+    tiene **ningún** locus del catálogo que la solape con motivo rotado.
+  - **Límite declarado** en la documentación de los dos: no pueden comprobar
+    que el sorteo siga la distribución declarada ni que la tabla venga de esa
+    semilla; eso lo prueban los vectores congelados y las pruebas estadísticas
+    del plantado.
 - **REQ-UI-16.** La interfaz debe ofrecer un **control para elegir** entre
   declarar los alelos de un locus y generarlos, y **enseñar solo la tabla que
   corresponda**: con «declarar», las de alelos e interrupciones; con «generar»,
@@ -1327,6 +1492,14 @@ su asignación por fase está en la matriz de trazabilidad.
   loci cuando la sección está presente y sirve para ajustar parámetros
   (REQ-REF-40). Todo campo del panel respeta la equivalencia entre interfaz,
   TOML y configuración efectiva de REQ-UI-01.
+  **Desde el 06/11/2026 (microsatélites al azar, DP-SSRA-12):** con una
+  referencia simulada y la casilla de microsatélites marcada, el panel ofrece
+  además una casilla «Plantar microsatélites al azar» y una tabla editable de
+  tres columnas —`motif`, `per_mb` y `mean_extra_copies`— que escribe la tabla
+  de REQ-CONF-144. La tabla **nace vacía**: la interfaz no rellena ninguna fila
+  ni ofrece cargar la tabla de ejemplo, que está en la guía, y una tabla vacía
+  la rechaza el lector. Con una referencia suministrada ni la casilla ni la
+  tabla aparecen. *Párrafo añadido el 06/11/2026; el anterior no cambia.*
 - **REQ-CONF-96.** La configuración debe permitir definir o generar por regiones
   secuencias repetitivas, duplicadas o altamente homólogas destinadas a producir
   baja mapeabilidad. También debe poder aprovechar las repeticiones y variantes
@@ -1735,6 +1908,14 @@ su asignación por fase está en la matriz de trazabilidad.
   rechaza antes de simular nombrando el locus, la suma y el tramo. Cada bloque
   se coloca con su motivo repetido, en orden (decisión del responsable,
   01/10/2026).
+  *Nota del 06/11/2026 (microsatélites al azar, DP-SSRA-01 y DP-SSRA-07):* las
+  repeticiones «generadas según la configuración aleatoria y regional» son el
+  **plantado de REQ-CONF-144**: tractos puros de copias completas, con los
+  motivos y densidades de una tabla declarada, colocados como regiones con su
+  secuencia exacta antes del relleno, junto a las de los loci declarados. La
+  parte **regional** la cubren las regiones de detección de REQ-CONF-142 (con
+  ellas se planta solo dentro); densidades distintas por región quedan en
+  DTF-073, y las interrupciones de un tracto plantado al azar, en DTF-072.
 
 - **REQ-REF-20.** Las referencias deben poder contener regiones repetitivas,
   duplicadas o altamente homólogas definidas o generadas para evaluar baja
@@ -1868,8 +2049,14 @@ su asignación por fase está en la matriz de trazabilidad.
   definen sobre esa referencia—. **No puede existir un microsatélite variable
   que no esté en la secuencia de referencia que usa la simulación.** La
   detección no alcanza a la población fundadora de F5, que no tiene
-  microsatélites (REQ-EVO-74). Generar loci de repetición al azar en un genoma
-  simulado queda para F6.4.6 y no se ve afectado.
+  microsatélites (REQ-EVO-74). Los microsatélites al azar de un genoma
+  simulado **se plantan en la etapa 1**, como tractos de la referencia
+  (REQ-CONF-144), y la detección los encuentra como a cualquier otro.
+  *Nota del 06/11/2026 (microsatélites al azar, DP-SSRA-01): hasta esta fecha
+  la última frase decía «Generar loci de repetición al azar en un genoma
+  simulado queda para F6.4.6 y no se ve afectado», que daba por compatibles con
+  las tres etapas los loci nuevos por individuo del texto viejo de F6.4.6; no
+  lo son (contradicción C-1 del plan), y esa idea pasa a DTF-076.*
 - **REQ-REF-39.** Un tramo de la referencia final cuenta como microsatélite
   detectado si tiene un motivo de 1 a 6 pb y alcanza un **número mínimo de
   copias que depende de la longitud del motivo**, configurable, con
@@ -1914,9 +2101,18 @@ su asignación por fase está en la matriz de trazabilidad.
   (no por la regla de solapes, que desde el 01/11/2026 recorta) están en DT-061,
   parte (b).
 - **REQ-REF-40.** Con la sección de microsatélites, **todo locus declarado a mano,
-  todo tracto insertado y todo tracto plantado debe coincidir con uno
-  detectado**, o la configuración se rechaza antes de simular, nombrando el
-  locus y el criterio que no alcanza. Declarar un locus sirve **solo para
+  todo tracto insertado y todo tracto plantado por un locus declarado debe
+  coincidir con uno detectado**, o la configuración se rechaza antes de
+  simular, nombrando el locus y el criterio que no alcanza. **Un tracto
+  plantado al azar (REQ-CONF-144) no tiene que coincidir**: es secuencia de la
+  referencia y no un locus declarado; manda la detección, como para los
+  microsatélites que el relleno produce por casualidad, y uno que no se detecta
+  se publica sin locus (REQ-MAN-99) y la ejecución sigue. *Nota del 06/11/2026
+  (microsatélites al azar, decisión del responsable sobre DP-SSRA-09 y la
+  contradicción C-2 del plan): hasta esta fecha decía «todo tracto plantado
+  debe coincidir con uno detectado», escrito para los tractos que planta un
+  locus declarado; leído sobre los plantados al azar obligaría a rechazar según
+  la semilla.* Declarar un locus sirve **solo para
   ajustar parámetros** de uno concreto —su deslizamiento, su tope de unidades y
   sus mínimos, y, en el evento técnico, su tasa de tartamudeo—; un locus
   declarado **conserva los alelos que el usuario escribió a mano**. Un locus
@@ -2129,6 +2325,12 @@ expansión frente a contracción, pero no el tamaño del salto.
   con el mismo nivel de trazabilidad que las demás clases de variación. Un motivo
   que contenga `N` o un locus cuyo motivo no pueda determinarse sin `N` debe
   excluirse de los candidatos aleatorios.
+  *Nota del 06/11/2026 (microsatélites al azar, DP-SSRA-01):* esa generación
+  es el **plantado en la referencia simulada** de REQ-CONF-144, no una clase de
+  eventos sobre los individuos. Usa la semilla de la ejecución, con un ámbito
+  de azar propio (DTC-108); su trazabilidad es la tabla de plantados y el
+  bloque de la configuración efectiva (REQ-MAN-99); y sus motivos se declaran
+  con A, C, G y T, de modo que ninguno contiene `N`.
 - **REQ-IND-35.** Cada evento de mutación de una repetición en tándem debe usar la
   semilla de la ejecución, asignarse a un haplotipo concreto y actualizar su
   estado genotípico añadiendo exactamente una unidad completa del motivo o
@@ -2229,6 +2431,13 @@ expansión frente a contracción, pero no el tamaño del salto.
   las clases en este orden fijo: duplicaciones, deleciones, inversiones,
   translocaciones, repeticiones en tándem, *indels* y SNP. Los elementos
   transponibles no forman una clase de v1.
+  *Nota del 06/11/2026 (microsatélites al azar, decisión del responsable sobre
+  DP-SSRA-01 y la contradicción C-1 del plan):* la clase «repeticiones en
+  tándem» son eventos de **mutación de loci que ya están en el catálogo**
+  (REQ-IND-35), nunca la **creación** de un locus nuevo en un individuo: un
+  locus que no está en la referencia contradice las tres etapas de REQ-REF-38.
+  Los microsatélites al azar se plantan en la referencia simulada
+  (REQ-CONF-144); los loci nuevos por individuo quedan en DTF-076.
 - **REQ-IND-56.** Cada evento aleatorio debe elegir su ubicación y, cuando
   proceda, su origen exclusivamente entre los candidatos válidos en el estado
   inmediatamente anterior. Tras aceptar un evento, el sistema debe actualizar
@@ -6373,7 +6582,7 @@ observará el resultado, sin crear obligaciones adicionales.
 | Etapa conceptual | Pregunta que permite seguir el flujo | Fuente normativa | Comprobación principal |
 |---|---|---|---|
 | Admisión | ¿La petición y sus ficheros forman una ejecución inequívoca? | REQ-CONF-01 a REQ-CONF-130, REQ-FMT-01 a REQ-FMT-07 y REQ-NOF-01 a REQ-NOF-08 | ACE-01, ACE-23, ACE-35, ACE-36, ACE-105, ACE-111, ACE-112 y ACE-116 |
-| Referencias | ¿Qué secuencias y sistemas de coordenadas sostienen la verdad? | REQ-REF-01 a REQ-REF-40 | ACE-02 a ACE-08, ACE-95, ACE-110, ACE-112, ACE-113 y ACE-121 |
+| Referencias | ¿Qué secuencias y sistemas de coordenadas sostienen la verdad? | REQ-REF-01 a REQ-REF-40 | ACE-02 a ACE-08, ACE-95, ACE-110, ACE-112, ACE-113, ACE-121 y ACE-122 |
 | Construcción de individuos | ¿Qué genomas faseados existen antes de observarlos? | REQ-IND-01 a REQ-IND-65, REQ-IND-69 a REQ-IND-71, REQ-DIR-01 a REQ-DIR-05 y REQ-MUT-01 a REQ-MUT-15 | ACE-09 a ACE-12, ACE-28 a ACE-32, ACE-79 a ACE-81, ACE-95, ACE-96, ACE-103, ACE-107, ACE-109 a ACE-111 y ACE-116/117 |
 | Inicialización poblacional | ¿Qué población inicial se deriva de las frecuencias y restricciones declaradas? | REQ-EVO-01 a REQ-EVO-52 y REQ-POB-01 a REQ-POB-03 | ACE-11, ACE-13, ACE-26, ACE-88 a ACE-90, ACE-104 y ACE-105 |
 | Evolución | ¿Cómo cambia el estado poblacional entre generaciones? | REQ-EVO-53 a REQ-EVO-78, REQ-REP-01 a REQ-REP-26, REQ-MIG-01 a REQ-MIG-09, REQ-SEL-01 a REQ-SEL-17 y REQ-REC-01 a REQ-REC-29 | ACE-13, ACE-24 a ACE-28, ACE-76 a ACE-87 y ACE-117 |
@@ -6526,6 +6735,7 @@ pendientes.
 | **ACE-119. Preparación amplificada por PCR** | Con `pcr`, las parejas de una biblioteca se organizan en familias de amplificación; los duplicados nacen antes de los errores y de las calidades; la composición actúa al elegir la molécula original y además en la media del tamaño de familia; la verdad del individuo, su VCF y el manifiesto de verdad quedan intactos; con todos los parámetros neutros los FASTQ son byte a byte los de `pcr_free`; y el manifiesto publica la cota de operaciones y memoria como valor calculado sin ejecutar. Con loci de repetición declarados, la combinación exige el tartamudeo de base activo y añade el tartamudeo heredable por linaje (REQ-CONF-138, REQ-DAT-82) | Huella congelada del FASTQ sin PCR, oráculo de duplicados sobre los bytes, par de ejecuciones que aísla la desigualdad de los primeros ciclos y validador independiente que rederiva desde la semilla |
 | **ACE-120. Multiplicador de la PCR en homopolímeros** | Sin multiplicador, una ejecución amplificada con microsatélites publica los mismos bytes que antes de existir el campo. Con 2,5, la fracción de lecturas con tartamudeo que un oráculo cuenta sobre los FASTQ en un homopolímero a su longitud de referencia reproduce 0,0675 en vez de 0,17, y la de un dinucleótido sigue en 0,038; la probabilidad por ciclo se modula con la longitud del tracto igual que la derivada; un valor fuera de [1, 37] o junto a una sustitución directa del homopolímero se rechaza antes de simular | Huella congelada de un escenario amplificado con microsatélites medida antes del cambio; prueba de composición sobre los FASTQ con tamaño muestral calculado; vectores calculados a mano a la longitud de referencia y en un tracto corto; rechazos de admisión; manipulaciones rechazadas por el juez |
 | **ACE-121. Detección de microsatélites sobre la referencia final** | Sin la sección de microsatélites no hay loci y los bytes publicados de los escenarios sin microsatélites son los de antes (huella congelada). Con ella, una referencia con tractos plantados en posiciones escritas en la prueba da exactamente esos loci, en las tres clases de referencia —suministrada, con tractos insertados, simulada— y siempre en coordenadas de la referencia final; el deslizamiento común es obligatorio y su ausencia se rechaza nombrando el campo; un locus declarado o insertado sin tracto detectado se rechaza nombrando el locus y el criterio que no alcanza, y uno de 7 o más pb queda exento; un SNV dentro de un tracto detectado retira el tracto y se publica la causa (*nota del 03/11/2026: desde la entrega 3 del plan de indels poblacionales ese SNV pasa a ser un alelo del locus, REQ-IND-70, y la retirada queda para lo que no cabe*), y la matriz generada no cae en ninguno con dos semillas distintas; la reducción en la misma ejecución se rechaza indicando el camino en dos ejecuciones; el catálogo y sus recuentos de descarte se publican y un juez que no llama al detector rechaza cada alteración hecha a mano; la batería de parejas finales ejercita al menos un locus detectado en cada escenario. **Los criterios finos y la forma de publicar son provisionales hasta la pausa de la entrega 1** | Verdad plantada con tractos escritos a mano en la prueba; buscador de tiradas exactas por fuerza bruta como segundo oráculo; fixtures saturados por criterio; huella congelada de escenarios sin microsatélites; juez con cada comprobación disparada y prueba de independencia mutando la medida de pureza; batería de DTC-101 con detectados; puerta externa del VCF | Criterios definitivos, forma del catálogo publicado, tope de unidades, regiones y regla exacta de coincidencia (pausa de la entrega 1) |
+| **ACE-122. Microsatélites plantados al azar en una referencia simulada** | Sin la tabla `random_repeats` los bytes publicados son los de antes (huellas congeladas con el binario del commit base, incluida la de una referencia simulada con loci declarados y detección). Con ella, la misma semilla y la misma tabla dan el mismo FASTA; el número de tractos de cada secuencia es `⌊D × L / 10⁶ + ½⌋`; cada tracto queda entero dentro de su ventana con el margen, con un motivo de la tabla o su complemento inverso y unas copias entre el suelo y el tope; una ventana con un locus declarado no recibe tracto; añadir un declarado cambia solo la ventana que lo contiene; un suelo que no cabe en la ventana más corta se rechaza antes de simular; un tracto plantado que la detección no encuentra se publica con `.` y la ejecución termina; la tabla de plantados y el bloque de la configuración efectiva se publican y dos jueces que no llaman al plantador rechazan cada alteración hecha a mano. Se observa con un fixture saturado de ventanas de tamaño mínimo; vectores congelados del plantado; consumo del relleno contado con la fuente instrumentable; pruebas estadísticas de la hebra y de la geométrica truncada con el valor de la variante defectuosa calculado en la prueba; una mutación de lo publicado por regla de los jueces; medición con el producto sobre 10 Mb con la composición del tomate | Ninguno por decidir; los criterios de prueba están en los pasos F6.4.6.3 a F6.4.6.12 del plan |
 | **ACE-89. LD y fase iniciales** | F5 genera por bloque×subpoblación una distribución haplotípica SNP-only desde marginales y un perfil de media `r²(d)`, sin panel ni haplotipos aportados. La tabla H×S y q son la fuente de verdad; desde ellas se reconstruyen marginales, D, `r²`, signos y frecuencias. El probabilístico muestrea q y el controlado usa únicamente cuotas enteras factibles que suman C. Los bloques conservan fase e identidad y permanecen intactos hasta la primera meiosis de F7.1 | Oráculo H×S/q/D/`r²`, fijos, bins, signos, cuotas y ausencia de panel/recombinación |
 | **ACE-90. Endogamia inicial** | F automático se configura para la población completa o se sustituye por subpoblación exclusivamente diploide, siempre entre 0 y 1 y nunca por locus, región o bloque. Usa las fórmulas bialélica o multialélica de REQ-EVO-47/48: F=0 coincide con Hardy-Weinberg, un valor intermedio modifica las probabilidades según esas fórmulas y F=1 produce homocigosis completa. F en ploidía 1 o mayor que 2 se rechaza antes de simular con ámbito y ploidía. En poliploides se usa HWE sin F o una distribución explícita local, que prevalece. F realizado se calcula solo en diploides, puede ser negativo sin constituir error y figura como «no aplicable» en las demás ploidías | Casos F=0, intermedio y 1; rechazo P=1 y P>2; distribución explícita poliploide; F realizado no aplicable |
 | **ACE-91. Fundadores trazables** | Todos los individuos de la población inicial son fundadores con identificadores estables propios. Cada copia haplotípica también tiene identificador propio aunque su secuencia coincida con otra, y toda traza posterior alcanza una copia fundadora concreta | Formato de identificadores y casos de reconstrucción |

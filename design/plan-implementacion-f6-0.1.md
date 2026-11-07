@@ -130,7 +130,7 @@ decidir, qué opciones hay a la vista y qué pasos bloquea.
 | DP-F6-01 | **Contrato TOML y versiones de F6.** Dónde se declaran referencias estructurales, eventos SV explícitos, loci de repetición y parámetros aleatorios: en el general, en un escenario F6 enlazado, o en una extensión de `f5_scenario`. Qué versiones nuevas nacen (general v4, efectivo v6, manifiesto general v6, verdad v3, manifiesto de evento v3) y cómo coexisten la vía directa (general v2) y la fundadora (general v3, que hoy **exige** `f5_scenario`) | (a) general v4 único que admite ambas vías y bloques F6 opcionales; (b) escenario F6 propio enlazado desde el general, al estilo F5; (c) extender `direct_events` del v2 y el escenario F5 por separado | F6.1.1 y todo lo que publica configuración o esquema |
 | DP-F6-02 | **Contrato propio de la extensión sobre fundadores F5** (REQ-EVO-42, DTF-040): en qué orden se aplican los eventos F6 respecto al estado F2/F5 ya existente, qué ocurre con un SNP fundador dentro de una deleción, duplicación o inversión F6, y si un SNP o indel previo puede quedar bajo un punto de ruptura posterior | (a) F6 se aplica después de todo el estado previo y un SNP cubierto pasa a `missing_by_deletion`/copiado/invertido con procedencia; (b) F6 rechaza toda colisión con el estado previo; (c) F6 solo se aplica sobre regiones sin variación previa | F6.2.5, F6.2.8, F6.5.a |
 | DP-F6-03 | **Esquema `truth.jsonl` v3** para segmentos estructurales: el contenido lo fijan REQ-IND-44/47/48, REQ-REC-14–17/25 y DTC-061; la forma literal (claves, tipos de registro, cómo se expresan orientación, copia, correspondencia y estado activo/modificado/eliminado) no la fija nadie | (a) nuevos tipos de registro junto a los de v2; (b) ampliar los fragmentos vigentes `source`/`inserted` con orientación y familia de copia | F6.2.7, F6.4.3, F6.5 |
-| DP-F6-04 | **Catálogos RNG e ID de F6.** Ámbitos literales para recuento, posición, origen, destino y orientación por clase estructural y por repetición (patrón DTC-071/086/089); clases de identificador para referencia derivada, evento estructural, copia duplicada, inserción nueva y caso VCF | (a) `subseed-scopes-v9` + `id-catalog-v5` con componentes al estilo F5; (b) catálogo F6 propio por decisión, como `f4-technical-v3` | F6.1.4, F6.2.1, F6.4.6, F6.5.a.2 |
+| DP-F6-04 | **Catálogos RNG e ID de F6.** Ámbitos literales para recuento, posición, origen, destino y orientación por clase estructural y por repetición (patrón DTC-071/086/089); clases de identificador para referencia derivada, evento estructural, copia duplicada, inserción nueva y caso VCF | (a) `subseed-scopes-v9` + `id-catalog-v5` con componentes al estilo F5; (b) catálogo F6 propio por decisión, como `f4-technical-v3` | F6.1.4, F6.2.1, F6.5.a.2; F6.4.6 ya no (nota del 06/11/2026: su ámbito se añade como fila al catálogo v10 por la regla alfa, DTC-108) |
 | DP-F6-05 | **Representación VCF por clase de SV y catálogo de pérdidas.** Símbolico `<DEL>/<INV>/<DUP>` con `SVTYPE/END/SVLEN` frente a alelos explícitos por tamaño; cómo se expresa el destino de una duplicación insertada; BND con `MATEID`/`EVENT` para translocaciones; el catálogo cerrado y versionado de códigos `GPS_LOSS`; el esquema `vcf-complement-v1` (hoy solo una constante reservada en `src/vcf_representation.rs`); la cardinalidad positiva multicaso | (a) símbolico por defecto y explícito bajo un umbral; (b) explícito siempre que quepa; (c) BND para todo lo que no sea DEL/INV puras | F6.5.1–F6.5.3 |
 | DP-F6-06 | **Campos VCF de repeticiones y criterio de «tamaño manejable»** (REQ-VER-20/22/23, ACE-31) | (a) los campos de repetición en tándem que VCF 4.4 introdujo y 4.5 conserva (`RN`, `RUS`, `RUL`, `RUC`, `RB`, …); (b) campos `INFO/GPS_*` propios declarados; el umbral de tamaño en pares de base | F6.5.1 en su parte de repeticiones |
 | DP-F6-07 | **Realización de pureza e interrupciones.** La especificación define pureza como proporción del tracto que sigue el motivo, pero no dice cómo se colocan las interrupciones ni qué bases toman | (a) posiciones uniformes sobre las unidades y sustitución uniforme A/C/G/T ≠ base del motivo; (b) interrupción por unidad completa; cualquiera exige decisión | F6.4.1, F6.4.2 |
@@ -536,6 +536,12 @@ relativo a elementos transponibles.
 - ☐ **F6.4.2.** Incluir repeticiones en una referencia simulada, en loci
   concretos o generados por configuración aleatoria y regional, reflejadas en
   el FASTA canónico.
+  *Nota del 06/11/2026:* la parte **aleatoria y regional** de este paso es
+  F6.4.6, desarrollado en `plan-implementacion-microsatelites-azar-0.1.md`
+  (REQ-CONF-144, DTC-108); lo que aquí queda son los loci concretos, que el
+  plan de repeticiones ya planta en la referencia simulada. No confundir con
+  el F6.4.2 de `plan-implementacion-repeticiones-pcr-0.1.md` (la guarda de
+  admisión con referencia real), que es el que la hoja de ruta da por hecho.
   - Depende de: F6.4.1, F6.1.4.
   - Procede de: REQ-REF-19, REQ-CONF-56.
   - Cambia: `src/reference_generation.rs`.
@@ -578,22 +584,41 @@ relativo a elementos transponibles.
     interna aunque la tasa global sea alta; activada, cada evento se registra
     aparte del paso unitario. **Debe fallar contra:** un predeterminado
     activado.
-- ☐ **F6.4.6.** Generar loci de repetición al azar y por regiones con las
-  mismas reglas globales, regionales, individuales y reproducibles que las
-  demás clases: recuento por `poisson-count-v1`, selección dinámica sobre el
-  estado vigente con `dynamic-indel-selection-v1` o su equivalente para esta
-  clase, exclusión de candidatos cuyo motivo contendría `N`, fallo si el
-  espacio se agota. **Bloqueado por DP-F6-04** en los ámbitos RNG.
-  - Depende de: F6.4.3.
-  - Procede de: REQ-CONF-56, REQ-IND-34, REQ-IND-56/57, DTC-067, ACE-107.
-  - Cambia: `src/indel_application.rs` o módulo hermano; `src/randomness.rs`.
-  - Se comprueba con: vectores congelados del recuento; media 0 no consume
-    RNG; candidato sobre `N` excluido (fixture con una única ventana válida y
-    otra con `N`: 1000 sorteos nunca eligen la segunda); espacio insuficiente
-    falla y registra sorteado/aceptado/activo. **Debe fallar contra:** un
-    selector que reintente candidatos inválidos (el caso cuenta consumos RNG:
-    reintentar consume más); un fallo por agotamiento convertido en
-    advertencia.
+- ☐ **F6.4.6.** **Plantar microsatélites al azar en la referencia simulada.**
+  *Reescrito el 06/11/2026 por decisión del responsable sobre DP-SSRA-01 y la
+  contradicción C-1 de `plan-implementacion-microsatelites-azar-0.1.md`, que
+  desarrolla el paso entero (entregas 0 a 4, pasos F6.4.6.1 a F6.4.6.12).* El
+  generador de la referencia simulada planta, antes del relleno y junto a los
+  tractos de los loci declarados, tractos puros con los motivos y densidades
+  de una tabla `[reference.random_repeats]`, uno por ventana, con recuento
+  determinista, margen fijo y azar propio por ventana; la detección los
+  encuentra después; se publican en `planted_repeats.tsv` y los juzgan los
+  jueces que ya existen. La norma es REQ-CONF-144, REQ-MAN-99, REQ-VAL-65 y
+  DTC-108.
+  - **No espera a DP-F6-04**: el ámbito `reference_repeat_planting` se añade
+    como fila al catálogo v10 por la regla alfa, como hizo el plan de
+    *indels*.
+  - **Lo que no se trae del texto viejo:** el recuento Poisson, la selección
+    dinámica sobre el estado de cada copia y el fallo por espacio agotado. Los
+    loci nuevos **por individuo** contradicen las tres etapas de REQ-REF-38 y
+    pasan a DTF-076.
+  - Texto anterior, conservado como historia:
+  > - ☐ **F6.4.6.** Generar loci de repetición al azar y por regiones con las
+  >   mismas reglas globales, regionales, individuales y reproducibles que las
+  >   demás clases: recuento por `poisson-count-v1`, selección dinámica sobre el
+  >   estado vigente con `dynamic-indel-selection-v1` o su equivalente para esta
+  >   clase, exclusión de candidatos cuyo motivo contendría `N`, fallo si el
+  >   espacio se agota. **Bloqueado por DP-F6-04** en los ámbitos RNG.
+  >   - Depende de: F6.4.3.
+  >   - Procede de: REQ-CONF-56, REQ-IND-34, REQ-IND-56/57, DTC-067, ACE-107.
+  >   - Cambia: `src/indel_application.rs` o módulo hermano; `src/randomness.rs`.
+  >   - Se comprueba con: vectores congelados del recuento; media 0 no consume
+  >     RNG; candidato sobre `N` excluido (fixture con una única ventana válida y
+  >     otra con `N`: 1000 sorteos nunca eligen la segunda); espacio insuficiente
+  >     falla y registra sorteado/aceptado/activo. **Debe fallar contra:** un
+  >     selector que reintente candidatos inválidos (el caso cuenta consumos RNG:
+  >     reintentar consume más); un fallo por agotamiento convertido en
+  >     advertencia.
 - ☐ **F6.4.7.** Rechazar toda clave, catálogo, salida o metadato de elementos
   transponibles como capacidad retirada, con diagnóstico identificable.
   - Depende de: F6.1.1.

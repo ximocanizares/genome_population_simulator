@@ -3,7 +3,8 @@
 - **Versión:** 0.2
 - **Estado:** F1 cerrado en `e14705a`/`efca265`; arquitectura F5 sintética
   cerrada documentalmente y pendiente de implementación tras F4; sección 16 (modelo
-  de microsatélites y componente de detección) añadida el 28/10/2026
+  de microsatélites y componente de detección) añadida el 28/10/2026;
+  apartado 16.7 (plantado de microsatélites al azar) añadido el 06/11/2026
 - **Fecha:** 1 de septiembre de 2026
 - **Especificación de origen:**
   [especificaciones-0.1.md](./especificaciones-0.1.md)
@@ -1778,3 +1779,40 @@ byte escrito.
   retirado nunca depende de la semilla.
 - El juez que relee lo publicado no llama al productor ni al detector; su límite
   conocido es que no prueba la exhaustividad (REQ-VAL-64).
+
+### 16.7. Plantado de microsatélites al azar (propuesta, 06/11/2026)
+
+*Añadido el 06/11/2026 como texto normativo de la entrega 0 de
+[plan-implementacion-microsatelites-azar-0.1.md](./plan-implementacion-microsatelites-azar-0.1.md);
+pendiente de aprobación y sin código. La norma es REQ-CONF-144, REQ-MAN-99,
+REQ-VAL-65 y DTC-108.*
+
+- **Etapa.** El plantado al azar es parte de **construir la referencia**
+  (etapa 1 de 16.2), no de detectar ni de variar. Solo existe con referencia
+  simulada y con la sección de microsatélites.
+- **Componente.** Una **función pura** en `src/reference_generation.rs` o en un
+  módulo hermano (`src/repeat_planting.rs`) que, de la tabla efectiva, las
+  secuencias, las regiones de detección, los loci declarados y la semilla,
+  devuelve la lista de tractos y los recuentos por secuencia. **Solo produce
+  regiones**: no rellena, no detecta y no escribe nada. Su azar es un ámbito
+  propio por ventana (`reference_repeat_planting`).
+- **Conexión.** La preparación de la referencia (rama `Simulated`, en
+  `src/execution.rs`) suma esos tractos a las regiones que ya construye para
+  los loci declarados y llama al generador de siempre, que copia las regiones
+  y rellena el resto. Sin la tabla no llama a la función, y la lista de
+  regiones y el consumo del relleno son los de antes. La validación de
+  regiones del generador deja de comparar cada región con todas (cuadrática) y
+  ordena por secuencia e inicio para comparar vecinas.
+- **Detección.** No cambia: corre después sobre la referencia final y los
+  plantados que encuentra son loci detectados como cualquier otro. Un plantado
+  al azar no tiene que coincidir con un detectado (REQ-REF-40).
+- **Publicación y jueces.** `planted_repeats.tsv` se escribe junto al catálogo,
+  con su columna `locus_id` calculada sobre el catálogo final; la configuración
+  efectiva publica el bloque `reference.random_repeats`. El juez de los
+  recursos publicados lee la tabla con una lectora propia y regenera el FASTA
+  con los plantados construidos por su cuenta, y el juez del catálogo juzga
+  `locus_id`; **ninguno llama a la función que planta**.
+- **Invariantes que añade.** Dos tractos plantados no se solapan entre sí ni
+  con un declarado, y cada uno queda al menos a 10 bases del borde y de los
+  declarados; la viabilidad se decide antes de simular; el azar de una ventana
+  no depende de las demás.
