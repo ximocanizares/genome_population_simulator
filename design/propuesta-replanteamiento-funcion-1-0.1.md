@@ -729,6 +729,29 @@ reconsidera; (b) sin criterio escrito. *Recomendación:* **(a)**, por la regla
 de la casa de que un objetivo sin final natural se cierra con un criterio
 escrito.
 
+### Decisiones del responsable (7 de noviembre de 2026)
+
+Todas cerradas. Donde el responsable se aparta de la recomendación, se dice.
+
+| Decisión | Resolución |
+|---|---|
+| D1. Estrategia | (a) Reescribir el esqueleto y trasplantar la ciencia. |
+| D2. Verdad | (a) El VCF faseado por individuo es la verdad; FASTA de haplotipos opcional. |
+| D3. «SNV» frente a «SNP» | **Distinta de la recomendada**: «SNV» es el término que engloba SNP e indels pequeños; no designa variantes privadas. Las variantes privadas se piden aparte (ver la fila siguiente). |
+| Variantes privadas por individuo | Sí, en la entrega 7 (singletons sin frecuencia poblacional). |
+| D4. Variantes suministradas | (d) Las tres formas, en el orden sitios con frecuencia → VCF de genotipos faseados → cambios por individuo sin tope. |
+| D5. Endogamia | F por locus en la entrega 1; F por individuo y tramos de homocigosis en la entrega 7. |
+| D6. Estructurales | (b) deleciones e inserciones ≥ 50 pb, duplicaciones en tándem e inversiones; (ii) secuencia explícita hasta unas 1000 pb, simbólica por encima. |
+| D7. Paralelismo | (c) Hilos por individuo (`--threads`) y procesos entre escenarios (`--jobs`). |
+| D8. Lote | (a) Orden `batch` en el binario, con plantilla y tabla. |
+| D9. Lecturas | (b) Origen verdadero en el nombre desde la entrega 1; (c) BAM colocado sin mapeador como primera ampliación tras la función 1. |
+| D10. Marimo | (a) Fuera de la función 1, congelada. |
+| D11. Dónde vive el código | **Distinta de la recomendada**: sin convivencia. El código viejo queda congelado en la etiqueta `v0.2.0-alfa-f5`; el nuevo ocupa su sitio en la rama `funcion-1`, que se fusiona con `desarrollo` si la entrega 1 cumple el criterio de parada. Lo trasplantado se recupera desde la etiqueta. |
+| D12. Semillas | (a) Semilla raíz y subsemillas por ámbito, sin catálogos congelados. |
+| D13. Especificación | (a) Especificación nueva y corta; la actual, las decisiones técnicas y el registro de deudas pasan a archivo. |
+| D14. Trabajo parado | (b) Hecho: commit `1dd3eaf`, parcial y no conectado, antes de la etiqueta. El plantado **no tiene pruebas propias**, al contrario de lo que decía esta propuesta. |
+| D15. Criterio de parada | (a) Si la entrega 1 no alcanza los objetivos de R1 y R2 con factor 3, se para y se reconsidera. |
+
 ---
 
 ## 10. Qué se aparta, para otras funcionalidades
