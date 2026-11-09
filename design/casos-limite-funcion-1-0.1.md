@@ -99,3 +99,38 @@
 | 52 | Inversión que contiene un microsatélite: el motivo sale invertido y complementado |
 | 53 | Duplicación en tándem que copia un sitio polimórfico: dosis y tope de copias |
 | 54 | Dos estructurales de copias distintas que se solapan |
+
+## Dónde está la prueba de cada caso de la entrega 2
+
+Añadido por el implementador de la entrega 2 (9 de noviembre de 2026). Las
+pruebas unitarias van por módulo (`src/<módulo>.rs`, `tests::<nombre>`) y las
+de integración por fichero de `tests/`. Cada una se verificó fallando contra
+la variante defectuosa en una copia aislada (informe de la entrega).
+
+| # | Prueba |
+|---|---|
+| 22 | `detection::a_tract_without_an_acgt_base_on_each_side_is_not_detected`; de punta a punta, `tests/external_gate.rs::hand_written_microsatellite_cases_pass_the_external_gate` (el `A×12` tras la N no es locus) |
+| 23 | `microsatellite::a_deletion_anchored_before_the_tract_touches_it_by_its_bases` |
+| 24 | `microsatellite::a_deletion_anchored_on_the_last_tract_base_does_not_touch_it`; de punta a punta, `hand_written_microsatellite_cases_pass_the_external_gate` (sale fundida con el tracto) |
+| 25 | `microsatellite::deleting_the_whole_tract_or_crossing_a_border_retires_it` (borde derecho); `microsatellite::a_composite_locus_with_a_site_outside_or_a_deletion_crossing_the_left_border_retires` (borde izquierdo y locus con un sitio fuera) |
+| 26 | `microsatellite::a_snv_inside_a_tract_is_absorbed_as_one_more_allele`; `hand_written_microsatellite_cases_pass_the_external_gate` |
+| 27 | `microsatellite::an_insertion_on_the_border_is_absorbed`; `hand_written_microsatellite_cases_pass_the_external_gate` (`RUC=10.5`, `RB=21`) |
+| 28 | `microsatellite::a_matrix_allele_equal_to_a_fan_allele_wins_and_the_reference_fills_an_empty_fan` |
+| 29 | `hand_written_microsatellite_cases_pass_the_external_gate` (un registro con `RN=2`, aceptado por `bcftools`) |
+| 30 | `detection::microsatellites_sharing_a_boundary_base_are_both_kept`; `hand_written_microsatellite_cases_pass_the_external_gate` |
+| 31 | `detection::interrupted_tracts_are_reported_as_their_pure_pieces_only` (fija el límite: el detector solo ve tractos puros) |
+| 32 | `detection::the_motif_phase_starts_after_a_preceding_homopolymer`; `detection::the_phase_advances_only_after_a_run_of_its_period_and_while_it_passes` |
+| 33 | `planting::fused_planted_tracts_are_covered_and_undetected_ones_are_listed` |
+| 34 | `planting::planted_tracts_are_in_the_reference_and_are_detected` |
+| 35 | `microsatellite::a_lineage_stops_at_the_border_and_does_not_bounce` |
+| 36 | `microsatellite::inbreeding_lowers_microsatellite_heterozygosity`; de punta a punta, por población, `tests/microsatellites.rs::microsatellite_parameters_reach_the_alleles_by_population` |
+| 37 | `rng::ptrs_negative_candidate_is_rejected_and_retried_instead_of_failing` (de la entrega 1; el deslizamiento usa ese mismo Poisson) |
+| 38 | `microsatellite::adding_a_microsatellite_before_does_not_change_the_others`; de punta a punta, `tests/microsatellites.rs::adding_a_microsatellite_before_does_not_change_the_others`; el plantado, `planting::planting_randomness_is_per_window` |
+| 38b | `tests/external_gate.rs`: en `gate`, la comprobación sustituta y la de cada registro de microsatélite (`check_repeat_records`: ancla y tracto entero, `RB` y `RUC`); `the_gate_rejects_trimmed_microsatellite_records` comprueba que la puerta rechaza una verdad recortada; `planted_microsatellites_pass_the_external_gate` y `hand_written_microsatellite_cases_pass_the_external_gate` exigen que `norm` recorte de verdad |
+| 43 | `reads::both_mates_show_the_same_stuttered_units`; `stutter::a_molecule_with_part_of_a_tract_stutters_on_the_part_it_holds`; `stutter::unviable_steps_are_excluded_without_spending_randomness`; `stutter::unviable_steps_are_excluded_inside_a_molecule` |
+| 44 | `stutter::the_rate_uses_the_longest_run_and_does_not_extrapolate`; `stutter::the_molecule_stutters_with_its_longest_run` |
+
+Puertas propias de la entrega 2 (sección 8 de la propuesta): unidades del
+motivo en el haplotipo = `RUC`, `tests/microsatellites.rs::motif_copies_in_the_haplotype_equal_ruc`;
+tasa de tartamudeo realizada con semilla fija, `reads::realized_stutter_rate_with_a_fixed_seed`.
+Tope de 256 alelos por microsatélite: `microsatellite::a_microsatellite_with_more_than_256_alleles_is_rejected`.

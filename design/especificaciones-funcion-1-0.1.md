@@ -93,7 +93,12 @@
 - **F1-SSR-01 (E2).** Los microsatélites se **detectan** sobre la referencia
   final (simulada, con o sin plantado, o suministrada): motivo de 1 a 6 pb,
   mínimo de copias por longitud de motivo `[8, 6, 6, 6, 5, 4]` y tope de 200
-  unidades, configurables. *Origen:* REQ-REF-38; DTC-103.
+  unidades, configurables. *Origen:* REQ-REF-38; DTC-103. **Limitación de
+  E2:** solo se detectan tractos puros; un microsatélite con una interrupción
+  sale partido en sus trozos puros, o no sale si no llegan al mínimo. En 960 kb
+  de tomate, 8 de 335 loci que llama `pvc` salen partidos. Se corrige en una
+  entrega pequeña tras E2 que adapta el detector de `pvc` (decidido por el
+  responsable el 9/11/2026).
 - **F1-SSR-02 (E2).** Un tracto necesita una base A, C, G o T a cada lado
   (nunca una N ni el borde de la secuencia). *Origen:* DTC-103.
 - **F1-SSR-03 (E2).** Los alelos de cada locus salen por **deslizamiento

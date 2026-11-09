@@ -76,8 +76,17 @@ indels = 10
 id = "P1"
 size = 3
 frequencies = { model = "uniform", min = 0.1, max = 0.5 }
+[microsatellites]
+mean_steps = 2.0
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 2000
+mean_extra_copies = 3.0
 [reads]
-coverage = 1.0
+coverage = 3.0
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
 [output]
 haplotypes = true
 "#;
@@ -226,6 +235,12 @@ fn batch_runs_one_scenario_per_seed() {
         &dir.join("batch").join(seeds[1]).join("truth.vcf.gz"),
     ));
     assert_ne!(first, second);
+    // La configuración del lote lleva microsatélites y tartamudeo: el lote y
+    // `gps run` coinciden también en ellos.
+    assert!(
+        first.iter().any(|record| record.contains("RUS=")),
+        "{first:?}"
+    );
 }
 
 /// La referencia se publica siempre como `reference.fa`, en mayúsculas, con

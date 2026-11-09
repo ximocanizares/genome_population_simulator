@@ -20,8 +20,23 @@
 //! inbreeding = 0.0
 //! frequencies = { model = "uniform", min = 0.05, max = 0.5 }
 //!
+//! [microsatellites]                    # opcional: detección y deslizamiento
+//! mean_steps = 1.0                     # media de pasos por linaje
+//! expansion_bias = 0.5                 # por omisión
+//! min_copies = [8, 6, 6, 6, 5, 4]      # por omisión
+//! max_units = 200                      # por omisión
+//!
+//! [[microsatellites.planted]]          # solo con la referencia simulada
+//! motif = "A"
+//! per_mb = 400
+//! mean_extra_copies = 1.0
+//!
 //! [reads]                              # opcional
 //! coverage = 30
+//!
+//! [reads.stutter]                      # opcional; exige [microsatellites]
+//! step_weights = [0.05, 0.15, 0.6, 0.2]  # pasos −3, −2, −1 y +1
+//! # rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]  # por omisión
 //!
 //! [output]
 //! haplotypes = false
@@ -34,13 +49,19 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::detection::{Criteria, DEFAULT_MAX_UNITS, DEFAULT_MIN_COPIES, MOTIF_LENGTHS};
 use crate::matrix::{
     Component, Count, DEFAULT_INSERTION_FRACTION, DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH,
     Spectrum, SubstitutionProfile,
 };
+use crate::microsatellite::{
+    DEFAULT_EXPANSION_BIAS, MAX_MEAN_STEPS, SLIPPAGE_LIMITATIONS, Slippage,
+};
+use crate::planting::{PLANTING_MARGIN, PlantedMotif, check_table, layout};
 use crate::reads::{InsertModel, ReadProfile};
 use crate::reference::{check_identifier, normalize_composition};
 use crate::rng::RootSeed;
+use crate::stutter::{PCR_FREE_RATES, STUTTER_STEPS, StutterModel};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,8 +71,34 @@ struct RawConfig {
     reference: RawReference,
     snvs: Option<RawSnvs>,
     populations: Vec<RawPopulation>,
+    microsatellites: Option<RawMicrosatellites>,
     reads: Option<RawReads>,
     output: Option<RawOutput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMicrosatellites {
+    mean_steps: f64,
+    expansion_bias: Option<f64>,
+    min_copies: Option<Vec<usize>>,
+    max_units: Option<usize>,
+    planted: Option<Vec<RawPlanted>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlanted {
+    motif: String,
+    per_mb: f64,
+    mean_extra_copies: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawStutter {
+    step_weights: Vec<f64>,
+    rates: Option<Vec<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +193,7 @@ struct RawReads {
     insert_min: Option<usize>,
     insert_max: Option<usize>,
     errors: Option<bool>,
+    stutter: Option<RawStutter>,
 }
 
 #[derive(Deserialize)]
@@ -212,6 +260,16 @@ pub struct ReadsConfig {
     pub coverage: f64,
     pub profile: ReadProfile,
     pub errors: bool,
+    pub stutter: Option<StutterModel>,
+}
+
+/// La sección de microsatélites: detección, deslizamiento y plantado.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MicrosatelliteConfig {
+    pub criteria: Criteria,
+    pub slippage: Slippage,
+    /// Tabla de motivos que se plantan; vacía si no se planta.
+    pub planted: Vec<PlantedMotif>,
 }
 
 /// Un escenario validado.
@@ -222,6 +280,7 @@ pub struct Scenario {
     pub reference: ReferenceSource,
     pub snvs: SnvSource,
     pub populations: Vec<Population>,
+    pub microsatellites: Option<MicrosatelliteConfig>,
     pub reads: Option<ReadsConfig>,
     pub haplotypes: bool,
 }
@@ -275,13 +334,21 @@ impl Scenario {
             }
             populations.push(population);
         }
+        let microsatellites = raw
+            .microsatellites
+            .map(|raw| parse_microsatellites(raw, &reference))
+            .transpose()?;
         let reads = raw.reads.map(parse_reads).transpose()?;
+        if reads.as_ref().is_some_and(|r| r.stutter.is_some()) && microsatellites.is_none() {
+            return error("[reads.stutter] necesita la sección [microsatellites]");
+        }
         Ok(Self {
             seed,
             ploidy,
             reference,
             snvs,
             populations,
+            microsatellites,
             reads,
             haplotypes: raw.output.and_then(|o| o.haplotypes).unwrap_or(false),
         })
@@ -345,6 +412,25 @@ impl Scenario {
                 "insert_max": r.profile.insert.max,
                 "errors": r.errors,
                 "profile": r.profile.id,
+                "stutter": r.stutter.as_ref().map(|s| json!({
+                    "algorithm": "stutter-v2 sin PCR",
+                    "steps": STUTTER_STEPS,
+                    "step_weights": s.step_weights,
+                    "rates_by_motif_length": s.rates,
+                })),
+            })),
+            "microsatellites": self.microsatellites.as_ref().map(|m| json!({
+                "min_copies": m.criteria.min_copies,
+                "max_units": m.criteria.max_units,
+                "mean_steps": m.slippage.mean_steps,
+                "expansion_bias": m.slippage.expansion_bias,
+                "planting_margin": PLANTING_MARGIN,
+                "slippage_limitations": SLIPPAGE_LIMITATIONS,
+                "planted": m.planted.iter().map(|row| json!({
+                    "motif": String::from_utf8_lossy(&row.motif),
+                    "per_mb": row.per_mb,
+                    "mean_extra_copies": row.mean_extra_copies,
+                })).collect::<Vec<_>>(),
             })),
             "haplotypes": self.haplotypes,
         })
@@ -688,6 +774,102 @@ fn parse_spectrum(raw: RawFrequencies, population: &str) -> Result<Spectrum, Str
     }
 }
 
+fn parse_microsatellites(
+    raw: RawMicrosatellites,
+    reference: &ReferenceSource,
+) -> Result<MicrosatelliteConfig, String> {
+    if !raw.mean_steps.is_finite() || !(0.0..=MAX_MEAN_STEPS).contains(&raw.mean_steps) {
+        return error(format!(
+            "[microsatellites] mean_steps debe estar entre 0 y {MAX_MEAN_STEPS}"
+        ));
+    }
+    let expansion_bias = raw.expansion_bias.unwrap_or(DEFAULT_EXPANSION_BIAS);
+    if !expansion_bias.is_finite() || !(0.0..=1.0).contains(&expansion_bias) {
+        return error("[microsatellites] expansion_bias debe estar en [0, 1]");
+    }
+    let min_copies = match raw.min_copies {
+        None => DEFAULT_MIN_COPIES,
+        Some(values) => {
+            let Ok(values) = <[usize; MOTIF_LENGTHS]>::try_from(values) else {
+                return error(
+                    "[microsatellites] min_copies lleva seis valores, para motivos de 1 a 6 pb",
+                );
+            };
+            if values.iter().any(|value| *value < 2) {
+                return error("[microsatellites] cada valor de min_copies debe ser al menos 2");
+            }
+            values
+        }
+    };
+    let max_units = raw.max_units.unwrap_or(DEFAULT_MAX_UNITS);
+    if max_units < 2 {
+        return error("[microsatellites] max_units debe ser al menos 2");
+    }
+    let criteria = Criteria {
+        min_copies,
+        max_units,
+    };
+    let planted: Vec<PlantedMotif> = raw
+        .planted
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| PlantedMotif {
+            motif: row.motif.into_bytes(),
+            per_mb: row.per_mb,
+            mean_extra_copies: row.mean_extra_copies,
+        })
+        .collect();
+    if !planted.is_empty() {
+        let ReferenceSource::Simulated { sequences, .. } = reference else {
+            return error("[[microsatellites.planted]] solo se admite con la referencia simulada");
+        };
+        check_table(&planted)?;
+        for (id, length) in sequences {
+            layout(&planted, &criteria, id, *length)?;
+        }
+    }
+    Ok(MicrosatelliteConfig {
+        criteria,
+        slippage: Slippage {
+            mean_steps: raw.mean_steps,
+            expansion_bias,
+        },
+        planted,
+    })
+}
+
+fn parse_stutter(raw: RawStutter) -> Result<StutterModel, String> {
+    let Ok(step_weights) = <[f64; 4]>::try_from(raw.step_weights) else {
+        return error(
+            "[reads.stutter] step_weights lleva cuatro pesos, de los pasos −3, −2, −1 y +1",
+        );
+    };
+    if step_weights.iter().any(|w| !w.is_finite() || *w < 0.0)
+        || !step_weights.iter().any(|w| *w > 0.0)
+    {
+        return error("[reads.stutter] los pesos deben ser finitos, no negativos y no todos 0");
+    }
+    let rates = match raw.rates {
+        None => PCR_FREE_RATES,
+        Some(values) => {
+            let Ok(values) = <[f64; 6]>::try_from(values) else {
+                return error("[reads.stutter] rates lleva seis tasas, para motivos de 1 a 6 pb");
+            };
+            if values
+                .iter()
+                .any(|r| !r.is_finite() || !(0.0..=1.0).contains(r))
+            {
+                return error("[reads.stutter] cada tasa debe estar en [0, 1]");
+            }
+            values
+        }
+    };
+    Ok(StutterModel {
+        rates,
+        step_weights,
+    })
+}
+
 fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
     if !raw.coverage.is_finite() || raw.coverage < 0.0 {
         return error("[reads] coverage debe ser finita y no negativa");
@@ -720,6 +902,7 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
             ..default
         },
         errors: raw.errors.unwrap_or(true),
+        stutter: raw.stutter.map(parse_stutter).transpose()?,
     })
 }
 

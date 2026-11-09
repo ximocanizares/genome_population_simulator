@@ -75,6 +75,21 @@ impl Site {
         }
     }
 
+    /// El cambio sin la base de anclaje, como `(inicio, fin, bases nuevas)`
+    /// en base 0: un SNP cambia su base, una deleción quita las que siguen al
+    /// ancla y una inserción pone las suyas detrás del ancla (un tramo
+    /// vacío). Sin el ancla, el cambio de un sitio no pisa la base anterior a
+    /// un microsatélite ni su última base, que pueden llevar otros cambios en
+    /// la misma copia.
+    #[must_use]
+    pub fn edit(&self) -> (usize, usize, &[u8]) {
+        match self.kind() {
+            SiteKind::Snp => (self.pos, self.pos + 1, &self.alternate),
+            SiteKind::Deletion => (self.pos + 1, self.end(), &[]),
+            SiteKind::Insertion => (self.pos + 1, self.pos + 1, &self.alternate[1..]),
+        }
+    }
+
     /// Identidad textual, `secuencia:posición base 1:ref:alt`, con la que se
     /// nombran los ámbitos de azar del sitio.
     #[must_use]
@@ -100,7 +115,10 @@ pub struct Categorical {
 }
 
 impl Categorical {
-    fn new(weights: &[f64]) -> Self {
+    /// Prepara el sorteo; los pesos deben ser finitos, no negativos y con
+    /// suma positiva.
+    #[must_use]
+    pub fn new(weights: &[f64]) -> Self {
         let mut cumulative = Vec::with_capacity(weights.len());
         let mut running = 0.0;
         for weight in weights {
@@ -307,6 +325,10 @@ pub struct GenerateConfig {
     pub substitution: SubstitutionProfile,
     /// Un espectro por población, en el orden de la configuración.
     pub spectra: Vec<(String, Spectrum)>,
+    /// Tractos de microsatélite `(secuencia, inicio, fin)`, base 0,
+    /// semiabiertos y ordenados: un *indel* no se ancla en ellos ni en la
+    /// base anterior, y una deleción no los alcanza (F1-SNV-03, desde E2).
+    pub tracts: Vec<(usize, usize, usize)>,
 }
 
 /// Lo que el generador sorteó, para `scenario.json`.
@@ -322,11 +344,14 @@ pub struct GenerationReport {
 // Generación
 // ---------------------------------------------------------------------------
 
-/// Peso espacial por posición, recorrido en orden de posición.
+/// Peso espacial por posición, recorrido en orden de posición, con los
+/// tractos de microsatélite de la secuencia.
 struct SpatialWeights<'a> {
     regions: Vec<&'a Region>,
     outside: f64,
     cursor: usize,
+    tracts: &'a [(usize, usize, usize)],
+    tract_cursor: usize,
 }
 
 impl<'a> SpatialWeights<'a> {
@@ -338,11 +363,26 @@ impl<'a> SpatialWeights<'a> {
         } else {
             config.outside_weight
         };
+        let first = config.tracts.partition_point(|(s, _, _)| *s < seq);
+        let last = config.tracts.partition_point(|(s, _, _)| *s <= seq);
         Self {
             regions,
             outside,
             cursor: 0,
+            tracts: &config.tracts[first..last],
+            tract_cursor: 0,
         }
+    }
+
+    /// Si `pos` está en un tracto o es la base anterior a uno; las llamadas
+    /// deben ir en orden creciente.
+    fn blocks_anchor(&mut self, pos: usize) -> bool {
+        while self.tract_cursor < self.tracts.len() && self.tracts[self.tract_cursor].2 <= pos {
+            self.tract_cursor += 1;
+        }
+        self.tracts
+            .get(self.tract_cursor)
+            .is_some_and(|(_, start, _)| *start <= pos + 1)
     }
 
     /// Peso de la posición `pos`; las llamadas deben ir en orden creciente.
@@ -369,13 +409,19 @@ fn snp_weight(bases: &[u8], pos: usize, spatial: &mut SpatialWeights<'_>) -> Opt
 
 /// Peso de una base como **ancla de un *indel***: `None` si no es A/C/G/T;
 /// cero si es la última de la secuencia (detrás no cabe una inserción ni
-/// queda base tras una deleción); si no, el peso espacial.
+/// queda base tras una deleción) o si está en un microsatélite o es la base
+/// anterior a uno; si no, el peso espacial.
 fn anchor_weight(bases: &[u8], pos: usize, spatial: &mut SpatialWeights<'_>) -> Option<f64> {
     if !is_acgt(bases[pos]) {
         return None;
     }
     let weight = spatial.at(pos);
-    Some(if pos + 1 >= bases.len() { 0.0 } else { weight })
+    let blocked = spatial.blocks_anchor(pos);
+    Some(if pos + 1 >= bases.len() || blocked {
+        0.0
+    } else {
+        weight
+    })
 }
 
 type WeightFn = fn(&[u8], usize, &mut SpatialWeights<'_>) -> Option<f64>;
@@ -532,7 +578,8 @@ fn truncated_geometric_weights(p: f64, max_length: usize) -> Vec<f64> {
 /// (trasplante de `generated_indel_alleles`): `(ref, alt)`.
 ///
 /// Una deleción de `k` solo puede tener las longitudes que dejan una base
-/// detrás, no borran una N y la dejan alineada a la izquierda
+/// detrás, no borran una N, no alcanzan el microsatélite siguiente (que
+/// empieza en `next_tract`) y la dejan alineada a la izquierda
 /// (`ref[a] ≠ ref[a + k]`); la geométrica se renormaliza entre ellas. Si no
 /// queda ninguna, el *indel* es una inserción sin sortear la clase. La
 /// inserción toma su longitud de la geométrica entera, bases A/C/G/T
@@ -541,6 +588,7 @@ fn truncated_geometric_weights(p: f64, max_length: usize) -> Vec<f64> {
 fn indel_alleles(
     bases: &[u8],
     anchor: usize,
+    next_tract: usize,
     parameters: &IndelParameters,
     geometric: &[f64],
     shape: &mut impl WordSource,
@@ -552,7 +600,7 @@ fn indel_alleles(
         let last = anchor + index + 1;
         // Quedarse sin base detrás o pisar una N siguen rotas para toda
         // longitud mayor.
-        if last + 1 >= bases.len() || !is_acgt(bases[last]) {
+        if last + 1 >= bases.len() || !is_acgt(bases[last]) || last >= next_tract {
             break;
         }
         if bases[last] != anchor_base {
@@ -640,9 +688,18 @@ pub fn generate(
             let position_text = (anchor + 1).to_string();
             let mut shape = seed.stream("indel_shape", &[&sequence.id, &position_text]);
             let mut content = seed.stream("indel_content", &[&sequence.id, &position_text]);
+            let next = config
+                .tracts
+                .partition_point(|(s, start, _)| (*s, *start) <= (seq, anchor));
+            let next_tract = config
+                .tracts
+                .get(next)
+                .filter(|(s, _, _)| *s == seq)
+                .map_or(usize::MAX, |(_, start, _)| *start);
             let (reference_allele, alternate) = indel_alleles(
                 &sequence.bases,
                 anchor,
+                next_tract,
                 parameters,
                 &geometric,
                 &mut shape,
@@ -1089,6 +1146,37 @@ pub fn build(
     })
 }
 
+impl Matrix {
+    /// La matriz sin los loci marcados en `remove` (los absorbidos por un
+    /// microsatélite), con los índices de sitio rehechos. Los loci que quedan
+    /// conservan su sorteo.
+    #[must_use]
+    pub fn without_loci(self, remove: &[bool]) -> Self {
+        let mut sites = Vec::with_capacity(self.sites.len());
+        let mut loci = Vec::with_capacity(self.loci.len());
+        let mut old_sites: Vec<Option<Site>> = self.sites.into_iter().map(Some).collect();
+        for (locus, removed) in self.loci.into_iter().zip(remove) {
+            if *removed {
+                continue;
+            }
+            let first = sites.len();
+            for slot in &mut old_sites[locus.first..locus.last] {
+                sites.push(slot.take().expect("each site belongs to one locus"));
+            }
+            loci.push(Locus {
+                first,
+                last: sites.len(),
+                alleles: locus.alleles,
+            });
+        }
+        Self {
+            sites,
+            loci,
+            dropped_all_zero: self.dropped_all_zero,
+        }
+    }
+}
+
 /// Rangos de sitios contiguos que forman cada locus compuesto: los que
 /// comparten alguna base de su `ref` con ancla, de forma transitiva; lo solo
 /// adyacente no se une.
@@ -1150,6 +1238,7 @@ pub(crate) mod tests {
             outside_weight: 1.0,
             substitution: SubstitutionProfile::Uniform,
             spectra: vec![("P1".to_owned(), Spectrum::uniform(0.05, 0.5))],
+            tracts: Vec::new(),
         }
     }
 
@@ -1184,6 +1273,58 @@ pub(crate) mod tests {
             .unwrap();
             assert!(sites.iter().all(|site| site.end() < 12 && site.pos < 11));
         }
+    }
+
+    /// F1-SNV-03, desde la entrega 2: un *indel* generado no se ancla en un
+    /// microsatélite ni en la base anterior a él, y una deleción no alcanza
+    /// el siguiente. Con deleciones largas (geométrica de p = 0,1 hasta 20)
+    /// y casi todas las anclas elegibles ocupadas, sin la regla caerían
+    /// decenas en los tractos. Las anclas elegibles son las que quedan: pedir
+    /// una más falla.
+    #[test]
+    fn generated_indels_avoid_microsatellite_tracts() {
+        let mut bases = Vec::new();
+        for _ in 0..20 {
+            bases.extend_from_slice(b"GTCAGTCTGAGCATG");
+            bases.extend_from_slice(&b"CA".repeat(8));
+        }
+        bases.extend_from_slice(b"GTCAGTCTGA");
+        let reference = reference_of(&bases);
+        let tracts: Vec<(usize, usize, usize)> =
+            (0..20).map(|i| (0, i * 31 + 15, i * 31 + 31)).collect();
+        let mut config = base_config(0, 1);
+        config.tracts = tracts.clone();
+        let parameters = config.indels.as_mut().unwrap();
+        parameters.insertion_fraction = 0.3;
+        parameters.length_geometric_p = 0.1;
+        parameters.max_length = 20;
+        // 630 bases: sin la última y sin 20 × 17 bloqueadas quedan 289.
+        parameters.count = Count::Exact(289);
+        let (sites, _) = generate(&config, &reference, RootSeed::from_bytes([8; 32])).unwrap();
+        assert_eq!(sites.len(), 289);
+        let mut deletions = 0;
+        for site in &sites {
+            for (_, start, end) in &tracts {
+                assert!(
+                    !(start - 1..*end).contains(&site.pos),
+                    "{site:?} anchored in a tract"
+                );
+                if site.kind() == SiteKind::Deletion {
+                    assert!(
+                        site.end() <= *start || site.pos + 1 >= *end,
+                        "{site:?} reaches a tract"
+                    );
+                }
+            }
+            deletions += usize::from(site.kind() == SiteKind::Deletion);
+        }
+        assert!(deletions > 100, "{deletions}");
+        parameters_count(&mut config, 290);
+        assert!(generate(&config, &reference, RootSeed::from_bytes([8; 32])).is_err());
+    }
+
+    fn parameters_count(config: &mut GenerateConfig, count: u64) {
+        config.indels.as_mut().unwrap().count = Count::Exact(count);
     }
 
     /// Longitud de las inserciones generadas: la distribución realizada
@@ -1247,6 +1388,7 @@ pub(crate) mod tests {
             let (reference, alternate) = indel_alleles(
                 bases,
                 0,
+                usize::MAX,
                 &parameters,
                 &geometric,
                 &mut seed.stream("shape", &[&draw.to_string()]),
@@ -1259,6 +1401,7 @@ pub(crate) mod tests {
         let (reference, alternate) = indel_alleles(
             b"ANCC",
             0,
+            usize::MAX,
             &parameters,
             &geometric,
             &mut seed.stream("shape", &[]),

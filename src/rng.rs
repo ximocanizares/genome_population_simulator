@@ -190,6 +190,18 @@ pub fn log_uniform(rng: &mut impl WordSource, min: f64, max: f64) -> f64 {
     value
 }
 
+/// Ensayo de Bernoulli (`bernoulli-v1` del programa viejo): con probabilidad
+/// 0 o 1 no consume azar; si no, una palabra, comparada con `p × 2^53`.
+pub fn bernoulli(rng: &mut impl WordSource, probability: f64) -> bool {
+    if probability <= 0.0 || probability.is_nan() {
+        return false;
+    }
+    if probability >= 1.0 {
+        return true;
+    }
+    ((rng.next_word() >> 11) as f64) < probability * 9_007_199_254_740_992.0
+}
+
 /// Fisher-Yates completo.
 pub fn shuffle<T>(rng: &mut impl WordSource, values: &mut [T]) {
     for index in (1..values.len()).rev() {
@@ -412,6 +424,20 @@ pub(crate) mod tests {
                 "lambda={lambda} variance={variance}"
             );
         }
+    }
+
+    /// Las probabilidades exactas 0 y 1 no consumen azar (un sesgo extremo no
+    /// puede desplazar el flujo); una intermedia consume una palabra.
+    #[test]
+    fn bernoulli_consumes_nothing_at_zero_and_one() {
+        let mut rng = Scripted::new(&[]);
+        assert!(!bernoulli(&mut rng, 0.0));
+        assert!(bernoulli(&mut rng, 1.0));
+        assert_eq!(rng.consumed, 0);
+        let mut rng = Scripted::new(&[0, u64::MAX]);
+        assert!(bernoulli(&mut rng, 0.5));
+        assert!(!bernoulli(&mut rng, 0.5));
+        assert_eq!(rng.consumed, 2);
     }
 
     #[test]

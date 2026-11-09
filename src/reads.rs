@@ -18,12 +18,19 @@
 //! con los inicios en base 1 sobre el haplotipo (la base más a la izquierda
 //! que cubre la lectura) y la hebra `+` o `-`. Las dos compañeras comparten
 //! nombre, como piden los alineadores.
+//!
+//! Con **tartamudeo** ([`crate::stutter`]), la molécula puede ganar o perder
+//! unidades de un microsatélite antes de leerse; R1 y R2 salen de la misma
+//! molécula. El nombre sigue diciendo dónde empieza y acaba la molécula en el
+//! haplotipo: el inicio de la lectura izquierda y el de la derecha contado
+//! desde el final del fragmento, como sin tartamudeo.
 
 use std::io::{self, Write};
 
 use serde::Deserialize;
 
 use crate::rng::{WordSource, open_unit, uniform_below};
+use crate::stutter::{StutterModel, StutterStats, TractSpan, stutter_fragment};
 
 const PROFILE_JSON: &str = include_str!("../resources/f4/gps-hiseqx-pcrfree-pe150-v1.json");
 
@@ -133,13 +140,16 @@ pub struct ReadStats {
     pub pairs: u64,
     pub bases: u64,
     pub errors: u64,
+    pub stutter: StutterStats,
 }
 
-/// Una copia de una secuencia de la que se pueden sacar lecturas.
+/// Una copia de una secuencia de la que se pueden sacar lecturas, con sus
+/// microsatélites en coordenadas del haplotipo, ordenados.
 pub struct Template<'a> {
     pub copy: usize,
     pub sequence: &'a str,
     pub bases: &'a [u8],
+    pub tracts: &'a [TractSpan<'a>],
 }
 
 /// Tablas de un individuo para sortear parejas sin rechazo.
@@ -154,13 +164,19 @@ pub struct PairSampler<'a> {
     qualities: [Vec<u8>; 2],
     thresholds: [Vec<f64>; 2],
     errors: bool,
+    stutter: Option<&'a StutterModel>,
 }
 
 const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
 
 impl<'a> PairSampler<'a> {
     #[must_use]
-    pub fn new(profile: &ReadProfile, errors: bool, templates: &'a [Template<'a>]) -> Self {
+    pub fn new(
+        profile: &ReadProfile,
+        errors: bool,
+        stutter: Option<&'a StutterModel>,
+        templates: &'a [Template<'a>],
+    ) -> Self {
         let insert = profile.insert;
         let probabilities = insert_probabilities(insert);
         let mut cumulative = Vec::with_capacity(insert.max - insert.min + 1);
@@ -197,6 +213,7 @@ impl<'a> PairSampler<'a> {
             qualities: [q1, q2],
             thresholds: [t1, t2],
             errors,
+            stutter,
         }
     }
 
@@ -207,10 +224,13 @@ impl<'a> PairSampler<'a> {
     }
 
     /// Sortea y escribe `pairs` parejas. `name` es el prefijo del nombre (el
-    /// individuo).
+    /// individuo); `stutter_rng` es el flujo del tartamudeo, que solo se usa
+    /// con tartamudeo.
+    #[allow(clippy::too_many_arguments)]
     pub fn write_pairs(
         &self,
         rng: &mut impl WordSource,
+        stutter_rng: &mut impl WordSource,
         name: &str,
         pairs: u64,
         r1: &mut impl Write,
@@ -237,9 +257,24 @@ impl<'a> PairSampler<'a> {
             let start = (drawn - if index == 0 { 0 } else { prefix[index - 1] }) as usize;
             let template = &self.templates[index];
             let fragment = &template.bases[start..start + insert];
+            let stuttered = self.stutter.and_then(|model| {
+                stutter_fragment(
+                    model,
+                    stutter_rng,
+                    fragment,
+                    start,
+                    template.tracts,
+                    length,
+                    &mut stats.stutter,
+                )
+            });
+            let molecule: &[u8] = stuttered.as_deref().unwrap_or(fragment);
             let forward = uniform_below(rng, 2) == 0;
-            let left = (start + 1, &fragment[..length]);
-            let right = (start + insert - length + 1, &fragment[insert - length..]);
+            let left = (start + 1, &molecule[..length]);
+            let right = (
+                start + insert - length + 1,
+                &molecule[molecule.len() - length..],
+            );
             // R1 lee la hebra de la que sale el fragmento desde su extremo 5'.
             let (first, second) = if forward {
                 (left, right)
@@ -356,6 +391,8 @@ fn reverse_complement_into(bases: &[u8], out: &mut Vec<u8>) {
 mod tests {
     use super::*;
     use crate::rng::RootSeed;
+    use crate::rng::tests::Scripted;
+    use crate::stutter::{StutterModel, TractSpan};
 
     #[test]
     fn the_bundled_profile_matches_the_specification() {
@@ -415,13 +452,21 @@ mod tests {
                 copy: copy + 1,
                 sequence: "chr1",
                 bases,
+                tracts: &[],
             })
             .collect();
         let profile = ReadProfile::pe150();
-        let sampler = PairSampler::new(&profile, false, &templates);
+        let sampler = PairSampler::new(&profile, false, None, &templates);
         let (mut r1, mut r2) = (Vec::new(), Vec::new());
         let stats = sampler
-            .write_pairs(&mut seed.stream("reads", &[]), "I1", 500, &mut r1, &mut r2)
+            .write_pairs(
+                &mut seed.stream("reads", &[]),
+                &mut Scripted::new(&[]),
+                "I1",
+                500,
+                &mut r1,
+                &mut r2,
+            )
             .unwrap();
         assert_eq!(stats.pairs, 500);
         assert_eq!(stats.errors, 0);
@@ -472,6 +517,7 @@ mod tests {
             copy: 1,
             sequence: "s",
             bases: &bases,
+            tracts: &[],
         }];
         let mut profile = ReadProfile::pe150();
         // Una curva de calidad 3 da un error por cada dos bases: muchos.
@@ -479,11 +525,12 @@ mod tests {
             segment.first_phred = 3;
             segment.last_phred = 3;
         }
-        let sampler = PairSampler::new(&profile, true, &templates);
+        let sampler = PairSampler::new(&profile, true, None, &templates);
         let (mut r1, mut r2) = (Vec::new(), Vec::new());
         let stats = sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([1; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 "I",
                 300,
                 &mut r1,
@@ -524,12 +571,14 @@ mod tests {
             copy: 1,
             sequence: "s",
             bases: &only_a,
+            tracts: &[],
         }];
-        let sampler = PairSampler::new(&profile, true, &templates);
+        let sampler = PairSampler::new(&profile, true, None, &templates);
         let mut r1 = Vec::new();
         sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([2; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 "I",
                 200,
                 &mut r1,
@@ -554,12 +603,14 @@ mod tests {
             copy: 1,
             sequence: "s",
             bases: &short,
+            tracts: &[],
         }];
-        let sampler = PairSampler::new(&ReadProfile::pe150(), true, &templates);
+        let sampler = PairSampler::new(&ReadProfile::pe150(), true, None, &templates);
         assert!(!sampler.can_sample());
         let stats = sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([2; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 "I",
                 10,
                 &mut io::sink(),
@@ -581,6 +632,7 @@ mod tests {
             copy: 1,
             sequence: "s",
             bases: &bases,
+            tracts: &[],
         }];
         let mut profile = ReadProfile::pe150();
         profile.insert = InsertModel {
@@ -597,14 +649,21 @@ mod tests {
             }
         }
         let mut consumed = 0;
-        let sampler = PairSampler::new(&profile, false, &templates);
+        let sampler = PairSampler::new(&profile, false, None, &templates);
         let mut r1 = Vec::new();
         let mut rng = Counting(
             RootSeed::from_bytes([3; 32]).stream("r", &[]),
             &mut consumed,
         );
         let stats = sampler
-            .write_pairs(&mut rng, "I", 100, &mut r1, &mut io::sink())
+            .write_pairs(
+                &mut rng,
+                &mut Scripted::new(&[]),
+                "I",
+                100,
+                &mut r1,
+                &mut io::sink(),
+            )
             .unwrap();
         assert_eq!(stats.pairs, 100);
         assert!(consumed <= 100 * 3 + 5, "{consumed}");
@@ -623,12 +682,14 @@ mod tests {
             copy: 1,
             sequence: "s",
             bases: &bases,
+            tracts: &[],
         }];
         let profile = ReadProfile::pe150();
-        let sampler = PairSampler::new(&profile, true, &templates);
+        let sampler = PairSampler::new(&profile, true, None, &templates);
         let stats = sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([4; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 "I",
                 20_000,
                 &mut io::sink(),
@@ -649,6 +710,134 @@ mod tests {
             * 20_000.0;
         let ratio = stats.errors as f64 / expected;
         assert!((ratio - 1.0).abs() < 0.03, "{ratio}");
+    }
+
+    /// Caso límite 43: **R1 y R2 ven las mismas unidades**. Con inserto fijo
+    /// de 200, lecturas de 150 y un `(CAG)×20` en las bases 60..120, las dos
+    /// lecturas cubren el tracto entero; con tasa 1 y los cuatro pasos con
+    /// peso, cada molécula resbala, y las dos lecturas muestran el mismo
+    /// número de unidades. Muere contra la variante que tartamudea cada
+    /// lectura por separado.
+    #[test]
+    fn both_mates_show_the_same_stuttered_units() {
+        let mut bases = b"T".repeat(60);
+        bases.extend_from_slice(&b"CAG".repeat(20));
+        bases.extend_from_slice(&b"T".repeat(80));
+        let tracts = [TractSpan {
+            start: 60,
+            end: 120,
+            motif: b"CAG",
+        }];
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &tracts,
+        }];
+        let mut profile = ReadProfile::pe150();
+        profile.insert = InsertModel {
+            mean: 200.0,
+            sd: 1.0,
+            min: 200,
+            max: 200,
+        };
+        let model = StutterModel {
+            rates: [1.0; 6],
+            step_weights: [1.0, 1.0, 1.0, 1.0],
+        };
+        let sampler = PairSampler::new(&profile, false, Some(&model), &templates);
+        let seed = RootSeed::from_bytes([62; 32]);
+        let (mut r1, mut r2) = (Vec::new(), Vec::new());
+        let stats = sampler
+            .write_pairs(
+                &mut seed.stream("reads", &[]),
+                &mut seed.stream("stutter", &[]),
+                "I",
+                400,
+                &mut r1,
+                &mut r2,
+            )
+            .unwrap();
+        assert_eq!(stats.stutter.applied, 400);
+        let (r1, r2) = (
+            String::from_utf8(r1).unwrap(),
+            String::from_utf8(r2).unwrap(),
+        );
+        let units = |read: &str, forward: bool| {
+            let read = if forward {
+                read.as_bytes().to_vec()
+            } else {
+                reverse_complement(read.as_bytes())
+            };
+            crate::stutter::longest_run(&read, b"CAG").unwrap().1
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let (l1, l2): (Vec<&str>, Vec<&str>) = (r1.lines().collect(), r2.lines().collect());
+        for record in (0..l1.len()).step_by(4) {
+            let (_, _, strand, _, _) = parse_name(l1[record]);
+            let forward = strand == '+';
+            let one = units(l1[record + 1], forward);
+            let two = units(l2[record + 1], !forward);
+            assert_eq!(one, two, "{}", l1[record]);
+            seen.insert(one);
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [17, 18, 19, 21]);
+    }
+
+    /// **Tasa de tartamudeo realizada, con semilla fija** (regresión de la
+    /// entrega 2): una plantilla de 450 bases con un tracto en medio que todo
+    /// inserto contiene entero; con la columna sin PCR, un `A×20` (por encima
+    /// del tramo medido: factor 1) resbala en el 2,7 % de las moléculas y un
+    /// `(CA)×20` en el 1,1 %. Los recuentos con esta semilla se anotan
+    /// exactos: cambian si cambia el modelo o su consumo de azar; y caen a
+    /// menos de 4 desviaciones de la tasa pedida.
+    #[test]
+    fn realized_stutter_rate_with_a_fixed_seed() {
+        let mut realized = Vec::new();
+        for (core, expected) in [(b"A".repeat(20), 0.027), (b"CA".repeat(20), 0.011)] {
+            let mut bases = b"GTCGTG".repeat(34)[..200].to_vec();
+            bases.extend_from_slice(&core);
+            bases.extend_from_slice(&b"TGCGTG".repeat(50)[..450 - bases.len()]);
+            let motif = &core[..core.len() / 20];
+            let tracts = [TractSpan {
+                start: 200,
+                end: 200 + core.len(),
+                motif,
+            }];
+            let templates = [Template {
+                copy: 1,
+                sequence: "s",
+                bases: &bases,
+                tracts: &tracts,
+            }];
+            let model = StutterModel {
+                rates: crate::stutter::PCR_FREE_RATES,
+                step_weights: [0.05, 0.15, 0.6, 0.2],
+            };
+            let sampler = PairSampler::new(&ReadProfile::pe150(), false, Some(&model), &templates);
+            let seed = RootSeed::from_bytes([61; 32]);
+            let pairs = 100_000;
+            let stats = sampler
+                .write_pairs(
+                    &mut seed.stream("reads", &[]),
+                    &mut seed.stream("stutter", &[]),
+                    "I",
+                    pairs,
+                    &mut io::sink(),
+                    &mut io::sink(),
+                )
+                .unwrap();
+            assert_eq!(stats.stutter.evaluated, pairs);
+            let sigma = (pairs as f64 * expected * (1.0 - expected)).sqrt();
+            let mean = pairs as f64 * expected;
+            assert!(
+                (stats.stutter.applied as f64 - mean).abs() < 4.0 * sigma,
+                "{} vs {mean}",
+                stats.stutter.applied
+            );
+            realized.push(stats.stutter.applied);
+        }
+        assert_eq!(realized, [2768, 1144]);
     }
 
     #[test]

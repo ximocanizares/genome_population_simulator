@@ -24,22 +24,49 @@
 //! Con sitios normalizados eso no ocurre (el sitio realizado que llega al
 //! final del registro deja en su copia una última base distinta de la de
 //! `REF`), pero la regla se conserva por si la premisa fallara.
+//!
+//! **Microsatélites (F1-SSR-06 y excepción de F1-VER-02).** El registro de un
+//! microsatélite cubre su base de anclaje (la anterior de la referencia) y el
+//! tracto entero, y **no se recorta ni se alinea**: recortado, un `ALT` de
+//! pocas bases quedaría anotado como el tracto entero. Un sitio de la matriz
+//! que comparte una base con ese tramo sin tocar el tracto (un SNV en el
+//! ancla, una deleción anclada en su última base) y un microsatélite pegado a
+//! otro (el ancla del segundo es la última base del primero, caso límite 29)
+//! salen fundidos en el mismo registro, que tampoco se normaliza. Cada `ALT`
+//! lleva `RN` (cuántos microsatélites hay en el registro) y, por cada uno,
+//! `RUS` (el motivo), `RUL`, `RUC` (bases del tramo del alelo entre la
+//! longitud del motivo, con la copia parcial como fracción) y `RB`, sin
+//! contar la base de anclaje ni lo que no es tracto. Los cambios de cada
+//! copia se aplican sin su base de anclaje ([`crate::matrix::Site::edit`]),
+//! de modo que el ancla de un microsatélite puede llevar un SNV y el tracto
+//! otro alelo en la misma copia.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use crate::matrix::{Matrix, SiteKind};
+use crate::microsatellite::Microsatellite;
 use crate::reference::Reference;
 
-/// Un grupo de sitios realizados que sale en un registro. `carriers` lleva
-/// `(copia, sitio)` ordenado por copia y posición; `start..end` es la unión
-/// de los `REF` con ancla, en base 0.
+/// Lo que lleva una copia en un registro: un sitio de la matriz, o el alelo
+/// de un microsatélite (índice del microsatélite y del alelo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Carried {
+    Site(u32),
+    Repeat(u32, u8),
+}
+
+/// Un grupo de cambios realizados que sale en un registro. `carriers` lleva
+/// `(copia, cambio)`; `start..end` es la unión de los `REF` con ancla, en
+/// base 0 (la de un microsatélite es su base de anclaje y el tracto entero);
+/// `repeats`, los microsatélites que contiene, en orden.
 #[derive(Clone, Debug)]
 struct Group {
     seq: usize,
     start: usize,
     end: usize,
-    carriers: Vec<(u32, u32)>,
+    carriers: Vec<(u32, Carried)>,
+    repeats: Vec<u32>,
 }
 
 /// Un registro ya normalizado.
@@ -51,6 +78,8 @@ struct Built {
     alternates: Vec<Vec<u8>>,
     /// `(copia, índice VCF del alelo)` de las copias que no llevan `REF`.
     alleles: Vec<(u32, u32)>,
+    /// `RN`, `RUS`, `RUL`, `RUC` y `RB` de un registro de microsatélite.
+    info: Option<String>,
 }
 
 impl Built {
@@ -64,14 +93,18 @@ impl Built {
 pub struct TruthStats {
     pub records: u64,
     pub multiallelic_records: u64,
-    /// Registros con más de un sitio de la matriz.
+    /// Registros con más de un sitio de la matriz o microsatélite.
     pub fused_records: u64,
+    /// Registros que contienen un microsatélite.
+    pub repeat_records: u64,
 }
 
-/// Escritor de `truth.vcf.gz`, alimentado locus a locus.
+/// Escritor de `truth.vcf.gz`, alimentado locus a locus en orden de inicio
+/// de registro.
 pub struct TruthWriter<'a, W: Write> {
     out: W,
     matrix: &'a Matrix,
+    repeats: &'a [Microsatellite],
     reference: &'a Reference,
     ploidy: usize,
     copies: usize,
@@ -84,10 +117,12 @@ pub struct TruthWriter<'a, W: Write> {
 }
 
 impl<'a, W: Write> TruthWriter<'a, W> {
-    /// Escribe la cabecera.
+    /// Escribe la cabecera. Con microsatélites declara los campos `INFO` de
+    /// repetición de VCF 4.5.
     pub fn new(
         mut out: W,
         matrix: &'a Matrix,
+        repeats: &'a [Microsatellite],
         reference: &'a Reference,
         samples: &[String],
         ploidy: u8,
@@ -102,6 +137,20 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                 sequence.id,
                 sequence.bases.len()
             ));
+        }
+        if !repeats.is_empty() {
+            header.push_str(
+                "##INFO=<ID=RN,Number=A,Type=Integer,Description=\"Total number of repeat \
+                 sequences in this allele\">\n\
+                 ##INFO=<ID=RUS,Number=.,Type=String,Description=\"Repeat unit sequence of the \
+                 corresponding repeat sequence\">\n\
+                 ##INFO=<ID=RUL,Number=.,Type=Integer,Description=\"Repeat unit length of the \
+                 corresponding repeat sequence\">\n\
+                 ##INFO=<ID=RUC,Number=.,Type=Float,Description=\"Repeat unit count of \
+                 corresponding repeat sequence\">\n\
+                 ##INFO=<ID=RB,Number=.,Type=Integer,Description=\"Total number of bases in the \
+                 corresponding repeat sequence\">\n",
+            );
         }
         header.push_str("##FILTER=<ID=PASS,Description=\"All filters passed\">\n");
         header.push_str(
@@ -119,6 +168,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         Ok(Self {
             out,
             matrix,
+            repeats,
             reference,
             ploidy,
             copies: samples.len() * ploidy,
@@ -131,8 +181,8 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         })
     }
 
-    /// Añade el locus `locus` con el alelo de cada copia (`0` es la
-    /// referencia e `i` su sitio `i`), en el orden de las muestras.
+    /// Añade el locus `locus` de la matriz con el alelo de cada copia (`0`
+    /// es la referencia e `i` su sitio `i`), en el orden de las muestras.
     pub fn push_locus(&mut self, locus: usize, column: &[u8]) -> Result<(), String> {
         debug_assert_eq!(column.len(), self.copies);
         let locus = &self.matrix.loci[locus];
@@ -161,18 +211,44 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                     start: site.pos,
                     end: site.end(),
                     carriers: Vec::new(),
+                    repeats: Vec::new(),
                 }),
             }
             group_of.insert(site_index, groups.len() - 1);
         }
         carriers.sort_unstable();
         for (copy, site) in carriers {
-            groups[group_of[&site]].carriers.push((copy, site));
+            groups[group_of[&site]]
+                .carriers
+                .push((copy, Carried::Site(site)));
         }
         for group in groups {
             self.push_group(group)?;
         }
         Ok(())
+    }
+
+    /// Añade el microsatélite `repeat` con el alelo de cada copia (`0` es el
+    /// de la referencia). Su registro cubre la base de anclaje y el tracto.
+    pub fn push_repeat(&mut self, repeat: usize, column: &[u8]) -> Result<(), String> {
+        debug_assert_eq!(column.len(), self.copies);
+        let carriers: Vec<(u32, Carried)> = column
+            .iter()
+            .enumerate()
+            .filter(|(_, allele)| **allele > 0)
+            .map(|(copy, allele)| (copy as u32, Carried::Repeat(repeat as u32, *allele)))
+            .collect();
+        if carriers.is_empty() {
+            return Ok(());
+        }
+        let tract = &self.repeats[repeat].tract;
+        self.push_group(Group {
+            seq: tract.seq,
+            start: tract.start - 1,
+            end: tract.end,
+            carriers,
+            repeats: vec![repeat as u32],
+        })
     }
 
     fn push_group(&mut self, group: Group) -> Result<(), String> {
@@ -192,21 +268,29 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         Ok(())
     }
 
-    /// La regla de la inserción justo antes del ancla: alguna copia lleva una
-    /// inserción anclada en la última base de `open` y un sitio que empieza
-    /// en la primera de `next`.
+    /// La regla de la inserción justo antes del ancla, entre sitios de la
+    /// matriz: alguna copia lleva una inserción anclada en la última base de
+    /// `open` y un sitio que empieza en la primera de `next`.
     fn joins(&self, open: &Group, next: &Group) -> bool {
-        if open.seq != next.seq || open.end != next.start {
+        if open.seq != next.seq
+            || open.end != next.start
+            || !open.repeats.is_empty()
+            || !next.repeats.is_empty()
+        {
             return false;
         }
         let sites = &self.matrix.sites;
-        next.carriers.iter().any(|(copy, site)| {
-            sites[*site as usize].pos == next.start
+        let site = |carried: &Carried| match carried {
+            Carried::Site(index) => Some(&sites[*index as usize]),
+            Carried::Repeat(..) => None,
+        };
+        next.carriers.iter().any(|(copy, carried)| {
+            site(carried).is_some_and(|first| first.pos == next.start)
                 && open.carriers.iter().any(|(other, inserted)| {
-                    let inserted = &sites[*inserted as usize];
                     other == copy
-                        && inserted.pos + 1 == open.end
-                        && inserted.kind() == SiteKind::Insertion
+                        && site(inserted).is_some_and(|inserted| {
+                            inserted.pos + 1 == open.end && inserted.kind() == SiteKind::Insertion
+                        })
                 })
         })
     }
@@ -220,11 +304,16 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                 let mut carriers = pending.group.carriers;
                 carriers.extend(built.group.carriers);
                 carriers.sort_unstable();
+                let mut repeats = pending.group.repeats;
+                repeats.extend(built.group.repeats);
+                repeats.sort_unstable();
+                repeats.dedup();
                 let merged = Group {
                     seq: pending.group.seq,
                     start: pending.group.start.min(built.group.start),
                     end: pending.group.end.max(built.group.end),
                     carriers,
+                    repeats,
                 };
                 let Some(rebuilt) = self.build(merged) else {
                     return Ok(());
@@ -248,24 +337,45 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         Ok(())
     }
 
+    /// El cambio que lleva una copia, sin base de anclaje.
+    fn edit(&self, carried: Carried) -> (usize, usize, &'a [u8]) {
+        match carried {
+            Carried::Site(index) => self.matrix.sites[index as usize].edit(),
+            Carried::Repeat(repeat, allele) => {
+                let repeat = &self.repeats[repeat as usize];
+                (
+                    repeat.tract.start,
+                    repeat.tract.end,
+                    &repeat.alleles[usize::from(allele)],
+                )
+            }
+        }
+    }
+
     /// El registro de un grupo, o `None` si ninguna copia difiere de la
-    /// referencia sobre su tramo.
+    /// referencia sobre su tramo. Un registro con microsatélites no se
+    /// normaliza (F1-VER-02, excepción): lleva su base de anclaje y el tracto
+    /// entero.
     fn build(&self, group: Group) -> Option<Built> {
         let bases = &self.reference.sequences[group.seq].bases;
         let reference = &bases[group.start..group.end];
-        let sites = &self.matrix.sites;
         let mut per_copy: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut index = 0;
+        let mut edits: Vec<(usize, usize, &[u8])> = Vec::new();
         while index < group.carriers.len() {
             let copy = group.carriers[index].0;
+            edits.clear();
+            while index < group.carriers.len() && group.carriers[index].0 == copy {
+                edits.push(self.edit(group.carriers[index].1));
+                index += 1;
+            }
+            edits.sort_by_key(|(start, end, _)| (*start, *end));
             let mut allele = Vec::with_capacity(reference.len() + 8);
             let mut cursor = group.start;
-            while index < group.carriers.len() && group.carriers[index].0 == copy {
-                let site = &sites[group.carriers[index].1 as usize];
-                allele.extend_from_slice(&bases[cursor..site.pos]);
-                allele.extend_from_slice(&site.alternate);
-                cursor = site.end();
-                index += 1;
+            for (start, end, new) in &edits {
+                allele.extend_from_slice(&bases[cursor..*start]);
+                allele.extend_from_slice(new);
+                cursor = *end;
             }
             allele.extend_from_slice(&bases[cursor..group.end]);
             if allele != reference {
@@ -281,7 +391,11 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         let mut alleles = Vec::with_capacity(distinct.len() + 1);
         alleles.push(reference.to_vec());
         alleles.extend(distinct.iter().cloned());
-        let (pos, normalized) = normalize(bases, group.start, alleles);
+        let (pos, normalized) = if group.repeats.is_empty() {
+            normalize(bases, group.start, alleles)
+        } else {
+            (group.start, alleles)
+        };
         let mut alternates: Vec<(Vec<u8>, &Vec<u8>)> = normalized[1..]
             .iter()
             .cloned()
@@ -293,17 +407,67 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             .enumerate()
             .map(|(index, (_, original))| (*original, index as u32 + 1))
             .collect();
-        let copy_alleles = per_copy
+        let copy_alleles: Vec<(u32, u32)> = per_copy
             .iter()
             .map(|(copy, allele)| (*copy, index_of[allele]))
             .collect();
+        let info =
+            (!group.repeats.is_empty()).then(|| self.repeat_info(&group, &alternates, &per_copy));
         Some(Built {
             pos,
             reference: normalized[0].clone(),
             alternates: alternates.into_iter().map(|(alt, _)| alt).collect(),
             alleles: copy_alleles,
+            info,
             group,
         })
+    }
+
+    /// `RN`, `RUS`, `RUL`, `RUC` y `RB` de cada `ALT`: una secuencia repetida
+    /// por microsatélite del registro, con el tramo del alelo que lleva la
+    /// primera copia con ese `ALT` (sin la base de anclaje ni lo que no es
+    /// tracto).
+    fn repeat_info(
+        &self,
+        group: &Group,
+        alternates: &[(Vec<u8>, &Vec<u8>)],
+        per_copy: &[(u32, Vec<u8>)],
+    ) -> String {
+        let (mut rn, mut rus, mut rul, mut ruc, mut rb) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (_, original) in alternates {
+            let copy = per_copy
+                .iter()
+                .find(|(_, allele)| allele == *original)
+                .map(|(copy, _)| *copy)
+                .expect("every ALT is carried");
+            rn.push(group.repeats.len().to_string());
+            for repeat in &group.repeats {
+                let allele = group
+                    .carriers
+                    .iter()
+                    .find_map(|(other, carried)| match carried {
+                        Carried::Repeat(r, a) if *other == copy && r == repeat => Some(*a),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                let microsatellite = &self.repeats[*repeat as usize];
+                let length = microsatellite.alleles[usize::from(allele)].len();
+                let period = microsatellite.tract.motif.len();
+                rus.push(String::from_utf8_lossy(&microsatellite.tract.motif).into_owned());
+                rul.push(period.to_string());
+                ruc.push((length as f64 / period as f64).to_string());
+                rb.push(length.to_string());
+            }
+        }
+        format!(
+            "RN={};RUS={};RUL={};RUC={};RB={}",
+            rn.join(","),
+            rus.join(","),
+            rul.join(","),
+            ruc.join(","),
+            rb.join(",")
+        )
     }
 
     fn write(&mut self, built: &Built) -> Result<(), String> {
@@ -322,7 +486,12 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             }
             self.line.extend_from_slice(alternate);
         }
-        self.line.extend_from_slice(b"\t.\tPASS\t.\tGT");
+        self.line.extend_from_slice(b"\t.\tPASS\t");
+        match &built.info {
+            Some(info) => self.line.extend_from_slice(info.as_bytes()),
+            None => self.line.push(b'.'),
+        }
+        self.line.extend_from_slice(b"\tGT");
         self.genotypes.clear();
         self.genotypes.resize(self.copies, 0);
         for (copy, allele) in &built.alleles {
@@ -348,10 +517,21 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         if built.alternates.len() > 1 {
             self.stats.multiallelic_records += 1;
         }
-        let mut sites: Vec<u32> = built.group.carriers.iter().map(|(_, s)| *s).collect();
-        sites.sort_unstable();
-        sites.dedup();
-        if sites.len() > 1 {
+        if !built.group.repeats.is_empty() {
+            self.stats.repeat_records += 1;
+        }
+        let mut items: Vec<Carried> = built
+            .group
+            .carriers
+            .iter()
+            .map(|(_, carried)| match carried {
+                Carried::Repeat(repeat, _) => Carried::Repeat(*repeat, 0),
+                site => *site,
+            })
+            .collect();
+        items.sort_unstable();
+        items.dedup();
+        if items.len() > 1 {
             self.stats.fused_records += 1;
         }
         self.last_written = Some((built.group.seq, built.end()));
@@ -437,7 +617,7 @@ pub(crate) mod tests {
             .map(|i| format!("S{i}"))
             .collect();
         let mut writer =
-            TruthWriter::new(Vec::new(), &matrix, &reference, &samples, ploidy).unwrap();
+            TruthWriter::new(Vec::new(), &matrix, &[], &reference, &samples, ploidy).unwrap();
         for (locus_index, locus) in matrix.loci.iter().enumerate() {
             let column: Vec<u8> = copies
                 .iter()
@@ -688,7 +868,7 @@ pub(crate) mod tests {
                 .collect();
             let samples: Vec<String> = (0..copies).map(|i| format!("S{i}")).collect();
             let mut writer =
-                TruthWriter::new(Vec::new(), &matrix, &reference, &samples, 1).unwrap();
+                TruthWriter::new(Vec::new(), &matrix, &[], &reference, &samples, 1).unwrap();
             for (index, column) in columns.iter().enumerate() {
                 writer.push_locus(index, column).unwrap();
             }

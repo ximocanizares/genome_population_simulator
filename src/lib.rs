@@ -5,12 +5,16 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod detection;
 pub mod individual;
 pub mod matrix;
+pub mod microsatellite;
+pub mod planting;
 pub mod reads;
 pub mod reference;
 pub mod rng;
 pub mod run;
+pub mod stutter;
 pub mod vcf;
 
 /// Version of the crate, as declared in `Cargo.toml`.
@@ -33,7 +37,10 @@ resultado es idéntico byte a byte con cualquier número de hilos.
 
 Salida de un escenario:
   reference.fa                 la referencia, en mayúsculas
-  truth.vcf.gz, .tbi           la verdad: VCF 4.5 faseado y normalizado
+  truth.vcf.gz, .tbi           la verdad: VCF 4.5 faseado y normalizado; con
+                               [microsatellites], cada microsatélite con su base
+                               de anclaje y el tracto entero, sin recortar, y
+                               RN, RUS, RUL, RUC y RB por alelo
   scenario.json                parámetros efectivos, semilla, versión, recuentos
   haplotypes/<individuo>.fa    con [output] haplotypes = true; un registro por
                                copia y secuencia, «individuo#copia#secuencia»

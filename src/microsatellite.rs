@@ -1,0 +1,771 @@
+//! **Microsatélites de la verdad**: absorción de la matriz, abanico de
+//! alelos por deslizamiento y sorteo por copia (F1-SSR-03 a F1-SSR-05,
+//! F1-IND-03).
+//!
+//! **Absorción (F1-SSR-05, DTC-105).** Con el tracto `[s, e)` en base 0, un
+//! sitio de la matriz con ancla `a` lo **toca** si es un SNV con
+//! `a ∈ [s, e)`, una deleción de `k` con `[a+1, a+k] ∩ [s, e) ≠ ∅` o una
+//! inserción con `a ∈ [s−1, e−1]`: «tocar» se define por bases, no por
+//! posición (caso límite 23: quitar una `CA` de `G(CA)12T` es `GCA>G`,
+//! anclada fuera). Un locus compuesto que toca un solo tracto y **cabe**
+//! entero en él (cada sitio lo toca; una deleción no cruza un borde ni borra
+//! el tracto entero) se **absorbe**: cada sitio es un alelo más, el tracto de
+//! la referencia con el sitio aplicado. Si no cabe —cruza un borde, borra el
+//! tracto entero (caso límite 25), toca dos tractos o tiene un sitio fuera—,
+//! el tracto se **retira** y los sitios siguen en la matriz. También se
+//! retira el tracto cuyos absorbidos suman más de 1 en alguna población. Un
+//! sitio que no toca el tracto aunque comparta una base con su registro (un
+//! SNV en la base de anclaje, una deleción anclada en su última base, caso
+//! límite 24) no retira nada: sale fundido con él en el VCF.
+//!
+//! **Abanico (F1-SSR-03, DTC-094, DTC-095).** Tantos linajes como copias
+//! haplotípicas tiene el escenario; cada uno parte del tracto de la referencia
+//! y da un número de pasos de Poisson de la media pedida; cada paso añade o
+//! quita una unidad en la tirada (el tracto es puro: la tirada es el tracto)
+//! con el sesgo de expansión. **En el borde el linaje se detiene**: si una
+//! contracción dejaría menos de una unidad completa o una expansión pasaría
+//! del tope, el paso no se aplica, no gasta azar y los que quedan tampoco
+//! (caso límite 35). La frecuencia de cada alelo es la proporción de linajes
+//! que acaban en él.
+//!
+//! **Frecuencias por población (DTC-105).** Cada absorbido conserva su
+//! frecuencia de la matriz; el abanico llena el resto en proporción a sus
+//! linajes, sin el alelo que repite uno absorbido (manda la matriz); si el
+//! abanico se queda vacío, el resto es de la referencia (caso límite 28).
+//!
+//! **Azar por identidad (F1-SSR-04, DTC-096).** El abanico usa el ámbito
+//! `slippage` y el sorteo de cada copia el ámbito `repeat_genotypes`, los dos
+//! con el identificador del locus (`secuencia:inicio-fin:motivo`, base 1), y
+//! el segundo con el individuo: añadir un microsatélite no cambia los demás
+//! (caso límite 38).
+//!
+//! **Limitaciones declaradas (DTC-095).** Sin ancestría compartida (cada copia
+//! deriva por su cuenta y el espectro sale más plano que el real); el número
+//! de pasos no es un proceso en el tiempo; la referencia puede llevar un alelo
+//! que ningún individuo tiene; un alelo absorbido no desliza.
+
+use std::collections::BTreeMap;
+
+use crate::detection::Tract;
+use crate::individual::draw_copies;
+use crate::matrix::{Categorical, FREQUENCY_SUM_TOLERANCE, Matrix, Site, SiteKind};
+use crate::reference::Reference;
+use crate::rng::{LocalRng, RootSeed, WordSource, bernoulli, poisson};
+
+/// Techo de la media de pasos por linaje (DTC-095): por encima la media ya no
+/// cambia el resultado, solo el coste.
+pub const MAX_MEAN_STEPS: f64 = 1000.0;
+/// Sesgo de expansión por omisión: simétrico.
+pub const DEFAULT_EXPANSION_BIAS: f64 = 0.5;
+
+/// Las limitaciones del modelo de deslizamiento (DTC-095 y DTF-069), que
+/// `scenario.json` publica con los parámetros.
+pub const SLIPPAGE_LIMITATIONS: [&str; 4] = [
+    "no shared ancestry: every haplotype copy derives independently from the reference allele, \
+     so the frequency spectrum is flatter than a real population's",
+    "the step count is not a process in time: a single initialisation draw, not generations",
+    "the reference genome may carry an allele that no individual carries",
+    "an allele absorbed from the SNV matrix does not slip",
+];
+
+/// Parámetros del deslizamiento biológico.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slippage {
+    pub mean_steps: f64,
+    pub expansion_bias: f64,
+}
+
+/// Un microsatélite de la verdad.
+#[derive(Clone, Debug)]
+pub struct Microsatellite {
+    pub tract: Tract,
+    /// `secuencia:inicio-fin:motivo`, en base 1 y cerrado.
+    pub id: String,
+    /// El tramo `[start, end)` de cada alelo; el 0 es el de la referencia.
+    pub alleles: Vec<Vec<u8>>,
+    /// El sorteo del alelo de una copia, por población.
+    pub weights: Vec<Categorical>,
+}
+
+/// Recuentos del deslizamiento y de la clasificación, para `scenario.json`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RepeatReport {
+    pub detected: u64,
+    pub retired: u64,
+    pub absorbed_sites: u64,
+    pub lineages: u64,
+    pub drawn_steps: u64,
+    pub applied_steps: u64,
+    pub unapplied_steps: u64,
+}
+
+/// Relación de un sitio con un tracto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relation {
+    Apart,
+    Fits,
+    DoesNotFit,
+}
+
+fn relation(site: &Site, tract: &Tract) -> Relation {
+    if site.seq != tract.seq {
+        return Relation::Apart;
+    }
+    let (s, e, a) = (tract.start, tract.end, site.pos);
+    match site.kind() {
+        SiteKind::Snp => {
+            if (s..e).contains(&a) {
+                Relation::Fits
+            } else {
+                Relation::Apart
+            }
+        }
+        SiteKind::Insertion => {
+            if a + 1 >= s && a < e {
+                Relation::Fits
+            } else {
+                Relation::Apart
+            }
+        }
+        SiteKind::Deletion => {
+            let k = site.reference.len() - 1;
+            if a + 1 >= e || a + k < s {
+                Relation::Apart
+            } else if a + 1 >= s && a + k < e && k < e - s {
+                Relation::Fits
+            } else {
+                Relation::DoesNotFit
+            }
+        }
+    }
+}
+
+/// Los tractos que toca un sitio, con su relación.
+fn touched(site: &Site, tracts: &[Tract]) -> Vec<(usize, Relation)> {
+    let first = tracts.partition_point(|t| (t.seq, t.end) < (site.seq, site.pos));
+    tracts[first..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, t)| t.seq == site.seq && t.start <= site.end() + 1)
+        .filter_map(|(offset, t)| match relation(site, t) {
+            Relation::Apart => None,
+            other => Some((first + offset, other)),
+        })
+        .collect()
+}
+
+/// El tramo `[s, e)` de la referencia con un sitio que cabe en él aplicado.
+fn absorbed_allele(bases: &[u8], tract: &Tract, site: &Site) -> Vec<u8> {
+    let (start, end, new) = site.edit();
+    let mut allele = bases[tract.start..start].to_vec();
+    allele.extend_from_slice(new);
+    allele.extend_from_slice(&bases[end..tract.end]);
+    allele
+}
+
+/// **Abanico de un tracto puro**: lo que cada linaje cambia en unidades
+/// (positivo, expansión) y cuántos linajes acaban en cada cambio.
+fn slippage_fan(
+    rng: &mut impl WordSource,
+    tract: &Tract,
+    max_units: usize,
+    slippage: Slippage,
+    lineages: u64,
+    report: &mut RepeatReport,
+) -> Result<BTreeMap<i64, u64>, String> {
+    let complete = (tract.len() / tract.motif.len()) as i64;
+    let units = tract.units();
+    let mut fan = BTreeMap::new();
+    for _ in 0..lineages {
+        let steps = poisson(rng, slippage.mean_steps)?;
+        report.drawn_steps += steps;
+        let mut delta = 0_i64;
+        for step in 0..steps {
+            let expands = units + (delta + 1) as f64 <= max_units as f64;
+            let contracts = complete + delta >= 2;
+            if !(expands && contracts) {
+                report.unapplied_steps += steps - step;
+                break;
+            }
+            delta += if bernoulli(rng, slippage.expansion_bias) {
+                1
+            } else {
+                -1
+            };
+            report.applied_steps += 1;
+        }
+        *fan.entry(delta).or_insert(0) += 1;
+    }
+    report.lineages += lineages;
+    Ok(fan)
+}
+
+/// El alelo de un tracto puro con `delta` unidades de más o de menos, ganadas
+/// o perdidas al principio de la tirada.
+fn stepped(tract_bases: &[u8], period: usize, delta: i64) -> Vec<u8> {
+    if delta >= 0 {
+        let mut allele = tract_bases[..period].repeat(delta as usize);
+        allele.extend_from_slice(tract_bases);
+        allele
+    } else {
+        tract_bases[delta.unsigned_abs() as usize * period..].to_vec()
+    }
+}
+
+/// Lo que deja la clasificación: la matriz sin los loci absorbidos, los
+/// microsatélites en orden y los recuentos.
+pub struct Classified {
+    pub matrix: Matrix,
+    pub repeats: Vec<Microsatellite>,
+    pub report: RepeatReport,
+}
+
+/// Clasifica la matriz frente a los tractos, genera los abanicos y prepara
+/// el sorteo de cada microsatélite. `lineages` son las copias haplotípicas
+/// del escenario y `populations`, cuántas hay.
+#[allow(clippy::too_many_arguments)]
+pub fn classify(
+    tracts: Vec<Tract>,
+    matrix: Matrix,
+    reference: &Reference,
+    seed: RootSeed,
+    slippage: Slippage,
+    max_units: usize,
+    lineages: u64,
+    populations: usize,
+) -> Result<Classified, String> {
+    let mut report = RepeatReport {
+        detected: tracts.len() as u64,
+        ..RepeatReport::default()
+    };
+    let mut retired = vec![false; tracts.len()];
+    // Para cada locus compuesto: el tracto en que cabe entero, si lo hay.
+    let mut target: Vec<Option<usize>> = vec![None; matrix.loci.len()];
+    for (index, locus) in matrix.loci.iter().enumerate() {
+        let mut touched_tracts: Vec<usize> = Vec::new();
+        let mut fits = true;
+        let mut apart = false;
+        for site in &matrix.sites[locus.first..locus.last] {
+            let relations = touched(site, &tracts);
+            if relations.is_empty() {
+                apart = true;
+            }
+            for (tract, relation) in relations {
+                fits &= relation == Relation::Fits;
+                if !touched_tracts.contains(&tract) {
+                    touched_tracts.push(tract);
+                }
+            }
+        }
+        match touched_tracts.as_slice() {
+            [] => {}
+            [only] if fits && !apart => target[index] = Some(*only),
+            many => {
+                for tract in many {
+                    retired[*tract] = true;
+                }
+            }
+        }
+    }
+    // Absorbidos por tracto, y la suma de sus frecuencias por población.
+    let mut absorbed: Vec<Vec<usize>> = vec![Vec::new(); tracts.len()];
+    for (index, tract) in target.iter().enumerate() {
+        if let Some(tract) = tract
+            && !retired[*tract]
+        {
+            absorbed[*tract].push(index);
+        }
+    }
+    for (tract, loci) in absorbed.iter_mut().enumerate() {
+        if loci.is_empty() {
+            continue;
+        }
+        let too_much = (0..populations).any(|population| {
+            let sum: f64 = loci
+                .iter()
+                .flat_map(|locus| {
+                    let locus = &matrix.loci[*locus];
+                    matrix.sites[locus.first..locus.last]
+                        .iter()
+                        .map(|site| site.frequencies[population])
+                })
+                .sum();
+            sum > 1.0 + FREQUENCY_SUM_TOLERANCE
+        });
+        if too_much {
+            retired[tract] = true;
+            loci.clear();
+        }
+    }
+    let mut remove = vec![false; matrix.loci.len()];
+    let mut repeats = Vec::new();
+    for (index, tract) in tracts.into_iter().enumerate() {
+        if retired[index] {
+            report.retired += 1;
+            continue;
+        }
+        let bases = &reference.sequences[tract.seq].bases;
+        let reference_allele = bases[tract.start..tract.end].to_vec();
+        // Los absorbidos: alelo y frecuencias por población.
+        let mut matrix_alleles: Vec<(Vec<u8>, &[f64])> = Vec::new();
+        for locus in &absorbed[index] {
+            remove[*locus] = true;
+            let locus = &matrix.loci[*locus];
+            for site in &matrix.sites[locus.first..locus.last] {
+                matrix_alleles.push((absorbed_allele(bases, &tract, site), &site.frequencies));
+                report.absorbed_sites += 1;
+            }
+        }
+        let id = format!(
+            "{}:{}-{}:{}",
+            reference.sequences[tract.seq].id,
+            tract.start + 1,
+            tract.end,
+            String::from_utf8_lossy(&tract.motif)
+        );
+        let mut rng: LocalRng = seed.stream("slippage", &[&id]);
+        let fan = slippage_fan(&mut rng, &tract, max_units, slippage, lineages, &mut report)?;
+        let period = tract.motif.len();
+        // Manda la matriz: el alelo del abanico que repite uno absorbido sale.
+        let fan: Vec<(Vec<u8>, u64)> = fan
+            .into_iter()
+            .map(|(delta, count)| (stepped(&reference_allele, period, delta), count))
+            .filter(|(allele, _)| !matrix_alleles.iter().any(|(other, _)| other == allele))
+            .collect();
+        let mut alleles: Vec<Vec<u8>> = fan
+            .iter()
+            .map(|(allele, _)| allele.clone())
+            .chain(matrix_alleles.iter().map(|(allele, _)| allele.clone()))
+            .filter(|allele| *allele != reference_allele)
+            .collect();
+        alleles.sort_by(|left, right| (left.len(), left).cmp(&(right.len(), right)));
+        alleles.dedup();
+        alleles.insert(0, reference_allele);
+        if alleles.len() > 256 {
+            return Err(format!(
+                "el microsatélite {id} tiene {} alelos (máximo 256); baje la media de pasos",
+                alleles.len()
+            ));
+        }
+        let position = |allele: &Vec<u8>| {
+            alleles
+                .iter()
+                .position(|other| other == allele)
+                .expect("every allele is listed")
+        };
+        let fan_total: u64 = fan.iter().map(|(_, count)| count).sum();
+        let weights = (0..populations)
+            .map(|population| {
+                let mut weights = vec![0.0; alleles.len()];
+                let mut matrix_sum = 0.0;
+                for (allele, frequencies) in &matrix_alleles {
+                    weights[position(allele)] += frequencies[population];
+                    matrix_sum += frequencies[population];
+                }
+                let rest = (1.0 - matrix_sum).max(0.0);
+                if fan_total > 0 {
+                    for (allele, count) in &fan {
+                        weights[position(allele)] += rest * *count as f64 / fan_total as f64;
+                    }
+                } else {
+                    weights[0] += rest;
+                }
+                Categorical::new(&weights)
+            })
+            .collect();
+        repeats.push(Microsatellite {
+            tract,
+            id,
+            alleles,
+            weights,
+        });
+    }
+    Ok(Classified {
+        matrix: matrix.without_loci(&remove),
+        repeats,
+        report,
+    })
+}
+
+impl Microsatellite {
+    /// Sortea el alelo de cada copia de un individuo, con un flujo propio del
+    /// locus y del individuo, y lo añade a `out` (un byte por copia).
+    pub fn sample(
+        &self,
+        seed: RootSeed,
+        individual: &str,
+        population: usize,
+        inbreeding_threshold: Option<f64>,
+        ploidy: usize,
+        out: &mut Vec<u8>,
+    ) {
+        let mut rng = seed.stream("repeat_genotypes", &[individual, &self.id]);
+        draw_copies(
+            &mut rng,
+            &self.weights[population],
+            inbreeding_threshold,
+            ploidy,
+            out,
+        );
+    }
+
+    /// El inicio del registro del VCF: la base de anclaje.
+    #[must_use]
+    pub fn record_start(&self) -> usize {
+        self.tract.start - 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detection::{Criteria, detect};
+    use crate::individual::inbreeding_threshold;
+    use crate::matrix::build;
+    use crate::matrix::tests::{reference_of, site};
+
+    const NO_SLIPPAGE: Slippage = Slippage {
+        mean_steps: 0.0,
+        expansion_bias: 0.5,
+    };
+
+    fn classify_sites(
+        bases: &[u8],
+        sites: Vec<Site>,
+        slippage: Slippage,
+        lineages: u64,
+    ) -> Classified {
+        try_classify(bases, sites, slippage, lineages).unwrap()
+    }
+
+    fn try_classify(
+        bases: &[u8],
+        sites: Vec<Site>,
+        slippage: Slippage,
+        lineages: u64,
+    ) -> Result<Classified, String> {
+        let reference = reference_of(bases);
+        let tracts = detect(&reference, &Criteria::default());
+        let matrix = build(sites, &reference, false).unwrap();
+        classify(
+            tracts,
+            matrix,
+            &reference,
+            RootSeed::from_bytes([41; 32]),
+            slippage,
+            200,
+            lineages,
+            1,
+        )
+    }
+
+    /// `G (CA)×12 T` con el tracto en las bases 2..25 (base 1).
+    fn ca12() -> Vec<u8> {
+        let mut bases = b"TTG".to_vec();
+        bases.extend_from_slice(&b"CA".repeat(12));
+        bases.extend_from_slice(b"TTGC");
+        bases
+    }
+
+    /// Caso límite 23: quitar una `CA` de `G(CA)12T` es, normalizado,
+    /// `3 GCA>G`, anclado fuera del tracto. «Tocar» se mide por bases
+    /// borradas: la deleción se absorbe como el alelo `(CA)11`, y el tracto
+    /// sigue. Muere contra una regla por posición del ancla.
+    #[test]
+    fn a_deletion_anchored_before_the_tract_touches_it_by_its_bases() {
+        let out = classify_sites(&ca12(), vec![site(3, "GCA", "G", 0.3)], NO_SLIPPAGE, 10);
+        assert!(out.matrix.sites.is_empty());
+        assert_eq!(out.report.absorbed_sites, 1);
+        assert_eq!(out.repeats.len(), 1);
+        assert_eq!(out.repeats[0].alleles, [b"CA".repeat(12), b"CA".repeat(11)]);
+    }
+
+    /// Caso límite 24: una deleción anclada en la última base del tracto no
+    /// lo toca: no se absorbe, no retira el tracto y nada se rechaza.
+    #[test]
+    fn a_deletion_anchored_on_the_last_tract_base_does_not_touch_it() {
+        let out = classify_sites(&ca12(), vec![site(27, "AT", "A", 0.3)], NO_SLIPPAGE, 10);
+        assert_eq!(out.matrix.sites.len(), 1);
+        assert_eq!(out.repeats.len(), 1);
+        assert_eq!(out.report.retired, 0);
+    }
+
+    /// Caso límite 25: una deleción que borra el tracto entero no cabe: el
+    /// tracto se retira y la deleción sigue en la matriz. Una que cruza el
+    /// borde derecho, tampoco (el izquierdo, en
+    /// `a_composite_locus_with_a_site_outside_or_a_deletion_crossing_the_left_border_retires`).
+    #[test]
+    fn deleting_the_whole_tract_or_crossing_a_border_retires_it() {
+        let whole = format!("G{}", "CA".repeat(12));
+        let out = classify_sites(&ca12(), vec![site(3, &whole, "G", 0.3)], NO_SLIPPAGE, 10);
+        assert!(out.repeats.is_empty());
+        assert_eq!(out.report.retired, 1);
+        assert_eq!(out.matrix.sites.len(), 1);
+        let crossing = classify_sites(&ca12(), vec![site(26, "CAT", "C", 0.3)], NO_SLIPPAGE, 10);
+        assert!(crossing.repeats.is_empty());
+        assert_eq!(crossing.matrix.sites.len(), 1);
+    }
+
+    /// Las dos guardas de la absorción que el caso 25 no ejercita, con el
+    /// escenario que encontró la revisión: un locus compuesto con un sitio
+    /// que toca el tracto (`37 G>GT`, inserción en su ancla) y otro que no
+    /// (`37 G>A`, el SNV del ancla) no cabe; una deleción que cruza el borde
+    /// izquierdo de un `(CA)×10` (`95 GTC>G`, borra la base anterior y la
+    /// primera del tracto) tampoco. Los dos tractos se retiran, los tres
+    /// sitios siguen en la matriz y el tercer tracto queda. Sin cualquiera de
+    /// las dos guardas, la clasificación absorbe un sitio que no cabe y
+    /// aborta al construir su alelo.
+    #[test]
+    fn a_composite_locus_with_a_site_outside_or_a_deletion_crossing_the_left_border_retires() {
+        let bases = concat!(
+            "TGACTGCATGCTAGCATGCATCGATGCTAGTCAGTCGCACACACACACACACACACATTG",
+            "ACTGCATGCTAGCATGCATCGATGCTAGTCAGTCGTCACACACACACACACACACATTGA",
+            "CTGCATGCTAGCATGCATCGATGCTAGTCAGTCAAAAAAAAAAAAGTGACTGCATGCTAG",
+            "CATGCATCGATGCTAGTCAGTC",
+        );
+        let sites = vec![
+            site(37, "G", "A", 0.2),
+            site(37, "G", "GT", 0.2),
+            site(95, "GTC", "G", 0.3),
+        ];
+        assert_eq!(&bases[36..37], "G");
+        assert_eq!(&bases[94..97], "GTC");
+        let out = classify_sites(bases.as_bytes(), sites, NO_SLIPPAGE, 10);
+        assert_eq!(out.report.detected, 3);
+        assert_eq!(out.report.retired, 2);
+        assert_eq!(out.report.absorbed_sites, 0);
+        assert_eq!(out.matrix.sites.len(), 3);
+        assert_eq!(out.repeats.len(), 1);
+        assert_eq!(out.repeats[0].tract.motif, b"A");
+    }
+
+    /// El tope de 256 alelos por microsatélite (el índice de un alelo es un
+    /// byte): un `(CA)×100` con 100 SNV absorbidos de 3 alternativos cada uno
+    /// da 301 alelos y se rechaza con un mensaje, sin abortar.
+    #[test]
+    fn a_microsatellite_with_more_than_256_alleles_is_rejected() {
+        let mut bases = b"TTG".to_vec();
+        bases.extend_from_slice(&b"CA".repeat(100));
+        bases.extend_from_slice(b"TTGC");
+        let mut sites = Vec::new();
+        for offset in 0..100 {
+            let pos1 = 4 + 2 * offset;
+            let base = char::from(bases[pos1 - 1]).to_string();
+            for alternate in ["A", "C", "G", "T"] {
+                if alternate != base {
+                    sites.push(site(pos1, &base, alternate, 0.001));
+                }
+            }
+        }
+        assert_eq!(sites.len(), 300);
+        let error = try_classify(&bases, sites, NO_SLIPPAGE, 10).err().unwrap();
+        assert!(error.contains("301 alelos"), "{error}");
+    }
+
+    /// Caso límite 26: un SNV dentro del tracto se absorbe como un alelo más
+    /// (el tracto con el cambio), con su frecuencia; el programa viejo
+    /// retiraba el tracto. Y dos SNV de loci distintos dentro del mismo
+    /// tracto que suman más de 1 lo retiran.
+    #[test]
+    fn a_snv_inside_a_tract_is_absorbed_as_one_more_allele() {
+        let out = classify_sites(&ca12(), vec![site(10, "C", "T", 0.4)], NO_SLIPPAGE, 10);
+        assert!(out.matrix.sites.is_empty());
+        let repeat = &out.repeats[0];
+        let mut expected = b"CA".repeat(12);
+        expected[6] = b'T';
+        assert_eq!(repeat.alleles, [b"CA".repeat(12), expected]);
+        // Sin deslizamiento el abanico es solo la referencia: 0,6 y 0,4.
+        let mut counts = [0; 2];
+        let mut rng = RootSeed::from_bytes([1; 32]).stream("t", &[]);
+        for _ in 0..20_000 {
+            counts[usize::from(repeat.weights[0].sample(&mut rng))] += 1;
+        }
+        assert!(
+            (f64::from(counts[1]) / 20_000.0 - 0.4).abs() < 0.015,
+            "{counts:?}"
+        );
+        let crowded = classify_sites(
+            &ca12(),
+            vec![site(10, "C", "T", 0.6), site(14, "C", "G", 0.6)],
+            NO_SLIPPAGE,
+            10,
+        );
+        assert!(crowded.repeats.is_empty());
+        assert_eq!(crowded.matrix.sites.len(), 2);
+    }
+
+    /// Caso límite 27: la inserción `G>GT` anclada en la base anterior al
+    /// tracto lo toca y se absorbe; su alelo es `T(CA)12`.
+    #[test]
+    fn an_insertion_on_the_border_is_absorbed() {
+        let out = classify_sites(&ca12(), vec![site(3, "G", "GT", 0.2)], NO_SLIPPAGE, 10);
+        let mut expected = b"T".to_vec();
+        expected.extend_from_slice(&b"CA".repeat(12));
+        assert_eq!(out.repeats[0].alleles[1], expected);
+        // Una inserción anclada dos bases antes no lo toca.
+        let apart = classify_sites(&ca12(), vec![site(2, "T", "TG", 0.2)], NO_SLIPPAGE, 10);
+        assert_eq!(apart.matrix.sites.len(), 1);
+        assert_eq!(apart.repeats[0].alleles.len(), 1);
+    }
+
+    /// Caso límite 28: un alelo de la matriz idéntico a uno del abanico:
+    /// manda la matriz (conserva su frecuencia) y el del abanico sale; si el
+    /// abanico se queda vacío, el resto lo completa la referencia. Con media
+    /// de pasos altísima y sesgo 0, todos los linajes contraen hasta el
+    /// borde: el abanico es solo `(CA)×1`... y la deleción absorbida de 11
+    /// unidades es ese mismo alelo.
+    #[test]
+    fn a_matrix_allele_equal_to_a_fan_allele_wins_and_the_reference_fills_an_empty_fan() {
+        let contracting = Slippage {
+            mean_steps: 200.0,
+            expansion_bias: 0.0,
+        };
+        let deletion = format!("G{}", "CA".repeat(11));
+        let out = classify_sites(&ca12(), vec![site(3, &deletion, "G", 0.3)], contracting, 50);
+        let repeat = &out.repeats[0];
+        assert_eq!(repeat.alleles, [b"CA".repeat(12), b"CA".to_vec()]);
+        let mut counts = [0; 2];
+        let mut rng = RootSeed::from_bytes([2; 32]).stream("t", &[]);
+        for _ in 0..20_000 {
+            counts[usize::from(repeat.weights[0].sample(&mut rng))] += 1;
+        }
+        // 0,3 del absorbido y 0,7 de la referencia, que completa.
+        assert!(
+            (f64::from(counts[1]) / 20_000.0 - 0.3).abs() < 0.015,
+            "{counts:?}"
+        );
+    }
+
+    /// Caso límite 35: en el borde el linaje **se detiene**, no rebota. Con
+    /// un tracto de 12 unidades, tope 12 y sesgo intermedio (0,7), el primer
+    /// paso de cada linaje encuentra la expansión inviable: se detiene y
+    /// todos sus pasos quedan sin aplicar; ningún linaje contrae. Si el borde
+    /// empujara, el paso viable (contraer) se aplicaría y saldrían alelos
+    /// más cortos. Con sesgo 0 o 1 las dos conductas no se distinguen.
+    #[test]
+    fn a_lineage_stops_at_the_border_and_does_not_bounce() {
+        let tract = Tract {
+            seq: 0,
+            start: 3,
+            end: 27,
+            motif: b"CA".to_vec(),
+        };
+        let slippage = Slippage {
+            mean_steps: 3.0,
+            expansion_bias: 0.7,
+        };
+        let mut report = RepeatReport::default();
+        let mut rng = RootSeed::from_bytes([3; 32]).stream("t", &[]);
+        let fan = slippage_fan(&mut rng, &tract, 12, slippage, 2000, &mut report).unwrap();
+        assert_eq!(fan.keys().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(report.applied_steps, 0);
+        assert_eq!(report.unapplied_steps, report.drawn_steps);
+        assert!(report.drawn_steps > 5000);
+        // Con más tope, el sesgo decide: hay expansiones y contracciones, más
+        // de las primeras.
+        let mut report = RepeatReport::default();
+        let fan = slippage_fan(&mut rng, &tract, 200, slippage, 2000, &mut report).unwrap();
+        let up: u64 = fan.iter().filter(|(d, _)| **d > 0).map(|(_, c)| c).sum();
+        let down: u64 = fan.iter().filter(|(d, _)| **d < 0).map(|(_, c)| c).sum();
+        assert!(up > 2 * down && down > 50, "{fan:?}");
+        // En el suelo: un tracto de 2 unidades con sesgo 0,3 se detiene en 1.
+        let short = Tract {
+            end: 7,
+            ..tract.clone()
+        };
+        let mut report = RepeatReport::default();
+        let fan = slippage_fan(&mut rng, &short, 200, slippage, 2000, &mut report).unwrap();
+        assert!(fan.keys().all(|delta| *delta >= -1), "{fan:?}");
+        assert!(report.unapplied_steps > 0);
+    }
+
+    /// El abanico sigue la media de pasos: sin borde a la vista, con sesgo
+    /// 0,5, la varianza del cambio de unidades es la media de pasos.
+    #[test]
+    fn the_fan_spread_follows_the_mean_step_count() {
+        let tract = Tract {
+            seq: 0,
+            start: 3,
+            end: 63,
+            motif: b"CA".to_vec(),
+        };
+        let slippage = Slippage {
+            mean_steps: 2.0,
+            expansion_bias: 0.5,
+        };
+        let mut report = RepeatReport::default();
+        let mut rng = RootSeed::from_bytes([4; 32]).stream("t", &[]);
+        let fan = slippage_fan(&mut rng, &tract, 200, slippage, 20_000, &mut report).unwrap();
+        let variance: f64 = fan
+            .iter()
+            .map(|(delta, count)| (*delta as f64).powi(2) * *count as f64)
+            .sum::<f64>()
+            / 20_000.0;
+        assert!((variance - 2.0).abs() < 0.1, "{variance}");
+        assert_eq!(report.lineages, 20_000);
+    }
+
+    /// Caso límite 36: F en los microsatélites. Con F = 0,8, la
+    /// heterocigosis observada entre la esperada sale 1 − F = 0,2 (el
+    /// programa viejo daba 1,015).
+    #[test]
+    fn inbreeding_lowers_microsatellite_heterozygosity() {
+        let slippage = Slippage {
+            mean_steps: 3.0,
+            expansion_bias: 0.5,
+        };
+        let out = classify_sites(&ca12(), Vec::new(), slippage, 400);
+        let repeat = &out.repeats[0];
+        let seed = RootSeed::from_bytes([5; 32]);
+        for f in [0.0, 0.8] {
+            let threshold = inbreeding_threshold(f, 2);
+            let mut heterozygous = 0;
+            let mut counts = vec![0_u32; repeat.alleles.len()];
+            let individuals = 20_000;
+            for individual in 0..individuals {
+                let mut out = Vec::new();
+                repeat.sample(seed, &individual.to_string(), 0, threshold, 2, &mut out);
+                heterozygous += u32::from(out[0] != out[1]);
+                counts[usize::from(out[0])] += 1;
+                counts[usize::from(out[1])] += 1;
+            }
+            let total = f64::from(2 * individuals);
+            let expected: f64 = 1.0
+                - counts
+                    .iter()
+                    .map(|c| (f64::from(*c) / total).powi(2))
+                    .sum::<f64>();
+            let ratio = f64::from(heterozygous) / f64::from(individuals) / expected;
+            assert!((ratio - (1.0 - f)).abs() < 0.03, "F={f}: {ratio}");
+        }
+    }
+
+    /// Caso límite 38: el azar de un microsatélite depende de su identidad,
+    /// no de su orden. Plantar otro tracto antes (sustituyendo bases, sin
+    /// mover coordenadas) no cambia el abanico ni los alelos de cada copia
+    /// del que ya estaba.
+    #[test]
+    fn adding_a_microsatellite_before_does_not_change_the_others() {
+        let slippage = Slippage {
+            mean_steps: 2.0,
+            expansion_bias: 0.5,
+        };
+        let mut bases = b"ACGGTCATGCTGGCTTCGTC".to_vec();
+        bases.extend_from_slice(&ca12());
+        let without = classify_sites(&bases, Vec::new(), slippage, 40);
+        let mut with_first = bases.clone();
+        with_first[2..14].copy_from_slice(b"AAAAAAAAAAAA");
+        let with = classify_sites(&with_first, Vec::new(), slippage, 40);
+        assert_eq!((without.repeats.len(), with.repeats.len()), (1, 2));
+        let (old, new) = (&without.repeats[0], &with.repeats[1]);
+        assert_eq!(old.id, new.id);
+        assert_eq!(old.alleles, new.alleles);
+        let seed = RootSeed::from_bytes([6; 32]);
+        for individual in ["a", "b", "c", "d", "e"] {
+            let (mut first, mut second) = (Vec::new(), Vec::new());
+            old.sample(seed, individual, 0, None, 2, &mut first);
+            new.sample(seed, individual, 0, None, 2, &mut second);
+            assert_eq!(first, second, "{individual}");
+        }
+    }
+}

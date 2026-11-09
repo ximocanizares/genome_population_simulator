@@ -1,9 +1,17 @@
-//! **Puerta externa** de la verdad con `bcftools` y `tabix` exactamente 1.24:
+//! **Puerta externa** de la verdad con `bcftools` y `tabix` exactamente 1.24
+//! (F1-VER-06):
 //!
 //! 1. para cada individuo y cada copia, `bcftools consensus` con
 //!    `truth.vcf.gz` reproduce byte a byte su FASTA de haplotipo;
-//! 2. `bcftools norm -f reference.fa --check-ref e` no cambia ningún registro;
-//! 3. el índice `truth.vcf.gz.tbi` responde a consultas por región.
+//! 2. `bcftools norm -f reference.fa --check-ref e` no cambia ningún registro
+//!    **sin microsatélite**;
+//! 3. los registros **con microsatélite** (`RUS` en `INFO`), que llevan base
+//!    de anclaje y tracto entero sin recortar, pasan la comprobación
+//!    sustituta: `norm` los acepta, los recorta de verdad (lo cuenta la
+//!    función y lo exigen las pruebas con microsatélites) y recortarlos no
+//!    cambia ninguna secuencia de alelo reconstruida contra la referencia,
+//!    como multiconjunto y copia a copia (caso límite 38b);
+//! 4. el índice `truth.vcf.gz.tbi` responde a consultas por región.
 //!
 //! Las herramientas son jueces de prueba, nunca dependencias del simulador.
 //! Si faltan o no son la 1.24, la prueba falla: la integración continua las
@@ -11,11 +19,14 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use common::{SEED, fasta_records, read_gz, run_ok, vcf_records, workdir};
+use genome_population_simulator::detection::{Criteria, Tract, detect};
+use genome_population_simulator::reference::Reference;
 
 fn tool(program: &str, args: &[&str]) -> std::process::Output {
     Command::new(program)
@@ -37,14 +48,219 @@ fn check_versions() {
     );
 }
 
-/// Las tres comprobaciones sobre una salida. Devuelve cuántos registros y
-/// cuántas comparaciones de haplotipo se hicieron.
-fn gate(out: &Path, ploidy: usize) -> (usize, usize) {
+/// Si un registro contiene un microsatélite.
+fn is_repeat(record: &str) -> bool {
+    record
+        .split('\t')
+        .nth(7)
+        .is_some_and(|info| info.split(';').any(|field| field.starts_with("RUS=")))
+}
+
+/// Las secuencias de la referencia, ya unidas.
+fn reference_sequences(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    fasta_records(&fs::read_to_string(path).unwrap())
+        .into_iter()
+        .map(|(name, lines)| (name, lines.concat().into_bytes()))
+        .collect()
+}
+
+/// Un registro leído: secuencia, posición base 0, `REF`, `ALT` y `GT`.
+type Fields = (String, usize, Vec<u8>, Vec<Vec<u8>>, Vec<String>);
+
+fn fields(record: &str) -> Fields {
+    let f: Vec<&str> = record.split('\t').collect();
+    (
+        f[0].to_owned(),
+        f[1].parse::<usize>().unwrap() - 1,
+        f[3].as_bytes().to_vec(),
+        f[4].split(',').map(|a| a.as_bytes().to_vec()).collect(),
+        f[9..].iter().map(|g| (*g).to_owned()).collect(),
+    )
+}
+
+/// **La comprobación sustituta** de un registro de microsatélite frente a su
+/// forma recortada por `bcftools norm`: el mismo contig, la misma `REF`
+/// reconstruida, el mismo multiconjunto de `ALT` reconstruidos y, copia a
+/// copia, el mismo alelo. Devuelve si `norm` lo cambió.
+fn substitute_check(
+    original: &str,
+    normalized: &str,
+    sequences: &BTreeMap<String, Vec<u8>>,
+) -> bool {
+    let (chrom, pos, reference, alternates, genotypes) = fields(original);
+    let (n_chrom, n_pos, n_reference, n_alternates, n_genotypes) = fields(normalized);
+    assert_eq!(chrom, n_chrom, "{original}");
+    let bases = &sequences[&chrom];
+    let start = pos.min(n_pos);
+    let end = (pos + reference.len()).max(n_pos + n_reference.len());
+    let rebuild = |at: usize, length: usize, allele: &[u8]| {
+        let mut out = bases[start..at].to_vec();
+        out.extend_from_slice(allele);
+        out.extend_from_slice(&bases[at + length..end]);
+        out
+    };
+    assert_eq!(
+        &bases[pos..pos + reference.len()],
+        reference.as_slice(),
+        "{original}"
+    );
+    assert_eq!(
+        &bases[n_pos..n_pos + n_reference.len()],
+        n_reference.as_slice(),
+        "{normalized}"
+    );
+    let all = |at: usize, reference: &[u8], alternates: &[Vec<u8>]| -> Vec<Vec<u8>> {
+        std::iter::once(reference)
+            .chain(alternates.iter().map(Vec::as_slice))
+            .map(|allele| rebuild(at, reference.len(), allele))
+            .collect()
+    };
+    let before = all(pos, &reference, &alternates);
+    let after = all(n_pos, &n_reference, &n_alternates);
+    let mut sorted_before = before[1..].to_vec();
+    let mut sorted_after = after[1..].to_vec();
+    sorted_before.sort();
+    sorted_after.sort();
+    assert_eq!(
+        sorted_before, sorted_after,
+        "ALT changed: {original} -> {normalized}"
+    );
+    assert_eq!(genotypes.len(), n_genotypes.len());
+    for (gt, n_gt) in genotypes.iter().zip(&n_genotypes) {
+        for (a, b) in gt.split('|').zip(n_gt.split('|')) {
+            let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+            assert_eq!(before[a], after[b], "{original} -> {normalized}");
+        }
+    }
+    original != normalized
+}
+
+/// **Cada registro de microsatélite, uno a uno** (hallazgo de la revisión de
+/// la entrega 2: la comprobación sustituta aceptaba registros ya
+/// recortados). Los tractos se recalculan con la detección de la biblioteca
+/// sobre `reference.fa` y los criterios publicados en `scenario.json`. Un
+/// registro con `RUS` debe contener, por cada secuencia repetida que anuncia
+/// (`RN`), un tracto entero con su base de anclaje y ese motivo, en orden;
+/// si es exactamente ancla y tracto, cada `ALT` lleva `RB = len(ALT) − 1` y
+/// `RUC = RB / RUL`. Devuelve cuántos registros comprobó.
+fn check_repeat_records(
+    out: &Path,
+    records: &[String],
+    sequences: &BTreeMap<String, Vec<u8>>,
+) -> Result<usize, String> {
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let parameters = &scenario["parameters"]["microsatellites"];
+    let repeat_records: Vec<&String> = records.iter().filter(|r| is_repeat(r)).collect();
+    if parameters.is_null() {
+        return if repeat_records.is_empty() {
+            Ok(0)
+        } else {
+            Err("records with RUS without [microsatellites]".to_owned())
+        };
+    }
+    let mut min_copies = [0; 6];
+    for (slot, value) in min_copies
+        .iter_mut()
+        .zip(parameters["min_copies"].as_array().unwrap())
+    {
+        *slot = value.as_u64().unwrap() as usize;
+    }
+    let criteria = Criteria {
+        min_copies,
+        max_units: parameters["max_units"].as_u64().unwrap() as usize,
+    };
+    let reference = Reference::parse_fasta(&fs::read(out.join("reference.fa")).unwrap()).unwrap();
+    let tracts = detect(&reference, &criteria);
+    for record in &repeat_records {
+        let (chrom, pos, reference_allele, alternates, _) = fields(record);
+        let seq = reference.index_of(&chrom).unwrap();
+        let end = pos + reference_allele.len();
+        let info: BTreeMap<&str, Vec<&str>> = record
+            .split('\t')
+            .nth(7)
+            .unwrap()
+            .split(';')
+            .filter_map(|f| f.split_once('='))
+            .map(|(k, v)| (k, v.split(',').collect()))
+            .collect();
+        let rn: usize = info["RN"][0].parse().unwrap();
+        let motifs = &info["RUS"][..rn];
+        let contained: Vec<&Tract> = tracts
+            .iter()
+            .filter(|t| t.seq == seq && t.start > pos && t.end <= end)
+            .collect();
+        let mut next = 0;
+        for motif in motifs {
+            match contained[next..]
+                .iter()
+                .position(|t| t.motif == motif.as_bytes())
+            {
+                Some(found) => next += found + 1,
+                None => {
+                    return Err(format!(
+                        "the record does not hold a whole {motif} tract with its anchor: {record}"
+                    ));
+                }
+            }
+        }
+        if rn == 1
+            && let [tract] = contained.as_slice()
+            && tract.start == pos + 1
+            && tract.end == end
+        {
+            let unit = tract.motif.len();
+            for (index, alternate) in alternates.iter().enumerate() {
+                let rb: usize = info["RB"][index].parse().unwrap();
+                let ruc: f64 = info["RUC"][index].parse().unwrap();
+                if rb != alternate.len() - 1 || ruc != rb as f64 / unit as f64 {
+                    return Err(format!("wrong RB or RUC for ALT {}: {record}", index + 1));
+                }
+            }
+        }
+        assert_eq!(&sequences[&chrom][pos..end], reference_allele.as_slice());
+    }
+    Ok(repeat_records.len())
+}
+
+/// Lo que cuenta la puerta.
+struct GateCounts {
+    records: usize,
+    compared: usize,
+    repeats: usize,
+    trimmed: usize,
+    /// Si `norm` sacó los registros en otro orden.
+    reordered: bool,
+}
+
+/// Las comprobaciones sobre una salida. Devuelve cuántos registros, cuántas
+/// comparaciones de haplotipo, cuántos registros de microsatélite, cuántos
+/// de ellos recortó `norm` y si los reordenó.
+fn gate(out: &Path, ploidy: usize) -> GateCounts {
     let truth = out.join("truth.vcf.gz");
     let reference = out.join("reference.fa");
     let truth_text = read_gz(&truth);
     let records = vcf_records(&truth_text);
+    let sequences = reference_sequences(&reference);
 
+    // Cada registro lleva su número en `ID` antes de `norm`, que puede
+    // reordenarlos; se emparejan por él.
+    let numbered = out.join("numbered.vcf");
+    let mut numbered_text = String::new();
+    let mut number = 0;
+    for line in truth_text.lines() {
+        if line.starts_with('#') {
+            numbered_text.push_str(line);
+        } else {
+            let mut fields: Vec<&str> = line.split('\t').collect();
+            let id = format!("r{number}");
+            number += 1;
+            fields[2] = &id;
+            numbered_text.push_str(&fields.join("\t"));
+        }
+        numbered_text.push('\n');
+    }
+    fs::write(&numbered, numbered_text).unwrap();
     let normalized = out.join("normalized.vcf");
     let norm = tool(
         "bcftools",
@@ -57,7 +273,7 @@ fn gate(out: &Path, ploidy: usize) -> (usize, usize) {
             "-Ov",
             "-o",
             normalized.to_str().unwrap(),
-            truth.to_str().unwrap(),
+            numbered.to_str().unwrap(),
         ],
     );
     assert!(
@@ -65,13 +281,32 @@ fn gate(out: &Path, ploidy: usize) -> (usize, usize) {
         "{}",
         String::from_utf8_lossy(&norm.stderr)
     );
-    let normalized_text = fs::read_to_string(&normalized).unwrap();
-    assert_eq!(
-        vcf_records(&normalized_text),
-        records,
-        "bcftools norm changed records"
-    );
+    let mut by_number: BTreeMap<String, String> = BTreeMap::new();
+    let mut order = Vec::new();
+    for record in vcf_records(&fs::read_to_string(&normalized).unwrap()) {
+        let mut fields: Vec<&str> = record.split('\t').collect();
+        let id = fields[2].to_owned();
+        order.push(id[1..].parse::<usize>().unwrap());
+        fields[2] = ".";
+        assert!(
+            by_number.insert(id, fields.join("\t")).is_none(),
+            "{record}"
+        );
+    }
+    assert_eq!(by_number.len(), records.len());
+    let (mut repeats, mut trimmed) = (0, 0);
+    for (number, original) in records.iter().enumerate() {
+        let normalized = &by_number[&format!("r{number}")];
+        if is_repeat(original) {
+            repeats += 1;
+            trimmed += usize::from(substitute_check(original, normalized, &sequences));
+        } else {
+            assert_eq!(original, normalized, "bcftools norm changed a record");
+        }
+    }
+    fs::remove_file(&numbered).unwrap();
     fs::remove_file(&normalized).unwrap();
+    check_repeat_records(out, &records, &sequences).unwrap();
 
     let samples: Vec<String> = truth_text
         .lines()
@@ -118,11 +353,8 @@ fn gate(out: &Path, ploidy: usize) -> (usize, usize) {
         }
     }
 
-    let sequences: Vec<String> = fasta_records(&fs::read_to_string(&reference).unwrap())
-        .into_keys()
-        .collect();
-    for sequence in sequences {
-        let region = tool("tabix", &[truth.to_str().unwrap(), &sequence]);
+    for sequence in sequences.keys() {
+        let region = tool("tabix", &[truth.to_str().unwrap(), sequence]);
         assert!(region.status.success());
         let expected = records
             .iter()
@@ -134,7 +366,13 @@ fn gate(out: &Path, ploidy: usize) -> (usize, usize) {
             "tabix region {sequence}"
         );
     }
-    (records.len(), compared)
+    GateCounts {
+        records: records.len(),
+        compared,
+        repeats,
+        trimmed,
+        reordered: order.windows(2).any(|pair| pair[0] > pair[1]),
+    }
 }
 
 /// Referencia suministrada con N sueltas y en tramos, minúsculas y dos
@@ -190,7 +428,13 @@ fn dense_generated_matrix_passes_the_external_gate() {
     .unwrap();
     let out = dir.join("out");
     run_ok(&dir.join("config.toml"), &out, 4);
-    let (records, compared) = gate(&out, 2);
+    let GateCounts {
+        records,
+        compared,
+        repeats,
+        ..
+    } = gate(&out, 2);
+    assert_eq!(repeats, 0);
     assert!(records > 1000, "{records}");
     assert_eq!(compared, 11 * 2 * 2);
     let scenario: serde_json::Value =
@@ -231,7 +475,9 @@ fn other_ploidies_pass_the_external_gate() {
         .unwrap();
         let out = dir.join("out");
         run_ok(&dir.join("config.toml"), &out, 2);
-        let (records, compared) = gate(&out, ploidy);
+        let GateCounts {
+            records, compared, ..
+        } = gate(&out, ploidy);
         assert!(records > 200, "{records}");
         assert_eq!(compared, 4 * ploidy * 2);
     }
@@ -282,4 +528,346 @@ fn insertion_before_a_deletion_anchor_passes_the_external_gate() {
         "{records:?}"
     );
     gate(&out, 2);
+}
+
+/// Microsatélites plantados en la referencia simulada, con una matriz densa
+/// (muchos SNV absorbidos en tractos), dos poblaciones (una con endogamia) y
+/// ploidías 2 y 3: la puerta entera pasa, hay registros de microsatélite y
+/// `bcftools norm` recorta de verdad alguno (caso límite 38b).
+#[test]
+fn planted_microsatellites_pass_the_external_gate() {
+    check_versions();
+    for ploidy in [2, 3] {
+        let dir = workdir(&format!("gate_planted_{ploidy}"));
+        let inbreeding = if ploidy == 2 { 0.5 } else { 0.0 };
+        fs::write(
+            dir.join("config.toml"),
+            format!(
+                r#"
+                seed = "{SEED}"
+                ploidy = {ploidy}
+                [reference]
+                composition = {{ A = 0.35, C = 0.15, G = 0.15, T = 0.35 }}
+                sequences = [{{ id = "c1", length = 40000 }}, {{ id = "c2", length = 3000 }}]
+                [snvs]
+                snp_density = 0.03
+                indel_density = 0.005
+                [[populations]]
+                id = "P1"
+                size = 5
+                frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+                [[populations]]
+                id = "P2"
+                size = 4
+                inbreeding = {inbreeding}
+                frequencies = {{ model = "uniform", min = 0.1, max = 0.4 }}
+                [microsatellites]
+                mean_steps = 2.0
+                expansion_bias = 0.4
+                [[microsatellites.planted]]
+                motif = "A"
+                per_mb = 600
+                mean_extra_copies = 3.0
+                [[microsatellites.planted]]
+                motif = "CA"
+                per_mb = 400
+                mean_extra_copies = 4.0
+                [[microsatellites.planted]]
+                motif = "AAT"
+                per_mb = 200
+                mean_extra_copies = 2.0
+                [output]
+                haplotypes = true
+                "#
+            ),
+        )
+        .unwrap();
+        let out = dir.join("out");
+        run_ok(&dir.join("config.toml"), &out, 3);
+        let GateCounts {
+            records,
+            compared,
+            repeats,
+            trimmed,
+            ..
+        } = gate(&out, ploidy);
+        assert!(records > 500, "{records}");
+        assert_eq!(compared, 9 * ploidy * 2);
+        assert!(repeats > 30, "{repeats}");
+        assert!(trimmed > 20, "{trimmed} of {repeats}");
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        let counts = &scenario["counts"]["microsatellites"];
+        assert!(counts["absorbed_sites"].as_u64().unwrap() > 5, "{counts}");
+        assert_eq!(counts["vcf_records"], repeats);
+    }
+}
+
+/// Una referencia escrita a mano con los casos límite de microsatélites, de
+/// punta a punta y frente a `bcftools`:
+///
+/// - casos 29 y 30: `(CA)×10 A×12`, dos microsatélites pegados que comparten
+///   frontera; cuando una copia cambia el izquierdo salen en **un registro**
+///   con dos secuencias repetidas por alelo (`RN=2`);
+/// - caso 27: la inserción `G>GT` en la base de anclaje de un `(CA)×10` se
+///   absorbe y su alelo se anota `RUC=10.5;RB=21`;
+/// - caso 24: una deleción anclada en la última base de un `(AAT)×6` no lo
+///   toca: sale fundida con él, sin rechazar nada;
+/// - caso 26: un SNV dentro de un `(GT)×8` es un alelo más del microsatélite;
+/// - un SNV en la base de anclaje de un `A×10`: no lo toca y sale fundido;
+/// - caso 22: un `A×12` pegado a una N no es microsatélite: no hay registro.
+#[test]
+fn hand_written_microsatellite_cases_pass_the_external_gate() {
+    check_versions();
+    let dir = workdir("gate_repeat_cases");
+    let pieces = [
+        "TGACTGCATGCTAGCATGCATCGATGCTAGTCAGTC", // 1-36
+        "G",                                    // 37
+        &"CA".repeat(10),                       // 38-57
+        &"A".repeat(12),                        // 58-69
+        "GTCGATCGTAGCTAGCATGCTAGCTGATCGTAGCTG", // 70-105
+        &"CA".repeat(10),                       // 106-125, ancla G en 105
+        "TCGATCGATGCTAGCTAGCATGCTAGCTAGCATGCG", // 126-161
+        &"AAT".repeat(6),                       // 162-179
+        "GCTAGCATCGATCGTAGCTAGCATCGATGCTAGCTC", // 180-215
+        &"GT".repeat(8),                        // 216-231
+        "CGATCGATCGTAGCTAGCATGCATGCTAGCTAGCTC", // 232-267
+        &"A".repeat(10),                        // 268-277, ancla C en 267
+        "GCATGCTAGCTAGCATCGATCGTAGCTAGCATGCTA", // 278-313
+        "N",                                    // 314
+        &"A".repeat(12),                        // 315-326
+        "CGATCGTAGCTAGCATGCTAGCATCGATCGTAGCTAGCATGCTAGCATCGATC",
+    ];
+    let bases: String = pieces.concat();
+    assert_eq!(&bases[104..105], "G");
+    assert_eq!(&bases[266..267], "C");
+    fs::write(dir.join("ref.fa"), format!(">chr1\n{bases}\n")).unwrap();
+    fs::write(
+        dir.join("sites.tsv"),
+        "contig\tposition\tref\talt\tpopulation_id\talt_af\n\
+         chr1\t105\tG\tGT\tP1\t0.4\n\
+         chr1\t179\tTG\tT\tP1\t0.5\n\
+         chr1\t222\tG\tC\tP1\t0.4\n\
+         chr1\t267\tC\tT\tP1\t0.5\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            tsv = "sites.tsv"
+            [[populations]]
+            id = "P1"
+            size = 12
+            [microsatellites]
+            mean_steps = 3.0
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    let at = |pos: usize| {
+        records
+            .iter()
+            .find(|r| r.split('\t').nth(1) == Some(pos.to_string().as_str()))
+            .unwrap_or_else(|| panic!("no record at {pos}: {records:#?}"))
+    };
+    // Casos 29 y 30: un registro desde el ancla del (CA)×10 que cubre los dos.
+    let fused = at(37);
+    let fields: Vec<&str> = fused.split('\t').collect();
+    assert_eq!(fields[3], &bases[36..69], "{fused}");
+    assert!(fields[7].starts_with("RN=2,"), "{fused}");
+    assert!(fields[7].contains("RUS=CA,A,"), "{fused}");
+    // Caso 27: el alelo T(CA)×10 anotado entero.
+    let insertion = at(105);
+    let fields: Vec<&str> = insertion.split('\t').collect();
+    let mut expected = String::from("GT");
+    expected.push_str(&"CA".repeat(10));
+    let index = fields[4]
+        .split(',')
+        .position(|alt| alt == expected)
+        .unwrap();
+    let info: BTreeMap<&str, Vec<&str>> = fields[7]
+        .split(';')
+        .map(|field| {
+            let (key, value) = field.split_once('=').unwrap();
+            (key, value.split(',').collect())
+        })
+        .collect();
+    assert_eq!(
+        (info["RUC"][index], info["RB"][index]),
+        ("10.5", "21"),
+        "{insertion}"
+    );
+    // Caso 24: la deleción anclada en la última T del (AAT)×6 sale fundida.
+    let deletion = at(161);
+    assert!(
+        deletion.split('\t').nth(3).unwrap().ends_with("AATG"),
+        "{deletion}"
+    );
+    // Caso 26: el SNV del (GT)×8 es un ALT del registro del microsatélite.
+    let snv = at(215);
+    let mut absorbed = format!("C{}", "GT".repeat(8));
+    absorbed.replace_range(7..8, "C");
+    assert!(
+        snv.split('\t')
+            .nth(4)
+            .unwrap()
+            .split(',')
+            .any(|alt| alt == absorbed),
+        "{snv}"
+    );
+    // El SNV del ancla del A×10, fundido con él.
+    let anchor = at(267);
+    assert!(
+        anchor
+            .split('\t')
+            .nth(4)
+            .unwrap()
+            .split(',')
+            .any(|alt| alt.starts_with('T')),
+        "{anchor}"
+    );
+    // Caso 22: nada tras la N.
+    assert!(
+        records
+            .iter()
+            .all(|r| r.split('\t').nth(1).unwrap().parse::<usize>().unwrap() < 300),
+        "{records:#?}"
+    );
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let counts = &scenario["counts"]["microsatellites"];
+    assert_eq!(counts["detected"], 6, "{counts}");
+    assert_eq!(counts["absorbed_sites"], 2, "{counts}");
+    let GateCounts {
+        repeats, trimmed, ..
+    } = gate(&out, 2);
+    assert!(repeats >= 5 && trimmed >= 3, "{repeats} {trimmed}");
+}
+
+/// **La puerta rechaza registros de microsatélite ya recortados.** La verdad
+/// buena pasa; la misma verdad pasada por `bcftools norm` (que recorta el
+/// ancla y el tracto) y vuelta a comprimir e indexar sigue reproduciendo
+/// cada haplotipo con `consensus` y `norm` ya no la cambia, pero ningún
+/// registro con `RUS` contiene su tracto entero: la comprobación registro a
+/// registro falla, y con ella la puerta.
+#[test]
+fn the_gate_rejects_trimmed_microsatellite_records() {
+    check_versions();
+    let dir = workdir("gate_trimmed");
+    let flank = "TGACTGCATGCTAGCATGCATCGATGCTAGTCAGTC";
+    let bases = format!(
+        "{flank}G{}T{flank}C{}G{flank}",
+        "CA".repeat(10),
+        "AAT".repeat(7)
+    );
+    fs::write(dir.join("ref.fa"), format!(">chr1\n{bases}\n")).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [[populations]]
+            id = "P"
+            size = 10
+            [microsatellites]
+            mean_steps = 3.0
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts {
+        repeats, trimmed, ..
+    } = gate(&out, 2);
+    assert_eq!((repeats, trimmed), (2, 2));
+    let truth = out.join("truth.vcf.gz");
+    let normalized = dir.join("normalized.vcf.gz");
+    let norm = tool(
+        "bcftools",
+        &[
+            "norm",
+            "-f",
+            out.join("reference.fa").to_str().unwrap(),
+            "-Oz",
+            "-o",
+            normalized.to_str().unwrap(),
+            truth.to_str().unwrap(),
+        ],
+    );
+    assert!(norm.status.success());
+    fs::rename(&normalized, &truth).unwrap();
+    assert!(
+        tool("tabix", &["-f", "-p", "vcf", truth.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let records = vcf_records(&read_gz(&truth));
+    let sequences = reference_sequences(&out.join("reference.fa"));
+    let error = check_repeat_records(&out, &records, &sequences).unwrap_err();
+    assert!(error.contains("does not hold a whole"), "{error}");
+    let result = std::panic::catch_unwind(|| gate(&out, 2));
+    assert!(result.is_err(), "the gate accepted trimmed records");
+}
+
+/// Menor m-1 de la revisión: `bcftools norm` puede **reordenar** registros
+/// (aquí, con ploidía 1, un registro fundido en 5803 que `norm` lleva a 5800,
+/// delante de un SNP en 5801). La puerta empareja por el número que escribe
+/// en `ID` y no por el orden, así que no da un falso fallo; la prueba exige
+/// que el reordenamiento haya ocurrido.
+#[test]
+fn records_reordered_by_norm_are_paired_by_number() {
+    check_versions();
+    let dir = workdir("gate_reordered");
+    fs::write(
+        dir.join("config.toml"),
+        r#"
+        seed = "dc53f7f80bc87da75197043c506380b1ff573061d909682108e33a3ef801d1c7"
+        ploidy = 1
+        [reference]
+        composition = { A = 0.45, C = 0.05, G = 0.05, T = 0.45 }
+        sequences = [{ id = "c1", length = 13307 }, { id = "c2", length = 965 }]
+        [snvs]
+        snp_density = 0.02
+        indel_density = 0.01
+        [[populations]]
+        id = "P1"
+        size = 1
+        frequencies = { model = "uniform", min = 0.05, max = 0.6 }
+        [[populations]]
+        id = "P2"
+        size = 4
+        frequencies = { model = "uniform", min = 0.05, max = 0.6 }
+        [microsatellites]
+        mean_steps = 0.5
+        expansion_bias = 0.0
+        min_copies = [5, 4, 3, 3, 3, 2]
+        [[microsatellites.planted]]
+        motif = "AATCT"
+        per_mb = 3000
+        mean_extra_copies = 0.0
+        [output]
+        haplotypes = true
+        "#,
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let counts = gate(&out, 1);
+    assert!(counts.reordered);
+    assert!(counts.repeats > 20, "{}", counts.repeats);
 }

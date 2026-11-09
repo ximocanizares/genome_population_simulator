@@ -1,5 +1,6 @@
 //! Misma configuración, semilla y versión dan **bytes idénticos** en todas
-//! las salidas con cualquier número de hilos; otra semilla da otra cosa.
+//! las salidas con cualquier número de hilos; otra semilla da otra cosa. La
+//! configuración lleva microsatélites plantados, deslizamiento y tartamudeo.
 
 mod common;
 
@@ -23,8 +24,21 @@ id = "B"
 size = 4
 inbreeding = 0.2
 frequencies = { model = "human_1000g_approx" }
+[microsatellites]
+mean_steps = 2.0
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 1000
+mean_extra_copies = 3.0
+[[microsatellites.planted]]
+motif = "AG"
+per_mb = 600
+mean_extra_copies = 4.0
 [reads]
 coverage = 4
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
 [output]
 haplotypes = true
 "#;
@@ -78,4 +92,13 @@ fn one_and_eight_threads_give_identical_bytes_in_every_output() {
     for name in ["truth.vcf.gz", "reference.fa", "reads/A_1_R1.fastq.gz"] {
         assert_ne!(changed[Path::new(name)], one[Path::new(name)], "{name}");
     }
+    let scenario: serde_json::Value =
+        serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
+    assert!(scenario["counts"]["stutter_events"].as_u64().unwrap() > 0);
+    assert!(
+        scenario["counts"]["microsatellites"]["vcf_records"]
+            .as_u64()
+            .unwrap()
+            > 20
+    );
 }

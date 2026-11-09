@@ -14,8 +14,12 @@
 //! hilos, y volver a sortear un individuo desde el principio da los mismos
 //! alelos: así la verdad se escribe por loci y las lecturas por individuo sin
 //! guardar la matriz entera de genotipos.
+//!
+//! Los microsatélites no usan este flujo: cada uno sortea con un flujo propio
+//! del locus y del individuo ([`crate::microsatellite`]), con el mismo
+//! sorteo de copias ([`draw_copies`]).
 
-use crate::matrix::{Matrix, Site};
+use crate::matrix::{Categorical, Matrix, Site};
 use crate::rng::{LocalRng, RootSeed, WordSource};
 
 const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
@@ -43,8 +47,7 @@ impl GenotypeSampler {
         Self {
             rng: seed.stream("genotypes", &[individual]),
             population,
-            inbreeding_threshold: (inbreeding > 0.0 && ploidy == 2)
-                .then_some(inbreeding * TWO_POW_53),
+            inbreeding_threshold: inbreeding_threshold(inbreeding, ploidy),
             ploidy: usize::from(ploidy),
             next_locus: 0,
         }
@@ -55,21 +58,45 @@ impl GenotypeSampler {
     pub fn sample_next(&mut self, matrix: &Matrix, count: usize, out: &mut Vec<u8>) {
         let end = self.next_locus + count;
         for locus in &matrix.loci[self.next_locus..end] {
-            let alleles = &locus.alleles[self.population];
-            match self.inbreeding_threshold {
-                Some(threshold) if ((self.rng.next_word() >> 11) as f64) < threshold => {
-                    let allele = alleles.sample(&mut self.rng);
-                    out.extend_from_slice(&[allele, allele]);
-                }
-                _ => {
-                    for _ in 0..self.ploidy {
-                        out.push(alleles.sample(&mut self.rng));
-                    }
-                }
-            }
+            draw_copies(
+                &mut self.rng,
+                &locus.alleles[self.population],
+                self.inbreeding_threshold,
+                self.ploidy,
+                out,
+            );
         }
         self.next_locus = end;
     }
+}
+
+/// El sorteo de las copias de un locus: con endogamia en un diploide, con
+/// probabilidad F las dos copias son idénticas por descendencia (un solo
+/// sorteo); si no, cada copia se sortea por separado.
+pub(crate) fn draw_copies(
+    rng: &mut impl WordSource,
+    alleles: &Categorical,
+    inbreeding_threshold: Option<f64>,
+    ploidy: usize,
+    out: &mut Vec<u8>,
+) {
+    match inbreeding_threshold {
+        Some(threshold) if ((rng.next_word() >> 11) as f64) < threshold => {
+            let allele = alleles.sample(rng);
+            out.extend_from_slice(&[allele, allele]);
+        }
+        _ => {
+            for _ in 0..ploidy {
+                out.push(alleles.sample(rng));
+            }
+        }
+    }
+}
+
+/// `F × 2^53` si hay endogamia en un diploide.
+#[must_use]
+pub fn inbreeding_threshold(inbreeding: f64, ploidy: u8) -> Option<f64> {
+    (inbreeding > 0.0 && ploidy == 2).then_some(inbreeding * TWO_POW_53)
 }
 
 /// Los sitios que lleva cada copia, en orden de locus, a partir de los
@@ -87,28 +114,82 @@ pub fn sites_per_copy(matrix: &Matrix, alleles: &[u8], ploidy: usize) -> Vec<Vec
     copies
 }
 
-/// **Aplica en una sola pasada ordenada** los sitios de una copia a las bases
-/// de su secuencia. Los sitios se ordenan aquí por posición (el programa
-/// viejo abortaba si le llegaban fuera de orden) y no pueden pisarse: dos
-/// sitios que comparten una base son del mismo locus compuesto y una copia
-/// lleva uno solo.
-pub fn apply_sites(bases: &[u8], sites: &mut [&Site]) -> Result<Vec<u8>, String> {
-    sites.sort_by_key(|site| site.pos);
+/// Un cambio de una copia sobre su secuencia, en base 0: `[start, end)` se
+/// sustituye por `bases`. Los sitios de la matriz entran sin su base de
+/// anclaje ([`Site::edit`]); `repeat` marca el tramo de un microsatélite, con
+/// su índice, para devolver dónde queda en el haplotipo.
+#[derive(Clone, Copy, Debug)]
+pub struct Edit<'a> {
+    pub start: usize,
+    pub end: usize,
+    pub bases: &'a [u8],
+    pub repeat: Option<u32>,
+}
+
+impl<'a> Edit<'a> {
+    #[must_use]
+    pub fn of_site(site: &'a Site) -> Self {
+        let (start, end, bases) = site.edit();
+        Self {
+            start,
+            end,
+            bases,
+            repeat: None,
+        }
+    }
+}
+
+/// Dónde quedó el tramo de un microsatélite en un haplotipo: `[start, end)`
+/// en coordenadas del haplotipo e índice del microsatélite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedRepeat {
+    pub start: usize,
+    pub end: usize,
+    pub repeat: u32,
+}
+
+/// **Aplica en una sola pasada ordenada** los cambios de una copia a las
+/// bases de su secuencia. Se ordenan aquí por posición (el programa viejo
+/// abortaba si le llegaban fuera de orden; un tramo vacío, una inserción, va
+/// antes que un cambio que empieza donde él) y no pueden pisarse. Añade a
+/// `placed` el intervalo en el haplotipo de cada tramo de microsatélite.
+pub fn apply_edits(
+    bases: &[u8],
+    edits: &mut [Edit<'_>],
+    placed: &mut Vec<PlacedRepeat>,
+) -> Result<Vec<u8>, String> {
+    edits.sort_by_key(|edit| (edit.start, edit.end));
     let mut haplotype = Vec::with_capacity(bases.len() + 64);
     let mut cursor = 0;
-    for site in sites.iter() {
-        if site.pos < cursor {
+    for edit in edits.iter() {
+        if edit.start < cursor {
             return Err(format!(
-                "defecto interno: dos sitios de la misma copia se pisan en la posición {}",
-                site.pos + 1
+                "defecto interno: dos cambios de la misma copia se pisan en la posición {}",
+                edit.start + 1
             ));
         }
-        haplotype.extend_from_slice(&bases[cursor..site.pos]);
-        haplotype.extend_from_slice(&site.alternate);
-        cursor = site.end();
+        haplotype.extend_from_slice(&bases[cursor..edit.start]);
+        let start = haplotype.len();
+        haplotype.extend_from_slice(edit.bases);
+        if let Some(repeat) = edit.repeat {
+            placed.push(PlacedRepeat {
+                start,
+                end: haplotype.len(),
+                repeat,
+            });
+        }
+        cursor = edit.end;
     }
     haplotype.extend_from_slice(&bases[cursor..]);
     Ok(haplotype)
+}
+
+/// Los sitios de la matriz de una copia, aplicados con [`apply_edits`]: dos
+/// sitios que comparten una base son del mismo locus compuesto y una copia
+/// lleva uno solo.
+pub fn apply_sites(bases: &[u8], sites: &mut [&Site]) -> Result<Vec<u8>, String> {
+    let mut edits: Vec<Edit<'_>> = sites.iter().map(|site| Edit::of_site(site)).collect();
+    apply_edits(bases, &mut edits, &mut Vec::new())
 }
 
 #[cfg(test)]
