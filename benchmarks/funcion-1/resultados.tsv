@@ -6,3 +6,9 @@ fecha	commit	escenario	programa	tiempo_s	memoria_mib	nucleos	notas
 2026-11-07	1dd3eaf	r2-n20	viejo	537.8	1340	1.00	complete; medido; usuario 520.81 s; programa viejo, monohilo
 2026-11-07	1dd3eaf	r1	viejo	3863.0	3190	1.00	complete; medido; usuario 3798.46 s; programa viejo, monohilo
 2026-11-07	1dd3eaf	r2	viejo	26769	31969	1.00	EXTRAPOLACIÓN, no medido: recta por mínimos cuadrados en individuos sobre r2-n5, r2-n10 y r2-n20 (26,8 s y 31,3 MiB por individuo); con la pendiente del último tramo la memoria sería 38 678 MiB (37,8 GiB); no cabe en la máquina (27 GiB) ni en el tope de 12 GiB; la propuesta estimaba ~9 h y ~48 GB
+2026-11-09	5a09dd9+cambios	r0	nuevo	2.7	5	0.91	complete; medido; usuario 2.44 s; binario c5c74e27dd08; hilos 1; salida 67822359 bytes; programa nuevo, entrega 1; sin microsatélites, PCR ni tartamudeo (entregas 2 y 3)
+2026-11-09	5a09dd9+cambios	r0	nuevo	0.6	11	7.02	complete; medido; usuario 4.10 s; binario c5c74e27dd08; hilos 8; salida 67822359 bytes; programa nuevo, entrega 1; sin microsatélites, PCR ni tartamudeo (entregas 2 y 3)
+2026-11-09	5a09dd9+cambios	r1	nuevo	53.1	9	1.01	complete; medido; usuario 52.36 s; binario c5c74e27dd08; hilos 1; salida 1395373257 bytes; programa nuevo, entrega 1; sin microsatélites ni tartamudeo (entrega 2), referencia simulada
+2026-11-09	5a09dd9+cambios	r1	nuevo	14.1	28	7.09	complete; medido; usuario 97.18 s; binario c5c74e27dd08; hilos 8; salida 1395373257 bytes; programa nuevo, entrega 1; sin microsatélites ni tartamudeo (entrega 2), referencia simulada
+2026-11-09	5a09dd9+cambios	r2	nuevo	2.1	11	0.93	complete; medido; usuario 1.94 s; binario c5c74e27dd08; hilos 1; salida 5006094 bytes; programa nuevo, entrega 1; verdad y VCF, sin lecturas
+2026-11-09	5a09dd9+cambios	r2	nuevo	1.9	11	1.06	complete; medido; usuario 1.98 s; binario c5c74e27dd08; hilos 8; salida 5006094 bytes; programa nuevo, entrega 1; verdad y VCF, sin lecturas

@@ -30,7 +30,7 @@
 | 6 | SNV en una base borrada, o en el ancla, de una deleción de la misma copia: forman un locus compuesto y la copia lleva un solo alelo | I:440; T:3114 (DTC-105) |
 | 7 | Agrupación en locus compuesto: filas solo adyacentes quedan separadas; A-B-C se une aunque A y C no se toquen (transitividad) | E:2495; I:1334 |
 | 8 | Suma de frecuencias de un locus compuesto mayor que 1 al solaparse sitios generados: reparto «por el resto» | I:652 (DP-IND-08) |
-| 9 | Cotas del locus compuesto: más de 255 alelos alternativos o demasiados genotipos se rechazan antes de sortear | E:2678 (REQ-IND-71); T:3152 |
+| 9 | Cota del locus compuesto: más de 255 alelos alternativos se rechaza antes de sortear (el tope de genotipos del programa viejo se quitó el 9/11/2026: cada copia se sortea por separado y nada recorre los genotipos posibles) | E:2678 (REQ-IND-71); T:3152 |
 | 10 | Cambios de base aplicados fuera de orden de posición en la misma copia (abortaba la ejecución) | D:2624 (DT-018) |
 | 11 | **(E4)** Una inserción de 60 pb o una deleción de 80 escritas a mano pasaban como *indel* pequeño: la frontera es 49/50 | D:5813 (DT-065) |
 | 12 | **(E4)** Coordenadas de cambios escritos a mano tras una inserción previa: deben juzgarse sobre la secuencia resultante | P:781 (S-32) |

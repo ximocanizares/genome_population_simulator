@@ -4,6 +4,15 @@
 //! La especificación vigente es `design/especificaciones-funcion-1-0.1.md`.
 #![forbid(unsafe_code)]
 
+pub mod config;
+pub mod individual;
+pub mod matrix;
+pub mod reads;
+pub mod reference;
+pub mod rng;
+pub mod run;
+pub mod vcf;
+
 /// Version of the crate, as declared in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -12,8 +21,23 @@ pub const USAGE: &str = "\
 gps: simulador de poblaciones genómicas para probar llamadores de variantes
 
 Uso:
+  gps run <config.toml> --output <dir> [--threads N] [--seed <64 hex>]
+      ejecuta un escenario; <dir> no debe existir
+  gps batch <config.toml> --seeds <fichero> --output <dir> [--threads N]
+      un escenario por semilla del fichero (una por línea), en <dir>/<semilla>
   gps -h, --help       muestra esta ayuda
   gps -V, --version    muestra la versión
 
-Las órdenes `run` y `batch` llegarán en la entrega 1.
+--threads: hilos por escenario (por omisión, los núcleos disponibles). El
+resultado es idéntico byte a byte con cualquier número de hilos.
+
+Salida de un escenario:
+  reference.fa                 la referencia, en mayúsculas
+  truth.vcf.gz, .tbi           la verdad: VCF 4.5 faseado y normalizado
+  scenario.json                parámetros efectivos, semilla, versión, recuentos
+  haplotypes/<individuo>.fa    con [output] haplotypes = true; un registro por
+                               copia y secuencia, «individuo#copia#secuencia»
+  reads/<individuo>_R1.fastq.gz, _R2.fastq.gz   con [reads]; cada nombre es
+      individuo:copia:secuencia:inicio_R1:hebra_R1:inicio_R2:hebra_R2:pareja,
+      con los inicios en base 1 sobre el haplotipo
 ";

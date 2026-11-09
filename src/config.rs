@@ -1,0 +1,823 @@
+//! La configuración de un escenario: un TOML pequeño escrito por la persona.
+//!
+//! ```toml
+//! seed = "<64 cifras hexadecimales>"   # o `--seed` en la línea de órdenes
+//! ploidy = 2                           # de 1 a 10; 2 por omisión
+//!
+//! [reference]                          # simulada…
+//! composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+//! sequences = [{ id = "chr1", length = 100000 }]
+//! # …o suministrada: fasta = "referencia.fa"
+//!
+//! [snvs]                               # generada…
+//! snps = 500                           # o snp_mean / snp_density
+//! indels = 50                          # o indel_mean / indel_density
+//! # …o suministrada: tsv = "sitios.tsv"
+//!
+//! [[populations]]
+//! id = "P1"
+//! size = 50
+//! inbreeding = 0.0
+//! frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+//!
+//! [reads]                              # opcional
+//! coverage = 30
+//!
+//! [output]
+//! haplotypes = false
+//! ```
+//!
+//! Las rutas relativas se resuelven desde el directorio del TOML.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::matrix::{
+    Component, Count, DEFAULT_INSERTION_FRACTION, DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH,
+    Spectrum, SubstitutionProfile,
+};
+use crate::reads::{InsertModel, ReadProfile};
+use crate::reference::{check_identifier, normalize_composition};
+use crate::rng::RootSeed;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    seed: Option<String>,
+    ploidy: Option<u8>,
+    reference: RawReference,
+    snvs: Option<RawSnvs>,
+    populations: Vec<RawPopulation>,
+    reads: Option<RawReads>,
+    output: Option<RawOutput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawReference {
+    fasta: Option<String>,
+    composition: Option<RawComposition>,
+    sequences: Option<Vec<RawSequence>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(non_snake_case)]
+struct RawComposition {
+    A: f64,
+    C: f64,
+    G: f64,
+    T: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSequence {
+    id: String,
+    length: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSnvs {
+    tsv: Option<String>,
+    snps: Option<u64>,
+    snp_mean: Option<f64>,
+    snp_density: Option<f64>,
+    indels: Option<u64>,
+    indel_mean: Option<f64>,
+    indel_density: Option<f64>,
+    insertion_fraction: Option<f64>,
+    length_geometric_p: Option<f64>,
+    max_indel_length: Option<usize>,
+    substitution_profile: Option<String>,
+    outside_weight: Option<f64>,
+    regions: Option<Vec<RawRegion>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRegion {
+    sequence: String,
+    start: u64,
+    end: u64,
+    weight: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPopulation {
+    id: String,
+    size: Option<usize>,
+    individual_ids: Option<Vec<String>>,
+    inbreeding: Option<f64>,
+    frequencies: Option<RawFrequencies>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFrequencies {
+    model: String,
+    min: Option<f64>,
+    max: Option<f64>,
+    exact: Option<bool>,
+    components: Option<Vec<RawComponent>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawComponent {
+    weight: f64,
+    fixed: Option<f64>,
+    min: Option<f64>,
+    max: Option<f64>,
+    log: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawReads {
+    coverage: f64,
+    read_length: Option<usize>,
+    insert_mean: Option<f64>,
+    insert_sd: Option<f64>,
+    insert_min: Option<usize>,
+    insert_max: Option<usize>,
+    errors: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOutput {
+    haplotypes: Option<bool>,
+}
+
+/// De dónde sale la referencia.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReferenceSource {
+    Simulated {
+        sequences: Vec<(String, usize)>,
+        composition: [f64; 4],
+    },
+    Supplied {
+        fasta: PathBuf,
+    },
+}
+
+/// Región con peso, todavía con el nombre de la secuencia y en base 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedRegion {
+    pub sequence: String,
+    pub start: u64,
+    pub end: u64,
+    pub weight: f64,
+}
+
+/// Parámetros de la matriz generada; las regiones se resuelven contra la
+/// referencia cuando existe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeneratedSnvs {
+    pub snps: Count,
+    pub indels: Option<Count>,
+    pub insertion_fraction: f64,
+    pub length_geometric_p: f64,
+    pub max_indel_length: usize,
+    pub substitution: SubstitutionProfile,
+    pub outside_weight: f64,
+    pub regions: Vec<NamedRegion>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SnvSource {
+    None,
+    Generated(GeneratedSnvs),
+    Supplied { tsv: PathBuf },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Population {
+    pub id: String,
+    pub individuals: Vec<String>,
+    pub inbreeding: f64,
+    /// Espectro de frecuencias, solo con la matriz generada.
+    pub spectrum: Option<Spectrum>,
+    /// Nombre del modelo tal como se escribió, para `scenario.json`.
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadsConfig {
+    pub coverage: f64,
+    pub profile: ReadProfile,
+    pub errors: bool,
+}
+
+/// Un escenario validado.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scenario {
+    pub seed: Option<RootSeed>,
+    pub ploidy: u8,
+    pub reference: ReferenceSource,
+    pub snvs: SnvSource,
+    pub populations: Vec<Population>,
+    pub reads: Option<ReadsConfig>,
+    pub haplotypes: bool,
+}
+
+fn error<T>(detail: impl Into<String>) -> Result<T, String> {
+    Err(detail.into())
+}
+
+impl Scenario {
+    /// Lee y valida el TOML del fichero `path`.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("no se puede leer la configuración {}: {e}", path.display()))?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        Self::parse(&text, base)
+    }
+
+    /// Valida el texto TOML; `base` es el directorio de las rutas relativas.
+    pub fn parse(text: &str, base: &Path) -> Result<Self, String> {
+        let raw: RawConfig =
+            toml::from_str(text).map_err(|e| format!("configuración inválida: {e}"))?;
+        let seed = raw.seed.as_deref().map(RootSeed::parse).transpose()?;
+        let ploidy = raw.ploidy.unwrap_or(2);
+        if !(1..=10).contains(&ploidy) {
+            return error(format!("ploidy debe estar entre 1 y 10; vale {ploidy}"));
+        }
+        let reference = parse_reference(raw.reference, base)?;
+        let generated = matches!(&raw.snvs, Some(snvs) if snvs.tsv.is_none());
+        let snvs = match raw.snvs {
+            None => SnvSource::None,
+            Some(snvs) => parse_snvs(snvs, base)?,
+        };
+        if raw.populations.is_empty() {
+            return error("hace falta al menos una población en [[populations]]");
+        }
+        let mut populations = Vec::with_capacity(raw.populations.len());
+        let mut all_ids: Vec<String> = Vec::new();
+        for population in raw.populations {
+            let population = parse_population(population, ploidy, generated)?;
+            if populations
+                .iter()
+                .any(|p: &Population| p.id == population.id)
+            {
+                return error(format!("la población «{}» está repetida", population.id));
+            }
+            for id in &population.individuals {
+                if all_ids.contains(id) {
+                    return error(format!("el individuo «{id}» está repetido"));
+                }
+                all_ids.push(id.clone());
+            }
+            populations.push(population);
+        }
+        let reads = raw.reads.map(parse_reads).transpose()?;
+        Ok(Self {
+            seed,
+            ploidy,
+            reference,
+            snvs,
+            populations,
+            reads,
+            haplotypes: raw.output.and_then(|o| o.haplotypes).unwrap_or(false),
+        })
+    }
+
+    /// Los parámetros efectivos, para `scenario.json`. Las rutas se escriben
+    /// tal como resultaron, sin el directorio de la configuración.
+    #[must_use]
+    pub fn effective_json(&self) -> Value {
+        let reference = match &self.reference {
+            ReferenceSource::Simulated {
+                sequences,
+                composition,
+            } => json!({
+                "kind": "simulated",
+                "composition": {"A": composition[0], "C": composition[1], "G": composition[2], "T": composition[3]},
+                "sequences": sequences.iter().map(|(id, length)| json!({"id": id, "length": length})).collect::<Vec<_>>(),
+            }),
+            ReferenceSource::Supplied { fasta } => json!({
+                "kind": "supplied",
+                "fasta": file_name(fasta),
+            }),
+        };
+        let snvs = match &self.snvs {
+            SnvSource::None => json!({"kind": "none"}),
+            SnvSource::Supplied { tsv } => json!({"kind": "supplied", "tsv": file_name(tsv)}),
+            SnvSource::Generated(generated) => json!({
+                "kind": "generated",
+                "snps": count_json(generated.snps),
+                "indels": generated.indels.map(count_json),
+                "insertion_fraction": generated.insertion_fraction,
+                "length_geometric_p": generated.length_geometric_p,
+                "max_indel_length": generated.max_indel_length,
+                "substitution_profile": match generated.substitution {
+                    SubstitutionProfile::Uniform => "uniform",
+                    SubstitutionProfile::HumanHarris2017 => "human_harris2017_approx",
+                },
+                "outside_weight": generated.outside_weight,
+                "regions": generated.regions.iter().map(|r| json!({
+                    "sequence": r.sequence, "start": r.start, "end": r.end, "weight": r.weight,
+                })).collect::<Vec<_>>(),
+            }),
+        };
+        json!({
+            "ploidy": self.ploidy,
+            "reference": reference,
+            "snvs": snvs,
+            "populations": self.populations.iter().map(|p| json!({
+                "id": p.id,
+                "size": p.individuals.len(),
+                "individual_ids": p.individuals,
+                "inbreeding": p.inbreeding,
+                "frequencies": p.spectrum.as_ref().map(|s| spectrum_json(p.model.as_deref(), s)),
+            })).collect::<Vec<_>>(),
+            "reads": self.reads.as_ref().map(|r| json!({
+                "coverage": r.coverage,
+                "read_length": r.profile.read_length,
+                "insert_mean": r.profile.insert.mean,
+                "insert_sd": r.profile.insert.sd,
+                "insert_min": r.profile.insert.min,
+                "insert_max": r.profile.insert.max,
+                "errors": r.errors,
+                "profile": r.profile.id,
+            })),
+            "haplotypes": self.haplotypes,
+        })
+    }
+
+    /// Todos los individuos, en el orden de las columnas del VCF, con el
+    /// índice de su población.
+    #[must_use]
+    pub fn individuals(&self) -> Vec<(String, usize)> {
+        self.populations
+            .iter()
+            .enumerate()
+            .flat_map(|(index, population)| {
+                population
+                    .individuals
+                    .iter()
+                    .map(move |id| (id.clone(), index))
+            })
+            .collect()
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn count_json(count: Count) -> Value {
+    match count {
+        Count::Exact(value) => json!({"exact": value}),
+        Count::Mean(value) => json!({"poisson_mean": value}),
+        Count::Density(value) => json!({"poisson_density_per_base": value}),
+    }
+}
+
+fn spectrum_json(model: Option<&str>, spectrum: &Spectrum) -> Value {
+    json!({
+        "model": model,
+        "exact": spectrum.exact,
+        "components": spectrum.components.iter().map(|c| match c {
+            Component::Fixed { value, weight } => json!({"fixed": value, "weight": weight}),
+            Component::Interval { min, max, weight, log } =>
+                json!({"min": min, "max": max, "weight": weight, "log": log}),
+        }).collect::<Vec<_>>(),
+    })
+}
+
+fn parse_reference(raw: RawReference, base: &Path) -> Result<ReferenceSource, String> {
+    match (raw.fasta, raw.sequences) {
+        (Some(fasta), None) => {
+            if raw.composition.is_some() {
+                return error("[reference] con `fasta` no admite `composition`");
+            }
+            Ok(ReferenceSource::Supplied {
+                fasta: base.join(fasta),
+            })
+        }
+        (None, Some(sequences)) => {
+            if sequences.is_empty() {
+                return error("[reference] necesita al menos una secuencia");
+            }
+            let mut resolved: Vec<(String, usize)> = Vec::new();
+            for sequence in sequences {
+                check_identifier("el identificador de secuencia", &sequence.id)?;
+                if resolved.iter().any(|(id, _)| *id == sequence.id) {
+                    return error(format!("la secuencia «{}» está repetida", sequence.id));
+                }
+                if sequence.length == 0 {
+                    return error(format!("la secuencia «{}» tiene longitud 0", sequence.id));
+                }
+                let length = usize::try_from(sequence.length)
+                    .map_err(|_| format!("la secuencia «{}» es demasiado larga", sequence.id))?;
+                resolved.push((sequence.id, length));
+            }
+            let composition = raw.composition.map_or([0.25; 4], |c| [c.A, c.C, c.G, c.T]);
+            Ok(ReferenceSource::Simulated {
+                sequences: resolved,
+                composition: normalize_composition(composition)?,
+            })
+        }
+        _ => {
+            error("[reference] necesita `fasta` (suministrada) o `sequences` (simulada), no ambas")
+        }
+    }
+}
+
+fn parse_count(
+    exact: Option<u64>,
+    mean: Option<f64>,
+    density: Option<f64>,
+    what: &str,
+) -> Result<Option<Count>, String> {
+    let count = match (exact, mean, density) {
+        (None, None, None) => return Ok(None),
+        (Some(value), None, None) => Count::Exact(value),
+        (None, Some(value), None) => Count::Mean(value),
+        (None, None, Some(value)) => Count::Density(value),
+        _ => {
+            return error(format!(
+                "[snvs] declara el número de {what} de más de una forma"
+            ));
+        }
+    };
+    if let Count::Mean(value) | Count::Density(value) = count
+        && (!value.is_finite() || value < 0.0)
+    {
+        return error(format!(
+            "[snvs]: la media o densidad de {what} debe ser finita y no negativa"
+        ));
+    }
+    Ok(Some(count))
+}
+
+fn parse_snvs(raw: RawSnvs, base: &Path) -> Result<SnvSource, String> {
+    if let Some(tsv) = raw.tsv {
+        let generator_fields = raw.snps.is_some()
+            || raw.snp_mean.is_some()
+            || raw.snp_density.is_some()
+            || raw.indels.is_some()
+            || raw.indel_mean.is_some()
+            || raw.indel_density.is_some()
+            || raw.insertion_fraction.is_some()
+            || raw.length_geometric_p.is_some()
+            || raw.max_indel_length.is_some()
+            || raw.substitution_profile.is_some()
+            || raw.outside_weight.is_some()
+            || raw.regions.is_some();
+        if generator_fields {
+            return error("[snvs] con `tsv` no admite parámetros del generador");
+        }
+        return Ok(SnvSource::Supplied {
+            tsv: base.join(tsv),
+        });
+    }
+    let snps =
+        parse_count(raw.snps, raw.snp_mean, raw.snp_density, "SNP")?.unwrap_or(Count::Exact(0));
+    let indels = parse_count(raw.indels, raw.indel_mean, raw.indel_density, "indels")?;
+    let insertion_fraction = raw.insertion_fraction.unwrap_or(DEFAULT_INSERTION_FRACTION);
+    if !(0.0..=1.0).contains(&insertion_fraction) {
+        return error("[snvs] insertion_fraction debe estar en [0, 1]");
+    }
+    let length_geometric_p = raw.length_geometric_p.unwrap_or(DEFAULT_LENGTH_GEOMETRIC_P);
+    if !(length_geometric_p > 0.0 && length_geometric_p <= 1.0) {
+        return error("[snvs] length_geometric_p debe estar en (0, 1]");
+    }
+    let max_indel_length = raw.max_indel_length.unwrap_or(MAX_INDEL_LENGTH);
+    if !(1..=MAX_INDEL_LENGTH).contains(&max_indel_length) {
+        return error(format!(
+            "[snvs] max_indel_length debe estar entre 1 y {MAX_INDEL_LENGTH}"
+        ));
+    }
+    let substitution = match raw.substitution_profile.as_deref().unwrap_or("uniform") {
+        "uniform" => SubstitutionProfile::Uniform,
+        "human_harris2017_approx" => SubstitutionProfile::HumanHarris2017,
+        other => {
+            return error(format!(
+                "[snvs] substitution_profile «{other}» desconocido (uniform o \
+                 human_harris2017_approx)"
+            ));
+        }
+    };
+    let outside_weight = raw.outside_weight.unwrap_or(1.0);
+    if !outside_weight.is_finite() || outside_weight < 0.0 {
+        return error("[snvs] outside_weight debe ser finito y no negativo");
+    }
+    let mut regions = Vec::new();
+    for region in raw.regions.unwrap_or_default() {
+        if region.start == 0 || region.start > region.end {
+            return error(format!(
+                "[[snvs.regions]] en «{}»: hace falta 1 ≤ start ≤ end",
+                region.sequence
+            ));
+        }
+        if !region.weight.is_finite() || region.weight < 0.0 {
+            return error("[[snvs.regions]] weight debe ser finito y no negativo");
+        }
+        regions.push(NamedRegion {
+            sequence: region.sequence,
+            start: region.start,
+            end: region.end,
+            weight: region.weight,
+        });
+    }
+    regions.sort_by(|a, b| a.sequence.cmp(&b.sequence).then(a.start.cmp(&b.start)));
+    for pair in regions.windows(2) {
+        if pair[0].sequence == pair[1].sequence && pair[1].start <= pair[0].end {
+            return error(format!(
+                "[[snvs.regions]] se solapan en «{}»",
+                pair[0].sequence
+            ));
+        }
+    }
+    Ok(SnvSource::Generated(GeneratedSnvs {
+        snps,
+        indels,
+        insertion_fraction,
+        length_geometric_p,
+        max_indel_length,
+        substitution,
+        outside_weight,
+        regions,
+    }))
+}
+
+fn parse_population(raw: RawPopulation, ploidy: u8, generated: bool) -> Result<Population, String> {
+    check_identifier("el identificador de población", &raw.id)?;
+    let individuals = match (raw.size, raw.individual_ids) {
+        (Some(size), None) => {
+            if size == 0 {
+                return error(format!("la población «{}» no tiene individuos", raw.id));
+            }
+            let width = size.to_string().len();
+            (1..=size)
+                .map(|index| format!("{}_{index:0width$}", raw.id))
+                .collect()
+        }
+        (size, Some(ids)) => {
+            if ids.is_empty() || size.is_some_and(|size| size != ids.len()) {
+                return error(format!(
+                    "la población «{}»: individual_ids no puede estar vacío y debe tener \
+                     `size` elementos",
+                    raw.id
+                ));
+            }
+            for id in &ids {
+                check_identifier("el identificador de individuo", id)?;
+            }
+            ids
+        }
+        (None, None) => {
+            return error(format!(
+                "la población «{}» necesita `size` o `individual_ids`",
+                raw.id
+            ));
+        }
+    };
+    let inbreeding = raw.inbreeding.unwrap_or(0.0);
+    if !inbreeding.is_finite() || !(0.0..=1.0).contains(&inbreeding) {
+        return error(format!(
+            "la población «{}»: inbreeding debe estar en [0, 1]",
+            raw.id
+        ));
+    }
+    if inbreeding > 0.0 && ploidy != 2 {
+        return error(format!(
+            "la población «{}»: el coeficiente de endogamia solo se admite en diploides",
+            raw.id
+        ));
+    }
+    let (spectrum, model) = match (raw.frequencies, generated) {
+        (Some(frequencies), true) => {
+            let model = frequencies.model.clone();
+            let spectrum = parse_spectrum(frequencies, &raw.id)?;
+            spectrum.check(&raw.id)?;
+            (Some(spectrum), Some(model))
+        }
+        (None, true) => {
+            return error(format!(
+                "la población «{}» necesita `frequencies` porque la matriz se genera",
+                raw.id
+            ));
+        }
+        (Some(_), false) => {
+            return error(format!(
+                "la población «{}»: `frequencies` solo se usa con la matriz generada",
+                raw.id
+            ));
+        }
+        (None, false) => (None, None),
+    };
+    Ok(Population {
+        id: raw.id,
+        individuals,
+        inbreeding,
+        spectrum,
+        model,
+    })
+}
+
+fn parse_spectrum(raw: RawFrequencies, population: &str) -> Result<Spectrum, String> {
+    match raw.model.as_str() {
+        "uniform" => match (raw.min, raw.max, raw.exact, raw.components) {
+            (Some(min), Some(max), None, None) => Ok(Spectrum::uniform(min, max)),
+            _ => error(format!(
+                "población «{population}»: el modelo uniform lleva `min` y `max` y nada más"
+            )),
+        },
+        "human_1000g_approx" => {
+            if raw.min.is_some()
+                || raw.max.is_some()
+                || raw.exact.is_some()
+                || raw.components.is_some()
+            {
+                return error(format!(
+                    "población «{population}»: el modelo human_1000g_approx no lleva parámetros"
+                ));
+            }
+            Ok(Spectrum::human_1000g())
+        }
+        "spectrum" => {
+            if raw.min.is_some() || raw.max.is_some() {
+                return error(format!(
+                    "población «{population}»: el modelo spectrum usa `components`"
+                ));
+            }
+            let components = raw
+                .components
+                .unwrap_or_default()
+                .into_iter()
+                .map(
+                    |component| match (component.fixed, component.min, component.max) {
+                        (Some(value), None, None) if component.log.is_none() => {
+                            Ok(Component::Fixed {
+                                value,
+                                weight: component.weight,
+                            })
+                        }
+                        (None, Some(min), Some(max)) => Ok(Component::Interval {
+                            min,
+                            max,
+                            weight: component.weight,
+                            log: component.log.unwrap_or(false),
+                        }),
+                        _ => error(format!(
+                            "población «{population}»: cada componente es `fixed` o `min`+`max`"
+                        )),
+                    },
+                )
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Spectrum {
+                exact: raw.exact.unwrap_or(false),
+                components,
+            })
+        }
+        other => error(format!(
+            "población «{population}»: modelo de frecuencias «{other}» desconocido (uniform, \
+             human_1000g_approx o spectrum)"
+        )),
+    }
+}
+
+fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
+    if !raw.coverage.is_finite() || raw.coverage < 0.0 {
+        return error("[reads] coverage debe ser finita y no negativa");
+    }
+    let default = ReadProfile::pe150();
+    let insert = InsertModel {
+        mean: raw.insert_mean.unwrap_or(default.insert.mean),
+        sd: raw.insert_sd.unwrap_or(default.insert.sd),
+        min: raw.insert_min.unwrap_or(default.insert.min),
+        max: raw.insert_max.unwrap_or(default.insert.max),
+    };
+    let read_length = raw.read_length.unwrap_or(default.read_length);
+    if read_length == 0 || read_length > default.max_read_length() {
+        return error(format!(
+            "[reads] read_length debe estar entre 1 y {}",
+            default.max_read_length()
+        ));
+    }
+    if !insert.mean.is_finite() || !insert.sd.is_finite() || insert.sd <= 0.0 {
+        return error("[reads] insert_mean e insert_sd deben ser finitos, con insert_sd > 0");
+    }
+    if insert.min < read_length || insert.min > insert.max {
+        return error("[reads] hace falta read_length ≤ insert_min ≤ insert_max");
+    }
+    Ok(ReadsConfig {
+        coverage: raw.coverage,
+        profile: ReadProfile {
+            read_length,
+            insert,
+            ..default
+        },
+        errors: raw.errors.unwrap_or(true),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = r#"
+        seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+        [reference]
+        sequences = [{ id = "chr1", length = 1000 }]
+        [snvs]
+        snps = 10
+        indels = 2
+        [[populations]]
+        id = "P1"
+        size = 3
+        frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+    "#;
+
+    #[test]
+    fn a_minimal_configuration_gets_its_defaults() {
+        let scenario = Scenario::parse(MINIMAL, Path::new("/x")).unwrap();
+        assert_eq!(scenario.ploidy, 2);
+        assert_eq!(
+            scenario.populations[0].individuals,
+            ["P1_1", "P1_2", "P1_3"]
+        );
+        assert!(scenario.reads.is_none());
+        assert!(!scenario.haplotypes);
+        let SnvSource::Generated(generated) = &scenario.snvs else {
+            panic!("generated");
+        };
+        assert_eq!(generated.indels, Some(Count::Exact(2)));
+        assert_eq!(generated.max_indel_length, 49);
+    }
+
+    #[test]
+    fn invalid_configurations_are_rejected_with_a_message() {
+        let cases = [
+            (
+                MINIMAL.replace("[reference]", "ploidy = 11\n[reference]"),
+                "ploidy debe estar entre 1 y 10",
+            ),
+            (
+                MINIMAL.replace("snps = 10", "snps = 10\nsnp_mean = 3.0"),
+                "más de una forma",
+            ),
+            (
+                MINIMAL.replace("model = \"uniform\", ", "model = \"other\", "),
+                "desconocido",
+            ),
+            (
+                MINIMAL.replace("id = \"chr1\"", "id = \"chr 1\""),
+                "no es válido",
+            ),
+            (
+                MINIMAL.replace("size = 3", "size = 0"),
+                "no tiene individuos",
+            ),
+            (
+                MINIMAL.replace("indels = 2", "indels = 2\nmax_indel_length = 50"),
+                "max_indel_length",
+            ),
+            (MINIMAL.replace("[snvs]", "[snvs]\nunknown = 1"), "unknown"),
+        ];
+        for (text, expected) in cases {
+            let error = Scenario::parse(&text, Path::new("/x")).unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        let inbred_triploid = MINIMAL
+            .replace("size = 3", "size = 3\ninbreeding = 0.5")
+            .replace("[reference]", "ploidy = 3\n[reference]");
+        assert!(
+            Scenario::parse(&inbred_triploid, Path::new("/x"))
+                .unwrap_err()
+                .contains("diploides")
+        );
+    }
+
+    #[test]
+    fn supplied_matrix_forbids_frequency_models() {
+        let text = MINIMAL.replace("snps = 10\n        indels = 2", "tsv = \"s.tsv\"");
+        assert!(
+            Scenario::parse(&text, Path::new("/x"))
+                .unwrap_err()
+                .contains("frequencies")
+        );
+        let text = text.replace(
+            "frequencies = { model = \"uniform\", min = 0.05, max = 0.5 }",
+            "",
+        );
+        let scenario = Scenario::parse(&text, Path::new("/x")).unwrap();
+        assert_eq!(
+            scenario.snvs,
+            SnvSource::Supplied {
+                tsv: PathBuf::from("/x/s.tsv")
+            }
+        );
+    }
+}
