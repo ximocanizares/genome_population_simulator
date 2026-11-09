@@ -1,0 +1,8 @@
+fecha	commit	escenario	programa	tiempo_s	memoria_mib	nucleos	notas
+2026-11-07	1dd3eaf	r0	viejo	150.7	192	1.00	complete; medido; usuario 147.49 s; programa viejo, monohilo
+2026-11-07	1dd3eaf	r1-n20	viejo	734.1	841	1.00	complete; medido; usuario 722.16 s; programa viejo, monohilo
+2026-11-07	1dd3eaf	r2-n5	viejo	137.2	888	1.00	complete; medido; usuario 132.82 s; programa viejo, monohilo
+2026-11-07	1dd3eaf	r2-n10	viejo	266.5	959	1.00	complete; medido; usuario 257.90 s; programa viejo, monohilo
+2026-11-07	1dd3eaf	r2-n20	viejo	537.8	1340	1.00	complete; medido; usuario 520.81 s; programa viejo, monohilo
+2026-11-07	1dd3eaf	r1	viejo	3863.0	3190	1.00	complete; medido; usuario 3798.46 s; programa viejo, monohilo
+2026-11-07	1dd3eaf	r2	viejo	26769	31969	1.00	EXTRAPOLACIÓN, no medido: recta por mínimos cuadrados en individuos sobre r2-n5, r2-n10 y r2-n20 (26,8 s y 31,3 MiB por individuo); con la pendiente del último tramo la memoria sería 38 678 MiB (37,8 GiB); no cabe en la máquina (27 GiB) ni en el tope de 12 GiB; la propuesta estimaba ~9 h y ~48 GB

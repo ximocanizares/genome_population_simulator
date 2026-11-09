@@ -11,9 +11,9 @@ jobs:
   cargo:
     name: Cargo gates
     runs-on: ubuntu-24.04
-    # Sin información de depuración, las pruebas compiladas ocupan 2,9 GB en
-    # vez de 26 GB, y caben en el disco del runner (unos 14 GB libres). Medido
-    # el 25/10/2026; la batería da el mismo resultado. Los fallos siguen
+    # Sin información de depuración las pruebas compiladas ocupan mucho menos
+    # disco (con el programa viejo, 2,9 GB en vez de 26 GB, frente a unos
+    # 14 GB libres en el runner; medido el 25/10/2026). Los fallos siguen
     # indicando fichero y línea. La compilación incremental no sirve en una
     # máquina que empieza de cero.
     env:
@@ -24,17 +24,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pinned independent FASTA validator
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends samtools=1.19.2-1build2
-          samtools --version
-      # DTC-066 exige bcftools y tabix exactamente 1.24 como jueces externos
-      # del VCF; Ubuntu 24.04 no los empaqueta en esa versión. Se compilan desde
-      # las fuentes oficiales con la huella fijada, como en el puesto local.
+      # La puerta externa del VCF exige bcftools y tabix exactamente 1.24;
+      # Ubuntu 24.04 no los empaqueta en esa versión. Se compilan desde las
+      # fuentes oficiales con la huella fijada, como en el puesto local.
       - name: Install pinned bcftools and tabix 1.24
         run: |
           set -euo pipefail
+          sudo apt-get update
           sudo apt-get install --yes --no-install-recommends zlib1g-dev libbz2-dev liblzma-dev
           cd "$RUNNER_TEMP"
           curl -sSLf -o htslib-1.24.tar.bz2 https://github.com/samtools/htslib/releases/download/1.24/htslib-1.24.tar.bz2
@@ -48,25 +44,15 @@ jobs:
           sudo ldconfig
           bcftools --version | head -1
           tabix --version | head -1
-      # El validador de esquemas JSON se lanza como proceso externo con el
-      # python3 del camino de búsqueda y necesita jsonschema 4.10.3, fijado en
-      # uv.lock (CLAUDE.md §7).
-      - name: Install pinned Python dependencies
-        run: |
-          set -euo pipefail
-          pipx install uv==0.4.19
-          uv sync --frozen   # uv 0.4.19 incluye las dependencias de desarrollo por omisión
-          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-          "$GITHUB_WORKSPACE/.venv/bin/python3" -c "import jsonschema; print('jsonschema', jsonschema.__version__)"
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Run target tests
-        run: cargo test --workspace --all-targets --locked
+        run: cargo test --all-targets --locked
       - name: Run documentation tests
-        run: cargo test --workspace --doc --locked
+        run: cargo test --doc --locked
       - name: Build portable release
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu

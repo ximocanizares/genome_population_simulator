@@ -1,0 +1,101 @@
+# Casos límite que debe superar la función 1
+
+- **Fecha:** 7 de noviembre de 2026; corregida el 9 de noviembre tras la
+  revisión adversarial.
+- **Qué es:** las lecciones del programa viejo que el código nuevo no puede
+  perder. Cada caso se convierte en una prueba en la entrega indicada, y la
+  prueba se verifica **fallando** contra la variante defectuosa (CLAUDE.md,
+  «el defecto recurrente número uno»).
+- **Cómo se obtuvo:** recorriendo el registro de deudas, los planes, las
+  revisiones y las decisiones archivados. Se han descartado los casos que solo
+  afectan a contratos que desaparecen (manifiestos, huellas, identidades,
+  configuración efectiva, fundadores con LD, Marimo).
+- **Fuentes**, todas en `design/archivo/`, con línea aproximada: **D** =
+  `registro-deudas-tecnicas-0.1.md`; **T** = `decisiones-tecnicas-0.1.md`;
+  **E** = `especificaciones-0.1.md`; **I** =
+  `plan-implementacion-indels-poblacionales-0.1.md`; **M** =
+  `plan-implementacion-deteccion-microsatelites-0.1.md`; **A** =
+  `plan-implementacion-microsatelites-azar-0.1.md`; **P** =
+  `plan-implementacion-repeticiones-pcr-0.1.md`.
+
+## Referencia, SNP e *indels* (pruebas en la entrega 1, salvo donde se diga)
+
+| # | Caso | Fuente |
+|---|---|---|
+| 1 | FASTA con minúsculas, N, fin de línea CRLF y líneas de ancho desigual: se lee igual que el limpio, la N se conserva | E:1871 (REQ-REF-14); D:3558 (DT-027) |
+| 2 | **Última base de una secuencia**: ningún *indel* generado la usa como ancla ni la toca, tampoco una inserción (DTC-106 solo lo decía de la deleción) | E:2351 (REQ-IND-40/41); I:1891 (decisión menor 5) |
+| 3 | Ancla de *indel* generado sin ninguna longitud de deleción válida (se quedaría sin base detrás, borraría una N o no quedaría alineada): el *indel* es una inserción. (La regla vieja «lo que no cabe queda como SNP» era de la vía de fundadores, fuera de la función 1.) | T:3283 (DTC-106); `src/population_snvs.rs:4564,4610` de la etiqueta |
+| 4 | **Normalización a la izquierda**: deleción alineada si su ancla difiere de la última base borrada; una fila suministrada sin normalizar se rechaza mostrando su forma normal | E:2463 (REQ-IND-60); I:519 |
+| 5 | Generar *indels* ya normalizados (longitud condicionada a `ref[a] ≠ ref[a+k]`; si ninguna sirve, inserción) | I:626 (DTC-106) |
+| 6 | SNV en una base borrada, o en el ancla, de una deleción de la misma copia: forman un locus compuesto y la copia lleva un solo alelo | I:440; T:3114 (DTC-105) |
+| 7 | Agrupación en locus compuesto: filas solo adyacentes quedan separadas; A-B-C se une aunque A y C no se toquen (transitividad) | E:2495; I:1334 |
+| 8 | Suma de frecuencias de un locus compuesto mayor que 1 al solaparse sitios generados: reparto «por el resto» | I:652 (DP-IND-08) |
+| 9 | Cotas del locus compuesto: más de 255 alelos alternativos o demasiados genotipos se rechazan antes de sortear | E:2678 (REQ-IND-71); T:3152 |
+| 10 | Cambios de base aplicados fuera de orden de posición en la misma copia (abortaba la ejecución) | D:2624 (DT-018) |
+| 11 | **(E4)** Una inserción de 60 pb o una deleción de 80 escritas a mano pasaban como *indel* pequeño: la frontera es 49/50 | D:5813 (DT-065) |
+| 12 | **(E4)** Coordenadas de cambios escritos a mano tras una inserción previa: deben juzgarse sobre la secuencia resultante | P:781 (S-32) |
+| 13 | N en el alelo de referencia: nunca un SNP con `REF=N`; un ancla de *indel* necesita base concreta | E:5265 (REQ-VER-47); E:2452 |
+
+## VCF de verdad (pruebas en la entrega 1, salvo la 19)
+
+| # | Caso | Fuente |
+|---|---|---|
+| 14 | **VCF en sitios borrados**: el VCF daba `0` a una copia cuyo sitio había borrado su deleción; se funden en un registro las variantes que se solapan entre copias, sin alelo `*` | E:4301 (REQ-REC-26); T:141 (DTC-064); revisión adversarial del 30/09/2026 (no archivada) |
+| 15 | **Deleciones que se pisan** entre copias distintas: fusión transitiva (A pisa B, B pisa C → un registro); lo solo adyacente no se funde | T:141 (DTC-064); E:5253 (REQ-VER-45) |
+| 16 | El registro fundido se normaliza entero y puede pisar a un vecino: se repite hasta que ninguno pise a otro | T:141 |
+| 17 | Una inserción salía dos veces al anclar un *indel* vecino (la ventana ganaba una base) | T:141 (nota del 02/10/2026) |
+| 18 | **Inserción justo antes del ancla de una deleción** en la misma copia (`399 G>GCCA` y `400 TACGGA>T`, dos sitios adyacentes de la matriz): el programa viejo los publicaba fundidos en `400 TACGGA>CCAT`. Puede darse ya en la entrega 1: se conserva la conducta vieja (un registro) salvo que el responsable decida otra | D:5850 (DT-066) |
+| 19 | **(E4 y E7)** Efecto neto nulo: inserción y deleción de la misma copia que se anulan (solo con cambios a mano o privados); la copia es la referencia y no lleva alelo alternativo | E:5141 (REQ-VER-25); D:2835 (DT-021) |
+| 20 | Alelos de haplotipos distintos en un mismo registro multialélico: `GT` conserva fase y dosis | E:4311 (REQ-REC-28); D:2702 (DT-019) |
+| 21 | Orden canónico de alelos con una inserción y una deleción en la misma ancla | T:3114; I:1552 |
+
+## Microsatélites (pruebas en la entrega 2)
+
+| # | Caso | Fuente |
+|---|---|---|
+| 22 | Tracto pegado a una N o al principio de la secuencia: sin base de anclaje; `bcftools norm` ancla en la N sin quejarse, así que la puerta externa no lo ve | M:527 (DP-SSR-08); M:3980 |
+| 23 | **Indel que toca un microsatélite**: alinear a la izquierda saca el *indel* del tracto (`G(CA)12T`: quitar una `CA` da `11 GCA>G`); «tocar» se define por bases, no por posición | I:836 (DP-IND-15); E:2601 (REQ-IND-70) |
+| 24 | Deleción anclada en la última base de un tracto: no lo toca, pero se rechazaba el escenario entero | I:1551 |
+| 25 | Deleción que borra el tracto entero: abortaba con un tracto vacío; ahora «no cabe» | I:1774; T:3254 |
+| 26 | **SNV dentro de un tracto**: se absorbe como alelo del microsatélite; antes retiraba el tracto (con 1000 SNV, casi seguro alguno) | E:2601; M:597 |
+| 27 | Inserción absorbida en el borde (`800 G>GT` junto a `(CA)10`): `RUC=10.5; RB=21` | T:3270 (DTC-105) |
+| 28 | Alelo de la matriz idéntico a uno del deslizamiento: manda la matriz; si el abanico queda vacío, completa el alelo de referencia | E:1205 (REQ-IND-66) |
+| 29 | **Dos microsatélites pegados** con ancla compartida: si una copia cambia el izquierdo, salen en un registro que no se sabía anotar | D:5876 (DT-067) |
+| 30 | Microsatélites que comparten una base de frontera (`(CA)10 A12`): se perdía uno; se recorta y se vuelve a juzgar | D:5639 (DT-061 a); M:427 |
+| 31 | Tramo corto entre dos tiras largas e interrupción que desplaza la fase: el detector no los emite (límite conocido) | D:5700 (DT-061 b) |
+| 32 | Fase del motivo al inicio (`A6 (GA)10 C` salía con motivo `AG` desde la A) | M:3034; M:398 |
+| 33 | Tractos plantados que se funden con un vecino o caen junto a una N del relleno | A:427; A:491; T:3649 (DTC-108) |
+| 34 | El tracto plantado debe estar en la referencia antes de detectar (salía relleno al azar con pureza 0,27) | D:2319 (DT-013); D:2526 (DT-016) |
+| 35 | Borde del deslizamiento (una unidad o el tope): el linaje se detiene, no rebota; la prueba exige un sesgo intermedio | T:2225 (DTC-094); E:1224 |
+| 36 | F en microsatélites: con F = 0,8, Ho/He salía 1,015 en vez de 0,20 | D:5451 (DT-058); T:2686 |
+| 37 | Poisson con candidato fuera de dominio: se repite, no es error | D:2158 (DT-010) |
+| 38 | El azar de un locus no depende de los demás: añadir uno antes no cambia el resto | T:2376 (DTC-096) |
+| 38b | **Registro de microsatélite con ancla y tracto entero**: `bcftools norm` 1.24 lo recorta (`3 GCACACACACACACACA>GCACACACACACACA,GCACACACACACACACACA` sale `3 GCA>G,GCACA`, reproducido el 09/11/2026); el productor no debe recortarlo y la puerta usa la comprobación sustituta (lo acepta, lo recorta, no cambia ningún alelo) | T:141 (DTC-064, excepción y nota del 04/11/2026); `tests/repeat_vcf_projection.rs:1026` de la etiqueta |
+
+## Lecturas, tartamudeo y PCR
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 39 | Lecturas que cruzan la junta de una deleción o leen bases insertadas: la prueba debe ver al menos una de cada | E1 | I:1618 |
+| 40 | Secuencia más corta que el inserto mínimo: cobertura cero anotada, sin detener la ejecución | E1 | E:4858 (REQ-WGS-05) |
+| 41 | N de la plantilla: sale `N` con calidad 0; el modelo de error no crea N | E1 | E:4700 (REQ-DAT-72/73) |
+| 42 | Inserto truncado por rechazo cerca del mínimo: millones de sorteos por pareja; usar un método sin rechazo | E1 | D:1863 (DT-006) |
+| 43 | Molécula con parte de un tracto; R1 y R2 ven las mismas unidades; pasos inviables excluidos sin gastar azar | E2 | E:4717 (REQ-DAT-75 a 79) |
+| 44 | La tasa usa la tirada ininterrumpida más larga y no se extrapola fuera de lo medido | E2 | T:179 (DTC-093) |
+| 45 | Orden entre el paso heredado de la PCR y la decisión de base: no conmutan en tractos cortos | E3 | D:1984 (DT-008) |
+| 46 | Multiplicador de homopolímeros con PCR entre 1 y 37; con 1 no se gasta azar | E3 | D:2090 (DT-009); T:2610 |
+| 47 | PCR sin ningún microsatélite (todos retirados): no debe fallar | E3 | M:1514 |
+| 48 | Quimera: cada tracto se busca en el tramo que lo contiene | E7 | D:5560 (DT-060) |
+| 48b | Referencia corta (1200 pb o menos) con muchas quimeras: abortaba como defecto interno por falta de segundo origen | E7 | D:3804 (DT-031) |
+| 48c | Variantes privadas frente a sitios de la matriz y tractos: la relación quedó sin decidir en la especificación vieja (allí eran excluyentes con la matriz) | E7 | E:2561 (REQ-IND-64) |
+
+## Estructurales (pruebas en la entrega 6; deducidos, sin fuente archivada)
+
+| # | Caso |
+|---|---|
+| 49 | Deleción o inversión que toca el borde de la secuencia: se rechaza (E:2355, REQ-IND-41/42) |
+| 50 | Frontera de 1000 pb entre alelo explícito y simbólico; `END` nunca pasa de la longitud |
+| 51 | Estructural que pisa un SNP o un microsatélite en la misma copia (decisión abierta DA-2 de la especificación) |
+| 52 | Inversión que contiene un microsatélite: el motivo sale invertido y complementado |
+| 53 | Duplicación en tándem que copia un sitio polimórfico: dosis y tope de copias |
+| 54 | Dos estructurales de copias distintas que se solapan |

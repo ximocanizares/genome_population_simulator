@@ -1,21 +1,9 @@
-# genome_population_simulator
-simula un genoma, una estructura poblacional, bams y vcfs de la poblaion
+# genome-population-simulator
 
-## Interfaz local Marimo
+Simulador de genomas pequeños (menos de 1 Mb) con muchos individuos, para
+generar miles de escenarios con variantes conocidas con los que probar
+llamadores de variantes. Está en reescritura (función 1): ver
+`design/especificaciones-funcion-1-0.1.md`.
 
-El aprovisionamiento inicial puede descargar las dependencias exactas fijadas
-en `uv.lock`:
-
-```bash
-uv sync --frozen
-```
-
-Después, la aplicación se inicia en `127.0.0.1:2718` y no requiere servicios
-remotos:
-
-```bash
-uv run --frozen python scripts/run_marimo.py
-```
-
-Se puede elegir otro puerto local con `--port` y evitar que se abra el navegador
-con `--no-open`. Abrir la interfaz no valida ni ejecuta una simulación.
+El programa anterior está congelado en la etiqueta `v0.2.0-alfa-f5`; sus
+documentos están en `design/archivo/` y otros restos en `old_config/`.

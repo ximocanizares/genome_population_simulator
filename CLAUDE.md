@@ -186,32 +186,38 @@ normativos se usan como siempre: allí son la referencia exacta.
 
 ## 6. Este proyecto
 
-Simulador de poblaciones genómicas en Rust 2024, con `unsafe_code = "forbid"`
-declarado en los dos raíces de crate (`src/lib.rs` y `src/main.rs`).
+Simulador de poblaciones genómicas en Rust 2024, en su **función 1**: genomas
+de menos de 1 Mb, muchos individuos y miles de escenarios para probar
+llamadores de variantes, rápido. `#![forbid(unsafe_code)]` en los dos raíces de
+crate (`src/lib.rs` y `src/main.rs`). Binario `gps`.
 
+- **Rama `funcion-1`.** El programa viejo está congelado en la etiqueta
+  `v0.2.0-alfa-f5` y en la rama `desarrollo`, que no se tocan. Lo que se
+  trasplanta se recupera en su entrega con `git show v0.2.0-alfa-f5:<ruta>`,
+  junto con sus pruebas unitarias.
 - **Castellano** en documentos, planes, informes, comentarios y conversación.
   **Inglés** en el código y en los nombres de las pruebas.
-- **Contra la sobreingeniería.** «¿No sería más fácil...?» es una corrección, no
-  una duda.
+- **Contra la sobreingeniería.** «¿No sería más fácil...?» es una corrección,
+  no una duda. Una dependencia entra con el primer código que la usa.
 
 ### Dónde está la autoridad
 
 | Qué | Dónde |
 |---|---|
-| Fases, hitos y reglas de avance | `design/hoja-de-ruta-0.1.md` |
-| Decisiones técnicas normativas (DTC-xxx) | `design/decisiones-tecnicas-0.1.md` |
-| Requisitos funcionales | `design/especificaciones-0.1.md` |
-| Arquitectura | `design/arquitectura-0.1.md` |
-| Plan de la fase en curso | `design/plan-implementacion-fN-0.1.md` |
-| Ampliaciones aplazadas (DTF-xxx) | `design/registro-ampliaciones-futuras-0.1.md` |
-| **Deudas técnicas del código actual (DT-xxx)** | `design/registro-deudas-tecnicas-0.1.md` |
-| Skills del proyecto (diez, en castellano) | `.claude/skills/*/SKILL.md` |
+| Requisitos de la función 1 | `design/especificaciones-funcion-1-0.1.md` |
+| Plan por entregas y decisiones del responsable | `design/propuesta-replanteamiento-funcion-1-0.1.md`, sección 8 y tabla de la sección 9 |
+| Casos límite que deben ser pruebas | `design/casos-limite-funcion-1-0.1.md` |
+| Cifras objetivo y medidas | `benchmarks/funcion-1/` (`run.sh`, `resultados.tsv`) |
+| Asuntos aplazados para más adelante | `TO_DO.md` |
+| Mediciones del programa viejo | `design/revision-casos-uso-0.1.md` |
+| Documentos del programa viejo (no normativos) | `design/archivo/` |
+| Otros restos del programa viejo (evidencias, guía de uso, validación externa, Dockerfile) | `old_config/` |
+| Skills del proyecto | `.claude/skills/*/SKILL.md` |
 
 Ante un conflicto entre el código y un documento normativo, **manda el
 documento**, y la contradicción se resuelve antes de seguir. Una cifra o una
-propiedad afirmada en un documento normativo **se comprueba**: ya vivió meses
-una premisa falsa («el literal `f64` mínimo de ida y vuelta mide 24 bytes»,
-cuando `f64::to_string` puede dar 326).
+propiedad afirmada en un documento **se comprueba**. Los documentos archivados
+son fuente para trasplantar, no autoridad.
 
 ### Skills disponibles
 
@@ -226,124 +232,56 @@ en `.agents/skills/`, la ruta de Codex, donde **no se cargaban**; había que
 abrirlas a mano como ficheros y citar su ruta en cada encargo. Si alguna vez
 dejan de aparecer en la lista de skills, ese es el primer sitio donde mirar.
 
+
 ## 7. Puertas
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --all-targets --locked
-cargo test --workspace --doc --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
+cargo test --doc --locked
 cargo build --release --locked --target x86_64-unknown-linux-gnu
-./scripts/check-independent-validators.sh <directorio-nuevo>   # 5 PASS; falla si ya existe
-./scripts/check-guard-coverage.sh <directorio-nuevo>           # cobertura de los jueces; falla si ya existe
-MARIMO_SKIP_UPDATE_CHECK=1 uv run --frozen marimo check --strict ui/gps_app.py
-uv run --frozen python -m unittest discover -s tests_ui
 ```
 
-**Dependencias externas de las puertas.** Este proyecto tiene un problema
-recurrente con ellas: sus pruebas de Rust **lanzan procesos externos**
-—`python3` para el validador de esquemas, `bcftools` y `tabix` como jueces del
-formato VCF— y el resultado de la batería depende de qué encuentre el camino de
-búsqueda. Ha mordido tres veces. Antes de dar por buena una cifra de pruebas,
-comprobar que se midió con el entorno correcto.
+Desde la entrega 1, además:
 
-- **Hay que instalar también las dependencias de desarrollo**, no solo las de
-  uso: `uv sync --frozen`, que con la versión fijada de `uv` (0.4.19) ya las
-  incluye; esa versión no admite `--all-groups`. Sin ellas faltan 41 pruebas,
-  porque el validador de esquemas se lanza como proceso externo y no encuentra
-  su módulo. La versión está **fijada a propósito** en la 4.10.3: las modernas
-  retiran la pieza que el validador usa.
-- **La integración continua de GitHub** (`.github/workflows/ci.yml`) instala lo
-  mismo: compila `bcftools` y `tabix` 1.24 desde las fuentes oficiales con la
-  huella fijada, hace `uv sync --frozen` y compila las pruebas sin información
-  de depuración, porque con ella ocupan 26 GB y el runner tiene unos 14 libres.
-  Estuvo en rojo del 12/09 al 25/10/2026 sin que nadie lo viera: el disco se
-  llenaba y faltaban esas herramientas.
-- **La puerta de los validadores independientes se ejecuta con el `python3`
-  que encuentre el camino de búsqueda**, que es el del entorno virtual del
-  proyecto (3.12.7) si está activado y el del sistema (3.12.3) si no. Desde el
-  22 de septiembre de 2026 **las dos están aprobadas**, revalidadas sobre el
-  caso corrupto con resultado idéntico; antes solo lo estaba la del sistema y
-  la puerta fallaba según desde dónde se lanzara. Y el script **crea el
-  directorio de evidencia antes de comprobar las versiones**, así que un fallo
-  deja el directorio creado y obliga a usar un nombre nuevo.
-- **`bcftools` y `tabix` deben ser exactamente 1.24**, que es lo que DTC-066
-  —la decisión que fija la puerta externa del formato VCF— exige. Se instalaron
-  compiladas en `/usr/local` el 20 de septiembre de 2026, que va por delante de
-  `/usr/bin` sin tocar el `.bashrc` ni desinstalar las del sistema, de las que
-  depende `vcftools`. Con ellas, la prueba que comparaba la normalización
-  contra ese juez externo dejó de estar ignorada.
+- **puerta externa del VCF**: `bcftools norm --check-ref e`, y `bcftools
+  consensus` de cada copia, que debe coincidir byte a byte con el FASTA de
+  haplotipo (con la excepción de los microsatélites que fija la
+  especificación);
+- **reproducibilidad**: dos ejecuciones con la misma semilla dan bytes
+  idénticos, con distinto número de hilos;
+- **fila del banco** para R0, R1 y R2 con `benchmarks/funcion-1/run.sh`. Una
+  ejecución cada vez, con `ulimit -v 12582912`, como mucho 70 minutos y sin
+  otro trabajo pesado en paralelo. Una cifra no medida se marca como
+  extrapolación en su fila.
 
-**La puerta de cobertura de los jueces.** `check-guard-coverage.sh` mide, en
-los módulos que verifican que los datos publicados son correctos, cuántas de
-sus comprobaciones internas ejercita de verdad alguna prueba. Existe desde el
-23 de septiembre de 2026, cuando una medición encontró que **dos tercios no
-las ejercitaba nadie**: comprobaciones escritas, ejecutadas y jamás probadas,
-de modo que si una estuviera mal escrita nadie lo notaría y el simulador daría
-por bueno un fichero incorrecto.
+**Dependencias externas de las puertas.** Las pruebas lanzan `bcftools` y
+`tabix`, y el resultado depende de lo que encuentre el camino de búsqueda.
+Antes de dar por buena una cifra de pruebas, comprobar con qué entorno se midió.
 
-Vigila **quince módulos**. Los cinco primeros: el oráculo de aceptación de F5
-(`src/f5_oracle.rs`), el oráculo semántico del VCF
-(`src/vcf_semantic_validation.rs`), la auditoría de identidad y publicación
-(`src/f5_closure.rs`), el juez de los recursos publicados, de la configuración
-efectiva y del manifiesto general (`src/results.rs`) y el del manifiesto de
-evento (`src/event_manifest.rs`); los dos últimos entraron el 29 de septiembre
-de 2026. Los nueve restantes entraron el 5 de octubre de 2026 y son los que
-juzgan lo publicado o lo leído: el juez semántico de la verdad
-(`src/truth_validation.rs`) y su contrato (`src/truth_schema.rs`), el del FASTQ
-final (`src/fastq_validation.rs`), la validación de la matriz de SNV
-(`src/population_snvs.rs`), la verificación del paquete F5
-(`src/f5_publication.rs`), la del FASTA suministrado (`src/reference_fasta.rs`),
-la del mapa de reducción (`src/reference_reduction_io.rs`), la identidad de
-artefactos (`src/integrity.rs`) y la del perfil técnico
-(`src/technical_profile.rs`). El decimoquinto entró el 1 de noviembre de 2026:
-el juez del catálogo de microsatélites publicado
-(`src/repeat_catalog_validation.rs`), que lo relee contra el FASTA final sin
-llamar al detector, con un solo constructor de rechazo, `catalog_reject`.
-**La autoridad es el array `judges` de
-`scripts/check-guard-coverage.sh`**, que fija cada módulo y los nombres de sus
-constructoras de error; la fila de `scripts/guard-coverage-baseline.tsv` es
-obligatoria pero no basta: una fila sin entrada en el array se ignora sin
-avisar. Para añadir un módulo hay que tocar los dos ficheros, este párrafo y la
-lista de `tests/guard_constructors.rs`, que impide que un rechazo se salte la
-constructora. En los nueve últimos, cada rechazo pasa por `rejected(..)`
-(`src/guard_trace.rs`) o por una constructora propia con `#[track_caller]`; en
-`ok_or` hay que escribir `ok_or_else(|| rejected(..))`, porque
-`ok_or(rejected(..))` anotaría siempre. Las comprobaciones de estos módulos
-subieron de golpe al entrar (565 nuevas, 446 sin ejercitar): se hizo visible lo
-que no se veía, no es una regresión.
+- **`bcftools` y `tabix` deben ser exactamente 1.24.** Están compiladas en
+  `/usr/local` desde el 20/09/2026, por delante de `/usr/bin`. Las del sistema
+  siguen instaladas porque `vcftools` depende de ellas.
+- **La integración continua** (`.github/workflows/ci.yml`) compila esas dos
+  herramientas desde las fuentes oficiales con la huella fijada, y compila las
+  pruebas sin información de depuración por el disco del runner. Estuvo en
+  rojo del 12/09 al 25/10/2026 sin que nadie lo viera: **comprobar la CI
+  después de cada push**.
+- **Python no es dependencia de ninguna puerta.** Solo lo usa el generador de
+  entradas del banco del programa viejo, que se limita a la biblioteca
+  estándar.
+- **Desde esta sesión no hay clave SSH**: el push se hace por HTTPS con la
+  credencial de `gh` (`git -c credential.helper='!gh auth git-credential' push
+  https://github.com/ximocanizares/genome_population_simulator.git ...`).
 
-Compara contra `scripts/guard-coverage-baseline.tsv`, que declara por juez
-cuántas comprobaciones tiene y cuántas pueden quedar sin ejercitar. **Se
-comprueban las dos columnas**: sin la primera, borrar una comprobación bajaría
-las dos cifras a la vez y la puerta lo tomaría por una mejora.
-
-**Lo que esta puerta mide y lo que no**, porque confundirlo sería peor que no
-tenerla: mide si una comprobación **llega a dispararse**, no si una prueba
-**fallaría** en caso de que estuviera mal escrita. Es un suelo, no un techo. Lo
-que demuestra que una comprobación está probada de verdad sigue siendo
-**mutarla y ver morir la prueba**. Ver DT-001 en el registro de deudas.
-
-**Las pruebas de Python viven en `tests_ui/`**, que es lo único que recorre la
-puerta canónica (`unittest`). `pytest` no está instalado ni declarado: no se
-usa. Un fichero de pruebas Python fuera de `tests_ui/` **no lo ejecuta nadie**;
-así pasó con `tests/test_process_adapter.py` del 25/08 al 06/10/2026 (DT-004,
-cerrada) y con `tests/test_population_snvs_editor.py` hasta el 13/10/2026
-(DT-037, cerrada: escondía una prueba en rojo).
-
-Fallos preexistentes y ajenos que **no** hay que perseguir: dos en `tests_ui`
-(F2.5 VCF UI y F4.1 evento técnico) y ocho pruebas ignoradas históricas de
-F3/F4 —eran doce hasta que la de normalización con `bcftools` se encendió el
-20 de septiembre de 2026, once hasta que el 06/10/2026 se borraron dos que
-estaban vaciadas (DT-002), y nueve hasta que el 13/10/2026 se borró la que
-pedía conservar los FASTQ de un evento fallido (DT-003)—.
+Fallos preexistentes: ninguno.
 
 ## 8. Entorno
 
-Disco WSL. El volumen se ha ampliado dos veces: el 21 de septiembre de 2026
-pasó de 256 GiB al 96 % a 393 GB con 143 libres, y el 2 de noviembre de 2026
-medía 1007 GB con 687 libres, al 29 %. Las dos cifras anteriores circularon en
-informes después de caducar — conviene volver a medirla antes de citarla. Sigue valiendo lo demás: el volumen **no crece solo**
-más allá de su techo, y liberar dentro no devuelve espacio a Windows sin
-compactar el `.vhdx`. `target/debug` ocupa 16 GB; `cargo clean` solo adelanta
-trabajo, porque se rellena en la siguiente compilación.
+Disco WSL: el 7 de noviembre de 2026 medía 1007 GB, con 750 GB libres (22 %
+usado); conviene volver a medirlo antes de citarlo. El volumen **no crece
+solo** más allá de su techo, y liberar espacio dentro no lo devuelve a Windows
+sin compactar el `.vhdx`. La máquina tiene 14 núcleos y 27 GB de RAM.
+`target/` todavía guarda los artefactos del programa viejo; con el crate nuevo,
+`cargo clean` los libera sin coste.

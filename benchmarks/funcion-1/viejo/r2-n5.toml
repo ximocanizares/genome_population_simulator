@@ -1,0 +1,48 @@
+# Banco de medidas de la función 1, escenario r2-n5, programa viejo
+# (etiqueta v0.2.0-alfa-f5). Generado por generar.py; no editar a mano.
+config_kind = "general"
+schema_version = "4"
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+
+[population_snvs]
+mode = "generate"
+
+[population_snvs.generate]
+count_mode = "exact"
+locus_count = 9000
+spatial_mode = "uniform"
+substitution_profile = "uniform_snv12_v1"
+
+[[population_snvs.generate.populations]]
+population_id = "P1"
+frequency_model = "uniform"
+min_alt_af = 0.05
+max_alt_af = 0.5
+
+[population_snvs.generate.indels]
+locus_count = 1000
+
+[reference]
+kind = "simulated"
+id = "ref-bench"
+
+[reference.composition]
+A = 0.3
+C = 0.2
+G = 0.2
+T = 0.3
+
+[[reference.sequences]]
+id = "chr1"
+class = "chromosome"
+length = 1000000
+
+[[initial_populations]]
+population_id = "P1"
+individual_count = 5
+individual_ids = ["I0001", "I0002", "I0003", "I0004", "I0005"]
+ploidy = 2
+genotype_model = "hwe"
+
+[vcf_output]
+mode = "text"

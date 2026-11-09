@@ -1,7 +1,0 @@
-config_kind = "scenario"
-schema_version = "2"
-id = "families-small"
-route = "families"
-
-[[crosses]]
-id = "cross-1"

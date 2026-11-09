@@ -1,0 +1,573 @@
+# Banco de medidas de la función 1, escenario r1, programa viejo
+# (etiqueta v0.2.0-alfa-f5). Generado por generar.py; no editar a mano.
+config_kind = "general"
+schema_version = "4"
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+
+[population_snvs]
+mode = "generate"
+
+[population_snvs.generate]
+count_mode = "exact"
+locus_count = 5000
+spatial_mode = "uniform"
+substitution_profile = "uniform_snv12_v1"
+
+[[population_snvs.generate.populations]]
+population_id = "P1"
+frequency_model = "uniform"
+min_alt_af = 0.05
+max_alt_af = 0.5
+
+[population_snvs.generate.indels]
+locus_count = 500
+
+[reference]
+kind = "supplied"
+id = "ref-bench"
+fasta = "reference.fa"
+
+[[reference.sequences]]
+id = "chr1"
+class = "chromosome"
+length = 1000000
+
+[reference.repeat_detection]
+
+[reference.repeat_detection.slippage]
+model = "stepwise"
+mean_events = 1.0
+
+[[initial_populations]]
+population_id = "P1"
+individual_count = 100
+individual_ids = ["I0001", "I0002", "I0003", "I0004", "I0005", "I0006", "I0007", "I0008", "I0009", "I0010", "I0011", "I0012", "I0013", "I0014", "I0015", "I0016", "I0017", "I0018", "I0019", "I0020", "I0021", "I0022", "I0023", "I0024", "I0025", "I0026", "I0027", "I0028", "I0029", "I0030", "I0031", "I0032", "I0033", "I0034", "I0035", "I0036", "I0037", "I0038", "I0039", "I0040", "I0041", "I0042", "I0043", "I0044", "I0045", "I0046", "I0047", "I0048", "I0049", "I0050", "I0051", "I0052", "I0053", "I0054", "I0055", "I0056", "I0057", "I0058", "I0059", "I0060", "I0061", "I0062", "I0063", "I0064", "I0065", "I0066", "I0067", "I0068", "I0069", "I0070", "I0071", "I0072", "I0073", "I0074", "I0075", "I0076", "I0077", "I0078", "I0079", "I0080", "I0081", "I0082", "I0083", "I0084", "I0085", "I0086", "I0087", "I0088", "I0089", "I0090", "I0091", "I0092", "I0093", "I0094", "I0095", "I0096", "I0097", "I0098", "I0099", "I0100"]
+ploidy = 2
+genotype_model = "hwe"
+
+[vcf_output]
+mode = "text"
+
+[technical_event]
+event_id = "reads"
+individual_ids = ["I0001", "I0002", "I0003", "I0004", "I0005", "I0006", "I0007", "I0008", "I0009", "I0010", "I0011", "I0012", "I0013", "I0014", "I0015", "I0016", "I0017", "I0018", "I0019", "I0020", "I0021", "I0022", "I0023", "I0024", "I0025", "I0026", "I0027", "I0028", "I0029", "I0030", "I0031", "I0032", "I0033", "I0034", "I0035", "I0036", "I0037", "I0038", "I0039", "I0040", "I0041", "I0042", "I0043", "I0044", "I0045", "I0046", "I0047", "I0048", "I0049", "I0050", "I0051", "I0052", "I0053", "I0054", "I0055", "I0056", "I0057", "I0058", "I0059", "I0060", "I0061", "I0062", "I0063", "I0064", "I0065", "I0066", "I0067", "I0068", "I0069", "I0070", "I0071", "I0072", "I0073", "I0074", "I0075", "I0076", "I0077", "I0078", "I0079", "I0080", "I0081", "I0082", "I0083", "I0084", "I0085", "I0086", "I0087", "I0088", "I0089", "I0090", "I0091", "I0092", "I0093", "I0094", "I0095", "I0096", "I0097", "I0098", "I0099", "I0100"]
+target_coverage_wgs = 30
+
+[technical_event.stutter]
+enabled = true
+
+[[technical_event.stutter.steps]]
+units = -3
+weight = 0.05
+
+[[technical_event.stutter.steps]]
+units = -2
+weight = 0.15
+
+[[technical_event.stutter.steps]]
+units = -1
+weight = 0.6
+
+[[technical_event.stutter.steps]]
+units = 1
+weight = 0.2
+
+[[technical_event.libraries]]
+individual_id = "I0001"
+i7 = "CAGAGCAG"
+i5 = "ACAACTAA"
+
+[[technical_event.libraries]]
+individual_id = "I0002"
+i7 = "GTGCTATC"
+i5 = "AACTAGGC"
+
+[[technical_event.libraries]]
+individual_id = "I0003"
+i7 = "GAAAGCCG"
+i5 = "CCTGAGGT"
+
+[[technical_event.libraries]]
+individual_id = "I0004"
+i7 = "GCTACTAC"
+i5 = "AGTGTCGG"
+
+[[technical_event.libraries]]
+individual_id = "I0005"
+i7 = "GCTTCGAG"
+i5 = "GTTCCGAC"
+
+[[technical_event.libraries]]
+individual_id = "I0006"
+i7 = "AAATAACT"
+i5 = "ACGTTTCC"
+
+[[technical_event.libraries]]
+individual_id = "I0007"
+i7 = "CTTAAAAC"
+i5 = "GCACCGTG"
+
+[[technical_event.libraries]]
+individual_id = "I0008"
+i7 = "GGGATTTT"
+i5 = "CCAGAAAA"
+
+[[technical_event.libraries]]
+individual_id = "I0009"
+i7 = "CAAAACAT"
+i5 = "GACCCATT"
+
+[[technical_event.libraries]]
+individual_id = "I0010"
+i7 = "CCAACCTA"
+i5 = "ATGAGAGT"
+
+[[technical_event.libraries]]
+individual_id = "I0011"
+i7 = "TGCCATGT"
+i5 = "CATTTTTG"
+
+[[technical_event.libraries]]
+individual_id = "I0012"
+i7 = "AGCAACCG"
+i5 = "TCTTTCAA"
+
+[[technical_event.libraries]]
+individual_id = "I0013"
+i7 = "AAGTTCGT"
+i5 = "AGTTTCAT"
+
+[[technical_event.libraries]]
+individual_id = "I0014"
+i7 = "CTTCCTGA"
+i5 = "AATTATTG"
+
+[[technical_event.libraries]]
+individual_id = "I0015"
+i7 = "CGAATGGT"
+i5 = "CTTACCAG"
+
+[[technical_event.libraries]]
+individual_id = "I0016"
+i7 = "CCATCCGT"
+i5 = "CTGGGACA"
+
+[[technical_event.libraries]]
+individual_id = "I0017"
+i7 = "ATACGGCG"
+i5 = "GTAGACTG"
+
+[[technical_event.libraries]]
+individual_id = "I0018"
+i7 = "GTTCGGGG"
+i5 = "CGCTGTTC"
+
+[[technical_event.libraries]]
+individual_id = "I0019"
+i7 = "GTTAACAA"
+i5 = "AGTTAGGA"
+
+[[technical_event.libraries]]
+individual_id = "I0020"
+i7 = "TTATCCTT"
+i5 = "ACGCACGA"
+
+[[technical_event.libraries]]
+individual_id = "I0021"
+i7 = "GCACGGAT"
+i5 = "TTACATCA"
+
+[[technical_event.libraries]]
+individual_id = "I0022"
+i7 = "CTTCATGG"
+i5 = "AAGCATGT"
+
+[[technical_event.libraries]]
+individual_id = "I0023"
+i7 = "ATATCCGT"
+i5 = "CAGAAAAA"
+
+[[technical_event.libraries]]
+individual_id = "I0024"
+i7 = "CCTCGACA"
+i5 = "CAGGACTA"
+
+[[technical_event.libraries]]
+individual_id = "I0025"
+i7 = "TCCTCGGT"
+i5 = "CTGGCCAA"
+
+[[technical_event.libraries]]
+individual_id = "I0026"
+i7 = "AGCAATTG"
+i5 = "CACCACCT"
+
+[[technical_event.libraries]]
+individual_id = "I0027"
+i7 = "TGATCCAC"
+i5 = "CGAGACAC"
+
+[[technical_event.libraries]]
+individual_id = "I0028"
+i7 = "AACAGGTG"
+i5 = "GTCCTAGG"
+
+[[technical_event.libraries]]
+individual_id = "I0029"
+i7 = "ATTGGTAG"
+i5 = "GTTTGTGG"
+
+[[technical_event.libraries]]
+individual_id = "I0030"
+i7 = "AAACATGG"
+i5 = "GGCATGGG"
+
+[[technical_event.libraries]]
+individual_id = "I0031"
+i7 = "GAGCACGA"
+i5 = "GTCCCGTG"
+
+[[technical_event.libraries]]
+individual_id = "I0032"
+i7 = "GAACGCGA"
+i5 = "ACGGGCGC"
+
+[[technical_event.libraries]]
+individual_id = "I0033"
+i7 = "CATATTAC"
+i5 = "TTCCATAG"
+
+[[technical_event.libraries]]
+individual_id = "I0034"
+i7 = "AGTATGTG"
+i5 = "ATCAACCC"
+
+[[technical_event.libraries]]
+individual_id = "I0035"
+i7 = "ACCTATTA"
+i5 = "TGTCCCTG"
+
+[[technical_event.libraries]]
+individual_id = "I0036"
+i7 = "CCCAATCT"
+i5 = "ACGACTTT"
+
+[[technical_event.libraries]]
+individual_id = "I0037"
+i7 = "GTTGGAGC"
+i5 = "TGCATACC"
+
+[[technical_event.libraries]]
+individual_id = "I0038"
+i7 = "CGTCGCGC"
+i5 = "AAATCATT"
+
+[[technical_event.libraries]]
+individual_id = "I0039"
+i7 = "CAAACAAC"
+i5 = "GTGCCGCC"
+
+[[technical_event.libraries]]
+individual_id = "I0040"
+i7 = "ACTAGGTA"
+i5 = "CACCTTTA"
+
+[[technical_event.libraries]]
+individual_id = "I0041"
+i7 = "AGTCGACT"
+i5 = "TTTAAAGG"
+
+[[technical_event.libraries]]
+individual_id = "I0042"
+i7 = "TGGTCGAT"
+i5 = "ATGCACGG"
+
+[[technical_event.libraries]]
+individual_id = "I0043"
+i7 = "AAGGCAGA"
+i5 = "CCTGTCAA"
+
+[[technical_event.libraries]]
+individual_id = "I0044"
+i7 = "TGCACGCC"
+i5 = "GTAACCGA"
+
+[[technical_event.libraries]]
+individual_id = "I0045"
+i7 = "TGGATCTA"
+i5 = "ATCTCAAC"
+
+[[technical_event.libraries]]
+individual_id = "I0046"
+i7 = "GTACATAA"
+i5 = "ACTTGTTC"
+
+[[technical_event.libraries]]
+individual_id = "I0047"
+i7 = "ATGAGCCC"
+i5 = "AACCTATA"
+
+[[technical_event.libraries]]
+individual_id = "I0048"
+i7 = "CTTCACCT"
+i5 = "ACTACTTA"
+
+[[technical_event.libraries]]
+individual_id = "I0049"
+i7 = "AATCGTCC"
+i5 = "TGCGCCAT"
+
+[[technical_event.libraries]]
+individual_id = "I0050"
+i7 = "TGTAACTT"
+i5 = "CCCCTATG"
+
+[[technical_event.libraries]]
+individual_id = "I0051"
+i7 = "TTGCCCTA"
+i5 = "ATAAAGCT"
+
+[[technical_event.libraries]]
+individual_id = "I0052"
+i7 = "TTCAACGC"
+i5 = "ACGGGTGA"
+
+[[technical_event.libraries]]
+individual_id = "I0053"
+i7 = "TCGCGAAA"
+i5 = "ATGCCTGA"
+
+[[technical_event.libraries]]
+individual_id = "I0054"
+i7 = "TGTACTTT"
+i5 = "ACAATGTC"
+
+[[technical_event.libraries]]
+individual_id = "I0055"
+i7 = "TCCTTAGG"
+i5 = "ACAACGGA"
+
+[[technical_event.libraries]]
+individual_id = "I0056"
+i7 = "ACGACATG"
+i5 = "AACGGAAG"
+
+[[technical_event.libraries]]
+individual_id = "I0057"
+i7 = "CCCTCGCC"
+i5 = "TTCAGAAT"
+
+[[technical_event.libraries]]
+individual_id = "I0058"
+i7 = "CTCTCAAG"
+i5 = "GTAGCGAC"
+
+[[technical_event.libraries]]
+individual_id = "I0059"
+i7 = "GTACTTAA"
+i5 = "TTCATCTG"
+
+[[technical_event.libraries]]
+individual_id = "I0060"
+i7 = "TATACTTA"
+i5 = "ACGCAAGT"
+
+[[technical_event.libraries]]
+individual_id = "I0061"
+i7 = "AGTATAGG"
+i5 = "GCCGCGCC"
+
+[[technical_event.libraries]]
+individual_id = "I0062"
+i7 = "AGCATTCA"
+i5 = "CAACACGA"
+
+[[technical_event.libraries]]
+individual_id = "I0063"
+i7 = "GAGTGAGC"
+i5 = "TATTGTAT"
+
+[[technical_event.libraries]]
+individual_id = "I0064"
+i7 = "CTTATTAC"
+i5 = "TATCTAGT"
+
+[[technical_event.libraries]]
+individual_id = "I0065"
+i7 = "ACGCAAAT"
+i5 = "GTATAGGC"
+
+[[technical_event.libraries]]
+individual_id = "I0066"
+i7 = "TGGTATGC"
+i5 = "TCTGCTCA"
+
+[[technical_event.libraries]]
+individual_id = "I0067"
+i7 = "GATCGTGG"
+i5 = "CAAAGCGT"
+
+[[technical_event.libraries]]
+individual_id = "I0068"
+i7 = "AAGAACAC"
+i5 = "AGGAGCAT"
+
+[[technical_event.libraries]]
+individual_id = "I0069"
+i7 = "AAAGTTCC"
+i5 = "AGGCGCTG"
+
+[[technical_event.libraries]]
+individual_id = "I0070"
+i7 = "ATAGCAAT"
+i5 = "AGTAAGGG"
+
+[[technical_event.libraries]]
+individual_id = "I0071"
+i7 = "TACCATTG"
+i5 = "ATGCGCAA"
+
+[[technical_event.libraries]]
+individual_id = "I0072"
+i7 = "AACGGTGC"
+i5 = "GCTGCGTA"
+
+[[technical_event.libraries]]
+individual_id = "I0073"
+i7 = "TACAGTGC"
+i5 = "TCATGGGT"
+
+[[technical_event.libraries]]
+individual_id = "I0074"
+i7 = "CTGTCGGC"
+i5 = "AGATAAAT"
+
+[[technical_event.libraries]]
+individual_id = "I0075"
+i7 = "CAAAGGGG"
+i5 = "AGCTTTAT"
+
+[[technical_event.libraries]]
+individual_id = "I0076"
+i7 = "TTAAAATT"
+i5 = "GTGCAATA"
+
+[[technical_event.libraries]]
+individual_id = "I0077"
+i7 = "CCACCGCC"
+i5 = "TGTGACCT"
+
+[[technical_event.libraries]]
+individual_id = "I0078"
+i7 = "CGGATATA"
+i5 = "AATTACCT"
+
+[[technical_event.libraries]]
+individual_id = "I0079"
+i7 = "ACCTCTCA"
+i5 = "GCAGATGT"
+
+[[technical_event.libraries]]
+individual_id = "I0080"
+i7 = "GCCCTATA"
+i5 = "ACTGCTAC"
+
+[[technical_event.libraries]]
+individual_id = "I0081"
+i7 = "GTTGCCAT"
+i5 = "GGACTGAC"
+
+[[technical_event.libraries]]
+individual_id = "I0082"
+i7 = "ATACTTGC"
+i5 = "AGAACACT"
+
+[[technical_event.libraries]]
+individual_id = "I0083"
+i7 = "GGGCAGCG"
+i5 = "TCGGCAGT"
+
+[[technical_event.libraries]]
+individual_id = "I0084"
+i7 = "TGTGGCCG"
+i5 = "ACTGGCCC"
+
+[[technical_event.libraries]]
+individual_id = "I0085"
+i7 = "GCGTAGTC"
+i5 = "CTAGATTG"
+
+[[technical_event.libraries]]
+individual_id = "I0086"
+i7 = "AGGGGGTG"
+i5 = "CTAGCTAT"
+
+[[technical_event.libraries]]
+individual_id = "I0087"
+i7 = "CACCACCG"
+i5 = "CCAGTGAT"
+
+[[technical_event.libraries]]
+individual_id = "I0088"
+i7 = "CAATTGCG"
+i5 = "ATCGTTCC"
+
+[[technical_event.libraries]]
+individual_id = "I0089"
+i7 = "GATCTCCC"
+i5 = "CAAGCACC"
+
+[[technical_event.libraries]]
+individual_id = "I0090"
+i7 = "CGGCTTAT"
+i5 = "TTATGAAT"
+
+[[technical_event.libraries]]
+individual_id = "I0091"
+i7 = "GCAAATCA"
+i5 = "TTATGTGT"
+
+[[technical_event.libraries]]
+individual_id = "I0092"
+i7 = "TTAGGGCT"
+i5 = "GCAACACA"
+
+[[technical_event.libraries]]
+individual_id = "I0093"
+i7 = "AGGTCTGC"
+i5 = "TAGGCTCC"
+
+[[technical_event.libraries]]
+individual_id = "I0094"
+i7 = "GTACCGTC"
+i5 = "TCGCGTGT"
+
+[[technical_event.libraries]]
+individual_id = "I0095"
+i7 = "CCCGGTAG"
+i5 = "TGACAATG"
+
+[[technical_event.libraries]]
+individual_id = "I0096"
+i7 = "GTTGGGGG"
+i5 = "GAGCTAAA"
+
+[[technical_event.libraries]]
+individual_id = "I0097"
+i7 = "TTGCTTGC"
+i5 = "CCCCGTAG"
+
+[[technical_event.libraries]]
+individual_id = "I0098"
+i7 = "AATGTCAC"
+i5 = "GTTCCAGA"
+
+[[technical_event.libraries]]
+individual_id = "I0099"
+i7 = "AAAGATAT"
+i5 = "AAGAGAAT"
+
+[[technical_event.libraries]]
+individual_id = "I0100"
+i7 = "GTGAGGCT"
+i5 = "CTGAAGTA"

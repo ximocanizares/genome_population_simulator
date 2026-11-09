@@ -1,0 +1,300 @@
+# Especificación de la función 1
+
+- **Fecha:** 7 de noviembre de 2026; corregida el 9 de noviembre tras la
+  revisión adversarial. **Estado:** aprobada por el responsable el 9 de noviembre de 2026.
+- **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
+  genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
+  variantes distintas, para probar llamadores de variantes. Rápido.
+- **Autoridad:** manda sobre los documentos archivados. Plan: sección 8 de
+  `design/propuesta-replanteamiento-funcion-1-0.1.md`; decisiones: su tabla
+  «Decisiones del responsable». Casos límite: `design/casos-limite-funcion-1-0.1.md`;
+  cifras: `benchmarks/funcion-1/`.
+- **Origen:** el *Origen* de cada requisito cita la especificación y las
+  decisiones archivadas en `design/archivo/` o el código de la etiqueta
+  `v0.2.0-alfa-f5`; lo citado vale en lo que no contradiga este documento.
+- **Cómo leer un requisito:** `F1-XXX-nn (En)`: identificador y entrega que lo
+  trae y añade su prueba o medida.
+
+## 1. Vocabulario
+
+- **SNV**: variante pequeña, SNP o *indel* de 1 a 49 pb (decisión D3).
+- **Matriz**: lista de sitios SNV compartidos, cada uno con su frecuencia del
+  alelo alternativo por población.
+- **Copia**: cada uno de los juegos de cromosomas de un individuo (dos en un
+  diploide). **Haplotipo**: la secuencia de una copia.
+- **Microsatélite**: repetición en tándem de un motivo de 1 a 6 pb.
+  **Estructural**: cambio de 50 pb o más propio de un individuo y una copia.
+- **Escenario**: una ejecución con una configuración y una semilla; **lote**:
+  muchos escenarios de una orden.
+
+## 2. Referencia
+
+- **F1-REF-01 (E1).** La referencia es **simulada** (por composición de bases,
+  una o varias secuencias de longitud dada) o **suministrada** (un FASTA).
+  *Origen:* REQ-REF-01 a 04.
+- **F1-REF-02 (E1).** El FASTA admite A, C, G, T y N en mayúscula o
+  minúscula; se lee en mayúsculas y la N se conserva, nunca se sustituye. Otro
+  carácter se rechaza diciendo secuencia y posición. *Origen:* REQ-REF-14;
+  DTC-032.
+- **F1-REF-03 (E1).** La referencia se publica siempre como `reference.fa`.
+- **F1-REF-04 (E2).** En una referencia simulada se pueden **plantar
+  microsatélites al azar** desde una tabla de motivos con densidad por Mb y
+  copias extra medias, con 10 pb de margen entre tractos. *Origen:*
+  REQ-CONF-144; DTC-108.
+
+## 3. SNV compartidos (SNP e *indels* pequeños)
+
+- **F1-SNV-01 (E1).** La matriz se **genera**: número exacto o Poisson de
+  sitios, posiciones uniformes o por regiones con peso, perfil de
+  sustituciones y modelo de frecuencias (uniforme entre dos cotas, espectro por
+  tramos o las aproximaciones humanas de `resources/f2_2_6/`). *Origen:*
+  REQ-IND-60 a 71; DTC-052, DTC-068.
+- **F1-SNV-02 (E1).** La matriz generada incluye *indels* de 1 a 49 pb con
+  número propio, fracción de inserciones y longitud geométrica; se generan ya
+  normalizados a la izquierda. *Origen:* DTC-106.
+- **F1-SNV-03 (E1).** En la matriz generada, la última base de una secuencia
+  (y una que no sea A, C, G o T) nunca es ancla de un *indel*. La longitud de
+  una deleción se sortea solo entre las que dejan una base detrás, no borran
+  una N y la dejan alineada a la izquierda; si ninguna cumple, el *indel* es
+  una inserción. Desde E2, tampoco se ancla un *indel* en un tracto ni en la
+  base anterior, ni una deleción alcanza el tracto siguiente. *Origen:*
+  REQ-IND-40/41; DTC-106; `src/population_snvs.rs:4564,4610` de la etiqueta.
+- **F1-SNV-04 (E1).** Dos sitios cuyos alelos de referencia (con su ancla)
+  comparten alguna base forman un **locus compuesto**: una copia lleva como
+  mucho uno de sus alelos y las frecuencias del locus no suman más de 1 (en la
+  matriz generada se reparten «por el resto»). *Origen:* REQ-IND-60/61;
+  DTC-105.
+- **F1-SNV-05 (E1).** **Suministrada, forma 1:** sitios con frecuencia en el TSV
+  `contig, position, ref, alt, population_id, alt_af` (base 1). Una fila sin
+  normalizar se rechaza mostrando su forma normalizada. *Origen:* REQ-IND-60.
+- **F1-SNV-06 (E4).** Forma 1 bis: los mismos sitios en un VCF (`INFO/AF`).
+- **F1-SNV-07 (E4).** Forma 2: un VCF con genotipos faseados por individuo,
+  cuyos haplotipos se toman tal cual.
+- **F1-SNV-08 (E4).** Forma 3: cambios por individuo y copia, sin tope.
+- **F1-SNV-09 (E4).** Lo suministrado fija sus sitios; lo generado rellena el
+  resto sin pisarlos.
+
+## 4. Individuos, poblaciones y endogamia
+
+- **F1-IND-01 (E1).** N individuos en una o varias poblaciones, cada una con sus
+  frecuencias en la matriz. Una sola ploidía para todo el escenario: 2 por
+  omisión, configurable de 1 a 10. *Origen:* REQ-DIR-01/02;
+  REQ-IND-01/04/07/08.
+- **F1-IND-02 (E1).** Genotipos por locus en equilibrio de Hardy-Weinberg
+  (multinomial) o, solo en diploides, con un coeficiente de endogamia F por
+  población, cada locus independiente. *Origen:* DTC-028.
+- **F1-IND-03 (E2).** F también en los microsatélites. *Origen:* DTC-100.
+- **F1-IND-04 (E7).** F **por individuo**, fija o sorteada de una distribución.
+- **F1-IND-05 (E7).** **Tramos de homocigosis** por individuo, de longitud
+  configurable: dentro del tramo la segunda copia copia a la primera.
+
+## 5. Microsatélites
+
+- **F1-SSR-01 (E2).** Los microsatélites se **detectan** sobre la referencia
+  final (simulada, con o sin plantado, o suministrada): motivo de 1 a 6 pb,
+  mínimo de copias por longitud de motivo `[8, 6, 6, 6, 5, 4]` y tope de 200
+  unidades, configurables. *Origen:* REQ-REF-38; DTC-103.
+- **F1-SSR-02 (E2).** Un tracto necesita una base A, C, G o T a cada lado
+  (nunca una N ni el borde de la secuencia). *Origen:* DTC-103.
+- **F1-SSR-03 (E2).** Los alelos de cada locus salen por **deslizamiento
+  escalonado**: un linaje por copia con un número de pasos de Poisson, cada
+  paso de una unidad, con sesgo de expansión; en el borde (una unidad o el
+  tope) el linaje se detiene. *Origen:* REQ-IND-66/67; DTC-094, DTC-095.
+- **F1-SSR-04 (E2).** El azar de cada locus depende de su identidad, no de su
+  orden: añadir un locus no cambia los demás. *Origen:* DTC-096.
+- **F1-SSR-05 (E2).** Un SNV de la matriz que toca un tracto y cabe en él se
+  absorbe como un alelo más del microsatélite; lo que no cabe retira el tracto.
+  *Origen:* REQ-IND-70; DTC-105.
+- **F1-SSR-06 (E2).** En el VCF, cada microsatélite es un registro multialélico
+  con alelos explícitos (nunca simbólicos), base de anclaje y tracto entero
+  (F1-VER-02), y `RUS`, `RUL`, `RUC` y `RB` por alelo, que no cuentan la base
+  de anclaje. *Origen:* REQ-VER-20; DTC-064 (nota del 04/11/2026).
+
+## 6. Estructurales por individuo
+
+- **F1-EST-01 (E6).** Deleción e inserción de 50 pb o más, duplicación en
+  tándem e inversión (D6), por individuo y copia, con recuento de Poisson o
+  lista explícita.
+- **F1-EST-02 (E6).** Deleciones e inversiones son internas: dejan al menos una
+  base a cada lado. Las duplicaciones respetan un tope de copias (10 por
+  omisión). *Origen:* REQ-IND-41/42/49.
+- **F1-EST-03 (E6).** En el VCF van con secuencia explícita hasta 1000 pb y con
+  alelo simbólico (`<DEL>`, `<INS>`, `<DUP:TANDEM>`, `<INV>`, con `END` y
+  `SVLEN`) por encima.
+- **F1-EST-04 (E6).** Las lecturas salen del haplotipo con el estructural
+  aplicado, de modo que los puntos de ruptura aparecen en ellas.
+
+## 7. Variantes privadas
+
+- **F1-PRIV-01 (E7).** SNP e *indels* pequeños **privados** de un individuo
+  (sin frecuencia poblacional), con recuento de Poisson por copia a partir de
+  una media o densidad. *Origen:* REQ-DIR-02/03.
+
+## 8. Verdad
+
+- **F1-VER-01 (E1).** La verdad es un único **VCF 4.5 faseado** multimuestra,
+  `truth.vcf.gz` (BGZF), con una columna por individuo y `GT` con `|`. No hay
+  otro fichero de verdad (decisión D2). *Origen:* REQ-VER-01; DTC-062.
+- **F1-VER-02 (E1).** El VCF está **normalizado**: recorte del prefijo y sufijo
+  comunes sin perder el ancla, alineamiento a la izquierda, un solo registro por
+  `CHROM`+`POS`, y las variantes que se solapan en distintas copias se funden
+  en un registro multialélico. **Excepción, desde E2:** un registro que
+  contiene un microsatélite **no se recorta ni se alinea**; lleva delante una
+  base de anclaje (la anterior de la referencia) y el tracto entero en `REF` y
+  en cada `ALT` (recortado, un `ALT` de pocas bases quedaría anotado como el
+  tracto entero). *Origen:* REQ-VER-20/45; DTC-064, con su excepción y el
+  «anclaje siempre» del responsable (04/11/2026).
+- **F1-VER-03 (E1).** Nunca un SNP con `REF=N` ni bases inventadas (REQ-VER-47).
+- **F1-VER-04 (E1).** Una copia cuyo sitio borró otra variante suya nunca
+  aparece con el alelo de referencia en ese sitio. Entre SNV no hace falta el
+  alelo `*`: los alelos que comparten base forman un locus compuesto
+  (F1-SNV-04) y salen en un solo registro. Con estructurales, ver DA-2.
+  *Origen:* REQ-REC-26; DTC-064, DTC-080.
+- **F1-VER-05 (E1).** Opcionalmente, un FASTA por individuo con la secuencia
+  de cada copia, de la que salen sus lecturas.
+- **F1-VER-06 (E1).** **Puerta externa** en cada entrega, con `bcftools` y
+  `tabix` exactamente 1.24: (1) para cada individuo, `bcftools consensus` con
+  `truth.vcf.gz` y cada copia reproduce byte a byte su FASTA de haplotipo; (2)
+  `bcftools norm --check-ref e` no cambia ningún registro **sin
+  microsatélite**; (3) desde E2, para los registros de microsatélite, que
+  `bcftools norm` sí recorta, la comprobación sustituta: `norm` los acepta,
+  los recorta de verdad, y recortarlos no cambia ninguna secuencia de alelo
+  (reconstruidas contra la referencia, como multiconjunto). *Origen:* DTC-064,
+  DTC-066.
+- **F1-VER-07 (E1).** Junto a la verdad se escribe `scenario.json`: parámetros
+  efectivos, semilla, versión del programa y recuentos realizados (sitios,
+  alelos por copia, lecturas, duplicados, tartamudeos).
+- **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
+  `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
+
+## 9. Lecturas
+
+- **F1-LEC-01 (E1).** Lecturas Illumina pareadas por individuo, 2 × 150 pb por
+  omisión, inserto normal 350 ± 20 pb truncado a [250, 450], a una cobertura
+  media pedida; `reads/<individuo>_R1.fastq.gz` y `_R2`. *Origen:*
+  REQ-WGS-01/05; perfil `resources/f4/gps-hiseqx-pcrfree-pe150-v1.json`.
+- **F1-LEC-02 (E1).** Errores de secuenciación y calidades con la curva del
+  perfil anterior; se pueden desactivar. Una N de la plantilla sale como `N` con
+  calidad 0. *Origen:* REQ-DAT-72/73.
+- **F1-LEC-03 (E1).** El nombre de cada lectura dice su **origen verdadero**:
+  individuo, copia, secuencia, posición de inicio y hebra (decisión D9).
+- **F1-LEC-04 (E1).** Sin errores, cada lectura es un trozo exacto del
+  haplotipo que dice su nombre.
+- **F1-LEC-05 (E2).** **Tartamudeo sin PCR**: por molécula y tracto, con tasa
+  por longitud de motivo y por la tirada ininterrumpida más larga y pasos de
+  −3, −2, −1 y +1 unidades; las dos lecturas de una pareja ven lo mismo.
+  *Origen:* REQ-DAT-75 a 79; DTC-090, DTC-093; `design/archivo/calibracion-tartamudeo-0.1.md`.
+- **F1-LEC-06 (E3).** **PCR**: familias de duplicados muestreadas hacia atrás
+  desde la fracción de duplicados pedida, sesgo por composición y tartamudeo
+  heredado dentro de la familia; la fracción realizada se anota. *Origen:*
+  DTC-091, DTC-092, DTC-093, DTC-099.
+- **F1-LEC-07 (E7).** Opcionales: quimeras, salto de índice entre muestras y
+  contaminación entre individuos. *Origen:* DTC-083, DTC-084.
+
+## 10. Lotes, paralelismo y reproducibilidad
+
+- **F1-LOT-01 (E1).** `gps run <config.toml> --output <dir>` ejecuta un
+  escenario. Un error sale en `stderr` con un mensaje claro y código de salida
+  distinto de cero; un escenario a medias no queda como terminado.
+- **F1-LOT-02 (E1).** `gps batch` mínimo: un escenario por semilla de una lista.
+- **F1-LOT-03 (E5).** `gps batch plantilla.toml tabla.tsv --seed <raíz> --jobs
+  N`: cada fila rellena la plantilla; semilla derivada de la raíz y del
+  `scenario_id`; `batch.tsv` con identificador, semilla, estado, segundos,
+  bytes y huella del VCF; reanudable; opciones `--no-reads` y `--after`.
+- **F1-LOT-04 (E1).** Semilla raíz de 256 bits y subsemillas por ámbito con
+  nombre (individuo, locus, biblioteca…), con ChaCha12; sin catálogos
+  congelados (decisión D12). *Origen:* DTC-037.
+- **F1-LOT-05 (E1).** Misma configuración, semilla y versión dan **bytes
+  idénticos** en todas las salidas de cada escenario, con cualquier número de
+  hilos (los tiempos que anota `batch.tsv` quedan fuera).
+- **F1-LOT-06 (E1).** Paralelismo por individuo dentro de un escenario
+  (`--threads`) y entre escenarios en el lote (`--jobs`, desde E5) (decisión D7).
+
+## 11. Rapidez
+
+Escenarios de la sección 6 de la propuesta, diploides, 2 × 150 pb. «Hoy»: la
+etiqueta vieja en un núcleo, el 07/11/2026 (`benchmarks/funcion-1/`); los
+microsatélites, los que detectó sobre el FASTA de la medida.
+
+| | Escenario | Hoy (programa viejo) | Objetivo, 1 núcleo | Objetivo, 8 núcleos | Memoria |
+|---|---|---:|---:|---:|---:|
+| R0 | 100 kb, 50 individuos, 500 SNP + 50 *indels* + ~60 microsatélites, 30× con PCR y tartamudeo | 2 min 31 s, 192 MiB | ≤ 10 s | ≤ 3 s | ≤ 100 MB |
+| R1 | 1 Mb, 100 individuos, 5000 SNP + 500 *indels* + ~620 microsatélites plantados, 30× sin PCR | 64 min 23 s, 3,1 GiB | ≤ 3 min | ≤ 30 s | ≤ 500 MB |
+| R2 | 1 Mb, 1000 individuos, 9000 SNP + 1000 *indels*, verdad y VCF, sin lecturas | ~7,4 h, ~31 GiB (extrapolado) | ≤ 1 min | ≤ 15 s | ≤ 1 GB |
+
+- **F1-RAP-01 (E1).** Coste **lineal** en individuos × variantes y en bases
+  emitidas; nada en memoria que crezca con individuos × variantes.
+- **F1-RAP-02 (E1).** R1 y R2 cumplen sus objetivos de tiempo y memoria. Hasta
+  E2, R1 se mide sin microsatélites ni tartamudeo; la fila del banco lo dice.
+- **F1-RAP-03 (E2, E3).** R0 cumple sus objetivos: sin PCR desde E2 y completo
+  desde E3. Antes de E3 se mide sin lo que falte; la fila lo dice.
+- **F1-RAP-04 (E1). Criterio de parada:** si al cerrar la entrega 1 R1 o R2
+  pasan del triple de su objetivo de tiempo (R1 > 9 min en 1 núcleo o > 90 s
+  en 8; R2 > 3 min en 1 núcleo) o de memoria (R1 > 1,5 GB, R2 > 3 GB), la
+  reescritura se para y se reconsidera (decisión D15).
+- **F1-RAP-05 (E1).** Desde la 1, cada entrega añade las filas de R0, R1 y R2
+  a `benchmarks/funcion-1/resultados.tsv`.
+- **F1-RAP-06 (E8).** Una prueba de integración continua sobre un R0 reducido
+  falla si el tiempo pasa del doble del objetivo escalado.
+
+## 12. Decisiones técnicas que se conservan
+
+En `design/archivo/decisiones-tecnicas-0.1.md` («decisiones»); código, de la etiqueta.
+
+| Decisión | Qué se conserva | Comprobado en |
+|---|---|---|
+| DTC-062 | VCF 4.5, primera línea `##fileformat=VCFv4.5` | decisiones l. 132; `src/vcf_contract.rs:323` (cabecera del productor) |
+| DTC-064 | Normalización: recorte, izquierda, fusión de lo que comparte base, sin alelo `*`; **excepción**: registros de microsatélite con ancla y tracto entero, sin recortar ni alinear, y su comprobación sustituta frente a `bcftools norm` | decisiones l. 141; `src/vcf_projection.rs:1347,1481`; `tests/repeat_vcf_projection.rs:1026` |
+| DTC-066 | `bcftools` y `tabix` 1.24 como juez externo, nunca dependencia de ejecución | decisiones l. 143; `src/vcf_projection.rs:3286`; `/usr/local/bin/bcftools` 1.24 |
+| DTC-010 | Coordenadas de configuración base 1 y cerradas; cada formato con su convenio | decisiones l. 79 |
+| DTC-032 | La N se conserva y nunca se resuelve | decisiones l. 101 |
+| DTC-034 | Configuración escrita por la persona en TOML | decisiones l. 103 |
+| DTC-037 | ChaCha12 local por ámbito, semilla de 256 bits en 64 hexadecimales | decisiones l. 106; `src/randomness.rs:6,755` |
+| DTC-022, DTC-067 | Poisson para recuentos desde una media, algoritmo `poisson-count-v1` | decisiones l. 91 y 144; `src/randomness.rs:1527,3369` |
+| DTC-028 | Hardy-Weinberg multinomial (ploidía 1–10) y F solo en diploides | decisiones l. 97; `src/initial_genotypes.rs:509` |
+| DTC-068 | Espectros humanos aproximados, nunca por omisión | decisiones l. 145; `resources/f2_2_6/` |
+| DTC-094 a 096, 100 | Deslizamiento escalonado, abanico por linajes, azar por locus, F en microsatélites | decisiones l. 2205, 2258, 2376, 2686 |
+| DTC-103 | Detección sobre la referencia final, mínimos `[8, 6, 6, 6, 5, 4]` | decisiones l. 2860; `src/repeat_detection.rs:907` |
+| DTC-105, 106 | Locus compuesto e *indels* generados normalizados | decisiones l. 3078, 3283 |
+| DTC-108 | Plantado de microsatélites al azar | decisiones l. 3550; `src/repeat_planting.rs` (sin pruebas, D14) |
+| DTC-091 | PCR `pcr-amplification-v1`, familias hacia atrás | decisiones l. 177; `src/pcr_amplification.rs:51` |
+| DTC-093, 099 | Tartamudeo `stutter-v2` y `clonal-stutter-v2`; multiplicador de homopolímeros | decisiones l. 179, 2610; `src/stutter.rs:107`, `src/clonal_stutter.rs:64` |
+| — | Perfil técnico PE150 (inserto, curva de calidad) | `resources/f4/gps-hiseqx-pcrfree-pe150-v1.json` |
+| DTC-048 | Rust 1.97.1, edición 2024, sin `unsafe` | decisiones l. 117; `rust-toolchain.toml` |
+
+## 13. Decisiones abiertas
+
+La decisión abierta DA-1 (publicar el índice de la verdad) la resolvió el
+responsable el 9 de noviembre de 2026: se publica (F1-VER-08).
+
+- **DA-2 (E6). Estructurales que se solapan con variantes pequeñas, de la
+  misma copia o de otras.** Decidir antes de la entrega 6. Una deleción de
+  5 kb cubre, con 5000 SNP por Mb, unos 25 sitios que llevan otras copias;
+  F1-VER-02 pide fundirlos en un registro y F1-VER-04 que la copia sin la base
+  no salga como referencia. Con alelo simbólico fundir es imposible; con
+  explícito, el registro lleva un `ALT` por haplotipo distinto y con cien
+  individuos puede pasar de los 255 del locus compuesto (caso límite 9). En la
+  misma copia: SNP bajo la deleción, microsatélite en una inversión, sitio
+  polimórfico duplicado. Opciones: (a) **no colocar** un estructural sobre
+  sitios de la matriz ni tractos de **ninguna** copia (otra posición o
+  descarte contado): siempre representable, pero sesga hacia zonas sin
+  variación; (b) **registros separados con el alelo `*`** de VCF 4.5 en la
+  copia sin la base (como `bcftools norm -a`): vale para todo, pero reabre para
+  lo grande la elección del 30/09/2026 (fundir, sin `*`) y hay que comprobar
+  `bcftools consensus`; (c) **fundir** los explícitos como los SNV y rechazar
+  pasados 255 alternativos; no sirve para simbólicos; (d) **mixta**: (c)
+  mientras quepa, (b) para simbólicos y desbordes; (e) prohibir en la misma
+  copia y (b) entre copias. *Recomendación:* (b), con la fusión sin `*` solo
+  entre SNV: un único convenio para lo grande; si no se quiere reabrir la
+  elección del 30/09, la (d).
+
+## 14. Fuera de la función 1
+
+Queda en la etiqueta `v0.2.0-alfa-f5`: BAM o CRAM (el BAM colocado sin
+mapeador es la primera ampliación, D9), lecturas largas o simples, varios
+eventos técnicos, estimación previa de recursos, referencias estructurales
+derivadas, reducción de referencias, genomas grandes, LD y fundadores (F5 o
+coalescente), evolución, cruces y recombinación, translocaciones y
+duplicaciones dispersas, Marimo (D10), y el aparato de contratos viejo
+(`truth.jsonl`, manifiestos, identidades, configuración efectiva, publicación
+atómica, catálogo de diagnósticos, jueces que releen lo publicado).
