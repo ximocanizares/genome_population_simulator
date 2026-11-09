@@ -1,6 +1,7 @@
 //! Misma configuración, semilla y versión dan **bytes idénticos** en todas
 //! las salidas con cualquier número de hilos; otra semilla da otra cosa. La
-//! configuración lleva microsatélites plantados, deslizamiento y tartamudeo.
+//! configuración lleva microsatélites plantados, deslizamiento, tartamudeo y
+//! PCR con curva de composición y tartamudeo clonal.
 
 mod common;
 
@@ -39,6 +40,12 @@ coverage = 4
 [reads.stutter]
 step_weights = [0.05, 0.15, 0.6, 0.2]
 rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+[reads.pcr]
+duplicate_fraction = 0.3
+cycles = 12
+efficiency = 0.8
+gc_curve = [[0.0, 0.6], [0.5, 1.0], [1.0, 0.6]]
+homopolymer_pcr_fold = 10.0
 [output]
 haplotypes = true
 "#;
@@ -95,6 +102,15 @@ fn one_and_eight_threads_give_identical_bytes_in_every_output() {
     let scenario: serde_json::Value =
         serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
     assert!(scenario["counts"]["stutter_events"].as_u64().unwrap() > 0);
+    let pcr = &scenario["counts"]["pcr"];
+    for key in [
+        "duplicates",
+        "gc_rejected_molecules",
+        "clonal_lineage_inherited_slips",
+        "clonal_net_steps_written",
+    ] {
+        assert!(pcr[key].as_u64().unwrap() > 0, "{key}: {pcr}");
+    }
     assert!(
         scenario["counts"]["microsatellites"]["vcf_records"]
             .as_u64()

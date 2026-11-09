@@ -1,4 +1,5 @@
-//! Lecturas Illumina pareadas, sin PCR, con el perfil técnico PE150.
+//! Lecturas Illumina pareadas con el perfil técnico PE150, sin PCR o con ella
+//! ([`crate::pcr`]).
 //!
 //! El perfil (`resources/f4/gps-hiseqx-pcrfree-pe150-v1.json`) fija la
 //! longitud de lectura, el inserto normal truncado y la curva de calidad por
@@ -17,7 +18,11 @@
 //! `individuo:copia:secuencia:inicio_R1:hebra_R1:inicio_R2:hebra_R2:pareja`,
 //! con los inicios en base 1 sobre el haplotipo (la base más a la izquierda
 //! que cubre la lectura) y la hebra `+` o `-`. Las dos compañeras comparten
-//! nombre, como piden los alineadores.
+//! nombre, como piden los alineadores. Con PCR el nombre lleva un noveno
+//! campo, la **familia** de duplicados: el número de su primera pareja. Las
+//! parejas de una familia salen de la misma molécula (copia, secuencia e
+//! inicios iguales), son consecutivas y cada una sortea su hebra, su
+//! tartamudeo de base y sus errores.
 //!
 //! Con **tartamudeo** ([`crate::stutter`]), la molécula puede ganar o perder
 //! unidades de un microsatélite antes de leerse; R1 y R2 salen de la misma
@@ -29,8 +34,14 @@ use std::io::{self, Write};
 
 use serde::Deserialize;
 
-use crate::rng::{WordSource, open_unit, uniform_below};
-use crate::stutter::{StutterModel, StutterStats, TractSpan, stutter_fragment};
+use crate::pcr::{
+    GC_MAX_ATTEMPTS, Lineage, LineageTract, MAX_FAMILY_SIZE, PcrModel, PcrStats,
+    composition_factor, family_size_weights, gc_fraction, resolve_lineage,
+};
+use crate::rng::{WordSource, bernoulli, categorical, open_unit, uniform_below};
+use crate::stutter::{
+    InheritedSteps, StutterModel, StutterStats, TractSpan, longest_run, stutter_fragment,
+};
 
 const PROFILE_JSON: &str = include_str!("../resources/f4/gps-hiseqx-pcrfree-pe150-v1.json");
 
@@ -141,6 +152,7 @@ pub struct ReadStats {
     pub bases: u64,
     pub errors: u64,
     pub stutter: StutterStats,
+    pub pcr: PcrStats,
 }
 
 /// Una copia de una secuencia de la que se pueden sacar lecturas, con sus
@@ -165,6 +177,54 @@ pub struct PairSampler<'a> {
     thresholds: [Vec<f64>; 2],
     errors: bool,
     stutter: Option<&'a StutterModel>,
+    pcr: Option<&'a PcrModel>,
+}
+
+/// La familia de PCR en curso: su molécula, lo que le queda por emitir y la
+/// genealogía de sus copias.
+struct Family {
+    index: usize,
+    start: usize,
+    insert: usize,
+    /// Número de la primera pareja de la familia, que la identifica.
+    first_pair: u64,
+    remaining: u64,
+    next_member: usize,
+    lineage: Lineage,
+}
+
+/// Los tractos de una molécula original que entran en la genealogía: los que
+/// tienen al menos una unidad completa en la molécula y probabilidad por
+/// ciclo positiva (con el multiplicador de homopolímeros en 1, un
+/// homopolímero no entra: caso límite 46).
+#[must_use]
+pub fn lineage_tracts(
+    pcr: &PcrModel,
+    tracts: &[TractSpan<'_>],
+    fragment: &[u8],
+    fragment_start: usize,
+) -> Vec<LineageTract> {
+    let fragment_end = fragment_start + fragment.len();
+    let first = tracts.partition_point(|tract| tract.end <= fragment_start);
+    tracts
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take_while(|(_, tract)| tract.start < fragment_end)
+        .filter_map(|(index, tract)| {
+            let window = &fragment[tract.start.max(fragment_start) - fragment_start
+                ..tract.end.min(fragment_end) - fragment_start];
+            let (_, run_units) = longest_run(window, tract.motif)?;
+            let motif_length = tract.motif.len();
+            let probability = pcr.clonal_probability(motif_length, run_units);
+            (probability > 0.0).then_some(LineageTract {
+                index,
+                run_units,
+                motif_length,
+                probability_bits: probability.to_bits(),
+            })
+        })
+        .collect()
 }
 
 const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
@@ -214,6 +274,7 @@ impl<'a> PairSampler<'a> {
             thresholds: [t1, t2],
             errors,
             stutter,
+            pcr: None,
         }
     }
 
@@ -223,14 +284,121 @@ impl<'a> PairSampler<'a> {
         self.cumulative.last().is_some_and(|total| *total > 0.0)
     }
 
+    /// Con PCR: familias de duplicados y, si hay tartamudeo, linaje clonal.
+    #[must_use]
+    pub fn with_pcr(mut self, pcr: &'a PcrModel) -> Self {
+        self.pcr = Some(pcr);
+        self
+    }
+
+    /// Sortea una molécula: plantilla, inicio e inserto.
+    fn draw_molecule(&self, rng: &mut impl WordSource) -> (usize, usize, usize) {
+        let total = *self.cumulative.last().expect("non-empty");
+        let target = open_unit(rng) * total;
+        let slot = self
+            .cumulative
+            .partition_point(|cumulative| *cumulative <= target)
+            .min(self.cumulative.len() - 1);
+        let insert = self.min_insert + slot;
+        let prefix = &self.starts[slot];
+        let drawn = uniform_below(rng, *prefix.last().expect("templates"));
+        let index = prefix.partition_point(|cumulative| *cumulative <= drawn);
+        let start = (drawn - if index == 0 { 0 } else { prefix[index - 1] }) as usize;
+        (index, start, insert)
+    }
+
+    /// Abre una familia de PCR ([`crate::pcr`]): copias tras los primeros
+    /// ciclos, molécula aceptada por composición, tamaño (recortado a las
+    /// `left` parejas que quedan) y genealogía.
+    fn open_family(
+        &self,
+        pcr: &PcrModel,
+        rng: &mut impl WordSource,
+        pcr_rng: &mut impl WordSource,
+        left: u64,
+        first_pair: u64,
+        stats: &mut PcrStats,
+    ) -> Family {
+        let m = pcr.mean_pairs_per_molecule;
+        let early = if pcr.early_cycles == 0 || m == 0.0 {
+            1
+        } else {
+            categorical(pcr_rng, &pcr.early_copies) + 1
+        };
+        let mut attempt = 0;
+        let (molecule, composition) = loop {
+            let molecule = self.draw_molecule(rng);
+            let (index, start, insert) = molecule;
+            let bases = &self.templates[index].bases[start..start + insert];
+            let relative = pcr.gc_curve.evaluate(gc_fraction(bases));
+            let factor = composition_factor(pcr.efficiency, relative, pcr.cycles);
+            attempt += 1;
+            if factor == 1.0 || bernoulli(pcr_rng, factor) {
+                break (molecule, factor);
+            }
+            if attempt >= GC_MAX_ATTEMPTS {
+                // Agotado el tope se acepta el último intento, y se cuenta.
+                stats.gc_exhausted += 1;
+                break (molecule, factor);
+            }
+            stats.gc_rejected += 1;
+        };
+        let lambda = m * (early as f64 / pcr.mean_early_copies) * composition;
+        let drawn = if lambda == 0.0 {
+            1
+        } else {
+            let mut weights = [0.0; MAX_FAMILY_SIZE];
+            family_size_weights(lambda, &mut weights);
+            categorical(pcr_rng, &weights) as u64 + 1
+        };
+        let size = drawn.min(left);
+        stats.families += 1;
+        stats.duplicates += size - 1;
+        let (index, start, insert) = molecule;
+        let lineage = match self.stutter {
+            Some(stutter) => {
+                let template = &self.templates[index];
+                let fragment = &template.bases[start..start + insert];
+                let tracts = lineage_tracts(pcr, template.tracts, fragment, start);
+                resolve_lineage(
+                    pcr_rng,
+                    size as usize,
+                    &pcr.divergence,
+                    pcr.cycles,
+                    &tracts,
+                    &stutter.step_weights,
+                    insert,
+                    self.read_length,
+                    stats,
+                )
+            }
+            None => Lineage::default(),
+        };
+        Family {
+            index,
+            start,
+            insert,
+            first_pair,
+            remaining: size,
+            next_member: 0,
+            lineage,
+        }
+    }
+
     /// Sortea y escribe `pairs` parejas. `name` es el prefijo del nombre (el
-    /// individuo); `stutter_rng` es el flujo del tartamudeo, que solo se usa
-    /// con tartamudeo.
+    /// individuo); `stutter_rng` es el flujo del tartamudeo de base y
+    /// `pcr_rng` el de la PCR, que solo se usan con tartamudeo y con PCR.
+    ///
+    /// Con PCR, cada pareja sale de la molécula de su familia; las de una
+    /// familia comparten plantilla, inicio e inserto (los duplicados) y cada
+    /// una sortea su hebra, su tartamudeo de base y sus errores. El nombre
+    /// lleva un noveno campo, la **familia**: el número de su primera pareja.
     #[allow(clippy::too_many_arguments)]
     pub fn write_pairs(
         &self,
         rng: &mut impl WordSource,
         stutter_rng: &mut impl WordSource,
+        pcr_rng: &mut impl WordSource,
         name: &str,
         pairs: u64,
         r1: &mut impl Write,
@@ -240,23 +408,46 @@ impl<'a> PairSampler<'a> {
         if pairs == 0 || !self.can_sample() {
             return Ok(stats);
         }
-        let total = *self.cumulative.last().expect("non-empty");
         let length = self.read_length;
         let mut record = Vec::with_capacity(2 * length + 128);
         let mut mate = [Vec::with_capacity(length), Vec::with_capacity(length)];
+        let mut family: Option<Family> = None;
         for pair in 1..=pairs {
-            let target = open_unit(rng) * total;
-            let slot = self
-                .cumulative
-                .partition_point(|cumulative| *cumulative <= target)
-                .min(self.cumulative.len() - 1);
-            let insert = self.min_insert + slot;
-            let prefix = &self.starts[slot];
-            let drawn = uniform_below(rng, *prefix.last().expect("templates"));
-            let index = prefix.partition_point(|cumulative| *cumulative <= drawn);
-            let start = (drawn - if index == 0 { 0 } else { prefix[index - 1] }) as usize;
+            let (index, start, insert, member) = match self.pcr {
+                None => {
+                    let (index, start, insert) = self.draw_molecule(rng);
+                    (index, start, insert, None)
+                }
+                Some(pcr) => {
+                    if family.as_ref().is_none_or(|f| f.remaining == 0) {
+                        family = Some(self.open_family(
+                            pcr,
+                            rng,
+                            pcr_rng,
+                            pairs - pair + 1,
+                            pair,
+                            &mut stats.pcr,
+                        ));
+                    }
+                    let current = family.as_mut().expect("just opened");
+                    current.remaining -= 1;
+                    current.next_member += 1;
+                    (
+                        current.index,
+                        current.start,
+                        current.insert,
+                        Some(current.next_member - 1),
+                    )
+                }
+            };
             let template = &self.templates[index];
             let fragment = &template.bases[start..start + insert];
+            let inherited = family.as_ref().zip(member).and_then(|(f, member)| {
+                Some(InheritedSteps {
+                    tracts: &f.lineage.tracts,
+                    net: f.lineage.member(member)?,
+                })
+            });
             let stuttered = self.stutter.and_then(|model| {
                 stutter_fragment(
                     model,
@@ -266,6 +457,7 @@ impl<'a> PairSampler<'a> {
                     template.tracts,
                     length,
                     &mut stats.stutter,
+                    inherited,
                 )
             });
             let molecule: &[u8] = stuttered.as_deref().unwrap_or(fragment);
@@ -291,10 +483,14 @@ impl<'a> PairSampler<'a> {
                 mate[1].extend_from_slice(second.1);
             }
             let (s1, s2) = if forward { ('+', '-') } else { ('-', '+') };
-            let header = format!(
-                "@{name}:{}:{}:{}:{s1}:{}:{s2}:{pair}\n",
+            let mut header = format!(
+                "@{name}:{}:{}:{}:{s1}:{}:{s2}:{pair}",
                 template.copy, template.sequence, first.0, second.0
             );
+            if let Some(current) = &family {
+                header.push_str(&format!(":{}", current.first_pair));
+            }
+            header.push('\n');
             for (which, out) in [(0_usize, &mut *r1 as &mut dyn Write), (1, &mut *r2)] {
                 record.clear();
                 record.extend_from_slice(header.as_bytes());
@@ -462,6 +658,7 @@ mod tests {
             .write_pairs(
                 &mut seed.stream("reads", &[]),
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I1",
                 500,
                 &mut r1,
@@ -531,6 +728,7 @@ mod tests {
             .write_pairs(
                 &mut RootSeed::from_bytes([1; 32]).stream("r", &[]),
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I",
                 300,
                 &mut r1,
@@ -579,6 +777,7 @@ mod tests {
             .write_pairs(
                 &mut RootSeed::from_bytes([2; 32]).stream("r", &[]),
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I",
                 200,
                 &mut r1,
@@ -610,6 +809,7 @@ mod tests {
         let stats = sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([2; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 "I",
                 10,
@@ -659,6 +859,7 @@ mod tests {
             .write_pairs(
                 &mut rng,
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I",
                 100,
                 &mut r1,
@@ -689,6 +890,7 @@ mod tests {
         let stats = sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([4; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 "I",
                 20_000,
@@ -752,6 +954,7 @@ mod tests {
             .write_pairs(
                 &mut seed.stream("reads", &[]),
                 &mut seed.stream("stutter", &[]),
+                &mut Scripted::new(&[]),
                 "I",
                 400,
                 &mut r1,
@@ -821,6 +1024,7 @@ mod tests {
                 .write_pairs(
                     &mut seed.stream("reads", &[]),
                     &mut seed.stream("stutter", &[]),
+                    &mut Scripted::new(&[]),
                     "I",
                     pairs,
                     &mut io::sink(),
@@ -845,5 +1049,417 @@ mod tests {
         assert_eq!(pair_count(30.0, 1_000_000, 150), 100_000);
         assert_eq!(pair_count(0.0, 1_000_000, 150), 0);
         assert_eq!(pair_count(1.0, 450, 150), 2);
+    }
+
+    fn random_bases(seed: u8, length: usize) -> Vec<u8> {
+        let mut rng = RootSeed::from_bytes([seed; 32]).stream("bases", &[]);
+        (0..length)
+            .map(|_| b"ACGT"[uniform_below(&mut rng, 4) as usize])
+            .collect()
+    }
+
+    fn pcr(fraction: f64, early_cycles: u32) -> PcrModel {
+        PcrModel::new(
+            fraction,
+            10,
+            0.9,
+            Some(early_cycles),
+            crate::pcr::GcCurve::default(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// Las parejas de una semilla fija: nombres y lecturas de R1.
+    fn pcr_pairs(
+        sampler: &PairSampler<'_>,
+        seed: u8,
+        pairs: u64,
+    ) -> (ReadStats, Vec<String>, Vec<String>) {
+        let seed = RootSeed::from_bytes([seed; 32]);
+        let (mut r1, mut r2) = (Vec::new(), Vec::new());
+        let stats = sampler
+            .write_pairs(
+                &mut seed.stream("reads", &[]),
+                &mut seed.stream("stutter", &[]),
+                &mut seed.stream("pcr", &[]),
+                "I",
+                pairs,
+                &mut r1,
+                &mut r2,
+            )
+            .unwrap();
+        let text = String::from_utf8(r1).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let names = lines.iter().step_by(4).map(|s| (*s).to_owned()).collect();
+        let reads = lines
+            .iter()
+            .skip(1)
+            .step_by(4)
+            .map(|s| (*s).to_owned())
+            .collect();
+        (stats, names, reads)
+    }
+
+    /// **Fracción de duplicados realizada frente a la pedida, con semilla
+    /// fija** (regresión de la entrega 3). La esperada es `1 − 1/E[K]`, con
+    /// `K` el tamaño de familia; calculada aparte (Python, enumerando los
+    /// caminos de los primeros ciclos y la Poisson pinzada): sin ciclos
+    /// explícitos ni curva la biblioteca es homogénea y vale la pedida; con
+    /// tres ciclos explícitos y eficiencia 0,9 la desigualdad de los
+    /// primeros ciclos la sube a 0,2080. La realizada cae a menos de 0,005
+    /// (unas cuatro desviaciones con 100 000 parejas), lo que separa también
+    /// los dos casos de 0,2. Los recuentos con esta semilla se anotan
+    /// exactos: cambian si cambia el modelo o su consumo de azar.
+    #[test]
+    fn realized_duplicate_fraction_with_a_fixed_seed() {
+        let bases = random_bases(31, 20_000);
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let profile = ReadProfile::pe150();
+        let mut realized = Vec::new();
+        for (fraction, early, expected) in [
+            (0.2, 0, 0.2),
+            (0.2, 3, 0.207_990_226_862_813_5),
+            (0.05, 0, 0.05),
+        ] {
+            let model = pcr(fraction, early);
+            let sampler = PairSampler::new(&profile, false, None, &templates).with_pcr(&model);
+            let pairs = 100_000;
+            let (stats, _, _) = pcr_pairs(&sampler, 32, pairs);
+            assert_eq!(stats.pairs, pairs);
+            assert_eq!(stats.pcr.families + stats.pcr.duplicates, pairs);
+            let fraction_realized = stats.pcr.duplicates as f64 / pairs as f64;
+            assert!(
+                (fraction_realized - expected).abs() < 0.005,
+                "{fraction} {early}: {fraction_realized} vs {expected}"
+            );
+            realized.push(stats.pcr.duplicates);
+        }
+        assert_eq!(realized, [19811, 20589, 4936]);
+    }
+
+    /// Los duplicados son honestos: sin errores cada lectura, duplicados
+    /// incluidos, es el trozo del haplotipo que dice su nombre; las parejas
+    /// de una familia son consecutivas, comparten copia, secuencia e inicios
+    /// (cada una con su hebra), y el noveno campo es el número de la primera
+    /// pareja de la familia.
+    #[test]
+    fn duplicates_share_their_molecule_and_name_their_family() {
+        let copies = [random_bases(41, 3000), random_bases(42, 2500)];
+        let templates: Vec<Template<'_>> = copies
+            .iter()
+            .enumerate()
+            .map(|(copy, bases)| Template {
+                copy: copy + 1,
+                sequence: "chr1",
+                bases,
+                tracts: &[],
+            })
+            .collect();
+        let model = pcr(0.5, 3);
+        let sampler =
+            PairSampler::new(&ReadProfile::pe150(), false, None, &templates).with_pcr(&model);
+        let (stats, names, reads) = pcr_pairs(&sampler, 43, 2000);
+        assert!(stats.pcr.duplicates > 500, "{stats:?}");
+        let mut families = std::collections::BTreeMap::new();
+        let mut strands = std::collections::BTreeSet::new();
+        for (index, (name, read)) in names.iter().zip(&reads).enumerate() {
+            let fields: Vec<&str> = name.trim_start_matches('@').split(':').collect();
+            assert_eq!(fields.len(), 9, "{name}");
+            assert_eq!(fields[7], (index + 1).to_string());
+            let (copy, start, strand, start2, _) = parse_name(name);
+            let slice = &copies[copy - 1][start - 1..start - 1 + 150];
+            let expected = if strand == '+' {
+                slice.to_vec()
+            } else {
+                reverse_complement(slice)
+            };
+            assert_eq!(read.as_bytes(), expected, "{name}");
+            let family: usize = fields[8].parse().unwrap();
+            let key = (copy, start.min(start2), start.max(start2));
+            let members = families.entry(family).or_insert_with(Vec::new);
+            members.push((index + 1, key));
+            strands.insert((family, strand));
+        }
+        assert_eq!(
+            families.values().map(Vec::len).sum::<usize>() - families.len(),
+            stats.pcr.duplicates as usize
+        );
+        let mut both_strands = 0;
+        for (family, members) in &families {
+            assert_eq!(members[0].0, *family);
+            for (offset, (pair, key)) in members.iter().enumerate() {
+                assert_eq!(*pair, family + offset, "consecutive");
+                assert_eq!(*key, members[0].1);
+            }
+            both_strands +=
+                usize::from(strands.contains(&(*family, '+')) && strands.contains(&(*family, '-')));
+        }
+        assert!(both_strands > 50, "{both_strands}");
+    }
+
+    /// **Sesgo por composición**: con una curva que castiga el GC, una
+    /// plantilla rica en GC casi no da moléculas (se rechazan, y agotado el
+    /// tope se acepta la última y se cuenta); sin PCR da la mitad.
+    #[test]
+    fn the_composition_curve_thins_gc_rich_molecules() {
+        let poor = b"AATT".repeat(600);
+        let rich = b"GGCC".repeat(600);
+        let templates = [
+            Template {
+                copy: 1,
+                sequence: "poor",
+                bases: &poor,
+                tracts: &[],
+            },
+            Template {
+                copy: 1,
+                sequence: "rich",
+                bases: &rich,
+                tracts: &[],
+            },
+        ];
+        let mut model = pcr(0.0, 0);
+        model.gc_curve = crate::pcr::GcCurve::new(vec![(0.0, 1.0), (1.0, 0.1)]).unwrap();
+        let profile = ReadProfile::pe150();
+        let rich_share = |sampler: &PairSampler<'_>| {
+            let (stats, names, _) = pcr_pairs(sampler, 51, 4000);
+            let rich = names.iter().filter(|n| n.contains(":rich:")).count();
+            (rich as f64 / names.len() as f64, stats.pcr)
+        };
+        let (without, none) = rich_share(&PairSampler::new(&profile, false, None, &templates));
+        assert!((without - 0.5).abs() < 0.05, "{without}");
+        assert_eq!(none, PcrStats::default());
+        let sampler = PairSampler::new(&profile, false, None, &templates).with_pcr(&model);
+        let (with, stats) = rich_share(&sampler);
+        assert!(with < 0.02, "{with}");
+        assert!(
+            stats.gc_rejected > 3000 && stats.gc_exhausted > 0,
+            "{stats:?}"
+        );
+        assert_eq!(stats.families, 4000);
+    }
+
+    /// **El factor de composición entra en la media del tamaño de familia**,
+    /// y por eso la curva **baja** la fracción realizada. Con una curva
+    /// constante de 0,5 cada molécula tiene `G = ((1 + 0,45)/1,9)^10 = 0,0670`
+    /// y la media del tamaño pasa de `m = 0,7614` (lo que da 0,3) a
+    /// `m·G = 0,0510`; la fracción esperada, `1 − 1/E[K]`, calculada aparte
+    /// (Python, Poisson condicionada y pinzada), es 0,02508. Con 100 000
+    /// parejas la realizada cae a menos de 0,005; sin el factor en la media
+    /// saldría cerca de 0,3.
+    #[test]
+    fn the_composition_factor_lowers_the_family_size() {
+        let bases = random_bases(91, 20_000);
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let mut model = pcr(0.3, 0);
+        model.gc_curve = crate::pcr::GcCurve::new(vec![(0.0, 0.5), (1.0, 0.5)]).unwrap();
+        let sampler =
+            PairSampler::new(&ReadProfile::pe150(), false, None, &templates).with_pcr(&model);
+        let (stats, _, _) = pcr_pairs(&sampler, 92, 100_000);
+        let realized = stats.pcr.duplicates as f64 / 100_000.0;
+        assert!(
+            (realized - 0.025_083_661_406_848_37).abs() < 0.005,
+            "{realized}"
+        );
+        assert!(stats.pcr.gc_exhausted > 0 && stats.pcr.gc_rejected > 0);
+    }
+
+    /// Con fracción 0, curva neutra y sin tartamudeo, las lecturas son las
+    /// mismas que sin PCR (las moléculas salen del mismo flujo y la PCR no
+    /// gasta azar), salvo el campo de la familia, que es la propia pareja.
+    #[test]
+    fn a_zero_fraction_with_a_neutral_curve_reads_as_without_pcr() {
+        let bases = random_bases(61, 5000);
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let profile = ReadProfile::pe150();
+        let model = pcr(0.0, 3);
+        let (_, plain_names, plain_reads) =
+            pcr_pairs(&PairSampler::new(&profile, true, None, &templates), 62, 500);
+        let sampler = PairSampler::new(&profile, true, None, &templates).with_pcr(&model);
+        let seed = RootSeed::from_bytes([62; 32]);
+        let (mut r1, mut r2) = (Vec::new(), Vec::new());
+        let stats = sampler
+            .write_pairs(
+                &mut seed.stream("reads", &[]),
+                &mut seed.stream("stutter", &[]),
+                &mut Scripted::new(&[]),
+                "I",
+                500,
+                &mut r1,
+                &mut r2,
+            )
+            .unwrap();
+        assert_eq!((stats.pcr.families, stats.pcr.duplicates), (500, 0));
+        let text = String::from_utf8(r1).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, record) in lines.chunks(4).enumerate() {
+            let pair = index + 1;
+            assert_eq!(record[0], format!("{}:{pair}", plain_names[index]));
+            assert_eq!(record[1], plain_reads[index]);
+        }
+    }
+
+    /// **Caso límite 46** por el camino de las lecturas: con el multiplicador
+    /// de homopolímeros en 1, un homopolímero no entra en la genealogía y la
+    /// PCR no gasta azar (fracción 0 y curva neutra: sin sorteos de familia).
+    /// Con 2,5 sí entra y pide azar del flujo de la PCR.
+    #[test]
+    fn a_homopolymer_fold_of_one_spends_no_pcr_randomness() {
+        let mut bases = random_bases(71, 200);
+        bases.extend_from_slice(&[b'A'; 15]);
+        bases.extend(random_bases(72, 200));
+        let tracts = [TractSpan {
+            start: 200,
+            end: 215,
+            motif: b"A",
+        }];
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &tracts,
+        }];
+        let silent = StutterModel {
+            rates: [0.0; 6],
+            step_weights: [0.05, 0.15, 0.6, 0.2],
+        };
+        let mut profile = ReadProfile::pe150();
+        profile.insert = InsertModel {
+            mean: 400.0,
+            sd: 1.0,
+            min: 400,
+            max: 400,
+        };
+        let with_fold = |fold| {
+            PcrModel::new(
+                0.0,
+                10,
+                0.9,
+                Some(0),
+                crate::pcr::GcCurve::default(),
+                Some(fold),
+            )
+            .unwrap()
+        };
+        let one = with_fold(1.0);
+        let fragment = &bases[5..405];
+        assert!(lineage_tracts(&one, &tracts, fragment, 5).is_empty());
+        let sampler = PairSampler::new(&profile, false, Some(&silent), &templates).with_pcr(&one);
+        let run = |sampler: &PairSampler<'_>| {
+            sampler.write_pairs(
+                &mut RootSeed::from_bytes([73; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
+                "I",
+                50,
+                &mut io::sink(),
+                &mut io::sink(),
+            )
+        };
+        let stats = run(&sampler).unwrap();
+        assert_eq!(stats.pcr.lineage_slips, 0);
+        assert_eq!(stats.stutter.evaluated, 50);
+        let fold = with_fold(2.5);
+        assert_eq!(lineage_tracts(&fold, &tracts, fragment, 5).len(), 1);
+        let sampler = PairSampler::new(&profile, false, Some(&silent), &templates).with_pcr(&fold);
+        let spent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&sampler)));
+        assert!(
+            spent.is_err(),
+            "the fold of 2.5 must draw from the PCR stream"
+        );
+    }
+
+    /// **Tartamudeo clonal heredado**, fixture saturado: un `(CAG)×20` dentro
+    /// de toda molécula, tasa de base 0 (solo actúa el linaje), resbalón por
+    /// ciclo muy probable y la divergencia forzada al último ciclo: todas las
+    /// copias de una familia heredan el linaje entero y muestran las mismas
+    /// unidades, que cambian de una familia a otra. Con la divergencia
+    /// forzada a 0, las copias son independientes y las familias muestran
+    /// varios alelos.
+    #[test]
+    fn duplicates_inherit_their_lineage_within_the_family() {
+        let mut bases = random_bases(81, 70);
+        bases.extend_from_slice(&b"CAG".repeat(20));
+        bases.extend(random_bases(82, 70));
+        let tracts = [TractSpan {
+            start: 70,
+            end: 130,
+            motif: b"CAG",
+        }];
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &tracts,
+        }];
+        let silent = StutterModel {
+            rates: [0.0; 6],
+            step_weights: [0.05, 0.15, 0.6, 0.2],
+        };
+        let mut profile = ReadProfile::pe150();
+        // Inserto de 200: las dos lecturas cubren el tracto entero.
+        profile.insert = InsertModel {
+            mean: 200.0,
+            sd: 1.0,
+            min: 200,
+            max: 200,
+        };
+        let mut model = pcr(0.8, 0);
+        model.with_pcr[2] = 0.9;
+        let alleles_per_family = |divergence: Vec<f64>| {
+            let mut model = model.clone();
+            model.divergence = divergence;
+            let sampler =
+                PairSampler::new(&profile, false, Some(&silent), &templates).with_pcr(&model);
+            let (stats, names, reads) = pcr_pairs(&sampler, 83, 600);
+            assert!(stats.stutter.inherited_applied > 100, "{stats:?}");
+            let mut families: std::collections::BTreeMap<
+                String,
+                std::collections::BTreeSet<usize>,
+            > = std::collections::BTreeMap::new();
+            for (name, read) in names.iter().zip(&reads) {
+                let (_, _, strand, _, _) = parse_name(name);
+                let read = if strand == '+' {
+                    read.as_bytes().to_vec()
+                } else {
+                    reverse_complement(read.as_bytes())
+                };
+                let units = crate::stutter::longest_run(&read, b"CAG").unwrap().1;
+                let family = name.rsplit(':').next().unwrap().to_owned();
+                families.entry(family).or_default().insert(units);
+            }
+            let sizes: Vec<usize> = families.values().map(|units| units.len()).collect();
+            let distinct: std::collections::BTreeSet<usize> =
+                families.values().flatten().copied().collect();
+            (sizes, distinct.len())
+        };
+        let mut last = vec![0.0; 11];
+        last[10] = 1.0;
+        let (sizes, distinct) = alleles_per_family(last);
+        assert!(sizes.iter().all(|alleles| *alleles == 1), "{sizes:?}");
+        assert!(distinct > 3, "{distinct}");
+        let mut first = vec![0.0; 11];
+        first[0] = 1.0;
+        let (sizes, _) = alleles_per_family(first);
+        assert!(
+            sizes.iter().filter(|alleles| **alleles > 1).count() > 20,
+            "{sizes:?}"
+        );
     }
 }

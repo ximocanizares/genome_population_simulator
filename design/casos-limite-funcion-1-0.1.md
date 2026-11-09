@@ -144,3 +144,26 @@ tirada pura más larga), además: `microsatellite::slippage_acts_on_the_longest_
 `tests/detection_pvc.rs::a_tomato_stretch_matches_the_loci_pvc_calls`
 (filtro de puntuación no negativa).
 Tope de 256 alelos por microsatélite: `microsatellite::a_microsatellite_with_more_than_256_alleles_is_rejected`.
+
+## Dónde está la prueba de cada caso de la entrega 3
+
+Añadido por el implementador de la entrega 3 (9 de noviembre de 2026, PCR).
+Cada prueba se verificó fallando contra la variante defectuosa en una copia
+aislada (informe de la entrega).
+
+| # | Prueba |
+|---|---|
+| 45 | `stutter::the_inherited_step_goes_before_the_base_decision` (`(CAG)×4`, paso heredado −3, base con tasa 1 y pesos `−3 → 0,9`, `+1 → 0,1`: las 300 moléculas muestran 2 unidades; con el orden invertido casi todas mostrarían 1); `stutter::an_inherited_step_that_does_not_fit_is_not_written` (el paso heredado se vuelve a comprobar contra la molécula que se lee); `stutter::an_inherited_step_shifts_the_tracts_to_its_right` y `stutter::an_inherited_step_lands_on_the_longest_run` (desplaza los tractos de su derecha y cae donde empieza la tirada más larga; añadidas en la ronda de correcciones) |
+| 46 | `pcr::the_homopolymer_fold_spans_one_to_thirty_seven` (con 1, probabilidad por ciclo cero exacta a cualquier tirada; 0,99 y 37,01 rechazados; las otras longitudes de motivo no cambian); `reads::a_homopolymer_fold_of_one_spends_no_pcr_randomness` (con 1 el homopolímero no entra en la genealogía y la PCR no pide azar; con 2,5 sí); `config::the_pcr_section_is_validated` (dominio en el TOML, y el multiplicador exige `[reads.stutter]`) |
+| 47 | `tests/pcr.rs::pcr_without_any_microsatellite_runs_and_spends_no_lineage_randomness` (sección de microsatélites sin ningún tracto, con tartamudeo y PCR: termina, sin tartamudeo clonal, y las lecturas son las mismas que sin la sección); `pcr::a_family_without_tracts_has_no_lineage_and_spends_nothing` |
+
+Puertas propias de la entrega 3 (sección 8 de la propuesta): fracción de
+duplicados realizada frente a la pedida con semilla fija,
+`reads::realized_duplicate_fraction_with_a_fixed_seed`; con y sin PCR a la
+misma semilla, `tests/pcr.rs::with_and_without_pcr_the_truth_is_byte_identical`;
+duplicados honestos y nombre de lectura con la familia,
+`tests/pcr.rs::duplicates_are_exact_slices_of_their_haplotype_and_name_their_family`
+y `reads::duplicates_share_their_molecule_and_name_their_family`;
+reproducibilidad con PCR, `tests/reproducibility.rs` (1 y 8 hilos) y
+`tests/cli.rs::batch_runs_one_scenario_per_seed` (`gps batch` frente a
+`gps run`).

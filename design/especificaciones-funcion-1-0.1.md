@@ -208,7 +208,18 @@
 - **F1-LEC-06 (E3).** **PCR**: familias de duplicados muestreadas hacia atrás
   desde la fracción de duplicados pedida, sesgo por composición y tartamudeo
   heredado dentro de la familia; la fracción realizada se anota. *Origen:*
-  DTC-091, DTC-092, DTC-093, DTC-099.
+  DTC-091, DTC-092, DTC-093, DTC-099. *Propuesto por el implementador de E3
+  y aceptado por el responsable el 9/11/2026:* sección `[reads.pcr]` (fracción, ciclos y
+  eficiencia obligatorios; ciclos explícitos, curva de GC y multiplicador de
+  homopolímeros opcionales); tamaño máximo de familia (64) e intentos por
+  composición (8) fijos; sin clases de eficiencia ni sustitución de la
+  probabilidad por ciclo; el tartamudeo clonal actúa solo con
+  `[reads.stutter]` (sin él no hay tartamudeo de ninguna clase) y el
+  multiplicador lo exige; cada duplicado sortea su hebra; con PCR el nombre
+  de lectura lleva un noveno campo, la familia (el número de su primera
+  pareja); un tracto sin probabilidad de resbalar no entra en la genealogía
+  ni gasta azar; la PCR tiene su propio flujo de azar, de modo que con y sin
+  PCR a la misma semilla la verdad sale idéntica.
 - **F1-LEC-07 (E7).** Opcionales: quimeras, salto de índice entre muestras y
   contaminación entre individuos. *Origen:* DTC-083, DTC-084.
 

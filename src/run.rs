@@ -14,7 +14,8 @@
 //!    vuelve a sortear sus alelos desde el principio (salen los mismos),
 //!    construye sus copias en una pasada ordenada y escribe su FASTA de
 //!    haplotipos y sus lecturas, con el tartamudeo sobre los microsatélites
-//!    de cada copia. En memoria, las copias de los individuos en curso.
+//!    de cada copia y, con PCR, en familias de duplicados con tartamudeo
+//!    clonal. En memoria, las copias de los individuos en curso.
 //! 5. `scenario.json`, y el directorio temporal pasa a ser el de salida: un
 //!    escenario a medias nunca queda con el nombre de uno terminado.
 
@@ -33,6 +34,7 @@ use crate::individual::{
 };
 use crate::matrix::{self, GenerateConfig, Matrix, Region, SiteKind};
 use crate::microsatellite::{Classified, Microsatellite, RepeatReport, classify};
+use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
 use crate::reads::{PairSampler, ReadStats, Template, pair_count};
 use crate::reference::{Reference, write_fasta_record};
@@ -656,12 +658,15 @@ fn individual_outputs(
         .map(|sequence| sequence.bases.len() as u64)
         .sum();
     let pairs = pair_count(reads.coverage, haploid_length, reads.profile.read_length);
-    let sampler = PairSampler::new(
+    let mut sampler = PairSampler::new(
         &reads.profile,
         reads.errors,
         reads.stutter.as_ref(),
         &templates,
     );
+    if let Some(pcr) = &reads.pcr {
+        sampler = sampler.with_pcr(pcr);
+    }
     let r1_path = dir.join("reads").join(format!("{id}_R1.fastq.gz"));
     let r2_path = dir.join("reads").join(format!("{id}_R2.fastq.gz"));
     let mut r1 = bgzf_writer(&r1_path, FASTQ_COMPRESSION)?;
@@ -670,6 +675,7 @@ fn individual_outputs(
         .write_pairs(
             &mut input.seed.stream("reads", &[id]),
             &mut input.seed.stream("stutter", &[id]),
+            &mut input.seed.stream("pcr", &[id]),
             id,
             pairs,
             &mut r1,
@@ -708,6 +714,17 @@ fn scenario_document(
     let kinds = |kind: SiteKind| matrix.sites.iter().filter(|s| s.kind() == kind).count();
     let total_alternates: u64 = counts.iter().flat_map(|c| &c.alternate_sites).sum();
     let copies = (individuals.len() * usize::from(scenario.ploidy)) as f64;
+    let read_pairs: u64 = counts.iter().map(|c| c.reads.pairs).sum();
+    let pcr = counts.iter().fold(PcrStats::default(), |mut total, c| {
+        let one = c.reads.pcr;
+        total.families += one.families;
+        total.duplicates += one.duplicates;
+        total.gc_rejected += one.gc_rejected;
+        total.gc_exhausted += one.gc_exhausted;
+        total.lineage_slips += one.lineage_slips;
+        total.lineage_inherited_slips += one.lineage_inherited_slips;
+        total
+    });
     let microsatellites = prepared.report.map(|report| {
         json!({
             "detected": report.detected,
@@ -747,10 +764,21 @@ fn scenario_document(
             "vcf_multiallelic_records": truth.multiallelic_records,
             "vcf_fused_records": truth.fused_records,
             "alternate_alleles_per_copy_mean": if copies > 0.0 { total_alternates as f64 / copies } else { 0.0 },
-            "read_pairs": counts.iter().map(|c| c.reads.pairs).sum::<u64>(),
+            "read_pairs": read_pairs,
             "read_bases": counts.iter().map(|c| c.reads.bases).sum::<u64>(),
             "sequencing_errors": counts.iter().map(|c| c.reads.errors).sum::<u64>(),
-            "pcr_duplicates": 0,
+            "pcr_duplicates": pcr.duplicates,
+            "pcr": scenario.reads.as_ref().and_then(|r| r.pcr.as_ref()).map(|model| json!({
+                "families": pcr.families,
+                "duplicates": pcr.duplicates,
+                "duplicate_fraction_requested": model.duplicate_fraction,
+                "duplicate_fraction_realized": if read_pairs > 0 { pcr.duplicates as f64 / read_pairs as f64 } else { 0.0 },
+                "gc_rejected_molecules": pcr.gc_rejected,
+                "gc_exhausted_families": pcr.gc_exhausted,
+                "clonal_lineage_slips": pcr.lineage_slips,
+                "clonal_lineage_inherited_slips": pcr.lineage_inherited_slips,
+                "clonal_net_steps_written": counts.iter().map(|c| c.reads.stutter.inherited_applied).sum::<u64>(),
+            })),
             "stutter_evaluated": counts.iter().map(|c| c.reads.stutter.evaluated).sum::<u64>(),
             "stutter_events": counts.iter().map(|c| c.reads.stutter.applied).sum::<u64>(),
             "zero_coverage_sequences": zero_coverage,
@@ -761,6 +789,7 @@ fn scenario_document(
             "alternate_alleles_per_copy": c.alternate_sites,
             "read_pairs": c.reads.pairs,
             "sequencing_errors": c.reads.errors,
+            "pcr_duplicates": c.reads.pcr.duplicates,
             "stutter_events": c.reads.stutter.applied,
         })).collect::<Vec<_>>(),
     })

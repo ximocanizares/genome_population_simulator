@@ -1,6 +1,6 @@
-# Banco de medidas de la función 1, escenario r0, programa nuevo (entrega 2).
-# Con ~62 microsatélites plantados (620 por Mb), deslizamiento y tartamudeo
-# sin PCR; la PCR llega en la entrega 3.
+# Banco de medidas de la función 1, escenario r0, programa nuevo (entrega 3).
+# Completo: ~62 microsatélites plantados (620 por Mb), deslizamiento,
+# tartamudeo y PCR (los mismos parámetros que viejo/r0.toml).
 seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
 ploidy = 2
 
@@ -49,3 +49,8 @@ coverage = 30
 
 [reads.stutter]
 step_weights = [0.05, 0.15, 0.6, 0.2]
+
+[reads.pcr]
+duplicate_fraction = 0.1
+cycles = 10
+efficiency = 0.9

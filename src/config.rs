@@ -38,6 +38,16 @@
 //! step_weights = [0.05, 0.15, 0.6, 0.2]  # obligatorio: pasos −3, −2, −1 y +1
 //! # rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]  # por omisión
 //!
+//! [reads.pcr]                          # opcional: familias de duplicados
+//! duplicate_fraction = 0.1             # obligatorio: en [0, 1)
+//! cycles = 10                          # obligatorio: de 1 a 30
+//! efficiency = 0.9                     # obligatorio: en (0, 1]
+//! early_cycles = 3                     # por omisión (o cycles, si son menos)
+//! gc_curve = [[0.0, 1.0], [1.0, 1.0]]  # por omisión, neutra: [GC, eficiencia]
+//! # homopolymer_pcr_fold = 2.5         # de 1 a 37; exige [reads.stutter]
+//! #   (por omisión, la columna de Gymrek: 0,17 = 6,3 × 0,027)
+//! # Con [reads.stutter], el tartamudeo clonal se hereda dentro de la familia.
+//!
 //! [output]
 //! haplotypes = false
 //! ```
@@ -56,6 +66,10 @@ use crate::matrix::{
 };
 use crate::microsatellite::{
     DEFAULT_EXPANSION_BIAS, MAX_MEAN_STEPS, SLIPPAGE_LIMITATIONS, Slippage,
+};
+use crate::pcr::{
+    CLONAL_COARSE_REASON, CLONAL_FORMULA, CLONAL_STUTTER_ALGORITHM, GC_MAX_ATTEMPTS, GcCurve,
+    INVERSION_METHOD, MAX_FAMILY_SIZE, PCR_ALGORITHM, PcrModel,
 };
 use crate::planting::{PLANTING_MARGIN, PlantedMotif, check_table, layout};
 use crate::reads::{InsertModel, ReadProfile};
@@ -194,6 +208,18 @@ struct RawReads {
     insert_max: Option<usize>,
     errors: Option<bool>,
     stutter: Option<RawStutter>,
+    pcr: Option<RawPcr>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPcr {
+    duplicate_fraction: f64,
+    cycles: u32,
+    efficiency: f64,
+    early_cycles: Option<u32>,
+    gc_curve: Option<Vec<(f64, f64)>>,
+    homopolymer_pcr_fold: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -261,6 +287,7 @@ pub struct ReadsConfig {
     pub profile: ReadProfile,
     pub errors: bool,
     pub stutter: Option<StutterModel>,
+    pub pcr: Option<PcrModel>,
 }
 
 /// La sección de microsatélites: detección, deslizamiento y plantado.
@@ -418,6 +445,7 @@ impl Scenario {
                     "step_weights": s.step_weights,
                     "rates_by_motif_length": s.rates,
                 })),
+                "pcr": r.pcr.as_ref().map(|p| pcr_json(p, r.stutter.is_some())),
             })),
             "microsatellites": self.microsatellites.as_ref().map(|m| json!({
                 "min_copies": m.criteria.min_copies,
@@ -451,6 +479,34 @@ impl Scenario {
             })
             .collect()
     }
+}
+
+/// Los parámetros efectivos de la PCR; el tartamudeo clonal solo con
+/// tartamudeo.
+fn pcr_json(pcr: &PcrModel, stutter: bool) -> Value {
+    json!({
+        "algorithm": PCR_ALGORITHM,
+        "duplicate_fraction_requested": pcr.duplicate_fraction,
+        "mean_pairs_per_molecule": pcr.mean_pairs_per_molecule,
+        "inversion_method": INVERSION_METHOD,
+        "cycles": pcr.cycles,
+        "efficiency": pcr.efficiency,
+        "early_cycles": pcr.early_cycles,
+        "max_family_size": MAX_FAMILY_SIZE,
+        "gc_curve": pcr.gc_curve.knots,
+        "gc_max_attempts": GC_MAX_ATTEMPTS,
+        "clonal_stutter": stutter.then(|| json!({
+            "algorithm": CLONAL_STUTTER_ALGORITHM,
+            "formula": CLONAL_FORMULA,
+            "homopolymer_pcr_fold": pcr.homopolymer_fold,
+            "with_pcr_fractions": pcr.with_pcr,
+            "with_pcr_fractions_source": "Gymrek (2016), table 1, CC BY 4.0",
+            "without_pcr_fractions": PCR_FREE_RATES,
+            "per_cycle_probability_at_reference_length": pcr.per_cycle_at_reference(),
+            "coarse": true,
+            "coarse_reason": CLONAL_COARSE_REASON,
+        })),
+    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -894,6 +950,10 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
     if insert.min < read_length || insert.min > insert.max {
         return error("[reads] hace falta read_length ≤ insert_min ≤ insert_max");
     }
+    let pcr = raw.pcr.map(parse_pcr).transpose()?;
+    if pcr.as_ref().is_some_and(|p| p.homopolymer_fold.is_some()) && raw.stutter.is_none() {
+        return error("[reads.pcr] homopolymer_pcr_fold necesita la sección [reads.stutter]");
+    }
     Ok(ReadsConfig {
         coverage: raw.coverage,
         profile: ReadProfile {
@@ -903,7 +963,23 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
         },
         errors: raw.errors.unwrap_or(true),
         stutter: raw.stutter.map(parse_stutter).transpose()?,
+        pcr,
     })
+}
+
+fn parse_pcr(raw: RawPcr) -> Result<PcrModel, String> {
+    let gc_curve = match raw.gc_curve {
+        None => GcCurve::default(),
+        Some(knots) => GcCurve::new(knots)?,
+    };
+    PcrModel::new(
+        raw.duplicate_fraction,
+        raw.cycles,
+        raw.efficiency,
+        raw.early_cycles,
+        gc_curve,
+        raw.homopolymer_pcr_fold,
+    )
 }
 
 #[cfg(test)]
@@ -1002,5 +1078,51 @@ mod tests {
                 tsv: PathBuf::from("/x/s.tsv")
             }
         );
+    }
+
+    /// `[reads.pcr]`: valores por omisión, dominios y el multiplicador de
+    /// homopolímeros solo con tartamudeo (caso límite 46: de 1 a 37).
+    #[test]
+    fn the_pcr_section_is_validated() {
+        let reads = "[reads]\ncoverage = 5\n[reads.pcr]\nduplicate_fraction = 0.1\ncycles = 10\nefficiency = 0.9\n";
+        let micro = "[microsatellites]\nmean_steps = 1.0\n";
+        let stutter = "[reads.stutter]\nstep_weights = [0.05, 0.15, 0.6, 0.2]\n";
+        let parse = |extra: &str| Scenario::parse(&format!("{MINIMAL}{extra}"), Path::new("/x"));
+        let scenario = parse(reads).unwrap();
+        let pcr = scenario.reads.unwrap().pcr.unwrap();
+        assert_eq!(pcr.early_cycles, 3);
+        assert!(pcr.gc_curve.is_neutral());
+        assert_eq!(pcr.homopolymer_fold, None);
+        let fold = |value: &str| {
+            parse(&format!(
+                "{micro}{}homopolymer_pcr_fold = {value}\n{stutter}",
+                reads
+            ))
+        };
+        assert!(fold("1.0").is_ok());
+        assert!(fold("37.0").is_ok());
+        for bad in ["0.99", "37.5"] {
+            assert!(
+                fold(bad).unwrap_err().contains("homopolymer_pcr_fold"),
+                "{bad}"
+            );
+        }
+        let without_stutter = parse(&format!("{reads}homopolymer_pcr_fold = 2.0\n")).unwrap_err();
+        assert!(
+            without_stutter.contains("[reads.stutter]"),
+            "{without_stutter}"
+        );
+        for (extra, expected) in [
+            ("early_cycles = 7\n", "early_cycles"),
+            ("gc_curve = [[0.5, 1.0]]\n", "gc_curve"),
+            ("max_family_size = 3\n", "max_family_size"),
+        ] {
+            let error = parse(&format!("{reads}{extra}")).unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        let error = parse(&reads.replace("0.1", "0.99")).unwrap_err();
+        assert!(error.contains("no es alcanzable"), "{error}");
+        let error = parse(&reads.replace("cycles = 10\n", "")).unwrap_err();
+        assert!(error.contains("cycles"), "{error}");
     }
 }

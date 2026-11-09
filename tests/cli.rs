@@ -64,8 +64,8 @@ size = 3
 frequencies = { model = "uniform", min = 0.1, max = 0.5 }
 "#;
 
-/// Como `SMALL` pero con lecturas y haplotipos, para que la comparación
-/// entre `gps batch` y `gps run` los cubra.
+/// Como `SMALL` pero con lecturas, tartamudeo, PCR y haplotipos, para que
+/// la comparación entre `gps batch` y `gps run` los cubra.
 const BATCH: &str = r#"
 [reference]
 sequences = [{ id = "chr1", length = 5000 }]
@@ -87,6 +87,11 @@ coverage = 3.0
 [reads.stutter]
 step_weights = [0.05, 0.15, 0.6, 0.2]
 rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+[reads.pcr]
+duplicate_fraction = 0.3
+cycles = 10
+efficiency = 0.9
+gc_curve = [[0.0, 0.6], [0.5, 1.0], [1.0, 0.6]]
 [output]
 haplotypes = true
 "#;
@@ -235,8 +240,13 @@ fn batch_runs_one_scenario_per_seed() {
         &dir.join("batch").join(seeds[1]).join("truth.vcf.gz"),
     ));
     assert_ne!(first, second);
-    // La configuración del lote lleva microsatélites y tartamudeo: el lote y
-    // `gps run` coinciden también en ellos.
+    // La configuración del lote lleva microsatélites, tartamudeo y PCR: el
+    // lote y `gps run` coinciden también en ellos.
+    let scenario: serde_json::Value = serde_json::from_slice(
+        &fs::read(dir.join("batch").join(seeds[0]).join("scenario.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(scenario["counts"]["pcr_duplicates"].as_u64().unwrap() > 0);
     assert!(
         first.iter().any(|record| record.contains("RUS=")),
         "{first:?}"

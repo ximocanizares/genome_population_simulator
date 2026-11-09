@@ -9,6 +9,7 @@ pub mod detection;
 pub mod individual;
 pub mod matrix;
 pub mod microsatellite;
+pub mod pcr;
 pub mod planting;
 pub mod reads;
 pub mod reference;
@@ -46,5 +47,14 @@ Salida de un escenario:
                                copia y secuencia, «individuo#copia#secuencia»
   reads/<individuo>_R1.fastq.gz, _R2.fastq.gz   con [reads]; cada nombre es
       individuo:copia:secuencia:inicio_R1:hebra_R1:inicio_R2:hebra_R2:pareja,
-      con los inicios en base 1 sobre el haplotipo
+      con los inicios en base 1 sobre el haplotipo: 8 campos sin PCR; con
+      [reads.pcr], 9: el noveno es la familia de duplicados (el número de su
+      primera pareja)
+
+Tartamudeo: sin [reads.stutter] no hay tartamudeo de ninguna clase, tampoco
+con [reads.pcr]; con los dos, el de base y el clonal heredado en la familia.
+En scenario.json, counts.pcr.clonal_lineage_slips cuenta los resbalones de la
+genealogía (por copia, ciclo y tracto, se escriban o no) y
+clonal_net_steps_written los pasos netos escritos (por pareja y tracto): no
+son comparables.
 ";
