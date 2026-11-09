@@ -90,21 +90,37 @@
 
 ## 5. Microsatélites
 
-- **F1-SSR-01 (E2).** Los microsatélites se **detectan** sobre la referencia
-  final (simulada, con o sin plantado, o suministrada): motivo de 1 a 6 pb,
-  mínimo de copias por longitud de motivo `[8, 6, 6, 6, 5, 4]` y tope de 200
-  unidades, configurables. *Origen:* REQ-REF-38; DTC-103. **Limitación de
-  E2:** solo se detectan tractos puros; un microsatélite con una interrupción
-  sale partido en sus trozos puros, o no sale si no llegan al mínimo. En 960 kb
-  de tomate, 8 de 335 loci que llama `pvc` salen partidos. Se corrige en una
-  entrega pequeña tras E2 que adapta el detector de `pvc` (decidido por el
-  responsable el 9/11/2026).
+- **F1-SSR-01 (E2; detector de `pvc` desde E2b).** Los microsatélites se
+  **detectan** sobre la referencia final (simulada, con o sin plantado, o
+  suministrada) con el algoritmo de `pvc repeat-catalog`
+  (`~/devel/join_per_sample_vcfs/src/tandem_repeat.rs`): comparación de cada
+  base con la de un motivo atrás, segmentos de puntuación máxima (acierto +2,
+  fallo −7), corte donde cambia el motivo, y pureza mínima 0,8 medida en fase
+  fija; motivo de 1 a 6 pb, mínimo de copias por longitud de motivo
+  `[8, 6, 6, 6, 5, 4]` y tope de 200 unidades, configurables. Una interrupción
+  por sustitución queda dentro del tracto; una por inserción desplaza la fase,
+  baja la pureza y el tramo deja de ser microsatélite, como en el llamador de
+  `pvc`. Dos microsatélites a menos de 15 pb **no** se agrupan en un registro
+  (`pvc` sí lo hace; los comparadores de haplotipos resuelven la diferencia).
+  Decidido por el responsable el 9/11/2026. **Tractos que se pisan**
+  (decidido el 9/11/2026): se acepta primero el de más bases en fase con su
+  motivo; el otro se recorta en como mucho una copia de su motivo y se
+  vuelve a juzgar; si así deja de pasar, se recorta en su lugar el aceptado
+  en como mucho una copia del suyo y, si pasan los dos, se quedan ambos sin
+  solaparse (`A×8` seguido de `(AT)×7` que empieza en su última `A` da los
+  dos); si no, se queda solo el aceptado. Tampoco se agrupan. *Origen:*
+  REQ-REF-38; DTC-103.
+  **Hasta E2b** solo se detectaban tractos puros (en 960 kb de tomate, 8 de
+  335 loci de `pvc` salían partidos).
 - **F1-SSR-02 (E2).** Un tracto necesita una base A, C, G o T a cada lado
   (nunca una N ni el borde de la secuencia). *Origen:* DTC-103.
 - **F1-SSR-03 (E2).** Los alelos de cada locus salen por **deslizamiento
   escalonado**: un linaje por copia con un número de pasos de Poisson, cada
   paso de una unidad, con sesgo de expansión; en el borde (una unidad o el
-  tope) el linaje se detiene. *Origen:* REQ-IND-66/67; DTC-094, DTC-095.
+  tope) el linaje se detiene. En un tracto con interrupciones, las unidades
+  se añaden o quitan en su **tirada pura más larga** (la de la izquierda si
+  empatan), y `RUC` es la longitud del alelo entre la del motivo, decimal si
+  no es entera (decidido el 9/11/2026). *Origen:* REQ-IND-66/67; DTC-094, DTC-095.
 - **F1-SSR-04 (E2).** El azar de cada locus depende de su identidad, no de su
   orden: añadir un locus no cambia los demás. *Origen:* DTC-096.
 - **F1-SSR-05 (E2).** Un SNV de la matriz que toca un tracto y cabe en él se

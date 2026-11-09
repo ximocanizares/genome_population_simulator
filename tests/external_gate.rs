@@ -229,13 +229,31 @@ struct GateCounts {
     compared: usize,
     repeats: usize,
     trimmed: usize,
-    /// Si `norm` sacó los registros en otro orden.
-    reordered: bool,
+    /// Cuántas veces `norm` sacó un registro antes que el anterior.
+    reordered: usize,
+}
+
+/// Los registros que devuelve `norm`, por el número que la puerta escribió
+/// en `ID` (y con `ID` vuelto a `.`), y los números en el orden de salida.
+fn pair_by_number(normalized: &str) -> (BTreeMap<String, String>, Vec<usize>) {
+    let mut by_number: BTreeMap<String, String> = BTreeMap::new();
+    let mut order = Vec::new();
+    for record in vcf_records(normalized) {
+        let mut fields: Vec<&str> = record.split('\t').collect();
+        let id = fields[2].to_owned();
+        order.push(id[1..].parse::<usize>().unwrap());
+        fields[2] = ".";
+        assert!(
+            by_number.insert(id, fields.join("\t")).is_none(),
+            "{record}"
+        );
+    }
+    (by_number, order)
 }
 
 /// Las comprobaciones sobre una salida. Devuelve cuántos registros, cuántas
 /// comparaciones de haplotipo, cuántos registros de microsatélite, cuántos
-/// de ellos recortó `norm` y si los reordenó.
+/// de ellos recortó `norm` y cuántas veces los reordenó.
 fn gate(out: &Path, ploidy: usize) -> GateCounts {
     let truth = out.join("truth.vcf.gz");
     let reference = out.join("reference.fa");
@@ -281,18 +299,7 @@ fn gate(out: &Path, ploidy: usize) -> GateCounts {
         "{}",
         String::from_utf8_lossy(&norm.stderr)
     );
-    let mut by_number: BTreeMap<String, String> = BTreeMap::new();
-    let mut order = Vec::new();
-    for record in vcf_records(&fs::read_to_string(&normalized).unwrap()) {
-        let mut fields: Vec<&str> = record.split('\t').collect();
-        let id = fields[2].to_owned();
-        order.push(id[1..].parse::<usize>().unwrap());
-        fields[2] = ".";
-        assert!(
-            by_number.insert(id, fields.join("\t")).is_none(),
-            "{record}"
-        );
-    }
+    let (by_number, order) = pair_by_number(&fs::read_to_string(&normalized).unwrap());
     assert_eq!(by_number.len(), records.len());
     let (mut repeats, mut trimmed) = (0, 0);
     for (number, original) in records.iter().enumerate() {
@@ -371,7 +378,7 @@ fn gate(out: &Path, ploidy: usize) -> GateCounts {
         compared,
         repeats,
         trimmed,
-        reordered: order.windows(2).any(|pair| pair[0] > pair[1]),
+        reordered: order.windows(2).filter(|pair| pair[0] > pair[1]).count(),
     }
 }
 
@@ -824,11 +831,14 @@ fn the_gate_rejects_trimmed_microsatellite_records() {
     assert!(result.is_err(), "the gate accepted trimmed records");
 }
 
-/// Menor m-1 de la revisión: `bcftools norm` puede **reordenar** registros
-/// (aquí, con ploidía 1, un registro fundido en 5803 que `norm` lleva a 5800,
-/// delante de un SNP en 5801). La puerta empareja por el número que escribe
-/// en `ID` y no por el orden, así que no da un falso fallo; la prueba exige
-/// que el reordenamiento haya ocurrido.
+/// Menor m-1 de la revisión: `bcftools norm` puede **reordenar** registros,
+/// y la puerta los empareja por el número que escribe en `ID`, no por el
+/// orden de salida. Con esta semilla (hallada por el revisor de la entrega
+/// 2b), un registro de microsatélite `AGATT` en 6258 cuyo tracto empieza
+/// tras un recorte de `minimal_trim` es llevado por `norm` a 6255, delante
+/// del SNP de 6257. La prueba exige que la reordenación ocurra, así que no
+/// pasa en vacío; muere si la puerta empareja por posición (el SNP se
+/// compararía con el microsatélite y `norm` «lo habría cambiado»).
 #[test]
 fn records_reordered_by_norm_are_paired_by_number() {
     check_versions();
@@ -836,7 +846,7 @@ fn records_reordered_by_norm_are_paired_by_number() {
     fs::write(
         dir.join("config.toml"),
         r#"
-        seed = "dc53f7f80bc87da75197043c506380b1ff573061d909682108e33a3ef801d1c7"
+        seed = "0000000000000000000000000000000000000000000000000000000000431e21"
         ploidy = 1
         [reference]
         composition = { A = 0.45, C = 0.05, G = 0.05, T = 0.45 }
@@ -868,6 +878,20 @@ fn records_reordered_by_norm_are_paired_by_number() {
     let out = dir.join("out");
     run_ok(&dir.join("config.toml"), &out, 2);
     let counts = gate(&out, 1);
-    assert!(counts.reordered);
+    assert!(counts.reordered > 0);
     assert!(counts.repeats > 20, "{}", counts.repeats);
+}
+
+/// El emparejamiento por número, sin ejecutar nada: una salida de `norm`
+/// escrita a mano en otro orden. Muere si se empareja por posición.
+#[test]
+fn pair_by_number_pairs_records_out_of_order() {
+    let normalized = "##fileformat=VCFv4.2\n\
+                      c1\t5800\tr1\tAT\tA\t.\tPASS\t.\n\
+                      c1\t5801\tr0\tG\tC\t.\tPASS\t.\n";
+    let (by_number, order) = pair_by_number(normalized);
+    assert_eq!(order, [1, 0]);
+    assert!(order.windows(2).any(|pair| pair[0] > pair[1]));
+    assert_eq!(by_number["r0"], "c1\t5801\t.\tG\tC\t.\tPASS\t.");
+    assert_eq!(by_number["r1"], "c1\t5800\t.\tAT\tA\t.\tPASS\t.");
 }

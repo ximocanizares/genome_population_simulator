@@ -54,15 +54,17 @@ fn info(field: &str) -> BTreeMap<&str, Vec<&str>> {
         .collect()
 }
 
-/// Puerta propia de la entrega 2: **las copias del motivo en el haplotipo
-/// son `RUC`**. Para cada registro de un solo microsatélite (ancla y tracto
-/// puro en `REF`) y cada copia, se sitúa el alelo en el FASTA de haplotipo
-/// (desplazado por los registros anteriores de esa copia) y se cuentan las
-/// bases que siguen el motivo `RUS` en fase desde la base tras el ancla, sin
-/// pasar del alelo; entre `RUL` es el número de copias, que debe ser el `RUC`
-/// del alelo (o el del tracto de la referencia, para `GT = 0`). Los alelos
-/// impuros (un SNV absorbido) se saltan: su `RUC` cuenta el tracto entero y
-/// no una tirada.
+/// Puerta propia de la entrega 2: **`RUC` es la longitud del alelo en el
+/// haplotipo entre la del motivo** (F1-SSR-03, decisión del 9/11/2026). Para
+/// cada registro de un solo microsatélite y cada copia, se sitúa el alelo en
+/// el FASTA de haplotipo (desplazado por los registros anteriores de esa
+/// copia): las bases tras el ancla hasta el final del alelo, entre `RUL`, son
+/// su `RUC` (o el del tracto de la referencia, para `GT = 0`), decimal si no
+/// es entera. La única aserción por alelo es esa. Los alelos impuros (un
+/// SNV absorbido o una interrupción de la referencia: no todas sus bases
+/// siguen el motivo `RUS` en fase) se comprueban igual, y la prueba exige que
+/// haya más de 10: son los que la hacen morir contra un `RUC` que cuente solo
+/// las unidades puras; con un alelo puro las dos cuentas coinciden.
 #[test]
 fn motif_copies_in_the_haplotype_equal_ruc() {
     let dir = workdir("ms_units");
@@ -86,6 +88,7 @@ fn motif_copies_in_the_haplotype_equal_ruc() {
     let records = vcf_records(&text);
     let mut checked = 0;
     let mut changed = 0;
+    let mut impure = 0;
     for (index, sample) in samples.iter().enumerate() {
         let haplotypes = sequences(&out.join("haplotypes").join(format!("{sample}.fa")));
         for copy in 0..2 {
@@ -110,16 +113,7 @@ fn motif_copies_in_the_haplotype_equal_ruc() {
                 let Some(motif) = fields.get("RUS").map(|m| m[0].as_bytes()) else {
                     continue;
                 };
-                let pure = |allele: &[u8]| {
-                    allele[1..]
-                        .iter()
-                        .enumerate()
-                        .all(|(i, base)| *base == motif[i % motif.len()])
-                };
-                if fields["RN"].iter().any(|rn| *rn != "1")
-                    || !pure(reference_allele)
-                    || !pure(allele)
-                {
+                if fields["RN"].iter().any(|rn| *rn != "1") {
                     continue;
                 }
                 assert_eq!(&reference[f[0]][pos..pos + 1], &reference_allele[..1]);
@@ -128,18 +122,28 @@ fn motif_copies_in_the_haplotype_equal_ruc() {
                 } else {
                     fields["RUC"][gt - 1].parse().unwrap()
                 };
-                let run = hap[at + 1..at + allele.len()]
+                let tract = &hap[at + 1..at + allele.len()];
+                assert_eq!(
+                    tract.len() as f64 / motif.len() as f64,
+                    expected,
+                    "{record}"
+                );
+                let run = tract
                     .iter()
                     .enumerate()
                     .take_while(|(i, base)| **base == motif[i % motif.len()])
                     .count();
-                assert_eq!(run as f64 / motif.len() as f64, expected, "{record}");
+                // Solo cuenta los alelos impuros; no es una aserción.
+                impure += usize::from(run < tract.len());
                 checked += 1;
                 changed += usize::from(gt > 0);
             }
         }
     }
-    assert!(checked > 300 && changed > 100, "{checked} {changed}");
+    assert!(
+        checked > 300 && changed > 100 && impure > 10,
+        "{checked} {changed} {impure}"
+    );
 }
 
 /// Caso límite 38 de punta a punta: añadir un microsatélite antes (aquí, un

@@ -21,10 +21,15 @@
 //! **Abanico (F1-SSR-03, DTC-094, DTC-095).** Tantos linajes como copias
 //! haplotípicas tiene el escenario; cada uno parte del tracto de la referencia
 //! y da un número de pasos de Poisson de la media pedida; cada paso añade o
-//! quita una unidad en la tirada (el tracto es puro: la tirada es el tracto)
-//! con el sesgo de expansión. **En el borde el linaje se detiene**: si una
-//! contracción dejaría menos de una unidad completa o una expansión pasaría
-//! del tope, el paso no se aplica, no gasta azar y los que quedan tampoco
+//! quita una unidad, con el sesgo de expansión, en la **tirada pura más
+//! larga** del tracto de la referencia (la tirada ininterrumpida del motivo
+//! con más unidades completas, la de la izquierda si empatan; en un tracto
+//! puro, el tracto entero): las unidades se ganan o se pierden al principio
+//! de esa tirada, y las interrupciones del tracto quedan como están
+//! (F1-SSR-03, decisión del 9/11/2026). **En el borde el linaje se
+//! detiene**: si una contracción dejaría la tirada sin ninguna unidad
+//! completa o una expansión llevaría el tracto más allá del tope de
+//! unidades, el paso no se aplica, no gasta azar y los que quedan tampoco
 //! (caso límite 35). La frecuencia de cada alelo es la proporción de linajes
 //! que acaban en él.
 //!
@@ -51,6 +56,7 @@ use crate::individual::draw_copies;
 use crate::matrix::{Categorical, FREQUENCY_SUM_TOLERANCE, Matrix, Site, SiteKind};
 use crate::reference::Reference;
 use crate::rng::{LocalRng, RootSeed, WordSource, bernoulli, poisson};
+use crate::stutter::longest_run;
 
 /// Techo de la media de pasos por linaje (DTC-095): por encima la media ya no
 /// cambia el resultado, solo el coste.
@@ -163,17 +169,19 @@ fn absorbed_allele(bases: &[u8], tract: &Tract, site: &Site) -> Vec<u8> {
     allele
 }
 
-/// **Abanico de un tracto puro**: lo que cada linaje cambia en unidades
-/// (positivo, expansión) y cuántos linajes acaban en cada cambio.
+/// **Abanico de un tracto**: lo que cada linaje cambia en unidades
+/// (positivo, expansión) y cuántos linajes acaban en cada cambio. `run_units`
+/// son las unidades completas de la tirada pura más larga, la que desliza.
 fn slippage_fan(
     rng: &mut impl WordSource,
     tract: &Tract,
+    run_units: usize,
     max_units: usize,
     slippage: Slippage,
     lineages: u64,
     report: &mut RepeatReport,
 ) -> Result<BTreeMap<i64, u64>, String> {
-    let complete = (tract.len() / tract.motif.len()) as i64;
+    let complete = run_units as i64;
     let units = tract.units();
     let mut fan = BTreeMap::new();
     for _ in 0..lineages {
@@ -200,16 +208,20 @@ fn slippage_fan(
     Ok(fan)
 }
 
-/// El alelo de un tracto puro con `delta` unidades de más o de menos, ganadas
-/// o perdidas al principio de la tirada.
-fn stepped(tract_bases: &[u8], period: usize, delta: i64) -> Vec<u8> {
+/// El alelo de un tracto con `delta` unidades de más o de menos, ganadas o
+/// perdidas al principio de la tirada que empieza en `run_start`.
+fn stepped(tract_bases: &[u8], period: usize, run_start: usize, delta: i64) -> Vec<u8> {
+    let mut allele = tract_bases[..run_start].to_vec();
     if delta >= 0 {
-        let mut allele = tract_bases[..period].repeat(delta as usize);
-        allele.extend_from_slice(tract_bases);
-        allele
+        for _ in 0..delta {
+            allele.extend_from_slice(&tract_bases[run_start..run_start + period]);
+        }
+        allele.extend_from_slice(&tract_bases[run_start..]);
     } else {
-        tract_bases[delta.unsigned_abs() as usize * period..].to_vec()
+        allele
+            .extend_from_slice(&tract_bases[run_start + delta.unsigned_abs() as usize * period..]);
     }
+    allele
 }
 
 /// Lo que deja la clasificación: la matriz sin los loci absorbidos, los
@@ -324,12 +336,24 @@ pub fn classify(
             String::from_utf8_lossy(&tract.motif)
         );
         let mut rng: LocalRng = seed.stream("slippage", &[&id]);
-        let fan = slippage_fan(&mut rng, &tract, max_units, slippage, lineages, &mut report)?;
+        // Todo tracto detectado empieza por dos copias de su motivo
+        // (`detection::minimal_trim`): tiene al menos una tirada.
+        let (run_start, run_units) = longest_run(&reference_allele, &tract.motif)
+            .expect("a detected tract starts with two copies of its motif");
+        let fan = slippage_fan(
+            &mut rng,
+            &tract,
+            run_units,
+            max_units,
+            slippage,
+            lineages,
+            &mut report,
+        )?;
         let period = tract.motif.len();
         // Manda la matriz: el alelo del abanico que repite uno absorbido sale.
         let fan: Vec<(Vec<u8>, u64)> = fan
             .into_iter()
-            .map(|(delta, count)| (stepped(&reference_allele, period, delta), count))
+            .map(|(delta, count)| (stepped(&reference_allele, period, run_start, delta), count))
             .filter(|(allele, _)| !matrix_alleles.iter().any(|(other, _)| other == allele))
             .collect();
         let mut alleles: Vec<Vec<u8>> = fan
@@ -656,7 +680,7 @@ mod tests {
         };
         let mut report = RepeatReport::default();
         let mut rng = RootSeed::from_bytes([3; 32]).stream("t", &[]);
-        let fan = slippage_fan(&mut rng, &tract, 12, slippage, 2000, &mut report).unwrap();
+        let fan = slippage_fan(&mut rng, &tract, 12, 12, slippage, 2000, &mut report).unwrap();
         assert_eq!(fan.keys().copied().collect::<Vec<_>>(), [0]);
         assert_eq!(report.applied_steps, 0);
         assert_eq!(report.unapplied_steps, report.drawn_steps);
@@ -664,7 +688,7 @@ mod tests {
         // Con más tope, el sesgo decide: hay expansiones y contracciones, más
         // de las primeras.
         let mut report = RepeatReport::default();
-        let fan = slippage_fan(&mut rng, &tract, 200, slippage, 2000, &mut report).unwrap();
+        let fan = slippage_fan(&mut rng, &tract, 12, 200, slippage, 2000, &mut report).unwrap();
         let up: u64 = fan.iter().filter(|(d, _)| **d > 0).map(|(_, c)| c).sum();
         let down: u64 = fan.iter().filter(|(d, _)| **d < 0).map(|(_, c)| c).sum();
         assert!(up > 2 * down && down > 50, "{fan:?}");
@@ -674,9 +698,103 @@ mod tests {
             ..tract.clone()
         };
         let mut report = RepeatReport::default();
-        let fan = slippage_fan(&mut rng, &short, 200, slippage, 2000, &mut report).unwrap();
+        let fan = slippage_fan(&mut rng, &short, 2, 200, slippage, 2000, &mut report).unwrap();
         assert!(fan.keys().all(|delta| *delta >= -1), "{fan:?}");
         assert!(report.unapplied_steps > 0);
+    }
+
+    /// Los alelos del abanico de `TTG core TTGC`, con el tope `max_units`
+    /// (el tracto detectado debe ser `core` entero). El de la referencia va
+    /// primero.
+    fn fan_alleles(core: &[u8], slippage: Slippage, max_units: usize) -> Vec<Vec<u8>> {
+        let mut bases = b"TTG".to_vec();
+        bases.extend_from_slice(core);
+        bases.extend_from_slice(b"TTGC");
+        let reference = reference_of(&bases);
+        let tracts = detect(&reference, &Criteria::default());
+        assert_eq!(
+            tracts.iter().map(|t| (t.start, t.end)).collect::<Vec<_>>(),
+            [(3, 3 + core.len())]
+        );
+        let matrix = build(Vec::new(), &reference, false).unwrap();
+        let out = classify(
+            tracts,
+            matrix,
+            &reference,
+            RootSeed::from_bytes([42; 32]),
+            slippage,
+            max_units,
+            400,
+            1,
+        )
+        .unwrap();
+        out.repeats[0].alleles.clone()
+    }
+
+    /// F1-SSR-03 en un tracto con una interrupción: `(CA)×5 TA (CA)×8`. Su
+    /// tirada pura más larga es la de la derecha (`A(CA)×8`, 8 unidades,
+    /// desde la `A` que sigue a la `T`); con sesgo 1 cada alelo gana unidades
+    /// **en ella** y el resto del tracto queda igual. Muere si las unidades
+    /// se añaden al principio del tracto (la primera tirada).
+    #[test]
+    fn slippage_acts_on_the_longest_pure_run() {
+        let core = format!("{}TA{}", "CA".repeat(5), "CA".repeat(8)).into_bytes();
+        let slippage = Slippage {
+            mean_steps: 2.0,
+            expansion_bias: 1.0,
+        };
+        let alleles = fan_alleles(&core, slippage, 200);
+        assert_eq!(alleles[0], core);
+        assert!(alleles.len() > 2, "{alleles:?}");
+        for allele in &alleles[1..] {
+            let gained = (allele.len() - core.len()) / 2;
+            let mut expected = core[..11].to_vec();
+            expected.extend_from_slice(&b"AC".repeat(gained));
+            expected.extend_from_slice(&core[11..]);
+            assert_eq!(*allele, expected);
+        }
+    }
+
+    /// Con dos tiradas igual de largas (`(CA)×6 TA (CA)×6`: 6 unidades a cada
+    /// lado), desliza la de la izquierda. Muere si el empate se resuelve a la
+    /// derecha.
+    #[test]
+    fn slippage_breaks_a_tie_between_runs_to_the_left() {
+        let core = format!("{}TA{}", "CA".repeat(6), "CA".repeat(6)).into_bytes();
+        let slippage = Slippage {
+            mean_steps: 2.0,
+            expansion_bias: 1.0,
+        };
+        let alleles = fan_alleles(&core, slippage, 200);
+        assert!(alleles.len() > 2, "{alleles:?}");
+        for allele in &alleles[1..] {
+            let mut expected = b"CA".repeat((allele.len() - core.len()) / 2);
+            expected.extend_from_slice(&core);
+            assert_eq!(*allele, expected);
+        }
+    }
+
+    /// Caso límite 35 en un tracto con interrupciones (`(CA)×6 TA (CA)×6`,
+    /// 13 unidades, tirada más larga de 6): el suelo es **la tirada** con una
+    /// unidad (el alelo más corto pierde 5 unidades, 16 bases) y el tope es
+    /// **el tracto** (con tope 15 gana como mucho 2 unidades, 30 bases).
+    /// Muere si el suelo se mide en el tracto (perdería hasta 12 unidades) o
+    /// el tope en la tirada (ganaría hasta 9).
+    #[test]
+    fn the_slippage_border_is_the_run_below_and_the_tract_above() {
+        let core = format!("{}TA{}", "CA".repeat(6), "CA".repeat(6)).into_bytes();
+        let shrinking = Slippage {
+            mean_steps: 30.0,
+            expansion_bias: 0.0,
+        };
+        let alleles = fan_alleles(&core, shrinking, 200);
+        assert_eq!(alleles.iter().map(Vec::len).min(), Some(16), "{alleles:?}");
+        let growing = Slippage {
+            mean_steps: 30.0,
+            expansion_bias: 1.0,
+        };
+        let alleles = fan_alleles(&core, growing, 15);
+        assert_eq!(alleles.iter().map(Vec::len).max(), Some(30), "{alleles:?}");
     }
 
     /// El abanico sigue la media de pasos: sin borde a la vista, con sesgo
@@ -695,7 +813,7 @@ mod tests {
         };
         let mut report = RepeatReport::default();
         let mut rng = RootSeed::from_bytes([4; 32]).stream("t", &[]);
-        let fan = slippage_fan(&mut rng, &tract, 200, slippage, 20_000, &mut report).unwrap();
+        let fan = slippage_fan(&mut rng, &tract, 30, 200, slippage, 20_000, &mut report).unwrap();
         let variance: f64 = fan
             .iter()
             .map(|(delta, count)| (*delta as f64).powi(2) * *count as f64)

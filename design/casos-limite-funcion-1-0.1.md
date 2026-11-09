@@ -44,7 +44,7 @@
 | 15 | **Deleciones que se pisan** entre copias distintas: fusión transitiva (A pisa B, B pisa C → un registro); lo solo adyacente no se funde | T:141 (DTC-064); E:5253 (REQ-VER-45) |
 | 16 | El registro fundido se normaliza entero y puede pisar a un vecino: se repite hasta que ninguno pise a otro | T:141 |
 | 17 | Una inserción salía dos veces al anclar un *indel* vecino (la ventana ganaba una base) | T:141 (nota del 02/10/2026) |
-| 18 | **Inserción justo antes del ancla de una deleción** en la misma copia (`399 G>GCCA` y `400 TACGGA>T`, dos sitios adyacentes de la matriz): el programa viejo los publicaba fundidos en `400 TACGGA>CCAT`. Puede darse ya en la entrega 1: se conserva la conducta vieja (un registro) salvo que el responsable decida otra | D:5850 (DT-066) |
+| 18 | **Inserción justo antes del ancla de una deleción** en la misma copia (`399 G>GCCA` y `400 TACGGA>T`, dos sitios adyacentes de la matriz): el programa viejo los publicaba fundidos en `400 TACGGA>CCAT`. Puede darse ya en la entrega 1: se conserva la conducta vieja (un registro), ratificado por el responsable el 9/11/2026. **Excepción con microsatélite** (aceptada el 9/11/2026): una inserción pegada antes del ancla de un registro de microsatélite sale en dos registros contiguos, porque el de microsatélite no se normaliza; `bcftools consensus` reconstruye bien cada copia | D:5850 (DT-066) |
 | 19 | **(E4 y E7)** Efecto neto nulo: inserción y deleción de la misma copia que se anulan (solo con cambios a mano o privados); la copia es la referencia y no lleva alelo alternativo | E:5141 (REQ-VER-25); D:2835 (DT-021) |
 | 20 | Alelos de haplotipos distintos en un mismo registro multialélico: `GT` conserva fase y dosis | E:4311 (REQ-REC-28); D:2702 (DT-019) |
 | 21 | Orden canónico de alelos con una inserción y una deleción en la misma ancla | T:3114; I:1552 |
@@ -62,7 +62,7 @@
 | 28 | Alelo de la matriz idéntico a uno del deslizamiento: manda la matriz; si el abanico queda vacío, completa el alelo de referencia | E:1205 (REQ-IND-66) |
 | 29 | **Dos microsatélites pegados** con ancla compartida: si una copia cambia el izquierdo, salen en un registro que no se sabía anotar | D:5876 (DT-067) |
 | 30 | Microsatélites que comparten una base de frontera (`(CA)10 A12`): se perdía uno; se recorta y se vuelve a juzgar | D:5639 (DT-061 a); M:427 |
-| 31 | Tramo corto entre dos tiras largas e interrupción que desplaza la fase: el detector no los emite (límite conocido) | D:5700 (DT-061 b) |
+| 31 | Tramo corto entre dos tiras largas e interrupción que desplaza la fase. **Desde la entrega 2b** (detector de `pvc`) ya no es un límite: un tramo corto de otro motivo dentro de una repetición se absorbe si el conjunto llega a la pureza 0,8 (`(AT)×4 A (CA)×2 (TA)×4 T` es un `AT`); si no, salen las tiras por separado; una sustitución queda dentro del tracto; una inserción desplaza la fase, baja la pureza en fase fija y el tramo deja de ser microsatélite, como en el llamador de `pvc` | D:5700 (DT-061 b) |
 | 32 | Fase del motivo al inicio (`A6 (GA)10 C` salía con motivo `AG` desde la A) | M:3034; M:398 |
 | 33 | Tractos plantados que se funden con un vecino o caen junto a una N del relleno | A:427; A:491; T:3649 (DTC-108) |
 | 34 | El tracto plantado debe estar en la referencia antes de detectar (salía relleno al azar con pureza 0,27) | D:2319 (DT-013); D:2526 (DT-016) |
@@ -117,12 +117,12 @@ la variante defectuosa en una copia aislada (informe de la entrega).
 | 27 | `microsatellite::an_insertion_on_the_border_is_absorbed`; `hand_written_microsatellite_cases_pass_the_external_gate` (`RUC=10.5`, `RB=21`) |
 | 28 | `microsatellite::a_matrix_allele_equal_to_a_fan_allele_wins_and_the_reference_fills_an_empty_fan` |
 | 29 | `hand_written_microsatellite_cases_pass_the_external_gate` (un registro con `RN=2`, aceptado por `bcftools`) |
-| 30 | `detection::microsatellites_sharing_a_boundary_base_are_both_kept`; `hand_written_microsatellite_cases_pass_the_external_gate` |
-| 31 | `detection::interrupted_tracts_are_reported_as_their_pure_pieces_only` (fija el límite: el detector solo ve tractos puros) |
-| 32 | `detection::the_motif_phase_starts_after_a_preceding_homopolymer`; `detection::the_phase_advances_only_after_a_run_of_its_period_and_while_it_passes` |
+| 30 | `detection::microsatellites_sharing_a_boundary_base_are_both_kept` (con la regla de solapes del 9/11/2026, `(CA)×10 A×7` da `(CA)×9` y `A×8`, y `(CA)×6 A×7` sigue dando solo el `(CA)×6`); `detection::an_overlap_trims_the_stronger_tract_when_the_weaker_would_fall` (`A×8` + `(AT)×7` da los dos); `detection::the_stronger_tract_loses_at_most_one_copy`; `hand_written_microsatellite_cases_pass_the_external_gate` |
+| 31 | **Desde la entrega 2b ya no es un límite** (detector de `pvc`): `detection::a_substitution_stays_inside_and_an_insertion_ends_the_tract` (la sustitución queda dentro; la inserción desplaza la fase y el tramo no es microsatélite; un tramo corto entre dos tiras de otro motivo no las une); `detection::a_short_run_of_another_motif_inside_a_repeat_is_absorbed`; `detection::a_joined_tract_below_the_purity_floor_leaves_its_pieces`; `tests/detection_pvc.rs::interruption_cases_match_the_loci_pvc_calls` (diez casos frente a `pvc`) |
+| 32 | **Cambia de significado en la entrega 2b**: la fase es la que lee `pvc` en la primera base del segmento, `detection::the_motif_phase_is_the_one_pvc_reads` (`A×6 (GA)×10 C` sale `(AG)×10` desde la última `A`, como en `pvc`). **Ratificado por el responsable el 9/11/2026.** Con `A×8` delante los dos tramos se pisan en esa `A`; con la regla de solapes del mismo día se recorta una copia del dinucleótido y salen `A×8` y `(GA)×9` |
 | 33 | `planting::fused_planted_tracts_are_covered_and_undetected_ones_are_listed` |
 | 34 | `planting::planted_tracts_are_in_the_reference_and_are_detected` |
-| 35 | `microsatellite::a_lineage_stops_at_the_border_and_does_not_bounce` |
+| 35 | `microsatellite::a_lineage_stops_at_the_border_and_does_not_bounce`; con interrupciones (entrega 2b), `microsatellite::the_slippage_border_is_the_run_below_and_the_tract_above` (el suelo es la tirada pura más larga con una unidad; el tope, el tracto) |
 | 36 | `microsatellite::inbreeding_lowers_microsatellite_heterozygosity`; de punta a punta, por población, `tests/microsatellites.rs::microsatellite_parameters_reach_the_alleles_by_population` |
 | 37 | `rng::ptrs_negative_candidate_is_rejected_and_retried_instead_of_failing` (de la entrega 1; el deslizamiento usa ese mismo Poisson) |
 | 38 | `microsatellite::adding_a_microsatellite_before_does_not_change_the_others`; de punta a punta, `tests/microsatellites.rs::adding_a_microsatellite_before_does_not_change_the_others`; el plantado, `planting::planting_randomness_is_per_window` |
@@ -131,6 +131,16 @@ la variante defectuosa en una copia aislada (informe de la entrega).
 | 44 | `stutter::the_rate_uses_the_longest_run_and_does_not_extrapolate`; `stutter::the_molecule_stutters_with_its_longest_run` |
 
 Puertas propias de la entrega 2 (sección 8 de la propuesta): unidades del
-motivo en el haplotipo = `RUC`, `tests/microsatellites.rs::motif_copies_in_the_haplotype_equal_ruc`;
+motivo en el haplotipo = `RUC`, `tests/microsatellites.rs::motif_copies_in_the_haplotype_equal_ruc`
+(desde la entrega 2b, `RUC` es la longitud del alelo entre la del motivo y
+la prueba comprueba también los alelos impuros);
 tasa de tartamudeo realizada con semilla fija, `reads::realized_stutter_rate_with_a_fixed_seed`.
+
+Entrega 2b (9 de noviembre de 2026, detector de `pvc` y deslizamiento en la
+tirada pura más larga), además: `microsatellite::slippage_acts_on_the_longest_pure_run`,
+`microsatellite::slippage_breaks_a_tie_between_runs_to_the_left`,
+`detection::abutting_repeats_of_different_motifs_are_split`,
+`detection::a_period_multiple_reading_of_the_same_tract_is_dropped` y
+`tests/detection_pvc.rs::a_tomato_stretch_matches_the_loci_pvc_calls`
+(filtro de puntuación no negativa).
 Tope de 256 alelos por microsatélite: `microsatellite::a_microsatellite_with_more_than_256_alleles_is_rejected`.

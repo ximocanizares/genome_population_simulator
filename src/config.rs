@@ -21,7 +21,7 @@
 //! frequencies = { model = "uniform", min = 0.05, max = 0.5 }
 //!
 //! [microsatellites]                    # opcional: detección y deslizamiento
-//! mean_steps = 1.0                     # media de pasos por linaje
+//! mean_steps = 1.0                     # obligatorio: media de pasos por linaje
 //! expansion_bias = 0.5                 # por omisión
 //! min_copies = [8, 6, 6, 6, 5, 4]      # por omisión
 //! max_units = 200                      # por omisión
@@ -35,7 +35,7 @@
 //! coverage = 30
 //!
 //! [reads.stutter]                      # opcional; exige [microsatellites]
-//! step_weights = [0.05, 0.15, 0.6, 0.2]  # pasos −3, −2, −1 y +1
+//! step_weights = [0.05, 0.15, 0.6, 0.2]  # obligatorio: pasos −3, −2, −1 y +1
 //! # rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]  # por omisión
 //!
 //! [output]
