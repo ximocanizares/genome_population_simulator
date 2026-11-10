@@ -8,11 +8,15 @@
 //!    generado, que rellena el resto sin pisarlo; sus loci compuestos. Los
 //!    que caben en un microsatélite se absorben y lo que no cabe lo retira.
 //!    Abanico de alelos de cada microsatélite (o sus alelos fijados).
+//!    Después, los estructurales: los de la lista y los sorteados por copia,
+//!    y lo que cada uno anula en su copia ([`crate::structural`]).
 //! 3. **Verdad por loci**: en lotes de loci (de la matriz y microsatélites,
 //!    en orden de posición), cada individuo (en paralelo) sortea sus alelos
-//!    y el escritor del VCF los recibe locus a locus. Los de la matriz salen
-//!    de un flujo por individuo; los de cada microsatélite, de un flujo por
-//!    individuo y locus. En memoria solo hay un lote de loci × copias.
+//!    y el escritor del VCF los recibe locus a locus, ya sin lo que anula un
+//!    estructural de su copia; los registros estructurales van intercalados
+//!    en orden. Los de la matriz salen de un flujo por individuo; los de
+//!    cada microsatélite, de un flujo por individuo y locus. En memoria solo
+//!    hay un lote de loci × copias.
 //! 4. **Haplotipos y lecturas por individuo** (en paralelo): cada individuo
 //!    vuelve a sortear sus alelos desde el principio (salen los mismos),
 //!    construye sus copias en una pasada ordenada y escribe su FASTA de
@@ -42,6 +46,7 @@ use crate::planting::{PlantedTract, plant, undetected};
 use crate::reads::{PairSampler, ReadStats, Template, pair_count};
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
+use crate::structural::{self, DrawReport, Plan, Small, Structural};
 use crate::stutter::TractSpan;
 use crate::supplied;
 use crate::vcf::{TruthStats, TruthWriter};
@@ -371,6 +376,7 @@ struct Prepared {
     supplied: Value,
     repeats: Vec<Microsatellite>,
     report: Option<RepeatReport>,
+    structural: Option<(Plan, DrawReport)>,
 }
 
 /// Referencia, plantado, detección, matriz y clasificación.
@@ -409,6 +415,28 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
             (matrix, repeats, Some(report))
         }
     };
+    let structural = match &scenario.structural {
+        None => None,
+        Some(config) => {
+            let individuals: Vec<String> = scenario
+                .individuals()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            let ploidy = usize::from(scenario.ploidy);
+            let listed = match &config.list {
+                None => Vec::new(),
+                Some(path) => {
+                    let text = supplied::read_text(path)?;
+                    structural::parse_list(&text, &reference, &individuals, ploidy, seed)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                }
+            };
+            let (svs, report) =
+                structural::draw(config, listed, &reference, seed, &individuals, ploidy)?;
+            Some((Plan::new(svs, &matrix, &repeats, &reference), report))
+        }
+    };
     Ok(Prepared {
         reference,
         planted,
@@ -418,6 +446,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         supplied,
         repeats,
         report,
+        structural,
     })
 }
 
@@ -444,9 +473,10 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         matrix: &prepared.matrix,
         repeats: &prepared.repeats,
         reference,
+        structural: prepared.structural.as_ref().map(|(plan, _)| plan),
     };
 
-    let (truth, alternate_sites) = write_truth(&truth_input, &samples, dir)?;
+    let (truth, alternate_sites, cancelled) = write_truth(&truth_input, &samples, dir)?;
     let mut counts: Vec<IndividualCounts> = alternate_sites
         .chunks(ploidy)
         .map(|chunk| IndividualCounts {
@@ -488,6 +518,7 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         &truth_input,
         &prepared,
         truth,
+        cancelled,
         &individuals,
         &counts,
         &zero_coverage,
@@ -509,6 +540,7 @@ struct TruthInput<'a> {
     matrix: &'a Matrix,
     repeats: &'a [Microsatellite],
     reference: &'a Reference,
+    structural: Option<&'a Plan>,
 }
 
 /// Un locus de la verdad: de la matriz o un microsatélite.
@@ -551,24 +583,31 @@ struct TruthSampler<'a> {
     repeat_alleles: Vec<u8>,
 }
 
-/// Escribe `truth.vcf.gz` y su índice; devuelve los recuentos y los alelos
-/// alternativos de cada copia (individuo a individuo, copia a copia).
+/// Escribe `truth.vcf.gz` y su índice; devuelve los recuentos, los alelos
+/// alternativos de cada copia (individuo a individuo, copia a copia) y
+/// cuántos alelos de variantes pequeñas anularon los estructurales.
 fn write_truth(
     input: &TruthInput<'_>,
     samples: &[String],
     dir: &Path,
-) -> Result<(TruthStats, Vec<u64>), String> {
+) -> Result<(TruthStats, Vec<u64>, u64), String> {
     let scenario = input.scenario;
     let ploidy = usize::from(scenario.ploidy);
     let path = dir.join("truth.vcf.gz");
     let writer = bgzf_writer(&path, VCF_COMPRESSION)?;
-    let mut truth = TruthWriter::new(
+    let sv_records = match input.structural {
+        Some(plan) => plan.records(input.reference, &duplicated_bodies(input, plan)?),
+        None => Vec::new(),
+    };
+    let mut truth = TruthWriter::with_structural(
         writer,
         input.matrix,
         input.repeats,
         input.reference,
         samples,
         scenario.ploidy,
+        input.structural,
+        sv_records,
     )
     .map_err(io_error("no se puede escribir", &path))?;
     let individuals = scenario.individuals();
@@ -598,6 +637,7 @@ fn write_truth(
     let order = truth_order(input.matrix, input.repeats);
     let copies = samples.len() * ploidy;
     let mut alternate_sites = vec![0_u64; copies];
+    let mut cancelled = 0;
     let mut column = vec![0_u8; copies];
     for batch in order.chunks(LOCI_PER_BATCH) {
         let matrix_count = batch
@@ -642,6 +682,13 @@ fn write_truth(
                 column[individual * ploidy..(individual + 1) * ploidy].copy_from_slice(chunk);
             }
             *offset += 1;
+            if let Some(plan) = input.structural {
+                let small = match item {
+                    Item::Locus(index) => Small::Locus(*index as u32),
+                    Item::Repeat(index) => Small::Repeat(*index as u32),
+                };
+                cancelled += plan.cancel_column(small, input.matrix, &mut column);
+            }
             for (copy, allele) in column.iter().enumerate() {
                 if *allele > 0 {
                     alternate_sites[copy] += 1;
@@ -662,23 +709,30 @@ fn write_truth(
     let index_path = dir.join("truth.vcf.gz.tbi");
     noodles_tabix::fs::write(&index_path, &index)
         .map_err(io_error("no se puede escribir", &index_path))?;
-    Ok((stats, alternate_sites))
+    Ok((stats, alternate_sites, cancelled))
 }
 
 /// Las copias de un individuo: `haplotypes[copia][secuencia]` y, en las
 /// mismas posiciones, dónde quedó cada microsatélite.
 type Copies = (Vec<Vec<Vec<u8>>>, Vec<Vec<Vec<PlacedRepeat>>>);
 
-/// Vuelve a sortear un individuo y construye sus copias.
-fn build_copies(
+/// Las variantes pequeñas de un individuo, ya sin lo que anulan sus
+/// estructurales: los sitios de cada copia y, por microsatélite y copia, su
+/// alelo (`None` si lo anula un estructural de la copia).
+struct SmallVariants {
+    sites: Vec<Vec<usize>>,
+    repeat_alleles: Vec<Option<u8>>,
+}
+
+/// Vuelve a sortear las variantes pequeñas de un individuo.
+fn sample_individual(
     input: &TruthInput<'_>,
     id: &str,
     column: usize,
     population: usize,
-) -> Result<Copies, String> {
+) -> SmallVariants {
     let scenario = input.scenario;
     let matrix = input.matrix;
-    let reference = input.reference;
     let ploidy = usize::from(scenario.ploidy);
     let inbreeding = scenario.populations[population].inbreeding;
     let mut alleles = Vec::with_capacity(matrix.loci.len() * ploidy);
@@ -691,55 +745,266 @@ fn build_copies(
         scenario.ploidy,
     )
     .sample_next(matrix, matrix.loci.len(), &mut alleles);
-    let per_copy = sites_per_copy(matrix, &alleles, ploidy);
-    drop(alleles);
     let threshold = inbreeding_threshold(inbreeding, scenario.ploidy);
-    let mut repeat_alleles = Vec::with_capacity(input.repeats.len() * ploidy);
+    let mut drawn = Vec::with_capacity(input.repeats.len() * ploidy);
     for repeat in input.repeats {
         repeat.sample(
-            input.seed,
-            id,
-            column,
-            population,
-            threshold,
+            input.seed, id, column, population, threshold, ploidy, &mut drawn,
+        );
+    }
+    let mut repeat_alleles: Vec<Option<u8>> = drawn.into_iter().map(Some).collect();
+    if let Some(plan) = input.structural {
+        plan.cancel_individual(
+            matrix,
+            (column * ploidy) as u32,
             ploidy,
+            &mut alleles,
             &mut repeat_alleles,
         );
     }
+    SmallVariants {
+        sites: sites_per_copy(matrix, &alleles, ploidy),
+        repeat_alleles,
+    }
+}
+
+/// Los cambios pequeños de la copia `copy` sobre la secuencia `seq`: sus
+/// sitios y el alelo de cada microsatélite que no anula un estructural.
+fn small_edits<'a>(
+    input: &TruthInput<'a>,
+    variants: &SmallVariants,
+    copy: usize,
+    seq: usize,
+) -> Vec<Edit<'a>> {
+    let ploidy = usize::from(input.scenario.ploidy);
+    let sites = &variants.sites[copy];
+    let first = sites.partition_point(|&site| input.matrix.sites[site].seq < seq);
+    let mut edits: Vec<Edit<'a>> = sites[first..]
+        .iter()
+        .map(|&site| &input.matrix.sites[site])
+        .take_while(|site| site.seq == seq)
+        .map(Edit::of_site)
+        .collect();
+    let first = input
+        .repeats
+        .partition_point(|repeat| repeat.tract.seq < seq);
+    for (offset, repeat) in input.repeats[first..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, repeat)| repeat.tract.seq == seq)
+    {
+        let index = first + offset;
+        if let Some(allele) = variants.repeat_alleles[index * ploidy + copy] {
+            edits.push(Edit {
+                start: repeat.tract.start,
+                end: repeat.tract.end,
+                bases: &repeat.alleles[usize::from(allele)],
+                repeat: Some(index as u32),
+            });
+        }
+    }
+    edits
+}
+
+/// El cuerpo de una duplicación con los cambios pequeños de su copia que
+/// conserva (los que caen del todo dentro, sin tocar su última base): lo que
+/// se copia (caso límite 53).
+fn duplicated_body(
+    bases: &[u8],
+    edits: &[Edit<'_>],
+    structural: &Structural,
+) -> Result<Vec<u8>, String> {
+    let (start, last) = (structural.anchor + 1, structural.last());
+    let mut inside: Vec<Edit<'_>> = edits
+        .iter()
+        .filter(|edit| edit.start >= start && edit.end <= last + 1 && edit.start <= last)
+        .map(|edit| Edit {
+            start: edit.start - start,
+            end: edit.end - start,
+            bases: edit.bases,
+            repeat: None,
+        })
+        .collect();
+    apply_edits(&bases[start..=last], &mut inside, &mut Vec::new())
+}
+
+/// Los cuerpos de las duplicaciones explícitas, con los cambios de su copia,
+/// para sus registros: un sorteo más de los individuos que las llevan.
+fn duplicated_bodies(input: &TruthInput<'_>, plan: &Plan) -> Result<Vec<Option<Vec<u8>>>, String> {
+    let ploidy = usize::from(input.scenario.ploidy);
+    let individuals = input.scenario.individuals();
+    let mut owners: Vec<usize> = plan
+        .svs()
+        .iter()
+        .filter(|s| s.class == structural::Class::TandemDuplication && s.is_explicit())
+        .map(|s| s.copy as usize / ploidy)
+        .collect();
+    owners.sort_unstable();
+    owners.dedup();
+    let bodies: Vec<Vec<(usize, Vec<u8>)>> = owners
+        .par_iter()
+        .map(|&column| {
+            let (id, population) = &individuals[column];
+            let variants = sample_individual(input, id, column, *population);
+            let mut out = Vec::new();
+            for (index, structural) in plan.svs().iter().enumerate() {
+                if structural.class != structural::Class::TandemDuplication
+                    || !structural.is_explicit()
+                    || structural.copy as usize / ploidy != column
+                {
+                    continue;
+                }
+                let copy = structural.copy as usize % ploidy;
+                let edits = small_edits(input, &variants, copy, structural.seq);
+                let bases = &input.reference.sequences[structural.seq].bases;
+                out.push((index, duplicated_body(bases, &edits, structural)?));
+            }
+            Ok(out)
+        })
+        .collect::<Result<_, String>>()?;
+    let mut result = vec![None; plan.svs().len()];
+    for (index, body) in bodies.into_iter().flatten() {
+        result[index] = Some(body);
+    }
+    Ok(result)
+}
+
+/// Vuelve a sortear un individuo y construye sus copias: sus cambios
+/// pequeños y sus estructurales, en una sola pasada ordenada por secuencia.
+fn build_copies(
+    input: &TruthInput<'_>,
+    id: &str,
+    column: usize,
+    population: usize,
+) -> Result<Copies, String> {
+    let reference = input.reference;
+    let ploidy = usize::from(input.scenario.ploidy);
+    let variants = sample_individual(input, id, column, population);
     let mut haplotypes: Vec<Vec<Vec<u8>>> = Vec::with_capacity(ploidy);
     let mut placed_repeats: Vec<Vec<Vec<PlacedRepeat>>> = Vec::with_capacity(ploidy);
-    for (copy, sites) in per_copy.iter().enumerate() {
+    for copy in 0..ploidy {
+        let structurals: Vec<&Structural> = input
+            .structural
+            .map(|plan| plan.of_copy((column * ploidy + copy) as u32).collect())
+            .unwrap_or_default();
         let mut by_sequence = Vec::with_capacity(reference.sequences.len());
         let mut placed_by_sequence = Vec::with_capacity(reference.sequences.len());
-        let mut cursor = 0;
-        let mut repeat_cursor = 0;
         for (seq, sequence) in reference.sequences.iter().enumerate() {
-            let mut edits: Vec<Edit<'_>> = Vec::new();
-            while cursor < sites.len() && matrix.sites[sites[cursor]].seq == seq {
-                edits.push(Edit::of_site(&matrix.sites[sites[cursor]]));
-                cursor += 1;
+            let mut edits = small_edits(input, &variants, copy, seq);
+            let mut replacements = Vec::new();
+            // Por estructural, la longitud del cuerpo duplicado en la copia.
+            let mut bodies = Vec::new();
+            let on_sequence: Vec<&Structural> = structurals
+                .iter()
+                .copied()
+                .filter(|s| s.seq == seq)
+                .collect();
+            for structural in &on_sequence {
+                let duplicated = match structural.class {
+                    structural::Class::TandemDuplication => {
+                        Some(duplicated_body(&sequence.bases, &edits, structural)?)
+                    }
+                    _ => None,
+                };
+                bodies.push(duplicated.as_ref().map_or(0, Vec::len));
+                replacements.push(structural.replacement(&sequence.bases, duplicated.as_deref()));
             }
-            while repeat_cursor < input.repeats.len()
-                && input.repeats[repeat_cursor].tract.seq == seq
-            {
-                let repeat = &input.repeats[repeat_cursor];
-                let allele = repeat_alleles[repeat_cursor * ploidy + copy];
-                edits.push(Edit {
-                    start: repeat.tract.start,
-                    end: repeat.tract.end,
-                    bases: &repeat.alleles[usize::from(allele)],
-                    repeat: Some(repeat_cursor as u32),
-                });
-                repeat_cursor += 1;
-            }
+            edits.extend(replacements.iter().map(|(start, end, bases)| Edit {
+                start: *start,
+                end: *end,
+                bases,
+                repeat: None,
+            }));
             let mut placed = Vec::new();
             by_sequence.push(apply_edits(&sequence.bases, &mut edits, &mut placed)?);
+            place_structural_tracts(input, &edits, &on_sequence, &bodies, &mut placed);
             placed_by_sequence.push(placed);
         }
         haplotypes.push(by_sequence);
         placed_repeats.push(placed_by_sequence);
     }
     Ok((haplotypes, placed_repeats))
+}
+
+/// **Los tractos que añaden los estructurales**, para el tartamudeo de las
+/// lecturas (decidido por el responsable el 10/11/2026): cada copia que
+/// añade una duplicación en tándem de un tracto colocado en su cuerpo, y el
+/// tracto de referencia que contiene una inversión, en su sitio invertido y
+/// con el motivo invertido y complementado. `edits` son los cambios de la
+/// copia ya ordenados por [`apply_edits`]; `bodies`, la longitud del cuerpo
+/// duplicado de cada estructural (0 si no es duplicación). Deja `placed` en
+/// orden de inicio.
+fn place_structural_tracts(
+    input: &TruthInput<'_>,
+    edits: &[Edit<'_>],
+    structurals: &[&Structural],
+    bodies: &[usize],
+    placed: &mut Vec<PlacedRepeat>,
+) {
+    if structurals.is_empty() {
+        return;
+    }
+    // Dónde empieza en el haplotipo lo que sigue a la base de anclaje: la
+    // posición en la referencia más lo que alargaron o acortaron los cambios
+    // anteriores (que no se pisan con el estructural).
+    let start_after_anchor = |structural: &Structural| -> usize {
+        let at = structural.anchor + 1;
+        let shift: isize = edits
+            .iter()
+            .filter(|edit| edit.start < at)
+            .map(|edit| edit.bases.len() as isize - (edit.end - edit.start) as isize)
+            .sum();
+        at.checked_add_signed(shift).expect("haplotype position")
+    };
+    let mut added = Vec::new();
+    for (structural, body) in structurals.iter().zip(bodies) {
+        let start = start_after_anchor(structural);
+        match structural.class {
+            structural::Class::TandemDuplication => {
+                let copies = usize::from(structural.copies);
+                let original = start + (copies - 1) * body;
+                for tract in placed
+                    .iter()
+                    .filter(|p| p.start >= original && p.end <= original + body)
+                {
+                    // Las copias añadidas van delante del cuerpo original.
+                    for copy in 0..copies - 1 {
+                        let at = start + copy * body + (tract.start - original);
+                        added.push(PlacedRepeat {
+                            start: at,
+                            end: at + (tract.end - tract.start),
+                            ..*tract
+                        });
+                    }
+                }
+            }
+            structural::Class::Inversion => {
+                let end = structural.last() + 1;
+                let seq = structural.seq;
+                let first = input.repeats.partition_point(|r| r.tract.seq < seq);
+                for (offset, repeat) in input.repeats[first..]
+                    .iter()
+                    .enumerate()
+                    .take_while(|(_, r)| r.tract.seq == seq)
+                {
+                    let tract = &repeat.tract;
+                    if tract.start > structural.anchor && tract.end <= end {
+                        added.push(PlacedRepeat {
+                            start: start + (end - tract.end),
+                            end: start + (end - tract.start),
+                            repeat: (first + offset) as u32,
+                            inverted: true,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !added.is_empty() {
+        placed.extend(added);
+        placed.sort_unstable_by_key(|p| p.start);
+    }
 }
 
 /// Haplotipos y lecturas de un individuo.
@@ -773,6 +1038,21 @@ fn individual_outputs(
     let Some(reads) = &scenario.reads else {
         return Ok(ReadStats::default());
     };
+    // El motivo invertido y complementado de cada microsatélite, solo si
+    // alguna copia lleva un tracto invertido.
+    let inverted_motifs: Vec<Vec<u8>> = if placed.iter().flatten().flatten().any(|p| p.inverted) {
+        input
+            .repeats
+            .iter()
+            .map(|repeat| {
+                let mut motif = Vec::with_capacity(repeat.tract.motif.len());
+                crate::reads::reverse_complement_into(&repeat.tract.motif, &mut motif);
+                motif
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let spans: Vec<Vec<Vec<TractSpan<'_>>>> = placed
         .iter()
         .map(|by_sequence| {
@@ -784,7 +1064,11 @@ fn individual_outputs(
                         .map(|p| TractSpan {
                             start: p.start,
                             end: p.end,
-                            motif: &input.repeats[p.repeat as usize].tract.motif,
+                            motif: if p.inverted {
+                                &inverted_motifs[p.repeat as usize]
+                            } else {
+                                &input.repeats[p.repeat as usize].tract.motif
+                            },
                         })
                         .collect()
                 })
@@ -860,6 +1144,7 @@ fn scenario_document(
     input: &TruthInput<'_>,
     prepared: &Prepared,
     truth: TruthStats,
+    cancelled: u64,
     individuals: &[(String, usize)],
     counts: &[IndividualCounts],
     zero_coverage: &[String],
@@ -899,6 +1184,19 @@ fn scenario_document(
             "vcf_records": truth.repeat_records,
         })
     });
+    let structural = prepared.structural.as_ref().map(|(_, report)| {
+        let mut value = json!({
+            "listed": report.listed,
+            "not_placed": report.not_placed,
+            "small_alleles_cancelled": cancelled,
+            "vcf_records": truth.structural_records,
+            "vcf_symbolic_records": truth.symbolic_records,
+        });
+        for (class, placed) in structural::Class::ALL.iter().zip(report.placed) {
+            value[class.key()] = json!(placed);
+        }
+        value
+    });
     json!({
         "program": "gps",
         "version": crate::VERSION,
@@ -920,6 +1218,8 @@ fn scenario_document(
             "vcf_records": truth.records,
             "vcf_multiallelic_records": truth.multiallelic_records,
             "vcf_fused_records": truth.fused_records,
+            "vcf_star_records": truth.star_records,
+            "structural": structural,
             "alternate_alleles_per_copy_mean": if copies > 0.0 { total_alternates as f64 / copies } else { 0.0 },
             "read_pairs": read_pairs,
             "read_bases": counts.iter().map(|c| c.reads.bases).sum::<u64>(),

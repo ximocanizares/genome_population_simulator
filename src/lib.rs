@@ -16,6 +16,7 @@ pub mod reads;
 pub mod reference;
 pub mod rng;
 pub mod run;
+pub mod structural;
 pub mod stutter;
 pub mod supplied;
 pub mod vcf;
@@ -63,7 +64,13 @@ Salida de un escenario:
   truth.vcf.gz, .tbi           la verdad: VCF 4.5 faseado y normalizado; con
                                [microsatellites], cada microsatélite con su base
                                de anclaje y el tracto entero, sin recortar, y
-                               RN, RUS, RUL, RUC y RB por alelo
+                               RN, RUS, RUL, RUC y RB por alelo; con
+                               [structural], cada estructural en su registro
+                               (SVTYPE, SVLEN; CN en las duplicaciones), con
+                               la secuencia hasta 1000 pb y simbólico (<DEL>,
+                               <INS>, <DUP:TANDEM>, <INV>, con END) por encima,
+                               y el alelo * en la copia cuya deleción borró la
+                               posición del registro
   scenario.json                parámetros efectivos, semilla, versión, recuentos
   haplotypes/<individuo>.fa    con [output] haplotypes = true; un registro por
                                copia y secuencia, «individuo#copia#secuencia»

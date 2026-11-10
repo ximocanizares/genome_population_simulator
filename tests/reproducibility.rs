@@ -1,7 +1,8 @@
 //! Misma configuración, semilla y versión dan **bytes idénticos** en todas
 //! las salidas con cualquier número de hilos; otra semilla da otra cosa. La
-//! configuración lleva microsatélites plantados, deslizamiento, tartamudeo y
-//! PCR con curva de composición y tartamudeo clonal.
+//! configuración lleva microsatélites plantados, deslizamiento, tartamudeo,
+//! PCR con curva de composición y tartamudeo clonal y, desde la entrega 6,
+//! estructurales de las cuatro clases, explícitos y simbólicos.
 
 mod common;
 
@@ -46,6 +47,17 @@ cycles = 12
 efficiency = 0.8
 gc_curve = [[0.0, 0.6], [0.5, 1.0], [1.0, 0.6]]
 homopolymer_pcr_fold = 10.0
+[structural.deletions]
+mean = 1.0
+max_length = 1500
+[structural.insertions]
+mean = 0.5
+[structural.tandem_duplications]
+mean = 0.5
+max_length = 400
+copies = 3
+[structural.inversions]
+mean = 0.5
 [output]
 haplotypes = true
 "#;
@@ -116,5 +128,14 @@ fn one_and_eight_threads_give_identical_bytes_in_every_output() {
             .as_u64()
             .unwrap()
             > 20
+    );
+    let structural = &scenario["counts"]["structural"];
+    assert!(
+        structural["vcf_records"].as_u64().unwrap() > 10,
+        "{structural}"
+    );
+    assert!(
+        structural["vcf_symbolic_records"].as_u64().unwrap() > 0,
+        "{structural}"
     );
 }

@@ -214,3 +214,50 @@ suministrado de todas las formas frente a `bcftools`,
 `supplied_variants_pass_the_external_gate`; reproducibilidad con 1 y 8 hilos,
 `tests/supplied.rs::supplied_scenarios_are_identical_with_one_and_eight_threads`;
 errores con el fichero y la línea, `tests/supplied.rs::supplied_errors_name_the_file_and_leave_no_output`.
+
+## Dónde está la prueba de cada caso de la entrega 6
+
+Añadido por el implementador de la entrega 6 (10 de noviembre de 2026,
+estructurales). Cada prueba se verificó fallando contra la variante
+defectuosa en una copia aislada (informe de la entrega). El escenario
+escrito a mano de los casos 51 a 54 está en
+`tests/common/mod.rs::write_structural_cases`.
+
+| # | Prueba |
+|---|---|
+| 49 | `structural::a_structural_touching_the_sequence_border_is_rejected` (deleción, inversión e inserción que no dejan una base a cada lado); en la lista, `structural::the_list_is_parsed_and_checked` |
+| 50 | `structural::the_explicit_and_symbolic_boundary_is_1000_bases` (deleción de 1000 explícita y de 1001 simbólica, duplicación de 500 × 2 explícita y de 501 × 2 simbólica, `END` dentro de la secuencia); de punta a punta, `tests/external_gate.rs::symbolic_structurals_pass_the_own_check` (ningún `END` pasa de su secuencia) |
+| 51 | `structural::a_deletion_cancels_its_copy_variants_but_the_anchor_snp` y `structural::the_anchor_snp_is_cancelled_when_its_record_can_reach_the_body`; de punta a punta, `tests/structural.rs::hand_written_structural_cases_reach_haplotypes_and_truth` (deleción que cubre un SNP y un `(CA)×10` de su copia: `*` en los dos registros, SNP del ancla conservado y en su registro delante del estructural) y `tests/external_gate.rs::hand_written_structural_cases_pass_the_external_gate` |
+| 52 | `structural::a_duplication_keeps_what_is_inside_and_an_inversion_cancels_its_tract`; de punta a punta, `hand_written_structural_cases_reach_haplotypes_and_truth` (el `(AC)×8` sale `(GT)×8` en la copia invertida, con el SNP de esa copia anulado) |
+| 53 | `structural::a_duplication_keeps_what_is_inside_and_an_inversion_cancels_its_tract`; de punta a punta, `hand_written_structural_cases_reach_haplotypes_and_truth` (tres copias del cuerpo con el SNP de su copia; el de la última base, anulado; `CN=3`); tope de copias, `structural::a_structural_that_is_not_normalized_is_rejected`, `config::tests::the_structural_section_is_validated` y `tests/structural.rs::list_errors_name_the_file_and_line_and_leave_no_output` |
+| 54 | `hand_written_structural_cases_reach_haplotypes_and_truth` (0 en el registro que empieza antes, `*` en el que empieza dentro); frente a `bcftools`, `hand_written_structural_cases_pass_the_external_gate`; el convenio literal rechazado, `tests/external_gate.rs::the_gate_rejects_a_star_before_the_copy_change` |
+
+Puertas propias de la entrega 6 (sección 8 de la propuesta): `consensus`
+con estructurales explícitos entre variación densa (SNP, *indels* y
+microsatélites plantados), diploides y triploides,
+`tests/external_gate.rs::explicit_structurals_among_dense_variation_pass_the_external_gate`;
+comprobación propia de longitud y bordes con simbólicos,
+`symbolic_structurals_pass_the_own_check` (y en todas las salidas de la
+puerta, `rebuild_copy`); puntos de ruptura en las lecturas,
+`tests/structural.rs::reads_cross_the_breakpoints`; azar por identidad,
+`tests/structural.rs::removing_a_structural_changes_nothing_else` y
+`structural::drawing_is_poisson_per_copy_and_class_and_independent`;
+reproducibilidad con 1 y 8 hilos, `tests/reproducibility.rs`.
+
+Ronda de correcciones tras la revisión (10 de noviembre de 2026): dos
+inserciones simbólicas de longitud distinta en la misma ancla, dos
+registros, `structural::symbolic_insertions_of_different_length_are_not_fused`
+y, frente a la reconstrucción propia, `symbolic_structurals_pass_the_own_check`;
+lo suministrado sin normalizar junto a estructurales de su copia,
+`tests/external_gate.rs::unnormalized_supplied_genotypes_next_to_structurals_pass_the_gate`;
+longitudes absurdas rechazadas con la línea o la clave,
+`structural::the_list_is_parsed_and_checked` y
+`config::tests::the_structural_section_is_validated`; la guarda de la
+reconstrucción propia, `tests/external_gate.rs::the_own_check_rejects_overlapping_applied_changes`;
+el contenido de una inserción con la composición de la referencia,
+`structural::insertion_content_follows_the_reference_composition`.
+
+Tartamudeo de los tractos que añaden los estructurales (decidido por el
+responsable el 10/11/2026): `tests/structural.rs::tracts_added_by_structurals_stutter_in_the_reads`
+(la copia añadida de un `(CAG)×8` duplicado y el `(AC)×12` invertido, leído
+como `(GT)×12`, tartamudean en las lecturas).

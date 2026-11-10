@@ -160,12 +160,15 @@ impl<'a> Edit<'a> {
 }
 
 /// Dónde quedó el tramo de un microsatélite en un haplotipo: `[start, end)`
-/// en coordenadas del haplotipo e índice del microsatélite.
+/// en coordenadas del haplotipo e índice del microsatélite; `inverted` si
+/// está dentro de una inversión de la copia (se lee con el motivo invertido y
+/// complementado).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedRepeat {
     pub start: usize,
     pub end: usize,
     pub repeat: u32,
+    pub inverted: bool,
 }
 
 /// **Aplica en una sola pasada ordenada** los cambios de una copia a las
@@ -196,6 +199,7 @@ pub fn apply_edits(
                 start,
                 end: haplotype.len(),
                 repeat,
+                inverted: false,
             });
         }
         cursor = edit.end;

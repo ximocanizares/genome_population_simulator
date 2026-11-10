@@ -573,7 +573,7 @@ pub fn pair_count(coverage: f64, haploid_length: u64, read_length: usize) -> u64
     (coverage * haploid_length as f64 / (2 * read_length) as f64).round() as u64
 }
 
-fn reverse_complement_into(bases: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn reverse_complement_into(bases: &[u8], out: &mut Vec<u8>) {
     out.extend(bases.iter().rev().map(|base| match base {
         b'A' => b'T',
         b'C' => b'G',

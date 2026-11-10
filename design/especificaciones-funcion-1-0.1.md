@@ -98,7 +98,8 @@
     aplica la frontera de 49/50 de la forma 3 (un registro fundido de la
     verdad puede sumar dos deleciones de una copia). Hasta la entrega 6 esos
     cambios no reciben tratamiento de estructural: se aplican como un SNV
-    más y salen en la verdad con secuencia explícita.
+    más y salen en la verdad con secuencia explícita. Desde E6 sigue igual:
+    ver F1-EST-06 (releer una verdad con estructurales).
 - **F1-SNV-08 (E4).** Forma 3: cambios por individuo y copia, sin tope.
   *Propuesto por el implementador de E4 y aceptado por el responsable el
   9/11/2026:* `[snvs] changes = …`, TSV `individual, copy, contig, position,
@@ -215,6 +216,97 @@
   `SVLEN`) por encima.
 - **F1-EST-04 (E6).** Las lecturas salen del haplotipo con el estructural
   aplicado, de modo que los puntos de ruptura aparecen en ellas.
+- **F1-EST-05 (E6). Forma y conducta.** *Propuesto por el implementador de E6
+  y aceptado por el responsable el 10/11/2026:*
+  - **Configuración:** sección `[structural]` con una subsección por clase
+    sorteada (`deletions`, `insertions`, `tandem_duplications`,
+    `inversions`), cada una con `mean` (media de Poisson por copia) y
+    longitud uniforme entre `min_length` (50 por omisión, nunca menos) y
+    `max_length` (2000 por omisión); las duplicaciones llevan `copies` (2 por
+    omisión, de 2 a 10). `list` nombra la lista explícita, un TSV
+    `individual, copy, contig, position, class, length, copies` con
+    `position` en base 1 y en coordenadas de la referencia, `class` `DEL`,
+    `INS`, `DUP` o `INV` y `copies` `.` salvo en una duplicación.
+  - **Contenido de una inserción:** bases al azar con la composición de la
+    referencia.
+  - **Lo que no cabe:** lo sorteado se vuelve a sortear unas pocas veces
+    (10) y después se descarta, contado en `scenario.json`; en la lista, se
+    rechaza con el fichero y la línea. Dos estructurales de una misma copia
+    no pueden tocarse (sus huellas, del ancla a la última base del cuerpo,
+    no comparten bases).
+  - **Frontera de 1000 pb:** se mide sobre la longitud del cambio; en una
+    duplicación, lo añadido (cuerpo × (copias − 1)).
+  - **Sobre las variantes pequeñas de su copia,** el estructural actúa sobre
+    la secuencia propia de la copia: una deleción borra lo que cae dentro y
+    la copia lleva `*` en esos registros; una duplicación copia también los
+    alelos de la copia (dosis, caso límite 53) y en el VCF es una inserción
+    de la región propia tras el ancla, mientras los registros pequeños se
+    siguen aplicando a la región original; un SNP de la copia en la base de
+    anclaje se conserva, con su registro delante del estructural; dentro de
+    una inversión de la copia, sus variantes pequeñas se anulan y su
+    microsatélite queda con el alelo de referencia, sin deslizamiento,
+    invertido y complementado (caso límite 52).
+  - **Pendiente:** que las copias de una duplicación en tándem puedan diferir
+    entre sí. Hoy salen idénticas.
+  - **Tartamudeo de las lecturas** (*decidido por el responsable el
+    10/11/2026*): el tartamudeo sin PCR y el clonal de la PCR actúan sobre
+    todo tracto de microsatélite que aparece en el haplotipo: el original,
+    cada copia que añade una duplicación en tándem y el tracto que contiene
+    una inversión, leído con el motivo invertido y complementado. La línea
+    germinal no cambia: dentro de una inversión el microsatélite sigue con el
+    alelo de referencia y sin deslizamiento, y la duplicación copia el alelo
+    de la copia. Un tracto cortado por un estructural no tartamudea.
+- **F1-EST-06 (E6). Detalles.** *Propuesto por el implementador de E6
+  y aceptado por el responsable el 10/11/2026:*
+  - **Normalizado de origen.** La deleción y la duplicación exigen ancla y
+    última base del cuerpo distintas; la inversión, extremos no
+    complementarios; la última base insertada nunca es la del ancla. Así el
+    registro explícito sale ya como lo deja `bcftools norm`. Lo sorteado que
+    no lo cumple se vuelve a sortear; lo de la lista se rechaza diciendo
+    dónde quedaría el ancla alineada. Alternativa: aceptarlo y alinear el
+    registro, que movería el estructural respecto de lo escrito.
+  - **Qué anula un estructural en su copia, con precisión.** La deleción, la
+    inversión y la inserción anulan las variantes pequeñas y el
+    microsatélite de la copia cuyo **envoltorio** toca su huella; la
+    duplicación conserva lo que cae del todo dentro del cuerpo sin tocar su
+    última base y anula lo que cruza sus bordes o toca esa base (así su
+    registro explícito sigue normalizado). El envoltorio es el mayor
+    registro posible de la variante: la unión de los loci de la matriz y de
+    los microsatélites que comparten bases, y de los loci de la matriz solo
+    adyacentes (la regla de la inserción justo antes del ancla, caso límite
+    18, puede juntarlos); cada locus empieza donde empezaría el más a la
+    izquierda de sus sitios alineado como lo alinea la verdad, porque la
+    forma 2 no tiene que venir normalizada (un `1009 TT>T` en una tira de T
+    sale en su ancla, 1000; corregido tras la revisión de la entrega 6). El SNP del ancla se conserva solo si su envoltorio
+    es esa única base: si su registro pudiera pasar al cuerpo, `consensus`
+    no reconstruiría la copia. Un alelo anulado no gasta azar: la copia
+    lleva la referencia, y `scenario.json` cuenta los anulados.
+    Alternativa: anular siempre el SNP del ancla.
+  - **Registro de la inversión explícita:** sin base de anclaje (`POS` es la
+    primera base invertida, `REF` el cuerpo y `ALT` su complementario
+    inverso), porque `bcftools norm` recorta el ancla común. La simbólica
+    lleva el ancla, como manda el VCF.
+  - **`INFO` de un estructural:** `SVTYPE` (`DEL`, `INS`, `DUP` o `INV`) y
+    `SVLEN` (la longitud del cuerpo, o de lo insertado) también en los
+    explícitos; `END` en los simbólicos; `CN` (copias de la copia que la
+    lleva) en las duplicaciones. `SVLEN` es la longitud del cuerpo en la
+    referencia: en una duplicación explícita con *indels* de su copia
+    dentro, lo insertado mide el cuerpo de la copia × (`CN` − 1), que no es
+    `SVLEN` × (`CN` − 1). Con `*`, `SVLEN` y `CN` llevan `.` para él. Dos
+    estructurales idénticos (también en `SVTYPE` y `SVLEN`) de copias
+    distintas salen en un solo registro (`1|1` en un homocigoto de la
+    lista); la misma inserción
+    escrita en la lista en dos copias (misma secuencia, posición y
+    longitud) es la misma secuencia.
+  - **Tope de longitud:** 1 000 000 pb en la configuración (`max_length`) y
+    en la lista, para todas las clases; una deleción, duplicación o
+    inversión más larga que su secuencia no cabe. Así una longitud absurda
+    no desborda ni agota la memoria al crear una inserción (hallazgo de la
+    revisión de la entrega 6).
+  - **Releer una verdad con estructurales** como genotipos suministrados (la
+    forma 2) no se admite: `*` y los simbólicos se rechazan, y lo grande se
+    sigue aplicando como un SNV (D4 de F1-SNV-07). Queda para cuando se
+    decida.
 
 ## 7. Variantes privadas
 
@@ -230,7 +322,11 @@
 - **F1-VER-02 (E1).** El VCF está **normalizado**: recorte del prefijo y sufijo
   comunes sin perder el ancla, alineamiento a la izquierda, un solo registro por
   `CHROM`+`POS`, y las variantes que se solapan en distintas copias se funden
-  en un registro multialélico. **Excepción, desde E2:** un registro que
+  en un registro multialélico. **Excepción, desde E6** (*aceptada por el
+  responsable el 10/11/2026*, consecuencia de DA-2): cada estructural va en
+  su propio registro, así que puede haber varios registros con la misma
+  posición; primero va el de las variantes pequeñas y después los
+  estructurales. **Excepción, desde E2:** un registro que
   contiene un microsatélite **no se recorta ni se alinea**; lleva delante una
   base de anclaje (la anterior de la referencia) y el tracto entero en `REF` y
   en cada `ALT` (recortado, un `ALT` de pocas bases quedaría anotado como el
@@ -241,7 +337,20 @@
   aparece con el alelo de referencia en ese sitio. Entre SNV no hace falta el
   alelo `*`: los alelos que comparten base forman un locus compuesto
   (F1-SNV-04) y salen en un solo registro. Con estructurales, ver DA-2.
-  *Origen:* REQ-REC-26; DTC-064, DTC-080.
+  *Origen:* REQ-REC-26; DTC-064, DTC-080. **Precisión desde E6** (*aceptado
+  por el responsable el 10/11/2026*): «su sitio» es la posición del registro.
+  Una copia lleva `*` cuando una deleción suya borró la base de esa posición
+  (el significado del alelo en el estándar VCF); si conserva esa base y solo
+  pierde la cola por una deleción suya que empieza después, lleva 0.
+  `bcftools consensus` 1.24 solo se salta un `*` cuando el registro empieza
+  dentro de un cambio que ya aplicó a la copia; en otro caso escribe el
+  asterisco en la secuencia (comprobado el 10/11/2026). *Propuesto por el
+  implementador de E6 y aceptado por el responsable el 10/11/2026:* la
+  inversión y la duplicación no borran bases, y la copia lleva 0 en los
+  registros que caen sobre ellas; en el registro de un estructural, también lleva `*` la
+  copia cuya deleción pequeña borró su posición; en un registro de
+  microsatélite, el `*` lleva `RN=0` y nada en `RUS`, `RUL`, `RUC` ni `RB`;
+  un microsatélite contraído no da `*` (qué unidad se pierde es ambiguo).
 - **F1-VER-05 (E1).** Opcionalmente, un FASTA por individuo con la secuencia
   de cada copia, de la que salen sus lecturas.
 - **F1-VER-06 (E1).** **Puerta externa** en cada entrega, con `bcftools` y
@@ -252,7 +361,14 @@
   `bcftools norm` sí recorta, la comprobación sustituta: `norm` los acepta,
   los recorta de verdad, y recortarlos no cambia ninguna secuencia de alelo
   (reconstruidas contra la referencia, como multiconjunto). *Origen:* DTC-064,
-  DTC-066.
+  DTC-066. **Desde E6** (F1-EST-03): (4) para los
+  alelos simbólicos, que `consensus` no admite salvo `<DEL>`, una
+  comprobación propia: cada copia se reconstruye desde la verdad sin
+  `bcftools`, con lo insertado por un `<INS>` como hueco de `SVLEN` bases, y
+  coincide con su haplotipo en longitud y en todo lo demás, bordes incluidos;
+  la misma reconstrucción exige que un `*` caiga dentro de un cambio ya
+  aplicado a la copia y que una copia cuya deleción estructural borró la
+  posición de un registro no lleve 0 en él.
 - **F1-VER-07 (E1).** Junto a la verdad se escribe `scenario.json`: parámetros
   efectivos, semilla, versión del programa y recuentos realizados (sitios,
   alelos por copia, lecturas, duplicados, tartamudeos).
@@ -458,7 +574,15 @@ La decisión abierta DA-1 (publicar el índice de la verdad) la resolvió el
 responsable el 9 de noviembre de 2026: se publica (F1-VER-08).
 
 - **DA-2 (E6). Estructurales que se solapan con variantes pequeñas, de la
-  misma copia o de otras.** Decidir antes de la entrega 6. Una deleción de
+  misma copia o de otras.** **Decidida por el responsable el 10/11/2026:
+  opción (b)** (registros separados con el alelo `*`; la fusión sin `*`
+  sigue solo entre SNV). **Precisada el 10/11/2026** tras comprobar
+  `bcftools consensus` 1.24, que solo se salta un `*` cuando el registro
+  empieza dentro de un cambio ya aplicado a la copia: la copia lleva `*`
+  solo si perdió la base de la posición del registro, y 0 si la conserva y
+  solo pierde la cola (F1-VER-04); varios registros pueden compartir
+  posición, con el de las variantes pequeñas primero (F1-VER-02). Una
+  deleción de
   5 kb cubre, con 5000 SNP por Mb, unos 25 sitios que llevan otras copias;
   F1-VER-02 pide fundirlos en un registro y F1-VER-04 que la copia sin la base
   no salga como referencia. Con alelo simbólico fundir es imposible; con

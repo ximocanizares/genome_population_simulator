@@ -53,6 +53,14 @@
 //! #   (por omisión, la columna de Gymrek: 0,17 = 6,3 × 0,027)
 //! # Con [reads.stutter], el tartamudeo clonal se hereda dentro de la familia.
 //!
+//! [structural]                       # opcional: estructurales por copia
+//! list = "estructurales.tsv"           # opcional: lista explícita
+//! [structural.deletions]               # y insertions, tandem_duplications,
+//! mean = 1.0                           # inversions; media de Poisson por copia
+//! min_length = 50                      # por omisión (al menos 50)
+//! max_length = 2000                    # por omisión
+//! # copies = 2                         # solo en tandem_duplications: de 2 a 10
+//!
 //! [output]
 //! haplotypes = false
 //! ```
@@ -80,6 +88,10 @@ use crate::planting::{PLANTING_MARGIN, PlantedMotif, check_table, layout};
 use crate::reads::{InsertModel, ReadProfile};
 use crate::reference::{check_identifier, normalize_composition};
 use crate::rng::RootSeed;
+use crate::structural::{
+    Class, ClassConfig, DEFAULT_COPIES, DEFAULT_MAX_LENGTH, DEFAULT_MIN_LENGTH,
+    EXPLICIT_MAX_LENGTH, MAX_ATTEMPTS, MAX_COPIES, MAX_LENGTH, MIN_LENGTH, StructuralConfig,
+};
 use crate::stutter::{PCR_FREE_RATES, STUTTER_STEPS, StutterModel};
 
 #[derive(Deserialize)]
@@ -92,7 +104,27 @@ struct RawConfig {
     populations: Vec<RawPopulation>,
     microsatellites: Option<RawMicrosatellites>,
     reads: Option<RawReads>,
+    structural: Option<RawStructural>,
     output: Option<RawOutput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawStructural {
+    list: Option<String>,
+    deletions: Option<RawStructuralClass>,
+    insertions: Option<RawStructuralClass>,
+    tandem_duplications: Option<RawStructuralClass>,
+    inversions: Option<RawStructuralClass>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawStructuralClass {
+    mean: f64,
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+    copies: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -339,6 +371,7 @@ pub struct Scenario {
     pub populations: Vec<Population>,
     pub microsatellites: Option<MicrosatelliteConfig>,
     pub reads: Option<ReadsConfig>,
+    pub structural: Option<StructuralConfig>,
     pub haplotypes: bool,
 }
 
@@ -373,6 +406,7 @@ impl Scenario {
         }
         files.extend(self.snvs.genotypes.as_deref());
         files.extend(self.snvs.changes.as_deref());
+        files.extend(self.structural.as_ref().and_then(|s| s.list.as_deref()));
         files
     }
 
@@ -428,6 +462,10 @@ impl Scenario {
             populations,
             microsatellites,
             reads,
+            structural: raw
+                .structural
+                .map(|raw| parse_structural(raw, base))
+                .transpose()?,
             haplotypes: raw.output.and_then(|o| o.haplotypes).unwrap_or(false),
         })
     }
@@ -517,6 +555,7 @@ impl Scenario {
                     "mean_extra_copies": row.mean_extra_copies,
                 })).collect::<Vec<_>>(),
             })),
+            "structural": self.structural.as_ref().map(structural_json),
             "haplotypes": self.haplotypes,
         })
     }
@@ -564,6 +603,101 @@ fn pcr_json(pcr: &PcrModel, stutter: bool) -> Value {
             "coarse_reason": CLONAL_COARSE_REASON,
         })),
     })
+}
+
+/// Los parámetros efectivos de los estructurales.
+fn structural_json(structural: &StructuralConfig) -> Value {
+    let mut value = json!({
+        "list": structural.list.as_deref().map(file_name),
+        "min_length": MIN_LENGTH,
+        "max_length": MAX_LENGTH,
+        "explicit_max_length": EXPLICIT_MAX_LENGTH,
+        "max_copies": MAX_COPIES,
+        "max_attempts": MAX_ATTEMPTS,
+        "insertion_content": "bases al azar con la composición de la referencia; la última, distinta del ancla",
+    });
+    for class in Class::ALL {
+        value[class.key()] =
+            structural
+                .classes
+                .iter()
+                .find(|(c, _)| *c == class)
+                .map_or(Value::Null, |(_, p)| {
+                    let mut entry = json!({
+                        "poisson_mean_per_copy": p.mean,
+                        "min_length": p.min_length,
+                        "max_length": p.max_length,
+                    });
+                    if class == Class::TandemDuplication {
+                        entry["copies"] = json!(p.copies);
+                    }
+                    entry
+                });
+    }
+    value
+}
+
+/// `[structural]`: la lista explícita y una sección por clase sorteada.
+fn parse_structural(raw: RawStructural, base: &Path) -> Result<StructuralConfig, String> {
+    let mut classes = Vec::new();
+    for (class, section) in [
+        (Class::Deletion, raw.deletions),
+        (Class::Insertion, raw.insertions),
+        (Class::TandemDuplication, raw.tandem_duplications),
+        (Class::Inversion, raw.inversions),
+    ] {
+        let Some(section) = section else { continue };
+        let name = format!("[structural.{}]", class.key());
+        if !section.mean.is_finite() || section.mean < 0.0 || section.mean > 1e6 {
+            return error(format!("{name} mean debe ser finita y estar en [0, 10^6]"));
+        }
+        let min_length = section.min_length.unwrap_or(DEFAULT_MIN_LENGTH);
+        let max_length = section
+            .max_length
+            .unwrap_or(DEFAULT_MAX_LENGTH.max(min_length));
+        if min_length < MIN_LENGTH || min_length > max_length {
+            return error(format!(
+                "{name} hace falta {MIN_LENGTH} ≤ min_length ≤ max_length"
+            ));
+        }
+        if max_length > MAX_LENGTH {
+            return error(format!(
+                "{name} max_length debe ser como mucho {MAX_LENGTH} (el tope de un estructural)"
+            ));
+        }
+        let copies = match (class, section.copies) {
+            (Class::TandemDuplication, copies) => {
+                let copies = copies.unwrap_or(DEFAULT_COPIES);
+                if !(2..=MAX_COPIES).contains(&copies) {
+                    return error(format!("{name} copies debe estar entre 2 y {MAX_COPIES}"));
+                }
+                copies
+            }
+            (_, None) => 1,
+            (_, Some(_)) => {
+                return error(format!(
+                    "{name}: copies solo se admite en [structural.tandem_duplications]"
+                ));
+            }
+        };
+        classes.push((
+            class,
+            ClassConfig {
+                mean: section.mean,
+                min_length,
+                max_length,
+                copies,
+            },
+        ));
+    }
+    let list = raw.list.map(|path| base.join(path));
+    if classes.is_empty() && list.is_none() {
+        return error(
+            "[structural] necesita `list` o alguna de [structural.deletions], insertions, \
+             tandem_duplications o inversions",
+        );
+    }
+    Ok(StructuralConfig { classes, list })
 }
 
 fn file_name(path: &Path) -> String {
@@ -1203,5 +1337,79 @@ mod tests {
         assert!(error.contains("no es alcanzable"), "{error}");
         let error = parse(&reads.replace("cycles = 10\n", "")).unwrap_err();
         assert!(error.contains("cycles"), "{error}");
+    }
+
+    /// `[structural]`: valores por omisión, la lista resuelta contra la base y
+    /// los dominios (al menos 50 pb, copias solo en la duplicación y de 2 a
+    /// 10, alguna clase o la lista).
+    #[test]
+    fn the_structural_section_is_validated() {
+        let parse = |extra: &str| Scenario::parse(&format!("{MINIMAL}{extra}"), Path::new("/x"));
+        let scenario = parse(
+            "[structural]\nlist = \"sv.tsv\"\n[structural.deletions]\nmean = 1.5\n\
+             [structural.tandem_duplications]\nmean = 0.5\nmax_length = 300\n",
+        )
+        .unwrap();
+        let structural = scenario.structural.clone().unwrap();
+        assert_eq!(structural.list, Some(PathBuf::from("/x/sv.tsv")));
+        assert_eq!(
+            structural.classes,
+            [
+                (
+                    Class::Deletion,
+                    ClassConfig {
+                        mean: 1.5,
+                        min_length: 50,
+                        max_length: 2000,
+                        copies: 1
+                    }
+                ),
+                (
+                    Class::TandemDuplication,
+                    ClassConfig {
+                        mean: 0.5,
+                        min_length: 50,
+                        max_length: 300,
+                        copies: 2
+                    }
+                ),
+            ]
+        );
+        assert_eq!(scenario.input_files(), [Path::new("/x/sv.tsv")]);
+        for (extra, expected) in [
+            ("[structural]\n", "necesita `list`"),
+            (
+                "[structural.inversions]\nmean = 1\nmin_length = 49\n",
+                "50 ≤ min_length",
+            ),
+            (
+                "[structural.inversions]\nmean = 1\nmin_length = 80\nmax_length = 79\n",
+                "min_length ≤ max_length",
+            ),
+            ("[structural.inversions]\nmean = -1\n", "mean"),
+            (
+                "[structural.insertions]\nmean = 1\nmin_length = 100000000000\nmax_length = 100000000000\n",
+                "[structural.insertions] max_length debe ser como mucho 1000000",
+            ),
+            (
+                "[structural.deletions]\nmean = 1\nmax_length = 1000001\n",
+                "[structural.deletions] max_length debe ser como mucho",
+            ),
+            (
+                "[structural.deletions]\nmean = 1\ncopies = 3\n",
+                "solo se admite",
+            ),
+            (
+                "[structural.tandem_duplications]\nmean = 1\ncopies = 11\n",
+                "entre 2 y 10",
+            ),
+            (
+                "[structural.tandem_duplications]\nmean = 1\ncopies = 1\n",
+                "entre 2 y 10",
+            ),
+        ] {
+            let error = parse(extra).unwrap_err();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
     }
 }

@@ -40,6 +40,19 @@
 //! copia se aplican sin su base de anclaje ([`crate::matrix::Site::edit`]),
 //! de modo que el ancla de un microsatélite puede llevar un SNV y el tracto
 //! otro alelo en la misma copia.
+//!
+//! **Estructurales (F1-EST-03, DA-2).** Cada estructural va en su propio
+//! registro ([`crate::structural`]), sin fundirse con las variantes pequeñas
+//! que cubre; la fusión sin `*` sigue solo entre SNV. Por eso puede haber
+//! varios registros con la misma posición (*aceptado por el responsable el
+//! 10/11/2026*): primero el de las variantes pequeñas y después los
+//! estructurales, en orden de `REF` y `ALT`. Una copia lleva el alelo `*` en
+//! un registro cuya posición borró una deleción estructural suya (o, en el
+//! registro de un estructural, una deleción pequeña suya), y 0 si conserva esa
+//! base aunque pierda la cola: `bcftools consensus` 1.24 solo se salta un `*`
+//! cuando el registro empieza dentro de un cambio que ya aplicó a la copia.
+//! En un registro de microsatélite, el `*` lleva `RN=0` y nada en `RUS`,
+//! `RUL`, `RUC` ni `RB`; en uno estructural, `.` en `SVLEN` y `CN`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -47,6 +60,7 @@ use std::io::{self, Write};
 use crate::matrix::Matrix;
 use crate::microsatellite::Microsatellite;
 use crate::reference::Reference;
+use crate::structural::{Plan, SvRecord};
 
 /// Lo que lleva una copia en un registro: un sitio de la matriz, o el alelo
 /// de un microsatélite (índice del microsatélite y del alelo).
@@ -80,6 +94,9 @@ struct Built {
     alleles: Vec<(u32, u32)>,
     /// `RN`, `RUS`, `RUL`, `RUC` y `RB` de un registro de microsatélite.
     info: Option<String>,
+    /// Las copias que llevan `*`: perdieron la base de `pos` por una
+    /// deleción estructural suya.
+    stars: Vec<u32>,
 }
 
 impl Built {
@@ -97,6 +114,11 @@ pub struct TruthStats {
     pub fused_records: u64,
     /// Registros que contienen un microsatélite.
     pub repeat_records: u64,
+    /// Registros de un estructural, y de ellos los simbólicos.
+    pub structural_records: u64,
+    pub symbolic_records: u64,
+    /// Registros con el alelo `*`.
+    pub star_records: u64,
 }
 
 /// Escritor de `truth.vcf.gz`, alimentado locus a locus en orden de inicio
@@ -114,18 +136,50 @@ pub struct TruthWriter<'a, W: Write> {
     line: Vec<u8>,
     genotypes: Vec<u32>,
     stats: TruthStats,
+    structural: Option<&'a Plan>,
+    sv_records: Vec<SvRecord>,
+    next_sv: usize,
+    /// Por registro estructural, las copias que perdieron su posición por
+    /// una deleción pequeña suya.
+    sv_lost: Vec<Vec<u32>>,
 }
 
 impl<'a, W: Write> TruthWriter<'a, W> {
     /// Escribe la cabecera. Con microsatélites declara los campos `INFO` de
     /// repetición de VCF 4.5.
     pub fn new(
+        out: W,
+        matrix: &'a Matrix,
+        repeats: &'a [Microsatellite],
+        reference: &'a Reference,
+        samples: &[String],
+        ploidy: u8,
+    ) -> io::Result<Self> {
+        Self::with_structural(
+            out,
+            matrix,
+            repeats,
+            reference,
+            samples,
+            ploidy,
+            None,
+            Vec::new(),
+        )
+    }
+
+    /// Como [`TruthWriter::new`], con los estructurales: el plan (para el
+    /// alelo `*`) y sus registros en orden. Con algún registro, la cabecera
+    /// declara `SVTYPE`, `SVLEN`, `END`, `CN` y los alelos simbólicos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_structural(
         mut out: W,
         matrix: &'a Matrix,
         repeats: &'a [Microsatellite],
         reference: &'a Reference,
         samples: &[String],
         ploidy: u8,
+        structural: Option<&'a Plan>,
+        sv_records: Vec<SvRecord>,
     ) -> io::Result<Self> {
         let mut header = String::new();
         header.push_str("##fileformat=VCFv4.5\n");
@@ -150,6 +204,21 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                  corresponding repeat sequence\">\n\
                  ##INFO=<ID=RB,Number=.,Type=Integer,Description=\"Total number of bases in the \
                  corresponding repeat sequence\">\n",
+            );
+        }
+        if !sv_records.is_empty() {
+            header.push_str(
+                "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">\n\
+                 ##INFO=<ID=SVLEN,Number=A,Type=Integer,Description=\"Length of structural variant: \
+                 deleted, inserted, inverted or duplicated segment\">\n\
+                 ##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position of the longest \
+                 variant described in this record\">\n\
+                 ##INFO=<ID=CN,Number=A,Type=Float,Description=\"Copy number of the duplicated \
+                 segment in the carrying copy\">\n\
+                 ##ALT=<ID=DEL,Description=\"Deletion\">\n\
+                 ##ALT=<ID=INS,Description=\"Insertion\">\n\
+                 ##ALT=<ID=DUP:TANDEM,Description=\"Tandem duplication\">\n\
+                 ##ALT=<ID=INV,Description=\"Inversion\">\n",
             );
         }
         header.push_str("##FILTER=<ID=PASS,Description=\"All filters passed\">\n");
@@ -178,6 +247,10 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             line: Vec::new(),
             genotypes: Vec::new(),
             stats: TruthStats::default(),
+            structural,
+            sv_lost: vec![Vec::new(); sv_records.len()],
+            sv_records,
+            next_sv: 0,
         })
     }
 
@@ -194,6 +267,15 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             .collect();
         if carriers.is_empty() {
             return Ok(());
+        }
+        if !self.sv_records.is_empty() {
+            for (copy, site) in &carriers {
+                let site = &self.matrix.sites[*site as usize];
+                let (start, end, bases) = site.edit();
+                if bases.len() < end - start {
+                    self.mark_lost(site.seq, start + bases.len(), end, *copy);
+                }
+            }
         }
         let mut realized: Vec<u32> = carriers.iter().map(|(_, site)| *site).collect();
         realized.sort_unstable();
@@ -251,6 +333,21 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         })
     }
 
+    /// Anota que la copia `copy` perdió las bases `[start, end)` de `seq`
+    /// por una deleción pequeña suya: lleva `*` en los registros estructurales
+    /// que empiezan ahí.
+    fn mark_lost(&mut self, seq: usize, start: usize, end: usize, copy: u32) {
+        let first = self
+            .sv_records
+            .partition_point(|r| (r.seq, r.pos) < (seq, start));
+        for (index, record) in self.sv_records.iter().enumerate().skip(first) {
+            if (record.seq, record.pos) >= (seq, end) {
+                break;
+            }
+            self.sv_lost[index].push(copy);
+        }
+    }
+
     fn push_group(&mut self, group: Group) -> Result<(), String> {
         match self.open.take() {
             Some(mut open) if self.joins(&open, &group) => {
@@ -298,7 +395,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     }
 
     fn finalize(&mut self, group: Group) -> Result<(), String> {
-        let Some(mut built) = self.build(group) else {
+        let Some(mut built) = self.build(group)? else {
             return Ok(());
         };
         if let Some(pending) = self.pending.take() {
@@ -317,7 +414,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                     carriers,
                     repeats,
                 };
-                let Some(rebuilt) = self.build(merged) else {
+                let Some(rebuilt) = self.build(merged)? else {
                     return Ok(());
                 };
                 built = rebuilt;
@@ -358,7 +455,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     /// referencia sobre su tramo. Un registro con microsatélites no se
     /// normaliza (F1-VER-02, excepción): lleva su base de anclaje y el tracto
     /// entero.
-    fn build(&self, group: Group) -> Option<Built> {
+    fn build(&self, group: Group) -> Result<Option<Built>, String> {
         let bases = &self.reference.sequences[group.seq].bases;
         let reference = &bases[group.start..group.end];
         let mut per_copy: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -385,7 +482,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             }
         }
         if per_copy.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut distinct: Vec<Vec<u8>> = per_copy.iter().map(|(_, a)| a.clone()).collect();
         distinct.sort_unstable();
@@ -413,16 +510,35 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             .iter()
             .map(|(copy, allele)| (*copy, index_of[allele]))
             .collect();
-        let info =
-            (!group.repeats.is_empty()).then(|| self.repeat_info(&group, &alternates, &per_copy));
-        Some(Built {
+        let mut stars: Vec<u32> = match self.structural {
+            Some(plan) => plan.deleted_at(group.seq, pos).collect(),
+            None => Vec::new(),
+        };
+        stars.sort_unstable();
+        stars.dedup();
+        if let Some(copy) = stars
+            .iter()
+            .find(|copy| per_copy.iter().any(|(other, _)| other == *copy))
+        {
+            return Err(format!(
+                "defecto interno: la copia {} lleva un alelo en {}:{} y una deleción suya borró \
+                 esa base",
+                copy + 1,
+                self.reference.sequences[group.seq].id,
+                pos + 1
+            ));
+        }
+        let info = (!group.repeats.is_empty())
+            .then(|| self.repeat_info(&group, &alternates, &per_copy, !stars.is_empty()));
+        Ok(Some(Built {
             pos,
             reference: normalized[0].clone(),
             alternates: alternates.into_iter().map(|(alt, _)| alt).collect(),
             alleles: copy_alleles,
             info,
+            stars,
             group,
-        })
+        }))
     }
 
     /// `RN`, `RUS`, `RUL`, `RUC` y `RB` de cada `ALT`: una secuencia repetida
@@ -434,6 +550,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         group: &Group,
         alternates: &[(Vec<u8>, &Vec<u8>)],
         per_copy: &[(u32, Vec<u8>)],
+        star: bool,
     ) -> String {
         let (mut rn, mut rus, mut rul, mut ruc, mut rb) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -462,6 +579,9 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                 rb.push(length.to_string());
             }
         }
+        if star {
+            rn.push("0".to_owned());
+        }
         format!(
             "RN={};RUS={};RUL={};RUC={};RB={}",
             rn.join(","),
@@ -473,6 +593,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     }
 
     fn write(&mut self, built: &Built) -> Result<(), String> {
+        self.flush_structural_before(built.group.seq, built.pos)?;
         let sequence = &self.reference.sequences[built.group.seq];
         self.line.clear();
         self.line.extend_from_slice(sequence.id.as_bytes());
@@ -488,6 +609,9 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             }
             self.line.extend_from_slice(alternate);
         }
+        if !built.stars.is_empty() {
+            self.line.extend_from_slice(b",*");
+        }
         self.line.extend_from_slice(b"\t.\tPASS\t");
         match &built.info {
             Some(info) => self.line.extend_from_slice(info.as_bytes()),
@@ -498,6 +622,10 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         self.genotypes.resize(self.copies, 0);
         for (copy, allele) in &built.alleles {
             self.genotypes[*copy as usize] = *allele;
+        }
+        let star = built.alternates.len() as u32 + 1;
+        for copy in &built.stars {
+            self.genotypes[*copy as usize] = star;
         }
         for (copy, allele) in self.genotypes.iter().enumerate() {
             self.line
@@ -516,8 +644,11 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             .write_all(&self.line)
             .map_err(|e| format!("no se puede escribir la verdad: {e}"))?;
         self.stats.records += 1;
-        if built.alternates.len() > 1 {
+        if built.alternates.len() + usize::from(!built.stars.is_empty()) > 1 {
             self.stats.multiallelic_records += 1;
+        }
+        if !built.stars.is_empty() {
+            self.stats.star_records += 1;
         }
         if !built.group.repeats.is_empty() {
             self.stats.repeat_records += 1;
@@ -548,7 +679,85 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         if let Some(pending) = self.pending.take() {
             self.write(&pending)?;
         }
+        self.flush_structural_before(usize::MAX, usize::MAX)?;
         Ok((self.out, self.stats))
+    }
+
+    /// Escribe los registros estructurales que van antes de `(seq, pos)`: los
+    /// de una posición menor (los de la misma van detrás del de variantes
+    /// pequeñas).
+    fn flush_structural_before(&mut self, seq: usize, pos: usize) -> Result<(), String> {
+        while let Some(record) = self.sv_records.get(self.next_sv)
+            && (record.seq, record.pos) < (seq, pos)
+        {
+            let index = self.next_sv;
+            self.next_sv += 1;
+            self.write_structural(index)?;
+        }
+        Ok(())
+    }
+
+    fn write_structural(&mut self, index: usize) -> Result<(), String> {
+        let record = &self.sv_records[index];
+        let mut stars: Vec<u32> = self
+            .structural
+            .map(|plan| plan.deleted_at(record.seq, record.pos).collect())
+            .unwrap_or_default();
+        stars.extend(&self.sv_lost[index]);
+        stars.sort_unstable();
+        stars.dedup();
+        stars.retain(|copy| record.carriers.binary_search(copy).is_err());
+        let star = !stars.is_empty();
+        let sequence = &self.reference.sequences[record.seq];
+        let line = &mut self.line;
+        line.clear();
+        line.extend_from_slice(sequence.id.as_bytes());
+        line.push(b'\t');
+        line.extend_from_slice((record.pos + 1).to_string().as_bytes());
+        line.extend_from_slice(b"\t.\t");
+        line.extend_from_slice(&record.reference);
+        line.push(b'\t');
+        line.extend_from_slice(&record.alternate);
+        if star {
+            line.extend_from_slice(b",*");
+        }
+        let missing = if star { ",." } else { "" };
+        let mut info = format!("SVTYPE={};SVLEN={}{missing}", record.svtype, record.svlen);
+        if let Some(end) = record.end {
+            info.push_str(&format!(";END={end}"));
+        }
+        if let Some(copies) = record.copy_number {
+            info.push_str(&format!(";CN={copies}{missing}"));
+        }
+        line.extend_from_slice(b"\t.\tPASS\t");
+        line.extend_from_slice(info.as_bytes());
+        line.extend_from_slice(b"\tGT");
+        self.genotypes.clear();
+        self.genotypes.resize(self.copies, 0);
+        for copy in &record.carriers {
+            self.genotypes[*copy as usize] = 1;
+        }
+        for copy in &stars {
+            self.genotypes[*copy as usize] = 2;
+        }
+        for (copy, allele) in self.genotypes.iter().enumerate() {
+            line.push(if copy % self.ploidy == 0 { b'\t' } else { b'|' });
+            push_number(line, *allele);
+        }
+        line.push(b'\n');
+        self.out
+            .write_all(&self.line)
+            .map_err(|e| format!("no se puede escribir la verdad: {e}"))?;
+        self.stats.records += 1;
+        self.stats.structural_records += 1;
+        if record.is_symbolic() {
+            self.stats.symbolic_records += 1;
+        }
+        if star {
+            self.stats.multiallelic_records += 1;
+            self.stats.star_records += 1;
+        }
+        Ok(())
     }
 }
 
@@ -562,7 +771,11 @@ fn push_number(line: &mut Vec<u8>, value: u32) {
 
 /// Normaliza un registro multialélico como `bcftools norm`: devuelve la
 /// nueva posición (base 0) y los alelos, en el mismo orden.
-fn normalize(bases: &[u8], mut pos: usize, mut alleles: Vec<Vec<u8>>) -> (usize, Vec<Vec<u8>>) {
+pub(crate) fn normalize(
+    bases: &[u8],
+    mut pos: usize,
+    mut alleles: Vec<Vec<u8>>,
+) -> (usize, Vec<Vec<u8>>) {
     loop {
         let last = alleles[0].last().copied();
         if last.is_none() || alleles.iter().any(|allele| allele.last().copied() != last) {
