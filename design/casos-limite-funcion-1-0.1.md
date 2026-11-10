@@ -167,3 +167,50 @@ y `reads::duplicates_share_their_molecule_and_name_their_family`;
 reproducibilidad con PCR, `tests/reproducibility.rs` (1 y 8 hilos) y
 `tests/cli.rs::batch_runs_one_scenario_per_seed` (`gps batch` frente a
 `gps run`).
+
+## Dónde está la prueba de cada caso de la entrega 4
+
+Añadido por el implementador de la entrega 4 (9 de noviembre de 2026,
+variantes suministradas). Cada prueba se verificó fallando contra la
+variante defectuosa en una copia aislada (informe de la entrega).
+
+| # | Prueba |
+|---|---|
+| 4 | Lo suministrado sin normalizar se rechaza con su forma normal: `supplied::a_frequency_vcf_is_rejected_with_a_clear_message` (forma 1 bis) y `supplied::hand_written_changes_are_rejected_with_a_clear_message` (forma 3). La forma 2 no lo exige (F1-SNV-07): `supplied::a_genotype_vcf_gives_each_copy_its_phased_allele` acepta `10 TT>T` |
+| 9 | Con lo suministrado por copia: `supplied::a_fixed_locus_with_more_than_255_alternates_is_rejected` (255 pasan, 256 no); en un microsatélite fijado, más de 256 alelos retiran el tracto y cada copia conserva su alelo (D3 del responsable), `microsatellite::a_fixed_tract_with_more_than_256_alleles_is_retired` |
+| 11 | `supplied::hand_written_changes_stop_at_the_small_indel_boundary` (inserción y deleción de 49 aceptadas; de 50, una inserción de 60 y una deleción de 80, rechazadas) |
+| 12 | `tests/supplied.rs::changes_after_an_insertion_use_reference_coordinates` (tras una inserción de 40 pb de la misma copia, el SNP `155 C>T` cae en el `(CA)×10` de 151..170, se absorbe en su registro de microsatélite y en el haplotipo aparece 40 bases más allá; el SNP de la otra copia, fuera del tracto, no se absorbe) |
+| 13 | `REF` con N rechazada en la forma 2: `supplied::a_genotype_vcf_is_rejected_with_a_clear_message` |
+| 14, 15 | Registros de la forma 2 que se pisan en copias distintas (una deleción y un SNP dentro): un registro, `tests/external_gate.rs::supplied_variants_pass_the_external_gate`; un locus con un alelo por copia, `supplied::touching_changes_of_one_copy_make_one_allele_and_overlapping_ones_are_rejected` |
+| 18 | Con cambios por copia: `supplied_variants_pass_the_external_gate` (`3399 G>GCCA` y `3400 TACGGA>T` en la misma copia salen en `3400 TACGGA>CCAT`); con el alelo de una copia más ancho que su inserción, `vcf::an_insertion_at_the_end_of_a_wider_allele_joins_the_next_record` |
+| 19 | `supplied::cancelling_changes_leave_the_copy_as_the_reference` (`25 A>ATG` y `25 ATG>A` en una copia: sin alelo; la otra copia, con la inserción); de punta a punta, `supplied_variants_pass_the_external_gate` |
+| 20 | Fase y dosis de la forma 2: `supplied::a_genotype_vcf_gives_each_copy_its_phased_allele` y la ida y vuelta |
+
+Ronda de correcciones (9 de noviembre de 2026, decisiones D1 a D4 del
+responsable): muestras sobrantes de la forma 2 ignoradas y anotadas, y la
+que falta, error, `supplied::a_genotype_vcf_gives_each_copy_its_phased_allele`,
+`supplied::a_genotype_vcf_is_rejected_with_a_clear_message` y
+`tests/supplied.rs::supplied_sites_are_fixed_and_generated_ones_fill_the_rest`
+(D1); cambios de una copia con `REF` solapados y posición ambigua
+rechazados, `supplied::an_ambiguous_change_overlapping_another_of_the_same_copy_is_rejected`
+(D2), sin perder los casos legítimos de la forma 3,
+`supplied::a_deletion_anchored_on_a_base_already_deleted_fuses_with_it`,
+`supplied::cancelling_changes_leave_the_copy_as_the_reference` y
+`supplied::touching_changes_of_one_copy_make_one_allele_and_overlapping_ones_are_rejected`;
+recorte con el sufijo primero en la forma 1 bis,
+`supplied::a_frequency_vcf_trims_the_suffix_first`; loci fijados sin gastar
+azar, `individual::fixed_loci_spend_no_randomness`; mensajes con fichero y
+población, `tests/supplied.rs::supplied_errors_name_the_file_and_leave_no_output`.
+
+Puertas propias de la entrega 4 (sección 8 de la propuesta): **la ida y
+vuelta**, `tests/supplied.rs::a_truth_read_back_as_phased_genotypes_gives_the_same_haplotypes`
+(diploides con endogamia y triploides, con y sin microsatélites: los FASTA
+de haplotipos idénticos byte a byte) y, frente a `bcftools`,
+`tests/external_gate.rs::a_truth_read_back_as_genotypes_passes_the_external_gate`;
+la mezcla, `tests/supplied.rs::supplied_sites_are_fixed_and_generated_ones_fill_the_rest`,
+`tests/supplied.rs::generated_sites_stay_out_of_a_tract_touched_by_supplied_genotypes`
+y `matrix::generated_sites_never_share_a_base_with_supplied_ones`; lo
+suministrado de todas las formas frente a `bcftools`,
+`supplied_variants_pass_the_external_gate`; reproducibilidad con 1 y 8 hilos,
+`tests/supplied.rs::supplied_scenarios_are_identical_with_one_and_eight_threads`;
+errores con el fichero y la línea, `tests/supplied.rs::supplied_errors_name_the_file_and_leave_no_output`.

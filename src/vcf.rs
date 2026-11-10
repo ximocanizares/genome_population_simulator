@@ -44,7 +44,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
-use crate::matrix::{Matrix, SiteKind};
+use crate::matrix::Matrix;
 use crate::microsatellite::Microsatellite;
 use crate::reference::Reference;
 
@@ -270,7 +270,8 @@ impl<'a, W: Write> TruthWriter<'a, W> {
 
     /// La regla de la inserción justo antes del ancla, entre sitios de la
     /// matriz: alguna copia lleva una inserción anclada en la última base de
-    /// `open` y un sitio que empieza en la primera de `next`.
+    /// `open` (su cambio es un tramo vacío al final de `open`) y un sitio que
+    /// empieza en la primera de `next`.
     fn joins(&self, open: &Group, next: &Group) -> bool {
         if open.seq != next.seq
             || open.end != next.start
@@ -289,7 +290,8 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                 && open.carriers.iter().any(|(other, inserted)| {
                     other == copy
                         && site(inserted).is_some_and(|inserted| {
-                            inserted.pos + 1 == open.end && inserted.kind() == SiteKind::Insertion
+                            let (start, end, _) = inserted.edit();
+                            start == end && start == open.end
                         })
                 })
         })
@@ -762,6 +764,26 @@ pub(crate) mod tests {
         let out = records(&bases, sites, 1, &[&[0], &[1]]);
         assert_eq!(out.len(), 2, "{out:?}");
         assert_eq!((out[0].0, out[1].0), (399, 400));
+    }
+
+    /// Caso límite 18 con el alelo de una copia más ancho que su inserción
+    /// (lo suministrado con genotipos por copia): la copia 0 lleva `CGT` con
+    /// `AA` detrás (`2 CGT>CGTAA`, cuyo cambio es una inserción al final del
+    /// tramo, no en su primera base) y el SNP `5 A>G`, que empieza justo
+    /// después: un registro, como con una inserción normalizada. Muere con la
+    /// regla anterior, que miraba la clase del sitio y su primera base.
+    #[test]
+    fn an_insertion_at_the_end_of_a_wider_allele_joins_the_next_record() {
+        let sites = vec![
+            site(2, "CGT", "C", 0.3),
+            site(2, "CGT", "CGTAA", 0.3),
+            site(5, "A", "G", 0.3),
+        ];
+        let out = records(b"ACGTACGTAC", sites, 2, &[&[1, 2], &[0]]);
+        assert_eq!(
+            out,
+            [(3, "GTA".into(), "A,GTAAG".into(), vec!["2|1".into()])]
+        );
     }
 
     /// Caso límite 20: en un registro multialélico, `GT` conserva la fase y

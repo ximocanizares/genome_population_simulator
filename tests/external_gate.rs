@@ -895,3 +895,263 @@ fn pair_by_number_pairs_records_out_of_order() {
     assert_eq!(by_number["r0"], "c1\t5801\t.\tG\tC\t.\tPASS\t.");
     assert_eq!(by_number["r1"], "c1\t5800\t.\tAT\tA\t.\tPASS\t.");
 }
+
+/// Bases A/C/G/T pseudoaleatorias y deterministas.
+fn random_bases(length: usize, mut state: u64) -> Vec<u8> {
+    (0..length)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            b"ACGT"[(state >> 62) as usize]
+        })
+        .collect()
+}
+
+/// **Lo suministrado de todas las formas** (entrega 4) frente a `bcftools`,
+/// junto a lo generado y con microsatélites que deslizan:
+///
+/// - forma 1 bis: sitios con `INFO/AF`, uno multialélico que se recorta a una
+///   deleción y un SNP (`3700 CGT>C,CAT`);
+/// - forma 2: SNP faseados, un multialélico, una deleción sin normalizar
+///   (`3004 TT>T`), una deleción de una copia con un SNP de otra dentro (dos
+///   registros que se pisan, casos límite 14 y 15) y un registro de
+///   microsatélite con ancla y tracto entero, como los de la verdad;
+/// - forma 3: una inserción y una deleción que se anulan en una copia (caso
+///   límite 19), un SNP en el ancla de una inserción de la misma copia, una
+///   inserción justo antes del ancla de una deleción de la misma copia (caso
+///   límite 18) y un SNP dentro de un `A×12`, que se absorbe con alelos
+///   fijados.
+#[test]
+fn supplied_variants_pass_the_external_gate() {
+    check_versions();
+    let dir = workdir("gate_supplied");
+    let mut bases = random_bases(4000, 2026);
+    let mut put = |at: usize, text: &[u8]| bases[at - 1..at - 1 + text.len()].copy_from_slice(text);
+    put(1150, b"G");
+    put(1151, &b"CA".repeat(10));
+    put(1171, b"T");
+    put(2000, b"C");
+    put(2001, &[b'A'; 12]);
+    put(2013, b"G");
+    put(3001, b"GTTTTC");
+    put(3101, b"ACGTA");
+    put(3199, b"CATGC");
+    put(3300, b"T");
+    put(3398, b"CGTACGGAC");
+    put(3700, b"CGTAA");
+    let mut fasta = String::from(">chr1\n");
+    for line in bases.chunks(70) {
+        fasta.push_str(&String::from_utf8_lossy(line));
+        fasta.push('\n');
+    }
+    fs::write(dir.join("ref.fa"), fasta).unwrap();
+    let base = |at: usize| char::from(bases[at - 1]);
+    let other = |at: usize| if bases[at - 1] == b'A' { 'G' } else { 'A' };
+
+    let mut genotypes = String::from(
+        "##fileformat=VCFv4.5\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tB\tA\tC\n",
+    );
+    for (index, at) in (50..1100).step_by(97).enumerate() {
+        let gts = [
+            ["0|1", "1|1", "0|0"],
+            ["1|0", "0|0", "0|1"],
+            ["1|1", "0|1", "1|0"],
+        ][index % 3];
+        genotypes.push_str(&format!(
+            "chr1\t{at}\t.\t{}\t{}\t.\tPASS\t.\tGT\t{}\n",
+            base(at),
+            other(at),
+            gts.join("\t")
+        ));
+    }
+    let third = |at: usize| {
+        ['C', 'T', 'G', 'A']
+            .into_iter()
+            .find(|b| *b as u8 != bases[at - 1] && *b != other(at))
+            .unwrap()
+    };
+    genotypes.push_str(&format!(
+        "chr1\t1300\t.\t{}\t{},{}\t.\t.\t.\tGT\t1|2\t0|2\t1|0\n",
+        base(1300),
+        other(1300),
+        third(1300)
+    ));
+    genotypes.push_str(&format!(
+        "chr1\t1150\t.\tG{tract}\tG{shorter},G{longer}\t.\t.\t.\tGT\t0|2\t0|1\t1|1\n",
+        tract = "CA".repeat(10),
+        shorter = "CA".repeat(9),
+        longer = "CA".repeat(11)
+    ));
+    genotypes.push_str("chr1\t3004\t.\tTT\tT\t.\t.\t.\tGT\t0|0\t1|0\t0|1\n");
+    genotypes.push_str("chr1\t3101\t.\tACG\tA\t.\t.\t.\tGT\t1|0\t0|0\t0|0\n");
+    genotypes.push_str("chr1\t3102\t.\tC\tT\t.\t.\t.\tGT\t0|0\t0|0\t0|1\n");
+    fs::write(dir.join("genotypes.vcf"), genotypes).unwrap();
+
+    let changes = "individual\tcopy\tcontig\tposition\tref\talt\n\
+         C\t1\tchr1\t3200\tA\tATG\n\
+         C\t1\tchr1\t3200\tATG\tA\n\
+         A\t1\tchr1\t3200\tA\tATG\n\
+         B\t2\tchr1\t3300\tT\tC\n\
+         B\t2\tchr1\t3300\tT\tTGC\n\
+         A\t2\tchr1\t3399\tG\tGCCA\n\
+         A\t2\tchr1\t3400\tTACGGA\tT\n\
+         C\t2\tchr1\t2005\tA\tC\n";
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+
+    let mut sites =
+        String::from("##fileformat=VCFv4.5\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n");
+    sites.push_str(&format!(
+        "chr1\t3600\t.\t{}\t{}\t.\t.\tAF=0.5\n",
+        base(3600),
+        other(3600)
+    ));
+    sites.push_str(&format!(
+        "chr1\t3650\t.\t{}\t{}\t.\t.\tAF=0.2;AF_Q=0.9\n",
+        base(3650),
+        other(3650)
+    ));
+    sites.push_str("chr1\t3700\t.\tCGT\tC,CAT\t.\t.\tAF=0.3,0.4\n");
+    fs::write(dir.join("sites.vcf"), sites).unwrap();
+
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            vcf = "sites.vcf"
+            genotypes = "genotypes.vcf"
+            changes = "changes.tsv"
+            snps = 150
+            indels = 60
+            [[populations]]
+            id = "P"
+            individual_ids = ["A", "B"]
+            frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+            [[populations]]
+            id = "Q"
+            individual_ids = ["C"]
+            inbreeding = 0.5
+            frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+            [microsatellites]
+            mean_steps = 1.5
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 3);
+    let GateCounts {
+        records,
+        compared,
+        repeats,
+        ..
+    } = gate(&out, 2);
+    assert!(records > 150, "{records}");
+    assert_eq!(compared, 3 * 2);
+    assert!(repeats >= 2, "{repeats}");
+    let truth = read_gz(&out.join("truth.vcf.gz"));
+    let records = vcf_records(&truth);
+    let at = |pos: &str| {
+        records
+            .iter()
+            .find(|r| r.split('\t').nth(1) == Some(pos))
+            .unwrap_or_else(|| panic!("no record at {pos}: {truth}"))
+            .split('\t')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    // Caso 19: C#1 se anula y no lleva alelo; A#1 lleva la inserción (las
+    // columnas van en el orden de la configuración: A, B, C).
+    let record = at("3200");
+    assert_eq!((record[3].as_str(), record[4].as_str()), ("A", "ATG"));
+    assert_eq!(record[9..], ["1|0", "0|0", "0|0"]);
+    // SNP en el ancla de la inserción: un alelo.
+    assert_eq!(at("3300")[3..5], ["T", "CGC"]);
+    // Caso 18: un registro, como el programa viejo.
+    assert_eq!(at("3400")[3..5], ["TACGGA", "CCAT"]);
+    // Los registros que se pisan en copias distintas: uno.
+    let record = at("3101");
+    assert_eq!(record[3..5], ["ACG", "A,ATG"]);
+    assert_eq!(record[9..], ["0|0", "1|0", "0|2"]);
+    // Los tractos con alelos fijados salen como microsatélites.
+    assert!(at("1150")[7].contains("RUS=CA"));
+    assert!(at("2000")[7].contains("RUS=A"));
+}
+
+/// La verdad releída como genotipos faseados (la ida y vuelta de la entrega
+/// 4) también pasa la puerta: el segundo escenario lee la referencia y la
+/// verdad del primero, con microsatélites y media de pasos 0.
+#[test]
+fn a_truth_read_back_as_genotypes_passes_the_external_gate() {
+    check_versions();
+    let dir = workdir("gate_round_trip");
+    fs::write(
+        dir.join("first.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            composition = {{ A = 0.35, C = 0.15, G = 0.15, T = 0.35 }}
+            sequences = [{{ id = "c1", length = 15000 }}, {{ id = "c2", length = 2000 }}]
+            [snvs]
+            snp_density = 0.03
+            indel_density = 0.01
+            [[populations]]
+            id = "P1"
+            size = 5
+            frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+            [microsatellites]
+            mean_steps = 2.0
+            [[microsatellites.planted]]
+            motif = "A"
+            per_mb = 1500
+            mean_extra_copies = 3.0
+            [[microsatellites.planted]]
+            motif = "CA"
+            per_mb = 1000
+            mean_extra_copies = 4.0
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    run_ok(&dir.join("first.toml"), &dir.join("first"), 2);
+    fs::write(
+        dir.join("second.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "first/reference.fa"
+            [snvs]
+            genotypes = "first/truth.vcf.gz"
+            [[populations]]
+            id = "P1"
+            size = 5
+            [microsatellites]
+            mean_steps = 0.0
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let second = dir.join("second");
+    run_ok(&dir.join("second.toml"), &second, 2);
+    let GateCounts {
+        records,
+        compared,
+        repeats,
+        ..
+    } = gate(&second, 2);
+    assert!(records > 300, "{records}");
+    assert_eq!(compared, 5 * 2 * 2);
+    assert!(repeats > 10, "{repeats}");
+}

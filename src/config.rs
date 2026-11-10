@@ -12,7 +12,12 @@
 //! [snvs]                               # generada…
 //! snps = 500                           # o snp_mean / snp_density
 //! indels = 50                          # o indel_mean / indel_density
-//! # …o suministrada: tsv = "sitios.tsv"
+//! # …suministrada (F1-SNV-05 a 08), sola o junto a la generada, que
+//! # rellena el resto sin pisarla (F1-SNV-09):
+//! # tsv = "sitios.tsv"       # forma 1: sitios con frecuencia por población
+//! # vcf = "sitios.vcf.gz"    # forma 1 bis: INFO/AF (o AF_<población>)
+//! # genotypes = "fases.vcf"  # forma 2: genotipos faseados por individuo
+//! # changes = "cambios.tsv"  # forma 3: cambios por individuo y copia
 //!
 //! [[populations]]
 //! id = "P1"
@@ -144,6 +149,9 @@ struct RawSequence {
 #[serde(deny_unknown_fields)]
 struct RawSnvs {
     tsv: Option<String>,
+    vcf: Option<String>,
+    genotypes: Option<String>,
+    changes: Option<String>,
     snps: Option<u64>,
     snp_mean: Option<f64>,
     snp_density: Option<f64>,
@@ -263,11 +271,33 @@ pub struct GeneratedSnvs {
     pub regions: Vec<NamedRegion>,
 }
 
+/// Un fichero de sitios con frecuencia (formas 1 y 1 bis).
 #[derive(Clone, Debug, PartialEq)]
-pub enum SnvSource {
-    None,
-    Generated(GeneratedSnvs),
-    Supplied { tsv: PathBuf },
+pub enum FrequencyFile {
+    Tsv(PathBuf),
+    Vcf(PathBuf),
+}
+
+/// De dónde salen los SNV: lo generado, lo suministrado de cada forma, o una
+/// mezcla, en la que lo suministrado fija sus sitios y lo generado rellena
+/// el resto (F1-SNV-09). Sin `[snvs]`, todo vacío.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnvSource {
+    pub generated: Option<GeneratedSnvs>,
+    /// Formas 1 (TSV) y 1 bis (VCF con `INFO/AF`): una de las dos.
+    pub frequencies: Option<FrequencyFile>,
+    /// Forma 2: VCF con genotipos faseados por individuo.
+    pub genotypes: Option<PathBuf>,
+    /// Forma 3: TSV de cambios por individuo y copia.
+    pub changes: Option<PathBuf>,
+}
+
+impl SnvSource {
+    /// Si hay algo suministrado con genotipos por copia (formas 2 y 3).
+    #[must_use]
+    pub fn has_fixed(&self) -> bool {
+        self.genotypes.is_some() || self.changes.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -335,11 +365,11 @@ impl Scenario {
             return error(format!("ploidy debe estar entre 1 y 10; vale {ploidy}"));
         }
         let reference = parse_reference(raw.reference, base)?;
-        let generated = matches!(&raw.snvs, Some(snvs) if snvs.tsv.is_none());
         let snvs = match raw.snvs {
-            None => SnvSource::None,
+            None => SnvSource::default(),
             Some(snvs) => parse_snvs(snvs, base)?,
         };
+        let generated = snvs.generated.is_some();
         if raw.populations.is_empty() {
             return error("hace falta al menos una población en [[populations]]");
         }
@@ -399,11 +429,17 @@ impl Scenario {
                 "fasta": file_name(fasta),
             }),
         };
-        let snvs = match &self.snvs {
-            SnvSource::None => json!({"kind": "none"}),
-            SnvSource::Supplied { tsv } => json!({"kind": "supplied", "tsv": file_name(tsv)}),
-            SnvSource::Generated(generated) => json!({
-                "kind": "generated",
+        let (tsv, vcf) = match &self.snvs.frequencies {
+            None => (None, None),
+            Some(FrequencyFile::Tsv(path)) => (Some(file_name(path)), None),
+            Some(FrequencyFile::Vcf(path)) => (None, Some(file_name(path))),
+        };
+        let snvs = json!({
+            "tsv": tsv,
+            "vcf": vcf,
+            "genotypes": self.snvs.genotypes.as_deref().map(file_name),
+            "changes": self.snvs.changes.as_deref().map(file_name),
+            "generated": self.snvs.generated.as_ref().map(|generated| json!({
                 "snps": count_json(generated.snps),
                 "indels": generated.indels.map(count_json),
                 "insertion_fraction": generated.insertion_fraction,
@@ -417,8 +453,8 @@ impl Scenario {
                 "regions": generated.regions.iter().map(|r| json!({
                     "sequence": r.sequence, "start": r.start, "end": r.end, "weight": r.weight,
                 })).collect::<Vec<_>>(),
-            }),
-        };
+            })),
+        });
         json!({
             "ploidy": self.ploidy,
             "reference": reference,
@@ -602,27 +638,48 @@ fn parse_count(
     Ok(Some(count))
 }
 
-fn parse_snvs(raw: RawSnvs, base: &Path) -> Result<SnvSource, String> {
-    if let Some(tsv) = raw.tsv {
-        let generator_fields = raw.snps.is_some()
-            || raw.snp_mean.is_some()
-            || raw.snp_density.is_some()
-            || raw.indels.is_some()
-            || raw.indel_mean.is_some()
-            || raw.indel_density.is_some()
-            || raw.insertion_fraction.is_some()
-            || raw.length_geometric_p.is_some()
-            || raw.max_indel_length.is_some()
-            || raw.substitution_profile.is_some()
-            || raw.outside_weight.is_some()
-            || raw.regions.is_some();
-        if generator_fields {
-            return error("[snvs] con `tsv` no admite parámetros del generador");
+/// `[snvs]`: lo suministrado de cada forma y, si se escribe algún parámetro
+/// del generador o no se suministra nada, la matriz generada.
+fn parse_snvs(mut raw: RawSnvs, base: &Path) -> Result<SnvSource, String> {
+    let frequencies = match (raw.tsv.take(), raw.vcf.take()) {
+        (Some(_), Some(_)) => {
+            return error(
+                "[snvs] lleva `tsv` o `vcf` (sitios con frecuencia, formas 1 y 1 bis), no los dos",
+            );
         }
-        return Ok(SnvSource::Supplied {
-            tsv: base.join(tsv),
-        });
-    }
+        (Some(tsv), None) => Some(FrequencyFile::Tsv(base.join(tsv))),
+        (None, Some(vcf)) => Some(FrequencyFile::Vcf(base.join(vcf))),
+        (None, None) => None,
+    };
+    let genotypes = raw.genotypes.take().map(|path| base.join(path));
+    let changes = raw.changes.take().map(|path| base.join(path));
+    let generator_fields = raw.snps.is_some()
+        || raw.snp_mean.is_some()
+        || raw.snp_density.is_some()
+        || raw.indels.is_some()
+        || raw.indel_mean.is_some()
+        || raw.indel_density.is_some()
+        || raw.insertion_fraction.is_some()
+        || raw.length_geometric_p.is_some()
+        || raw.max_indel_length.is_some()
+        || raw.substitution_profile.is_some()
+        || raw.outside_weight.is_some()
+        || raw.regions.is_some();
+    let supplied = frequencies.is_some() || genotypes.is_some() || changes.is_some();
+    let generated = if generator_fields || !supplied {
+        Some(parse_generated(raw)?)
+    } else {
+        None
+    };
+    Ok(SnvSource {
+        generated,
+        frequencies,
+        genotypes,
+        changes,
+    })
+}
+
+fn parse_generated(raw: RawSnvs) -> Result<GeneratedSnvs, String> {
     let snps =
         parse_count(raw.snps, raw.snp_mean, raw.snp_density, "SNP")?.unwrap_or(Count::Exact(0));
     let indels = parse_count(raw.indels, raw.indel_mean, raw.indel_density, "indels")?;
@@ -681,7 +738,7 @@ fn parse_snvs(raw: RawSnvs, base: &Path) -> Result<SnvSource, String> {
             ));
         }
     }
-    Ok(SnvSource::Generated(GeneratedSnvs {
+    Ok(GeneratedSnvs {
         snps,
         indels,
         insertion_fraction,
@@ -690,7 +747,7 @@ fn parse_snvs(raw: RawSnvs, base: &Path) -> Result<SnvSource, String> {
         substitution,
         outside_weight,
         regions,
-    }))
+    })
 }
 
 fn parse_population(raw: RawPopulation, ploidy: u8, generated: bool) -> Result<Population, String> {
@@ -1009,7 +1066,7 @@ mod tests {
         );
         assert!(scenario.reads.is_none());
         assert!(!scenario.haplotypes);
-        let SnvSource::Generated(generated) = &scenario.snvs else {
+        let Some(generated) = &scenario.snvs.generated else {
             panic!("generated");
         };
         assert_eq!(generated.indels, Some(Count::Exact(2)));
@@ -1074,8 +1131,9 @@ mod tests {
         let scenario = Scenario::parse(&text, Path::new("/x")).unwrap();
         assert_eq!(
             scenario.snvs,
-            SnvSource::Supplied {
-                tsv: PathBuf::from("/x/s.tsv")
+            SnvSource {
+                frequencies: Some(FrequencyFile::Tsv(PathBuf::from("/x/s.tsv"))),
+                ..SnvSource::default()
             }
         );
     }

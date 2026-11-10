@@ -68,11 +68,82 @@
   `contig, position, ref, alt, population_id, alt_af` (base 1). Una fila sin
   normalizar se rechaza mostrando su forma normalizada. *Origen:* REQ-IND-60.
 - **F1-SNV-06 (E4).** Forma 1 bis: los mismos sitios en un VCF (`INFO/AF`).
+  *Propuesto por el implementador de E4 y aceptado por el responsable el
+  9/11/2026:* `[snvs] vcf = …`, que excluye `tsv`; texto o BGZF. `INFO/AF`
+  (`Number=A`) vale para todas las poblaciones salvo las que lleven
+  `INFO/AF_<población>`; sin ninguno de los dos para una población, el
+  registro se rechaza. Cada `ALT` se recorta (primero el sufijo común y
+  después el prefijo, sin perder el ancla, como `bcftools norm`) y se juzga
+  como una fila del TSV (F1-SNV-05); un sitio repetido entre registros se
+  rechaza. Las columnas de genotipos no se leen; un `ALT` `.` no aporta
+  nada; alelos simbólicos, `*` y rupturas se rechazan.
 - **F1-SNV-07 (E4).** Forma 2: un VCF con genotipos faseados por individuo,
-  cuyos haplotipos se toman tal cual.
+  cuyos haplotipos se toman tal cual. *Propuesto por el implementador de E4
+  y aceptado por el responsable el 9/11/2026:* `[snvs] genotypes = …`,
+  texto o BGZF. Cada `GT` lleva tantos alelos como la ploidía, separados
+  por `|`; un homocigoto con `/` vale; un heterocigoto sin fase o un alelo
+  `.` se rechazan. El registro no tiene que estar normalizado: la verdad del
+  propio programa lleva microsatélites con ancla y tracto entero. `REF` es de
+  A/C/G/T e igual a la referencia; `INFO`, `FILTER` y `QUAL` no se leen. La
+  endogamia F de una población solo actúa en lo generado y en el
+  deslizamiento. En memoria, un byte por copia y locus fijado (del tamaño de
+  la entrada). **Decidido por el responsable el 9/11/2026:**
+  - **(D1) Muestras.** Los individuos de la configuración se buscan en el
+    VCF por su nombre, en cualquier orden (las columnas de la verdad siguen
+    la configuración). Las muestras del VCF que no son individuos del
+    escenario se ignoran, y `scenario.json` anota cuántas y cuáles
+    (`counts.supplied.genotype_samples_ignored` e `…_ids`). Un individuo
+    configurado que falte en el VCF es un error.
+  - **(D4) Tamaño.** La forma 2 admite cambios de 50 pb o más: no se le
+    aplica la frontera de 49/50 de la forma 3 (un registro fundido de la
+    verdad puede sumar dos deleciones de una copia). Hasta la entrega 6 esos
+    cambios no reciben tratamiento de estructural: se aplican como un SNV
+    más y salen en la verdad con secuencia explícita.
 - **F1-SNV-08 (E4).** Forma 3: cambios por individuo y copia, sin tope.
+  *Propuesto por el implementador de E4 y aceptado por el responsable el
+  9/11/2026:* `[snvs] changes = …`, TSV `individual, copy, contig, position,
+  ref, alt` con `copy` de 1 a la ploidía y `position` base 1 **en
+  coordenadas de la referencia**, como la verdad, aunque la copia lleve
+  antes una inserción (caso límite 12; el programa viejo usaba coordenadas
+  vigentes para los *indels* y se equivocaba al compararlas con los
+  tractos). Cada cambio se juzga como una fila del TSV de la forma 1:
+  normalizado y de 1 a 49 pb (caso límite 11). Se combina con la forma 2:
+  los cambios de una copia se suman a sus haplotipos. **Una deleción
+  anclada en una base que otra deleción de la misma copia ya borró se funde
+  con ella** (`25 ATG>A` y `27 GC>G` borran juntas las bases 26 a 28); no
+  choca con D2, porque las dos están normalizadas y su posición no es
+  ambigua.
 - **F1-SNV-09 (E4).** Lo suministrado fija sus sitios; lo generado rellena el
-  resto sin pisarlos.
+  resto sin pisarlos. *Propuesto por el implementador de E4 y aceptado por
+  el responsable el 9/11/2026:* sitios de formas distintas (1 o 1 bis frente
+  a 2 o 3) que comparten una base se rechazan nombrando los dos y sus
+  ficheros. Los cambios de las formas 2 y 3 que comparten bases (de una
+  copia o de varias) forman un locus en el que cada copia lleva el tramo con
+  **todos** sus cambios aplicados: si se anulan, la copia es la referencia
+  (caso límite 19); si dos de una copia se pisan o se repiten, se rechaza
+  nombrando el fichero y la línea de cada uno. Lo generado no toca lo
+  suministrado ni, si lo tocan genotipos suministrados, un microsatélite y
+  la base de cada lado. **Con microsatélites** (F1-SSR-05): un tracto que
+  solo tocan genotipos suministrados y en el que caben toma sus alelos de
+  las copias, sin deslizamiento; si no caben o lo toca además un sitio
+  sorteado, se retira. Los tractos que nada suministrado toca deslizan como
+  siempre (con `mean_steps = 0` quedan como en la referencia, que es lo que
+  pide la ida y vuelta de una verdad). **Decidido por el responsable el
+  9/11/2026:**
+  - **(D2) Cambios de una copia que se solapan.** En la forma 2, y al
+    combinarla con la 3, dos cambios de una misma copia cuyos `REF` se
+    solapan se rechazan con mensaje claro, salvo que la posición de los dos
+    no sea ambigua: recortar primero el prefijo común y recortar primero el
+    sufijo común dan la misma ventana (`G(CA)×10>G(CA)×11` es ambiguo: la
+    `CA` puede ir tras la `G` o al final; combinarlo con un SNP de la copia
+    dentro de su `REF` dependería de una convención arbitraria, y `bcftools
+    consensus` lo rechaza). Siguen valiendo los casos de la forma 3, cuyos
+    cambios normalizados nunca son ambiguos: un SNP en el ancla de su
+    inserción, una inserción y una deleción que se anulan, y la deleción
+    anclada en una base ya borrada.
+  - **(D3) Tracto fijado con más de 256 alelos.** Se retira, como lo que no
+    cabe, en vez de abortar; los cambios siguen en la matriz con el alelo de
+    cada copia.
 
 ## 4. Individuos, poblaciones y endogamia
 

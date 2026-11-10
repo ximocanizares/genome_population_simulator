@@ -16,6 +16,7 @@ pub mod reference;
 pub mod rng;
 pub mod run;
 pub mod stutter;
+pub mod supplied;
 pub mod vcf;
 
 /// Version of the crate, as declared in `Cargo.toml`.

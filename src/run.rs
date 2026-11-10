@@ -2,9 +2,11 @@
 //!
 //! 1. Referencia (simulada o leída), con los microsatélites plantados si se
 //!    piden → `reference.fa`; detección de microsatélites sobre ella.
-//! 2. Matriz (generada, suministrada o vacía) y sus loci compuestos; los que
-//!    caben en un microsatélite se absorben y lo que no cabe lo retira.
-//!    Abanico de alelos de cada microsatélite.
+//! 2. Matriz: lo suministrado (sitios con frecuencia, genotipos faseados
+//!    por individuo y cambios por copia, que fijan sus alelos) y lo
+//!    generado, que rellena el resto sin pisarlo; sus loci compuestos. Los
+//!    que caben en un microsatélite se absorben y lo que no cabe lo retira.
+//!    Abanico de alelos de cada microsatélite (o sus alelos fijados).
 //! 3. **Verdad por loci**: en lotes de loci (de la matriz y microsatélites,
 //!    en orden de posición), cada individuo (en paralelo) sortea sus alelos
 //!    y el escritor del VCF los recibe locus a locus. Los de la matriz salen
@@ -27,12 +29,12 @@ use noodles_bgzf as bgzf;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
-use crate::config::{ReferenceSource, Scenario, SnvSource};
+use crate::config::{FrequencyFile, ReferenceSource, Scenario};
 use crate::detection::{Tract, detect};
 use crate::individual::{
     Edit, GenotypeSampler, PlacedRepeat, apply_edits, inbreeding_threshold, sites_per_copy,
 };
-use crate::matrix::{self, GenerateConfig, Matrix, Region, SiteKind};
+use crate::matrix::{self, Draw, GenerateConfig, Matrix, Region, SiteKind};
 use crate::microsatellite::{Classified, Microsatellite, RepeatReport, classify};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
@@ -40,6 +42,7 @@ use crate::reads::{PairSampler, ReadStats, Template, pair_count};
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
 use crate::stutter::TractSpan;
+use crate::supplied;
 use crate::vcf::{TruthStats, TruthWriter};
 
 /// Loci por lote al escribir la verdad.
@@ -150,74 +153,192 @@ fn load_reference(scenario: &Scenario, seed: RootSeed) -> Result<Reference, Stri
     }
 }
 
+/// La matriz: lo suministrado de cada forma (que no puede chocar entre sí)
+/// y, si se pide, lo generado, que lo evita y rellena el resto (F1-SNV-09).
+/// Devuelve también los recuentos de lo generado y de lo suministrado.
 fn load_matrix(
     scenario: &Scenario,
     reference: &Reference,
     tracts: &[Tract],
     seed: RootSeed,
-) -> Result<(Matrix, Value), String> {
+) -> Result<(Matrix, Value, Value), String> {
     let populations: Vec<String> = scenario.populations.iter().map(|p| p.id.clone()).collect();
-    let (sites, generated, report) = match &scenario.snvs {
-        SnvSource::None => (Vec::new(), false, Value::Null),
-        SnvSource::Supplied { tsv } => {
-            let text = fs::read_to_string(tsv).map_err(io_error("no se puede leer el TSV", tsv))?;
-            let sites = matrix::parse_supplied(&text, reference, &populations)
-                .map_err(|e| format!("{}: {e}", tsv.display()))?;
-            (sites, false, Value::Null)
-        }
-        SnvSource::Generated(generated) => {
-            let mut regions = Vec::with_capacity(generated.regions.len());
-            for region in &generated.regions {
-                let seq = reference.index_of(&region.sequence).ok_or_else(|| {
-                    format!(
-                        "[[snvs.regions]]: la secuencia «{}» no existe",
-                        region.sequence
-                    )
-                })?;
-                let length = reference.sequences[seq].bases.len() as u64;
-                if region.end > length {
-                    return Err(format!(
-                        "[[snvs.regions]]: {}:{}-{} pasa del final de la secuencia ({length})",
-                        region.sequence, region.start, region.end
-                    ));
-                }
-                regions.push(Region {
-                    seq,
-                    start: (region.start - 1) as usize,
-                    end: region.end as usize,
-                    weight: region.weight,
-                });
+    let snvs = &scenario.snvs;
+    fn in_file(path: &Path) -> impl Fn(String) -> String + '_ {
+        move |e| format!("{}: {e}", path.display())
+    }
+    let mut parts = Vec::new();
+    let mut supplied = serde_json::Map::new();
+    if let Some(file) = &snvs.frequencies {
+        let (path, sites) = match file {
+            FrequencyFile::Tsv(tsv) => {
+                let text =
+                    fs::read_to_string(tsv).map_err(io_error("no se puede leer el TSV", tsv))?;
+                (tsv, matrix::parse_supplied(&text, reference, &populations))
             }
-            let config = GenerateConfig {
-                snps: generated.snps,
-                indels: generated.indels.map(|count| matrix::IndelParameters {
-                    count,
-                    insertion_fraction: generated.insertion_fraction,
-                    length_geometric_p: generated.length_geometric_p,
-                    max_length: generated.max_indel_length,
-                }),
-                regions,
-                outside_weight: generated.outside_weight,
-                substitution: generated.substitution,
-                spectra: scenario
-                    .populations
-                    .iter()
-                    .map(|p| (p.id.clone(), p.spectrum.clone().expect("checked by config")))
-                    .collect(),
-                tracts: tracts.iter().map(|t| (t.seq, t.start, t.end)).collect(),
-            };
-            let (sites, report) = matrix::generate(&config, reference, seed)?;
-            let report = json!({
-                "snps": report.snps,
-                "indels": report.indels,
-                "insertions": report.insertions,
-                "deletions": report.deletions,
-            });
-            (sites, true, report)
+            FrequencyFile::Vcf(vcf) => {
+                let text = supplied::read_text(vcf)?;
+                (
+                    vcf,
+                    supplied::parse_frequency_vcf(&text, reference, &populations),
+                )
+            }
+        };
+        let sites = sites.map_err(in_file(path))?;
+        supplied.insert("frequency_sites".to_owned(), json!(sites.len()));
+        parts.push((
+            matrix::build_named(sites, reference, false, &populations).map_err(in_file(path))?,
+            format!("«{}»", file_label(path)),
+        ));
+    }
+    if snvs.has_fixed() {
+        let individuals: Vec<String> = scenario
+            .individuals()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let ploidy = usize::from(scenario.ploidy);
+        let mut alleles = Vec::new();
+        let mut sources = Vec::new();
+        if let Some(path) = &snvs.genotypes {
+            let text = supplied::read_text(path)?;
+            let (read, report) =
+                supplied::parse_genotype_vcf(&text, reference, &individuals, ploidy, sources.len())
+                    .map_err(in_file(path))?;
+            sources.push(file_label(path));
+            supplied.insert("genotype_records".to_owned(), json!(report.records));
+            supplied.insert("genotype_alleles".to_owned(), json!(report.alleles));
+            supplied.insert(
+                "genotype_samples_ignored".to_owned(),
+                json!(report.ignored_samples.len()),
+            );
+            supplied.insert(
+                "genotype_samples_ignored_ids".to_owned(),
+                json!(report.ignored_samples),
+            );
+            alleles.extend(read);
         }
+        if let Some(path) = &snvs.changes {
+            let text = supplied::read_text(path)?;
+            let read =
+                supplied::parse_changes(&text, reference, &individuals, ploidy, sources.len())
+                    .map_err(in_file(path))?;
+            sources.push(file_label(path));
+            supplied.insert("changes".to_owned(), json!(read.len()));
+            alleles.extend(read);
+        }
+        let (fixed, report) =
+            supplied::build_fixed(alleles, reference, &individuals, ploidy, &sources)?;
+        supplied.insert("fixed_loci".to_owned(), json!(report.loci));
+        supplied.insert("net_null_copies".to_owned(), json!(report.net_null_copies));
+        let label = sources
+            .iter()
+            .map(|source| format!("«{source}»"))
+            .collect::<Vec<_>>()
+            .join(" o ");
+        parts.push((fixed, label));
+    }
+    let supplied_matrix = Matrix::merge(parts, reference)?;
+    let mut parts = Vec::with_capacity(2);
+    let mut generation = Value::Null;
+    if let Some(generated) = &snvs.generated {
+        let mut regions = Vec::with_capacity(generated.regions.len());
+        for region in &generated.regions {
+            let seq = reference.index_of(&region.sequence).ok_or_else(|| {
+                format!(
+                    "[[snvs.regions]]: la secuencia «{}» no existe",
+                    region.sequence
+                )
+            })?;
+            let length = reference.sequences[seq].bases.len() as u64;
+            if region.end > length {
+                return Err(format!(
+                    "[[snvs.regions]]: {}:{}-{} pasa del final de la secuencia ({length})",
+                    region.sequence, region.start, region.end
+                ));
+            }
+            regions.push(Region {
+                seq,
+                start: (region.start - 1) as usize,
+                end: region.end as usize,
+                weight: region.weight,
+            });
+        }
+        let config = GenerateConfig {
+            snps: generated.snps,
+            indels: generated.indels.map(|count| matrix::IndelParameters {
+                count,
+                insertion_fraction: generated.insertion_fraction,
+                length_geometric_p: generated.length_geometric_p,
+                max_length: generated.max_indel_length,
+            }),
+            regions,
+            outside_weight: generated.outside_weight,
+            substitution: generated.substitution,
+            spectra: scenario
+                .populations
+                .iter()
+                .map(|p| (p.id.clone(), p.spectrum.clone().expect("checked by config")))
+                .collect(),
+            tracts: tracts.iter().map(|t| (t.seq, t.start, t.end)).collect(),
+            occupied: occupied_spans(&supplied_matrix, tracts),
+        };
+        let (sites, report) = matrix::generate(&config, reference, seed)?;
+        generation = json!({
+            "snps": report.snps,
+            "indels": report.indels,
+            "insertions": report.insertions,
+            "deletions": report.deletions,
+        });
+        parts.push((
+            matrix::build(sites, reference, true)?,
+            "lo generado".to_owned(),
+        ));
+    }
+    parts.push((supplied_matrix, "lo suministrado".to_owned()));
+    let matrix = Matrix::merge(parts, reference)?;
+    let supplied = if supplied.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(supplied)
     };
-    let matrix = matrix::build(sites, reference, generated)?;
-    Ok((matrix, report))
+    Ok((matrix, generation, supplied))
+}
+
+/// El nombre de un fichero suministrado para los mensajes: sin directorio.
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// Lo que lo generado no puede tocar (F1-SNV-09): los tramos de lo
+/// suministrado y, si lo fijado por copia (formas 2 y 3) llega a un
+/// microsatélite o a la base de cada lado, el tracto con esas dos bases, para
+/// que tome sus alelos solo de las copias (si le cayera además un sitio
+/// sorteado, se retiraría).
+fn occupied_spans(supplied: &Matrix, tracts: &[Tract]) -> Vec<(usize, usize, usize)> {
+    let spans = supplied.spans();
+    let fixed: Vec<(usize, usize, usize)> = spans
+        .iter()
+        .zip(&supplied.loci)
+        .filter(|(_, locus)| matches!(locus.draw, Draw::Fixed(_)))
+        .map(|(span, _)| *span)
+        .collect();
+    let mut occupied = spans;
+    for tract in tracts {
+        let (seq, start, end) = (tract.seq, tract.start - 1, tract.end + 1);
+        let first = fixed.partition_point(|span| (span.0, span.2) <= (seq, start));
+        if fixed
+            .get(first)
+            .is_some_and(|span| span.0 == seq && span.1 < end)
+        {
+            occupied.push((seq, start, end));
+        }
+    }
+    occupied.sort_unstable();
+    occupied
 }
 
 /// Recuentos de un individuo.
@@ -234,6 +355,7 @@ struct Prepared {
     undetected: Vec<PlantedTract>,
     matrix: Matrix,
     generation: Value,
+    supplied: Value,
     repeats: Vec<Microsatellite>,
     report: Option<RepeatReport>,
 }
@@ -252,7 +374,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         microsatellites.map_or_else(Vec::new, |config| detect(&reference, &config.criteria));
     let undetected: Vec<PlantedTract> =
         undetected(&planted, &tracts).into_iter().cloned().collect();
-    let (matrix, generation) = load_matrix(scenario, &reference, &tracts, seed)?;
+    let (matrix, generation, supplied) = load_matrix(scenario, &reference, &tracts, seed)?;
     let (matrix, repeats, report) = match microsatellites {
         None => (matrix, Vec::new(), None),
         Some(config) => {
@@ -280,6 +402,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         undetected,
         matrix,
         generation,
+        supplied,
         repeats,
         report,
     })
@@ -337,7 +460,10 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         }
         let read_stats: Vec<ReadStats> = individuals
             .par_iter()
-            .map(|(id, population)| individual_outputs(&truth_input, dir, id, *population))
+            .enumerate()
+            .map(|(column, (id, population))| {
+                individual_outputs(&truth_input, dir, id, column, *population)
+            })
             .collect::<Result<_, _>>()?;
         for (count, stats) in counts.iter_mut().zip(read_stats) {
             count.reads = stats;
@@ -404,6 +530,7 @@ fn truth_order(matrix: &Matrix, repeats: &[Microsatellite]) -> Vec<Item> {
 /// El sorteo de un individuo durante la escritura de la verdad.
 struct TruthSampler<'a> {
     id: &'a str,
+    column: usize,
     population: usize,
     threshold: Option<f64>,
     matrix: GenotypeSampler,
@@ -434,15 +561,18 @@ fn write_truth(
     let individuals = scenario.individuals();
     let mut samplers: Vec<TruthSampler<'_>> = individuals
         .iter()
-        .map(|(id, population)| {
+        .enumerate()
+        .map(|(column, (id, population))| {
             let inbreeding = scenario.populations[*population].inbreeding;
             TruthSampler {
                 id,
+                column,
                 population: *population,
                 threshold: inbreeding_threshold(inbreeding, scenario.ploidy),
                 matrix: GenotypeSampler::new(
                     input.seed,
                     id,
+                    column,
                     *population,
                     inbreeding,
                     scenario.ploidy,
@@ -472,6 +602,7 @@ fn write_truth(
                     input.repeats[*index].sample(
                         input.seed,
                         state.id,
+                        state.column,
                         state.population,
                         state.threshold,
                         ploidy,
@@ -526,18 +657,27 @@ fn write_truth(
 type Copies = (Vec<Vec<Vec<u8>>>, Vec<Vec<Vec<PlacedRepeat>>>);
 
 /// Vuelve a sortear un individuo y construye sus copias.
-fn build_copies(input: &TruthInput<'_>, id: &str, population: usize) -> Result<Copies, String> {
+fn build_copies(
+    input: &TruthInput<'_>,
+    id: &str,
+    column: usize,
+    population: usize,
+) -> Result<Copies, String> {
     let scenario = input.scenario;
     let matrix = input.matrix;
     let reference = input.reference;
     let ploidy = usize::from(scenario.ploidy);
     let inbreeding = scenario.populations[population].inbreeding;
     let mut alleles = Vec::with_capacity(matrix.loci.len() * ploidy);
-    GenotypeSampler::new(input.seed, id, population, inbreeding, scenario.ploidy).sample_next(
-        matrix,
-        matrix.loci.len(),
-        &mut alleles,
-    );
+    GenotypeSampler::new(
+        input.seed,
+        id,
+        column,
+        population,
+        inbreeding,
+        scenario.ploidy,
+    )
+    .sample_next(matrix, matrix.loci.len(), &mut alleles);
     let per_copy = sites_per_copy(matrix, &alleles, ploidy);
     drop(alleles);
     let threshold = inbreeding_threshold(inbreeding, scenario.ploidy);
@@ -546,6 +686,7 @@ fn build_copies(input: &TruthInput<'_>, id: &str, population: usize) -> Result<C
         repeat.sample(
             input.seed,
             id,
+            column,
             population,
             threshold,
             ploidy,
@@ -593,11 +734,12 @@ fn individual_outputs(
     input: &TruthInput<'_>,
     dir: &Path,
     id: &str,
+    column: usize,
     population: usize,
 ) -> Result<ReadStats, String> {
     let scenario = input.scenario;
     let reference = input.reference;
-    let (haplotypes, placed) = build_copies(input, id, population)?;
+    let (haplotypes, placed) = build_copies(input, id, column, population)?;
     if scenario.haplotypes {
         let path = dir.join("haplotypes").join(format!("{id}.fa"));
         let file = File::create(&path).map_err(io_error("no se puede crear", &path))?;
@@ -752,10 +894,12 @@ fn scenario_document(
         "parameters": scenario.effective_json(),
         "counts": {
             "generated": prepared.generation,
+            "supplied": prepared.supplied,
             "sites": matrix.sites.len(),
             "snps": kinds(SiteKind::Snp),
             "insertions": kinds(SiteKind::Insertion),
             "deletions": kinds(SiteKind::Deletion),
+            "complex": kinds(SiteKind::Complex),
             "sites_dropped_all_zero": matrix.dropped_all_zero,
             "composite_loci": matrix.loci.len(),
             "composite_loci_with_several_sites": matrix.loci.iter().filter(|l| l.last - l.first > 1).count(),

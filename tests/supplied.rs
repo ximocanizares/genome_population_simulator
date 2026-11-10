@@ -1,0 +1,693 @@
+//! Variantes suministradas por el usuario (entrega 4, F1-SNV-06 a
+//! F1-SNV-09), de punta a punta con `gps run`: la ida y vuelta de la verdad
+//! como genotipos faseados, la mezcla con lo generado, las coordenadas de
+//! los cambios por copia, la reproducibilidad y los errores.
+
+mod common;
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use common::{SEED, fasta_records, gps, read_gz, run_ok, tree, vcf_records, workdir};
+
+/// Bases A/C/G/T pseudoaleatorias y deterministas.
+fn random_bases(length: usize, mut state: u64) -> Vec<u8> {
+    (0..length)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            b"ACGT"[(state >> 62) as usize]
+        })
+        .collect()
+}
+
+fn write_fasta(path: &Path, sequences: &[(&str, &[u8])]) {
+    let mut text = String::new();
+    for (id, bases) in sequences {
+        writeln!(text, ">{id}").unwrap();
+        for line in bases.chunks(60) {
+            writeln!(text, "{}", String::from_utf8_lossy(line)).unwrap();
+        }
+    }
+    fs::write(path, text).unwrap();
+}
+
+/// La ida y vuelta de un escenario: el primero genera (SNP, *indels* densos
+/// con loci compuestos y registros fundidos, microsatélites plantados que
+/// deslizan, dos poblaciones, una con endogamia); el segundo lee su
+/// `reference.fa` y su `truth.vcf.gz` como genotipos faseados (forma 2), con
+/// los mismos individuos, y `microsatellites` (si no es `None`) como su
+/// sección de microsatélites.
+fn round_trip(dir: &Path, ploidy: u8, microsatellites: Option<&str>) {
+    let inbreeding = if ploidy == 2 { "inbreeding = 0.3" } else { "" };
+    let populations = format!(
+        r#"
+        [[populations]]
+        id = "P1"
+        size = 6
+        {{frequencies}}
+        [[populations]]
+        id = "P2"
+        size = 5
+        {inbreeding}
+        {{frequencies}}
+        [output]
+        haplotypes = true
+        "#
+    );
+    fs::write(
+        dir.join("first.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            ploidy = {ploidy}
+            [reference]
+            sequences = [{{ id = "chr1", length = 20000 }}, {{ id = "chr2", length = 3000 }}]
+            [snvs]
+            snps = 500
+            indels = 300
+            [microsatellites]
+            mean_steps = 2.0
+            [[microsatellites.planted]]
+            motif = "A"
+            per_mb = 2000
+            mean_extra_copies = 3.0
+            [[microsatellites.planted]]
+            motif = "AG"
+            per_mb = 1500
+            mean_extra_copies = 4.0
+            {}
+            "#,
+            populations.replace(
+                "{frequencies}",
+                r#"frequencies = { model = "uniform", min = 0.05, max = 0.6 }"#
+            )
+        ),
+    )
+    .unwrap();
+    let first = dir.join("first");
+    run_ok(&dir.join("first.toml"), &first, 4);
+    fs::write(
+        dir.join("second.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            ploidy = {ploidy}
+            [reference]
+            fasta = "first/reference.fa"
+            [snvs]
+            genotypes = "first/truth.vcf.gz"
+            {}
+            {}
+            "#,
+            microsatellites.unwrap_or(""),
+            populations.replace("{frequencies}", "")
+        ),
+    )
+    .unwrap();
+    let second = dir.join("second");
+    run_ok(&dir.join("second.toml"), &second, 3);
+}
+
+/// **Criterio de aceptación de la entrega 4, la ida y vuelta**: la verdad
+/// que escribió el propio programa, leída como genotipos faseados (forma
+/// 2), da los mismos haplotipos, byte a byte en el FASTA de cada individuo.
+/// Con la sección de microsatélites y media de pasos 0, los tractos que
+/// llevan alelos suministrados los toman de las copias y siguen saliendo
+/// como registros de microsatélite; sin ella, cada registro se lee como un
+/// cambio cualquiera. Diploides (con endogamia) y triploides. La verdad de
+/// partida lleva registros fundidos, multialélicos y de microsatélite
+/// (comprobado: el escenario no es degenerado).
+///
+/// La verdad releída **no** sale idéntica, y no tiene por qué: un registro
+/// que funde un sitio con un microsatélite se lee como un locus en el que el
+/// alelo de alguna copia cambia también la base de anclaje, que no cabe en
+/// el tracto, y sale como registro corriente; y un tracto que el primer
+/// escenario retiró porque sus SNV absorbidos sumaban más de 1 se queda en
+/// el segundo con los alelos de las copias.
+#[test]
+fn a_truth_read_back_as_phased_genotypes_gives_the_same_haplotypes() {
+    for ploidy in [2_u8, 3] {
+        for (name, section) in [
+            ("with", Some("[microsatellites]\nmean_steps = 0.0")),
+            ("without", None),
+        ] {
+            let dir = workdir(&format!("supplied_round_trip_{ploidy}_{name}"));
+            round_trip(&dir, ploidy, section);
+            let first = tree(&dir.join("first").join("haplotypes"));
+            let second = tree(&dir.join("second").join("haplotypes"));
+            assert_eq!(first.len(), 11);
+            assert_eq!(
+                first.keys().collect::<Vec<_>>(),
+                second.keys().collect::<Vec<_>>()
+            );
+            for (path, bytes) in &first {
+                assert!(
+                    bytes == &second[path],
+                    "ploidy {ploidy}, {name}: {} differs",
+                    path.display()
+                );
+            }
+            let scenario: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(dir.join("first").join("scenario.json")).unwrap(),
+            )
+            .unwrap();
+            let counts = &scenario["counts"];
+            assert!(
+                counts["vcf_fused_records"].as_u64().unwrap() > 5,
+                "{counts}"
+            );
+            assert!(counts["vcf_multiallelic_records"].as_u64().unwrap() > 20);
+            assert!(counts["microsatellites"]["vcf_records"].as_u64().unwrap() > 10);
+            let first_truth = read_gz(&dir.join("first").join("truth.vcf.gz"));
+            let second_truth = read_gz(&dir.join("second").join("truth.vcf.gz"));
+            assert!(first_truth.contains("RUS="));
+            let repeats = |truth: &str| truth.matches("RUS=").count();
+            if section.is_some() {
+                assert!(
+                    repeats(&second_truth) * 2 > repeats(&first_truth),
+                    "ploidy {ploidy}"
+                );
+            } else {
+                assert_eq!(repeats(&second_truth), 0);
+            }
+        }
+    }
+}
+
+/// Bases con un `(CA)×10` en 151..170 (base 1), con una `G` delante y una
+/// `T` detrás.
+fn bases_with_a_tract() -> Vec<u8> {
+    let mut bases = random_bases(400, 77);
+    bases[149] = b'G';
+    bases[150..170].copy_from_slice(&b"CA".repeat(10));
+    bases[170] = b'T';
+    bases
+}
+
+/// **Caso límite 12**: las coordenadas de un cambio escrito a mano después
+/// de una inserción de la misma copia son las de la referencia, y con ellas
+/// se juzga si toca un microsatélite. A#1 lleva una inserción de 40 pb en la
+/// 100 y el SNP `155 C>T`, dentro del `(CA)×10` de 151..170: el SNP se
+/// absorbe en el microsatélite (su registro, con ancla en la 150, lleva el
+/// alelo) y en el haplotipo cae 40 bases más allá. A#2 lleva la misma
+/// inserción y el SNP `120`, fuera del tracto. Muere si las posiciones
+/// posteriores a una inserción se leen en coordenadas vigentes (el SNP
+/// caería en la 115: otra base, u otro alelo de referencia, y se rechaza).
+#[test]
+fn changes_after_an_insertion_use_reference_coordinates() {
+    let dir = workdir("supplied_case_12");
+    let bases = bases_with_a_tract();
+    write_fasta(&dir.join("ref.fa"), &[("chr1", &bases)]);
+    let anchor = bases[99];
+    let inserted: Vec<u8> = random_bases(39, 5)
+        .into_iter()
+        .chain(std::iter::once(if anchor == b'A' { b'C' } else { b'A' }))
+        .collect();
+    let insertion = |copy: usize| {
+        format!(
+            "A\t{copy}\tchr1\t100\t{}\t{}{}\n",
+            char::from(anchor),
+            char::from(anchor),
+            String::from_utf8_lossy(&inserted)
+        )
+    };
+    let snp_120_alt = if bases[119] == b'G' { b'C' } else { b'G' };
+    let mut changes = String::from("individual\tcopy\tcontig\tposition\tref\talt\n");
+    changes.push_str(&insertion(1));
+    changes.push_str("A\t1\tchr1\t155\tC\tT\n");
+    changes.push_str(&insertion(2));
+    writeln!(
+        changes,
+        "A\t2\tchr1\t120\t{}\t{}",
+        char::from(bases[119]),
+        char::from(snp_120_alt)
+    )
+    .unwrap();
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            changes = "changes.tsv"
+            [[populations]]
+            id = "P"
+            individual_ids = ["A", "B"]
+            [microsatellites]
+            mean_steps = 0.0
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let haplotypes = fasta_records(&fs::read_to_string(out.join("haplotypes/A.fa")).unwrap());
+    let mut expected_first = bases[..100].to_vec();
+    expected_first.extend_from_slice(&inserted);
+    expected_first.extend_from_slice(&bases[100..]);
+    let mut expected_second = expected_first.clone();
+    assert_eq!(expected_first[154 + 40], b'C');
+    expected_first[154 + 40] = b'T';
+    expected_second[119 + 40] = snp_120_alt;
+    assert_eq!(haplotypes["A#1#chr1"].concat().as_bytes(), expected_first);
+    assert_eq!(haplotypes["A#2#chr1"].concat().as_bytes(), expected_second);
+    let truth = read_gz(&out.join("truth.vcf.gz"));
+    let records = vcf_records(&truth);
+    let repeat: Vec<&String> = records.iter().filter(|r| r.contains("RUS=CA")).collect();
+    assert_eq!(repeat.len(), 1, "{truth}");
+    let fields: Vec<&str> = repeat[0].split('\t').collect();
+    let mut tract = b"CA".repeat(10);
+    tract[4] = b'T';
+    assert_eq!(fields[1], "150");
+    assert_eq!(fields[4].as_bytes()[1..], tract);
+    assert_eq!(fields[9], "1|0");
+}
+
+/// La referencia de las pruebas de mezcla: 3000 bases y el `(CA)×10`.
+fn mixing_fixture(dir: &Path) -> Vec<u8> {
+    let mut bases = random_bases(3000, 4242);
+    bases[1149] = b'G';
+    bases[1150..1170].copy_from_slice(&b"CA".repeat(10));
+    bases[1170] = b'T';
+    write_fasta(&dir.join("ref.fa"), &[("chr1", &bases)]);
+    bases
+}
+
+/// Otra base que la de la referencia.
+fn other(base: u8) -> char {
+    char::from(if base == b'A' { b'G' } else { b'A' })
+}
+
+/// Una verdad leída: `(posición, REF, ALT, GT)` de cada registro.
+fn parsed(truth: &str) -> Vec<(usize, String, String, Vec<String>)> {
+    vcf_records(truth)
+        .iter()
+        .map(|record| {
+            let f: Vec<&str> = record.split('\t').collect();
+            (
+                f[1].parse().unwrap(),
+                f[3].to_owned(),
+                f[4].to_owned(),
+                f[9..].iter().map(|g| (*g).to_owned()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// **F1-SNV-09, la mezcla**: lo suministrado fija sus sitios y lo generado
+/// rellena el resto sin pisarlos. Sobre 3000 bases, 60 SNP con genotipos
+/// faseados (forma 2), 8 sitios con frecuencia 1 en un TSV (forma 1) y 4
+/// cambios por copia (forma 3), y 2000 SNP generados (sin *indels*, para que
+/// ningún registro se funda con uno vecino): cada sitio suministrado sale en
+/// la verdad tal cual, con sus genotipos, y se generan los 2000 pedidos. Con
+/// tanta densidad, un generador que no evitase lo suministrado caería
+/// encima casi seguro y el escenario se rechazaría por el choque.
+#[test]
+fn supplied_sites_are_fixed_and_generated_ones_fill_the_rest() {
+    let dir = workdir("supplied_mixing");
+    let bases = mixing_fixture(&dir);
+    let mut vcf = String::from(
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tB\tA\tD\tC\n",
+    );
+    let mut expected = Vec::new();
+    for index in 0..60 {
+        let pos = 20 + index * 47;
+        let gts = [
+            ["0|1", "1|1", "0|0"],
+            ["1|0", "0|0", "0|1"],
+            ["1|1", "0|1", "1|0"],
+        ][index % 3];
+        writeln!(
+            vcf,
+            "chr1\t{pos}\t.\t{}\t{}\t.\tPASS\t.\tGT\t{}\t{}\t1|1\t{}",
+            char::from(bases[pos - 1]),
+            other(bases[pos - 1]),
+            gts[0],
+            gts[1],
+            gts[2]
+        )
+        .unwrap();
+        // Columnas del escenario: A, B, C.
+        expected.push((pos, [gts[1], gts[0], gts[2]]));
+    }
+    fs::write(dir.join("genotypes.vcf"), vcf).unwrap();
+    let mut tsv = String::from("contig\tposition\tref\talt\tpopulation_id\talt_af\n");
+    for index in 0..8 {
+        let pos = 41 + index * 311;
+        writeln!(
+            tsv,
+            "chr1\t{pos}\t{}\t{}\tP\t1",
+            char::from(bases[pos - 1]),
+            other(bases[pos - 1])
+        )
+        .unwrap();
+    }
+    fs::write(dir.join("sites.tsv"), tsv).unwrap();
+    let mut changes = String::from("individual\tcopy\tcontig\tposition\tref\talt\n");
+    for (individual, copy, pos) in [
+        ("A", 1, 2500),
+        ("B", 2, 2600),
+        ("C", 1, 2700),
+        ("C", 2, 2700),
+    ] {
+        writeln!(
+            changes,
+            "{individual}\t{copy}\tchr1\t{pos}\t{}\t{}",
+            char::from(bases[pos - 1]),
+            other(bases[pos - 1])
+        )
+        .unwrap();
+    }
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            tsv = "sites.tsv"
+            genotypes = "genotypes.vcf"
+            changes = "changes.tsv"
+            snps = 2000
+            [[populations]]
+            id = "P"
+            individual_ids = ["A", "B", "C"]
+            frequencies = {{ model = "uniform", min = 0.1, max = 0.5 }}
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 4);
+    let records = parsed(&read_gz(&out.join("truth.vcf.gz")));
+    for (pos, gts) in &expected {
+        let record = records
+            .iter()
+            .find(|r| r.0 == *pos)
+            .unwrap_or_else(|| panic!("no record at {pos}"));
+        assert_eq!(record.1.as_bytes(), [bases[pos - 1]]);
+        assert_eq!(record.2, other(bases[pos - 1]).to_string());
+        assert_eq!(record.3, gts.map(str::to_owned), "{pos}");
+    }
+    for index in 0..8 {
+        let record = records.iter().find(|r| r.0 == 41 + index * 311).unwrap();
+        assert_eq!(record.3, ["1|1", "1|1", "1|1"]);
+    }
+    for (pos, gts) in [
+        (2500, ["1|0", "0|0", "0|0"]),
+        (2600, ["0|0", "0|1", "0|0"]),
+        (2700, ["0|0", "0|0", "1|1"]),
+    ] {
+        let record = records.iter().find(|r| r.0 == pos).unwrap();
+        assert_eq!(record.3, gts, "{pos}");
+    }
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let counts = &scenario["counts"];
+    assert_eq!(counts["generated"]["snps"], 2000);
+    assert_eq!(counts["sites"], 2000 + 60 + 8 + 3);
+    assert_eq!(counts["supplied"]["fixed_loci"], 63);
+    assert_eq!(counts["supplied"]["frequency_sites"], 8);
+    // D1 del responsable: la muestra D del VCF, que no es un individuo del
+    // escenario, se ignora y se anota.
+    assert_eq!(counts["supplied"]["genotype_samples_ignored"], 1);
+    assert_eq!(
+        counts["supplied"]["genotype_samples_ignored_ids"],
+        serde_json::json!(["D"])
+    );
+}
+
+/// Con lo suministrado de todas las formas (sitios con frecuencia en un VCF
+/// comprimido con BGZF, genotipos faseados y cambios por copia), lo
+/// generado, microsatélites, tartamudeo y PCR, 1 y 8 hilos dan bytes
+/// idénticos en todas las salidas.
+#[test]
+fn supplied_scenarios_are_identical_with_one_and_eight_threads() {
+    let dir = workdir("supplied_reproducibility");
+    let bases = mixing_fixture(&dir);
+    let mut vcf = String::from(
+        "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tC\tA\tB\n",
+    );
+    for index in 0..40 {
+        let pos = 30 + index * 53;
+        writeln!(
+            vcf,
+            "chr1\t{pos}\t.\t{}\t{}\t.\t.\t.\tGT\t0|1\t{}\t{}",
+            char::from(bases[pos - 1]),
+            other(bases[pos - 1]),
+            ["0|1", "1|0", "1|1"][index % 3],
+            ["1|1", "0|1", "0|0"][index % 3]
+        )
+        .unwrap();
+    }
+    // Un SNP dentro del (CA)×10, que se absorbe con alelos fijados.
+    vcf.push_str("chr1\t1155\t.\tC\tT\t.\t.\t.\tGT\t1|1\t0|1\t0|0\n");
+    fs::write(dir.join("genotypes.vcf"), vcf).unwrap();
+    let mut af =
+        String::from("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n");
+    for index in 0..10 {
+        let pos = 2400 + index * 37;
+        writeln!(
+            af,
+            "chr1\t{pos}\t.\t{}\t{}\t.\t.\tAF=0.4;AF_Q=0.9",
+            char::from(bases[pos - 1]),
+            other(bases[pos - 1])
+        )
+        .unwrap();
+    }
+    let mut writer =
+        noodles_bgzf::io::Writer::new(fs::File::create(dir.join("sites.vcf.gz")).unwrap());
+    std::io::Write::write_all(&mut writer, af.as_bytes()).unwrap();
+    writer.finish().unwrap();
+    fs::write(
+        dir.join("changes.tsv"),
+        format!(
+            "individual\tcopy\tcontig\tposition\tref\talt\nC\t2\tchr1\t2900\t{}\t{}\n",
+            char::from(bases[2899]),
+            other(bases[2899])
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            vcf = "sites.vcf.gz"
+            genotypes = "genotypes.vcf"
+            changes = "changes.tsv"
+            snps = 100
+            indels = 30
+            [[populations]]
+            id = "P"
+            individual_ids = ["A", "B"]
+            frequencies = {{ model = "uniform", min = 0.1, max = 0.5 }}
+            [[populations]]
+            id = "Q"
+            individual_ids = ["C"]
+            inbreeding = 0.5
+            frequencies = {{ model = "uniform", min = 0.1, max = 0.5 }}
+            [microsatellites]
+            mean_steps = 2.0
+            [reads]
+            coverage = 3
+            [reads.stutter]
+            step_weights = [0.05, 0.15, 0.6, 0.2]
+            rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+            [reads.pcr]
+            duplicate_fraction = 0.2
+            cycles = 10
+            efficiency = 0.9
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    run_ok(&dir.join("config.toml"), &dir.join("one"), 1);
+    run_ok(&dir.join("config.toml"), &dir.join("eight"), 8);
+    let one = tree(&dir.join("one"));
+    let eight = tree(&dir.join("eight"));
+    assert_eq!(one.len(), 4 + 3 + 6);
+    assert_eq!(
+        one.keys().collect::<Vec<_>>(),
+        eight.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &one {
+        assert!(bytes == &eight[path], "{} differs", path.display());
+    }
+    let scenario: serde_json::Value =
+        serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
+    let supplied = &scenario["counts"]["supplied"];
+    assert_eq!(supplied["frequency_sites"], 10);
+    assert_eq!(supplied["genotype_records"], 41);
+    assert_eq!(supplied["changes"], 1);
+}
+
+/// Un error en lo suministrado sale en `stderr` con el fichero y la línea,
+/// con código distinto de cero y sin dejar salida.
+#[test]
+fn supplied_errors_name_the_file_and_leave_no_output() {
+    let dir = workdir("supplied_errors");
+    let bases = mixing_fixture(&dir);
+    let snp = format!("chr1\t10\t.\t{}\t{}", char::from(bases[9]), other(bases[9]));
+    let cases = [
+        (
+            "genotypes",
+            "g.vcf",
+            format!(
+                "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\n{snp}\t.\t.\t.\tGT\t0/1\n"
+            ),
+            "g.vcf: línea 2 del VCF: el genotipo «0/1» de «A»: no está faseado",
+        ),
+        (
+            "vcf",
+            "s.vcf",
+            format!("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n{snp}\t.\t.\tDP=3\n"),
+            "s.vcf: línea 2 del VCF: falta INFO/AF",
+        ),
+        (
+            "changes",
+            "c.tsv",
+            "individual\tcopy\tcontig\tposition\tref\talt\nA\t1\tchrZ\t10\tA\tC\n".to_owned(),
+            "c.tsv: línea 2 del TSV de cambios: la secuencia «chrZ» no está en la referencia",
+        ),
+    ];
+    let cases = cases.map(|(key, file, content, expected)| {
+        (
+            format!("{key} = \"{file}\""),
+            vec![(file, content)],
+            expected.to_owned(),
+        )
+    });
+    let base = |at: usize| char::from(bases[at - 1]);
+    let more = [
+        (
+            "vcf = \"s2.vcf\"".to_owned(),
+            vec![(
+                "s2.vcf",
+                format!(
+                    "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n\
+                     chr1\t10\t.\t{}\t{},{}\t.\t.\tAF=0.6,0.5\n",
+                    base(10),
+                    other(bases[9]),
+                    ['C', 'T', 'G', 'A']
+                        .into_iter()
+                        .find(|b| *b != base(10) && *b != other(bases[9]))
+                        .unwrap()
+                ),
+            )],
+            "s2.vcf: las frecuencias del locus compuesto que empieza en chr1:10 suman 1.1 en la \
+             población «P» (máximo 1)"
+                .to_owned(),
+        ),
+        (
+            "tsv = \"t.tsv\"\nchanges = \"k.tsv\"".to_owned(),
+            vec![
+                (
+                    "t.tsv",
+                    format!(
+                        "contig\tposition\tref\talt\tpopulation_id\talt_af\nchr1\t10\t{}\t{}\tP\t0.5\n",
+                        base(10),
+                        other(bases[9])
+                    ),
+                ),
+                (
+                    "k.tsv",
+                    format!(
+                        "individual\tcopy\tcontig\tposition\tref\talt\nA\t1\tchr1\t10\t{}\t{}\n",
+                        base(10),
+                        other(bases[9])
+                    ),
+                ),
+            ],
+            "lo suministrado choca: el sitio de chr1:10-10 («t.tsv») y el de chr1:10-10 \
+             («k.tsv») comparten bases; cada base puede venir de una sola fuente"
+                .to_owned(),
+        ),
+    ];
+    for (keys, files, expected) in cases.into_iter().chain(more) {
+        for (file, content) in files {
+            fs::write(dir.join(file), content).unwrap();
+        }
+        let key = keys.split(' ').next().unwrap().to_owned();
+        let config = dir.join(format!("{key}.toml"));
+        fs::write(
+            &config,
+            format!(
+                "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\n{keys}\n\
+                 [[populations]]\nid = \"P\"\nindividual_ids = [\"A\"]\n"
+            ),
+        )
+        .unwrap();
+        let out = dir.join(format!("out_{key}"));
+        let result = gps(&[
+            "run",
+            config.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(stderr.contains(expected.as_str()), "{expected}: {stderr}");
+        assert!(!out.exists());
+    }
+}
+
+/// Lo generado tampoco entra en un microsatélite que tocan los genotipos
+/// suministrados, para que el tracto tome sus alelos solo de las copias: un
+/// SNP faseado dentro del `(CA)×10` y 2000 SNP generados en 3000 bases. Si
+/// lo generado pudiera caer en el tracto (20 bases a esa densidad, casi
+/// seguro), el tracto se retiraría.
+#[test]
+fn generated_sites_stay_out_of_a_tract_touched_by_supplied_genotypes() {
+    let dir = workdir("supplied_tract_kept");
+    mixing_fixture(&dir);
+    fs::write(
+        dir.join("genotypes.vcf"),
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\n\
+         chr1\t1155\t.\tC\tT\t.\t.\t.\tGT\t0|1\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            genotypes = "genotypes.vcf"
+            snps = 2000
+            [[populations]]
+            id = "P"
+            individual_ids = ["A"]
+            frequencies = {{ model = "uniform", min = 0.1, max = 0.5 }}
+            [microsatellites]
+            mean_steps = 0.0
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let microsatellites = &scenario["counts"]["microsatellites"];
+    assert_eq!(microsatellites["absorbed_sites"], 1, "{microsatellites}");
+    assert_eq!(microsatellites["retired"], 0, "{microsatellites}");
+    assert_eq!(scenario["counts"]["generated"]["snps"], 2000);
+}

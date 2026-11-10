@@ -52,8 +52,8 @@
 use std::collections::BTreeMap;
 
 use crate::detection::Tract;
-use crate::individual::draw_copies;
-use crate::matrix::{Categorical, FREQUENCY_SUM_TOLERANCE, Matrix, Site, SiteKind};
+use crate::individual::{draw_copies, fixed_copies};
+use crate::matrix::{Categorical, Draw, FREQUENCY_SUM_TOLERANCE, Matrix, Site};
 use crate::reference::Reference;
 use crate::rng::{LocalRng, RootSeed, WordSource, bernoulli, poisson};
 use crate::stutter::longest_run;
@@ -89,8 +89,9 @@ pub struct Microsatellite {
     pub id: String,
     /// El tramo `[start, end)` de cada alelo; el 0 es el de la referencia.
     pub alleles: Vec<Vec<u8>>,
-    /// El sorteo del alelo de una copia, por población.
-    pub weights: Vec<Categorical>,
+    /// El sorteo del alelo de una copia, por población, o los alelos que
+    /// fijó lo suministrado con genotipos por copia.
+    pub draw: Draw,
 }
 
 /// Recuentos del deslizamiento y de la clasificación, para `scenario.json`.
@@ -113,36 +114,31 @@ enum Relation {
     DoesNotFit,
 }
 
+/// La relación se mide sobre el cambio del sitio sin sus bases comunes
+/// ([`Site::edit`], `[i, f)` y sus bases nuevas): una inserción (`i = f`)
+/// toca el tracto si cae en `[s, e]`; un cambio que sustituye bases, si
+/// `[i, f)` corta `[s, e)`, y cabe si queda dentro sin borrar el tracto
+/// entero. En un sitio normalizado es la regla de la cabecera: SNV con
+/// `a ∈ [s, e)`, inserción con `a ∈ [s−1, e−1]`, deleción por sus bases.
 fn relation(site: &Site, tract: &Tract) -> Relation {
     if site.seq != tract.seq {
         return Relation::Apart;
     }
-    let (s, e, a) = (tract.start, tract.end, site.pos);
-    match site.kind() {
-        SiteKind::Snp => {
-            if (s..e).contains(&a) {
-                Relation::Fits
-            } else {
-                Relation::Apart
-            }
-        }
-        SiteKind::Insertion => {
-            if a + 1 >= s && a < e {
-                Relation::Fits
-            } else {
-                Relation::Apart
-            }
-        }
-        SiteKind::Deletion => {
-            let k = site.reference.len() - 1;
-            if a + 1 >= e || a + k < s {
-                Relation::Apart
-            } else if a + 1 >= s && a + k < e && k < e - s {
-                Relation::Fits
-            } else {
-                Relation::DoesNotFit
-            }
-        }
+    let (s, e) = (tract.start, tract.end);
+    let (start, end, bases) = site.edit();
+    if start == end {
+        return if (s..=e).contains(&start) {
+            Relation::Fits
+        } else {
+            Relation::Apart
+        };
+    }
+    if end <= s || start >= e {
+        Relation::Apart
+    } else if start >= s && end <= e && !(start == s && end == e && bases.is_empty()) {
+        Relation::Fits
+    } else {
+        Relation::DoesNotFit
     }
 }
 
@@ -288,8 +284,22 @@ pub fn classify(
             absorbed[*tract].push(index);
         }
     }
+    // Un tracto con loci fijados por lo suministrado toma sus alelos de las
+    // copias, sin deslizamiento; si también le caen loci sorteados, no hay
+    // forma de dar a cada copia un solo alelo y se retira.
+    let mut fixed = vec![false; tracts.len()];
     for (tract, loci) in absorbed.iter_mut().enumerate() {
         if loci.is_empty() {
+            continue;
+        }
+        let is_fixed = |locus: &usize| matches!(matrix.loci[*locus].draw, Draw::Fixed(_));
+        if loci.iter().all(is_fixed) {
+            fixed[tract] = true;
+            continue;
+        }
+        if loci.iter().any(is_fixed) {
+            retired[tract] = true;
+            loci.clear();
             continue;
         }
         let too_much = (0..populations).any(|population| {
@@ -318,6 +328,35 @@ pub fn classify(
         }
         let bases = &reference.sequences[tract.seq].bases;
         let reference_allele = bases[tract.start..tract.end].to_vec();
+        let id = format!(
+            "{}:{}-{}:{}",
+            reference.sequences[tract.seq].id,
+            tract.start + 1,
+            tract.end,
+            String::from_utf8_lossy(&tract.motif)
+        );
+        if fixed[index] {
+            // Con más de 256 alelos distintos no cabe un índice de un byte:
+            // el tracto se retira, como lo que no cabe, y los cambios
+            // siguen en la matriz con el alelo de cada copia.
+            let Some((alleles, copies)) = fixed_alleles(&matrix, &absorbed[index], bases, &tract)
+            else {
+                report.retired += 1;
+                continue;
+            };
+            for locus in &absorbed[index] {
+                remove[*locus] = true;
+                let locus = &matrix.loci[*locus];
+                report.absorbed_sites += (locus.last - locus.first) as u64;
+            }
+            repeats.push(Microsatellite {
+                tract,
+                id,
+                alleles,
+                draw: Draw::Fixed(copies),
+            });
+            continue;
+        }
         // Los absorbidos: alelo y frecuencias por población.
         let mut matrix_alleles: Vec<(Vec<u8>, &[f64])> = Vec::new();
         for locus in &absorbed[index] {
@@ -328,13 +367,6 @@ pub fn classify(
                 report.absorbed_sites += 1;
             }
         }
-        let id = format!(
-            "{}:{}-{}:{}",
-            reference.sequences[tract.seq].id,
-            tract.start + 1,
-            tract.end,
-            String::from_utf8_lossy(&tract.motif)
-        );
         let mut rng: LocalRng = seed.stream("slippage", &[&id]);
         // Todo tracto detectado empieza por dos copias de su motivo
         // (`detection::minimal_trim`): tiene al menos una tirada.
@@ -401,7 +433,7 @@ pub fn classify(
             tract,
             id,
             alleles,
-            weights,
+            draw: Draw::Sampled(weights),
         });
     }
     Ok(Classified {
@@ -411,26 +443,106 @@ pub fn classify(
     })
 }
 
+/// **Alelos de un tracto fijado por lo suministrado** (F1-SSR-05 con
+/// genotipos por copia): el de cada copia es el tracto de la referencia con
+/// los cambios que lleva en los loci absorbidos; los distintos de la
+/// referencia, ordenados por longitud y bytes, tras ella. Devuelve los
+/// alelos y el índice del de cada copia, o `None` si son más de 256 (no
+/// caben en un byte).
+fn fixed_alleles(
+    matrix: &Matrix,
+    loci: &[usize],
+    bases: &[u8],
+    tract: &Tract,
+) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
+    let rows: Vec<(&[u8], usize)> = loci
+        .iter()
+        .map(|locus| {
+            let locus = &matrix.loci[*locus];
+            let Draw::Fixed(copies) = &locus.draw else {
+                unreachable!("only fixed loci reach a fixed tract");
+            };
+            (copies.as_slice(), locus.first)
+        })
+        .collect();
+    let copies = rows.first().map_or(0, |(row, _)| row.len());
+    let mut per_copy: Vec<Vec<u8>> = Vec::with_capacity(copies);
+    let mut edits: Vec<(usize, usize, &[u8])> = Vec::new();
+    for copy in 0..copies {
+        edits.clear();
+        for (row, first) in &rows {
+            if row[copy] > 0 {
+                edits.push(matrix.sites[first + usize::from(row[copy]) - 1].edit());
+            }
+        }
+        edits.sort_by_key(|(start, end, _)| (*start, *end));
+        let mut allele = Vec::with_capacity(tract.len() + 8);
+        let mut cursor = tract.start;
+        for (start, end, new) in &edits {
+            allele.extend_from_slice(&bases[cursor..*start]);
+            allele.extend_from_slice(new);
+            cursor = *end;
+        }
+        allele.extend_from_slice(&bases[cursor..tract.end]);
+        per_copy.push(allele);
+    }
+    let reference_allele = &bases[tract.start..tract.end];
+    let mut alleles: Vec<Vec<u8>> = per_copy
+        .iter()
+        .filter(|allele| allele.as_slice() != reference_allele)
+        .cloned()
+        .collect();
+    alleles.sort_by(|left, right| (left.len(), left).cmp(&(right.len(), right)));
+    alleles.dedup();
+    alleles.insert(0, reference_allele.to_vec());
+    if alleles.len() > 256 {
+        return None;
+    }
+    let index: BTreeMap<&[u8], u8> = alleles
+        .iter()
+        .enumerate()
+        .take(256)
+        .map(|(index, allele)| (allele.as_slice(), index as u8))
+        .collect();
+    let genotypes = per_copy
+        .iter()
+        .map(|allele| {
+            *index
+                .get(allele.as_slice())
+                .expect("every copy's allele is listed and indexed in one byte")
+        })
+        .collect();
+    Some((alleles, genotypes))
+}
+
 impl Microsatellite {
-    /// Sortea el alelo de cada copia de un individuo, con un flujo propio del
-    /// locus y del individuo, y lo añade a `out` (un byte por copia).
+    /// El alelo de cada copia de un individuo, que se añade a `out` (un byte
+    /// por copia): sorteado con un flujo propio del locus y del individuo, o
+    /// copiado de la columna `column` si lo fijó lo suministrado.
+    #[allow(clippy::too_many_arguments)]
     pub fn sample(
         &self,
         seed: RootSeed,
         individual: &str,
+        column: usize,
         population: usize,
         inbreeding_threshold: Option<f64>,
         ploidy: usize,
         out: &mut Vec<u8>,
     ) {
-        let mut rng = seed.stream("repeat_genotypes", &[individual, &self.id]);
-        draw_copies(
-            &mut rng,
-            &self.weights[population],
-            inbreeding_threshold,
-            ploidy,
-            out,
-        );
+        match &self.draw {
+            Draw::Fixed(copies) => out.extend_from_slice(fixed_copies(copies, column, ploidy)),
+            Draw::Sampled(weights) => {
+                let mut rng = seed.stream("repeat_genotypes", &[individual, &self.id]);
+                draw_copies(
+                    &mut rng,
+                    &weights[population],
+                    inbreeding_threshold,
+                    ploidy,
+                    out,
+                );
+            }
+        }
     }
 
     /// El inicio del registro del VCF: la base de anclaje.
@@ -445,8 +557,15 @@ mod tests {
     use super::*;
     use crate::detection::{Criteria, detect};
     use crate::individual::inbreeding_threshold;
-    use crate::matrix::build;
     use crate::matrix::tests::{reference_of, site};
+    use crate::matrix::{Matrix, build};
+
+    fn weights(repeat: &Microsatellite) -> &[Categorical] {
+        let Draw::Sampled(weights) = &repeat.draw else {
+            panic!("sampled");
+        };
+        weights
+    }
 
     const NO_SLIPPAGE: Slippage = Slippage {
         mean_steps: 0.0,
@@ -489,6 +608,176 @@ mod tests {
         bases.extend_from_slice(&b"CA".repeat(12));
         bases.extend_from_slice(b"TTGC");
         bases
+    }
+
+    /// Lo de `rows` (forma 3, dos diploides «A» y «B») reunido en loci
+    /// fijados.
+    fn fixed_matrix(bases: &[u8], rows: &str) -> Matrix {
+        let reference = reference_of(bases);
+        let individuals = ["A".to_owned(), "B".to_owned()];
+        let changes = crate::supplied::parse_changes(
+            &format!("{}\n{rows}", crate::supplied::CHANGES_HEADER),
+            &reference,
+            &individuals,
+            2,
+            0,
+        )
+        .unwrap();
+        crate::supplied::build_fixed(changes, &reference, &individuals, 2, &["c.tsv".to_owned()])
+            .unwrap()
+            .0
+    }
+
+    /// **D3 del responsable (hallazgo M2 de la revisión)**: un tracto con
+    /// alelos fijados que pasan de 256 se retira, como lo que no cabe, en vez
+    /// de abortar, y cada copia conserva su alelo en la matriz. Cinco SNP en
+    /// las `C` de un `(CA)×15` sobre 150 diploides: la copia `k` lleva en el
+    /// SNP `j` la cifra `j` de `k` en base 4 (0 nada; 1, 2 y 3, `A`, `G` y
+    /// `T`), y salen 300 alelos distintos. Muere si se sube el tope (la
+    /// copia sin índice de un byte hace saltar el `expect`) o si el tracto se
+    /// queda.
+    #[test]
+    fn a_fixed_tract_with_more_than_256_alleles_is_retired() {
+        let mut bases = b"TTG".to_vec();
+        bases.extend_from_slice(&b"CA".repeat(15));
+        bases.extend_from_slice(b"TTGC");
+        let reference = reference_of(&bases);
+        let individuals: Vec<String> = (0..150).map(|i| format!("I{i}")).collect();
+        let positions = [6, 10, 14, 18, 22];
+        let digit = |copy: usize, snp: usize| (copy >> (2 * snp)) & 3;
+        let mut rows = String::new();
+        for copy in 0..300 {
+            for (snp, position) in positions.iter().enumerate() {
+                if digit(copy, snp) > 0 {
+                    rows.push_str(&format!(
+                        "{}\t{}\tchr1\t{position}\tC\t{}\n",
+                        individuals[copy / 2],
+                        copy % 2 + 1,
+                        char::from(b"AGT"[digit(copy, snp) - 1])
+                    ));
+                }
+            }
+        }
+        let changes = crate::supplied::parse_changes(
+            &format!("{}\n{rows}", crate::supplied::CHANGES_HEADER),
+            &reference,
+            &individuals,
+            2,
+            0,
+        )
+        .unwrap();
+        let (matrix, _) = crate::supplied::build_fixed(
+            changes,
+            &reference,
+            &individuals,
+            2,
+            &["c.tsv".to_owned()],
+        )
+        .unwrap();
+        let out = classify(
+            detect(&reference, &Criteria::default()),
+            matrix,
+            &reference,
+            RootSeed::from_bytes([41; 32]),
+            NO_SLIPPAGE,
+            200,
+            300,
+            1,
+        )
+        .unwrap();
+        assert!(out.repeats.is_empty());
+        assert_eq!(out.report.retired, 1);
+        assert_eq!(out.matrix.loci.len(), 5);
+        for (snp, locus) in out.matrix.loci.iter().enumerate() {
+            assert_eq!(out.matrix.sites[locus.first].pos + 1, positions[snp]);
+            let Draw::Fixed(row) = &locus.draw else {
+                panic!("fixed");
+            };
+            for (copy, allele) in row.iter().enumerate() {
+                assert_eq!(
+                    usize::from(*allele),
+                    digit(copy, snp),
+                    "copy {copy}, SNP {snp}"
+                );
+            }
+        }
+    }
+
+    fn classify_matrix(bases: &[u8], matrix: Matrix, slippage: Slippage) -> Classified {
+        let reference = reference_of(bases);
+        classify(
+            detect(&reference, &Criteria::default()),
+            matrix,
+            &reference,
+            RootSeed::from_bytes([41; 32]),
+            slippage,
+            200,
+            4,
+            1,
+        )
+        .unwrap()
+    }
+
+    /// **Un tracto que solo tocan genotipos suministrados** (formas 2 y 3)
+    /// toma sus alelos de las copias, sin deslizamiento aunque la media de
+    /// pasos sea 3: A#1 lleva el SNP `10 C>T`, A#2 la deleción `3 GCA>G`
+    /// (dos loci distintos), B#1 los dos y B#2 nada. Si además lo toca un
+    /// sitio sorteado, o un cambio suministrado no cabe (cruza el borde), el
+    /// tracto se retira y los cambios siguen en la matriz.
+    #[test]
+    fn a_tract_touched_by_supplied_genotypes_takes_its_alleles_from_the_copies() {
+        let slippage = Slippage {
+            mean_steps: 3.0,
+            expansion_bias: 0.5,
+        };
+        let rows = "A\t1\tchr1\t10\tC\tT\n\
+                    A\t2\tchr1\t3\tGCA\tG\n\
+                    B\t1\tchr1\t10\tC\tT\n\
+                    B\t1\tchr1\t3\tGCA\tG\n";
+        let out = classify_matrix(&ca12(), fixed_matrix(&ca12(), rows), slippage);
+        assert!(out.matrix.sites.is_empty());
+        assert_eq!(out.report.absorbed_sites, 2);
+        assert_eq!(out.report.lineages, 0);
+        let repeat = &out.repeats[0];
+        let mut snp = b"CA".repeat(12);
+        snp[6] = b'T';
+        let mut both = b"CA".repeat(11);
+        both[4] = b'T';
+        assert_eq!(
+            repeat.alleles,
+            [b"CA".repeat(12), b"CA".repeat(11), both, snp]
+        );
+        let Draw::Fixed(copies) = &repeat.draw else {
+            panic!("fixed");
+        };
+        assert_eq!(copies, &[3, 1, 2, 0]);
+        let mut out_alleles = Vec::new();
+        repeat.sample(
+            RootSeed::from_bytes([1; 32]),
+            "B",
+            1,
+            0,
+            None,
+            2,
+            &mut out_alleles,
+        );
+        assert_eq!(out_alleles, [2, 0]);
+
+        let fixed = fixed_matrix(&ca12(), "A\t1\tchr1\t10\tC\tT\n");
+        let sampled = build(vec![site(14, "C", "G", 0.3)], &reference_of(&ca12()), false).unwrap();
+        let mixed = Matrix::merge(
+            vec![(fixed, "f".to_owned()), (sampled, "s".to_owned())],
+            &reference_of(&ca12()),
+        )
+        .unwrap();
+        let out = classify_matrix(&ca12(), mixed, slippage);
+        assert!(out.repeats.is_empty());
+        assert_eq!((out.report.retired, out.matrix.sites.len()), (1, 2));
+
+        let crossing = fixed_matrix(&ca12(), "B\t2\tchr1\t26\tCAT\tC\n");
+        let out = classify_matrix(&ca12(), crossing, slippage);
+        assert!(out.repeats.is_empty());
+        assert_eq!(out.matrix.sites.len(), 1);
     }
 
     /// Caso límite 23: quitar una `CA` de `G(CA)12T` es, normalizado,
@@ -602,7 +891,7 @@ mod tests {
         let mut counts = [0; 2];
         let mut rng = RootSeed::from_bytes([1; 32]).stream("t", &[]);
         for _ in 0..20_000 {
-            counts[usize::from(repeat.weights[0].sample(&mut rng))] += 1;
+            counts[usize::from(weights(repeat)[0].sample(&mut rng))] += 1;
         }
         assert!(
             (f64::from(counts[1]) / 20_000.0 - 0.4).abs() < 0.015,
@@ -632,6 +921,22 @@ mod tests {
         assert_eq!(apart.repeats[0].alleles.len(), 1);
     }
 
+    /// El otro borde: una inserción anclada en la última base del tracto
+    /// (`27 A>AC`, tras la última `A` de `(CA)12`) lo toca y se absorbe; una
+    /// anclada en la base siguiente, no. Muere si la inserción en el final
+    /// del tracto (el punto `e`) no cuenta como dentro.
+    #[test]
+    fn an_insertion_on_the_last_tract_base_is_absorbed() {
+        let out = classify_sites(&ca12(), vec![site(27, "A", "AC", 0.2)], NO_SLIPPAGE, 10);
+        assert!(out.matrix.sites.is_empty());
+        let mut expected = b"CA".repeat(12);
+        expected.push(b'C');
+        assert_eq!(out.repeats[0].alleles[1], expected);
+        let apart = classify_sites(&ca12(), vec![site(28, "T", "TG", 0.2)], NO_SLIPPAGE, 10);
+        assert_eq!(apart.matrix.sites.len(), 1);
+        assert_eq!(apart.repeats[0].alleles.len(), 1);
+    }
+
     /// Caso límite 28: un alelo de la matriz idéntico a uno del abanico:
     /// manda la matriz (conserva su frecuencia) y el del abanico sale; si el
     /// abanico se queda vacío, el resto lo completa la referencia. Con media
@@ -651,7 +956,7 @@ mod tests {
         let mut counts = [0; 2];
         let mut rng = RootSeed::from_bytes([2; 32]).stream("t", &[]);
         for _ in 0..20_000 {
-            counts[usize::from(repeat.weights[0].sample(&mut rng))] += 1;
+            counts[usize::from(weights(repeat)[0].sample(&mut rng))] += 1;
         }
         // 0,3 del absorbido y 0,7 de la referencia, que completa.
         assert!(
@@ -842,7 +1147,7 @@ mod tests {
             let individuals = 20_000;
             for individual in 0..individuals {
                 let mut out = Vec::new();
-                repeat.sample(seed, &individual.to_string(), 0, threshold, 2, &mut out);
+                repeat.sample(seed, &individual.to_string(), 0, 0, threshold, 2, &mut out);
                 heterozygous += u32::from(out[0] != out[1]);
                 counts[usize::from(out[0])] += 1;
                 counts[usize::from(out[1])] += 1;
@@ -881,8 +1186,8 @@ mod tests {
         let seed = RootSeed::from_bytes([6; 32]);
         for individual in ["a", "b", "c", "d", "e"] {
             let (mut first, mut second) = (Vec::new(), Vec::new());
-            old.sample(seed, individual, 0, None, 2, &mut first);
-            new.sample(seed, individual, 0, None, 2, &mut second);
+            old.sample(seed, individual, 0, 0, None, 2, &mut first);
+            new.sample(seed, individual, 0, 0, None, 2, &mut second);
             assert_eq!(first, second, "{individual}");
         }
     }

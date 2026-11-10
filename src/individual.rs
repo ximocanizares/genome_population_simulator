@@ -18,8 +18,13 @@
 //! Los microsatélites no usan este flujo: cada uno sortea con un flujo propio
 //! del locus y del individuo ([`crate::microsatellite`]), con el mismo
 //! sorteo de copias ([`draw_copies`]).
+//!
+//! Un locus **fijado** por lo suministrado con genotipos por copia (formas 2
+//! y 3) no se sortea: el individuo copia sus alelos de la columna que le
+//! toca, sin gastar azar, de modo que los loci sorteados no dependen de
+//! cuántos fijados haya entre ellos.
 
-use crate::matrix::{Categorical, Matrix, Site};
+use crate::matrix::{Categorical, Draw, Matrix, Site};
 use crate::rng::{LocalRng, RootSeed, WordSource};
 
 const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
@@ -28,6 +33,8 @@ const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
 #[derive(Debug)]
 pub struct GenotypeSampler {
     rng: LocalRng,
+    /// Posición del individuo entre todos (la de su columna del VCF).
+    column: usize,
     population: usize,
     /// `F × 2^53`, o `None` sin endogamia.
     inbreeding_threshold: Option<f64>,
@@ -40,12 +47,14 @@ impl GenotypeSampler {
     pub fn new(
         seed: RootSeed,
         individual: &str,
+        column: usize,
         population: usize,
         inbreeding: f64,
         ploidy: u8,
     ) -> Self {
         Self {
             rng: seed.stream("genotypes", &[individual]),
+            column,
             population,
             inbreeding_threshold: inbreeding_threshold(inbreeding, ploidy),
             ploidy: usize::from(ploidy),
@@ -58,13 +67,18 @@ impl GenotypeSampler {
     pub fn sample_next(&mut self, matrix: &Matrix, count: usize, out: &mut Vec<u8>) {
         let end = self.next_locus + count;
         for locus in &matrix.loci[self.next_locus..end] {
-            draw_copies(
-                &mut self.rng,
-                &locus.alleles[self.population],
-                self.inbreeding_threshold,
-                self.ploidy,
-                out,
-            );
+            match &locus.draw {
+                Draw::Sampled(alleles) => draw_copies(
+                    &mut self.rng,
+                    &alleles[self.population],
+                    self.inbreeding_threshold,
+                    self.ploidy,
+                    out,
+                ),
+                Draw::Fixed(copies) => {
+                    out.extend_from_slice(fixed_copies(copies, self.column, self.ploidy))
+                }
+            }
         }
         self.next_locus = end;
     }
@@ -91,6 +105,12 @@ pub(crate) fn draw_copies(
             }
         }
     }
+}
+
+/// Los alelos fijados de las copias del individuo de la columna `column`.
+#[must_use]
+pub fn fixed_copies(copies: &[u8], column: usize, ploidy: usize) -> &[u8] {
+    &copies[column * ploidy..(column + 1) * ploidy]
 }
 
 /// `F × 2^53` si hay endogamia en un diploide.
@@ -195,8 +215,8 @@ pub fn apply_sites(bases: &[u8], sites: &mut [&Site]) -> Result<Vec<u8>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::matrix::build;
     use crate::matrix::tests::{reference_of, site};
+    use crate::matrix::{Matrix, build};
 
     /// Caso límite 10: los cambios llegan fuera de orden de posición y se
     /// aplican igual que en orden. Muere contra la versión que no ordena: la
@@ -223,7 +243,7 @@ mod tests {
         let seed = RootSeed::from_bytes([12; 32]);
         (0..individuals)
             .map(|i| {
-                let mut sampler = GenotypeSampler::new(seed, &i.to_string(), 0, f, ploidy);
+                let mut sampler = GenotypeSampler::new(seed, &i.to_string(), 0, 0, f, ploidy);
                 let mut out = Vec::new();
                 sampler.sample_next(&matrix, 1, &mut out);
                 [out[0], out[1]]
@@ -275,7 +295,7 @@ mod tests {
         let seed = RootSeed::from_bytes([13; 32]);
         let mut counts = [0; 4];
         for i in 0..5000 {
-            let mut sampler = GenotypeSampler::new(seed, &i.to_string(), 0, 0.0, 2);
+            let mut sampler = GenotypeSampler::new(seed, &i.to_string(), 0, 0, 0.0, 2);
             let mut out = Vec::new();
             sampler.sample_next(&matrix, 1, &mut out);
             for allele in &out {
@@ -291,6 +311,53 @@ mod tests {
         }
     }
 
+    /// Un locus fijado no gasta azar: los loci sorteados de un individuo
+    /// salen iguales con y sin loci fijados entre ellos (así lo afirma la
+    /// cabecera del módulo). Muere si el locus fijado consume una palabra.
+    #[test]
+    fn fixed_loci_spend_no_randomness() {
+        let reference = reference_of(&[b'A'; 100]);
+        let sampled = || {
+            build(
+                (1..=20).map(|i| site(4 * i, "A", "C", 0.5)).collect(),
+                &reference,
+                false,
+            )
+            .unwrap()
+        };
+        let fixed_sites: Vec<Site> = (1..=20)
+            .map(|i| Site {
+                frequencies: Vec::new(),
+                ..site(4 * i + 2, "A", "G", 0.0)
+            })
+            .collect();
+        let fixed_loci = (0..20)
+            .map(|i| crate::matrix::Locus {
+                first: i,
+                last: i + 1,
+                draw: Draw::Fixed(vec![1, 0]),
+            })
+            .collect();
+        let fixed = Matrix {
+            sites: fixed_sites,
+            loci: fixed_loci,
+            dropped_all_zero: 0,
+        };
+        let mixed = Matrix::merge(
+            vec![(sampled(), "s".to_owned()), (fixed, "f".to_owned())],
+            &reference,
+        )
+        .unwrap();
+        let seed = RootSeed::from_bytes([15; 32]);
+        let mut alone = Vec::new();
+        GenotypeSampler::new(seed, "x", 0, 0, 0.0, 2).sample_next(&sampled(), 20, &mut alone);
+        let mut together = Vec::new();
+        GenotypeSampler::new(seed, "x", 0, 0, 0.0, 2).sample_next(&mixed, 40, &mut together);
+        let sampled_part: Vec<u8> = together.chunks(2).step_by(2).flatten().copied().collect();
+        assert_eq!(sampled_part, alone);
+        assert!(together.chunks(2).skip(1).step_by(2).all(|c| c == [1, 0]));
+    }
+
     #[test]
     fn resampling_an_individual_in_batches_gives_the_same_alleles() {
         let reference = reference_of(&[b'A'; 100]);
@@ -298,9 +365,9 @@ mod tests {
         let matrix = build(sites, &reference, false).unwrap();
         let seed = RootSeed::from_bytes([14; 32]);
         let mut whole = Vec::new();
-        GenotypeSampler::new(seed, "x", 0, 0.0, 3).sample_next(&matrix, 40, &mut whole);
+        GenotypeSampler::new(seed, "x", 0, 0, 0.0, 3).sample_next(&matrix, 40, &mut whole);
         let mut batched = Vec::new();
-        let mut sampler = GenotypeSampler::new(seed, "x", 0, 0.0, 3);
+        let mut sampler = GenotypeSampler::new(seed, "x", 0, 0, 0.0, 3);
         for count in [7, 0, 13, 20] {
             sampler.sample_next(&matrix, count, &mut batched);
         }

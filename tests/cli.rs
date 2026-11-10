@@ -296,7 +296,10 @@ fn scenario_json_records_parameters_seed_version_and_counts() {
     assert_eq!(scenario["seed"], SEED);
     assert_eq!(scenario["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(scenario["parameters"]["ploidy"], 2);
-    assert_eq!(scenario["parameters"]["snvs"]["snps"]["exact"], 40);
+    assert_eq!(
+        scenario["parameters"]["snvs"]["generated"]["snps"]["exact"],
+        40
+    );
     assert_eq!(
         scenario["parameters"]["populations"][0]["individual_ids"][2],
         "P1_3"

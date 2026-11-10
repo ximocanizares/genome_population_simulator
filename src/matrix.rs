@@ -52,11 +52,16 @@ pub struct Site {
     pub frequencies: Vec<f64>,
 }
 
+/// La clase de un sitio, según su cambio sin las bases comunes
+/// ([`Site::edit`]). `Complex` solo sale de lo suministrado con genotipos
+/// por copia (formas 2 y 3): el alelo de una copia sobre un tramo en que
+/// varios cambios suyos o de otras copias comparten bases.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SiteKind {
     Snp,
     Insertion,
     Deletion,
+    Complex,
 }
 
 impl Site {
@@ -68,26 +73,42 @@ impl Site {
 
     #[must_use]
     pub fn kind(&self) -> SiteKind {
-        match (self.reference.len(), self.alternate.len()) {
+        let (start, end, bases) = self.edit();
+        match (end - start, bases.len()) {
             (1, 1) => SiteKind::Snp,
-            (1, _) => SiteKind::Insertion,
-            _ => SiteKind::Deletion,
+            (0, _) => SiteKind::Insertion,
+            (_, 0) => SiteKind::Deletion,
+            _ => SiteKind::Complex,
         }
     }
 
-    /// El cambio sin la base de anclaje, como `(inicio, fin, bases nuevas)`
-    /// en base 0: un SNP cambia su base, una deleción quita las que siguen al
-    /// ancla y una inserción pone las suyas detrás del ancla (un tramo
-    /// vacío). Sin el ancla, el cambio de un sitio no pisa la base anterior a
-    /// un microsatélite ni su última base, que pueden llevar otros cambios en
-    /// la misma copia.
+    /// El cambio sin las bases que `ref` y `alt` comparten, como `(inicio,
+    /// fin, bases nuevas)` en base 0: se quita primero el prefijo común y
+    /// después el sufijo común de lo que queda. En un sitio normalizado, un
+    /// SNP cambia su base, una deleción quita las que siguen al ancla y una
+    /// inserción pone las suyas detrás del ancla (un tramo vacío). Sin el
+    /// ancla, el cambio de un sitio no pisa la base anterior a un
+    /// microsatélite ni su última base, que pueden llevar otros cambios en la
+    /// misma copia.
     #[must_use]
     pub fn edit(&self) -> (usize, usize, &[u8]) {
-        match self.kind() {
-            SiteKind::Snp => (self.pos, self.pos + 1, &self.alternate),
-            SiteKind::Deletion => (self.pos + 1, self.end(), &[]),
-            SiteKind::Insertion => (self.pos + 1, self.pos + 1, &self.alternate[1..]),
-        }
+        let (reference, alternate) = (&self.reference, &self.alternate);
+        let prefix = reference
+            .iter()
+            .zip(alternate)
+            .take_while(|(r, a)| r == a)
+            .count();
+        let suffix = reference[prefix..]
+            .iter()
+            .rev()
+            .zip(alternate[prefix..].iter().rev())
+            .take_while(|(r, a)| r == a)
+            .count();
+        (
+            self.pos + prefix,
+            self.end() - suffix,
+            &alternate[prefix..alternate.len() - suffix],
+        )
     }
 
     /// Identidad textual, `secuencia:posición base 1:ref:alt`, con la que se
@@ -147,13 +168,24 @@ impl Categorical {
     }
 }
 
-/// Un locus compuesto: los sitios `first..last` de la matriz y, por
-/// población, el sorteo de qué alelo lleva una copia.
+/// Cómo sale el alelo de cada copia en un locus: sorteado con las
+/// frecuencias de su población, o **fijado** por lo suministrado con
+/// genotipos por copia (formas 2 y 3, F1-SNV-07 y F1-SNV-08): un byte por
+/// copia de todo el escenario, individuo a individuo y copia a copia, sin
+/// gastar azar.
+#[derive(Clone, Debug)]
+pub enum Draw {
+    Sampled(Vec<Categorical>),
+    Fixed(Vec<u8>),
+}
+
+/// Un locus compuesto: los sitios `first..last` de la matriz y el sorteo
+/// (o los alelos fijados) de qué alelo lleva una copia.
 #[derive(Clone, Debug)]
 pub struct Locus {
     pub first: usize,
     pub last: usize,
-    pub alleles: Vec<Categorical>,
+    pub draw: Draw,
 }
 
 /// La matriz lista para sortear: sitios en orden canónico (secuencia,
@@ -329,6 +361,12 @@ pub struct GenerateConfig {
     /// semiabiertos y ordenados: un *indel* no se ancla en ellos ni en la
     /// base anterior, y una deleción no los alcanza (F1-SNV-03, desde E2).
     pub tracts: Vec<(usize, usize, usize)>,
+    /// Tramos `(secuencia, inicio, fin)` que lo generado no toca (F1-SNV-09):
+    /// los de lo suministrado (con su ancla) y los microsatélites que tocan
+    /// los genotipos suministrados; base 0, semiabiertos y ordenados por
+    /// inicio (pueden solaparse). Ni un SNP ni el ancla de un *indel* caen
+    /// dentro, y una deleción no los alcanza.
+    pub occupied: Vec<(usize, usize, usize)>,
 }
 
 /// Lo que el generador sorteó, para `scenario.json`.
@@ -352,6 +390,25 @@ struct SpatialWeights<'a> {
     cursor: usize,
     tracts: &'a [(usize, usize, usize)],
     tract_cursor: usize,
+    occupied: &'a [(usize, usize, usize)],
+    occupied_cursor: usize,
+}
+
+/// Los tramos de la secuencia `seq` de una lista ordenada.
+fn spans_of(spans: &[(usize, usize, usize)], seq: usize) -> &[(usize, usize, usize)] {
+    let first = spans.partition_point(|(s, _, _)| *s < seq);
+    let last = spans.partition_point(|(s, _, _)| *s <= seq);
+    &spans[first..last]
+}
+
+/// Dónde empieza el primer tramo de `spans` que empieza después de `pos` en
+/// la secuencia `seq`, o `usize::MAX`.
+fn next_start(spans: &[(usize, usize, usize)], seq: usize, pos: usize) -> usize {
+    let next = spans.partition_point(|(s, start, _)| (*s, *start) <= (seq, pos));
+    spans
+        .get(next)
+        .filter(|(s, _, _)| *s == seq)
+        .map_or(usize::MAX, |(_, start, _)| *start)
 }
 
 impl<'a> SpatialWeights<'a> {
@@ -363,15 +420,28 @@ impl<'a> SpatialWeights<'a> {
         } else {
             config.outside_weight
         };
-        let first = config.tracts.partition_point(|(s, _, _)| *s < seq);
-        let last = config.tracts.partition_point(|(s, _, _)| *s <= seq);
         Self {
             regions,
             outside,
             cursor: 0,
-            tracts: &config.tracts[first..last],
+            tracts: spans_of(&config.tracts, seq),
             tract_cursor: 0,
+            occupied: spans_of(&config.occupied, seq),
+            occupied_cursor: 0,
         }
+    }
+
+    /// Si `pos` está dentro de un sitio suministrado; las llamadas deben ir
+    /// en orden creciente.
+    fn is_occupied(&mut self, pos: usize) -> bool {
+        while self.occupied_cursor < self.occupied.len()
+            && self.occupied[self.occupied_cursor].2 <= pos
+        {
+            self.occupied_cursor += 1;
+        }
+        self.occupied
+            .get(self.occupied_cursor)
+            .is_some_and(|(_, start, _)| *start <= pos)
     }
 
     /// Si `pos` está en un tracto o es la base anterior a uno; las llamadas
@@ -402,21 +472,31 @@ fn is_acgt(base: u8) -> bool {
 }
 
 /// Peso de una base como sitio de SNP: `None` si no es A/C/G/T (no cuenta en
-/// el índice canónico) y si no, el peso espacial.
+/// el índice canónico); cero si está en un sitio suministrado; si no, el
+/// peso espacial.
 fn snp_weight(bases: &[u8], pos: usize, spatial: &mut SpatialWeights<'_>) -> Option<f64> {
-    is_acgt(bases[pos]).then(|| spatial.at(pos))
+    if !is_acgt(bases[pos]) {
+        return None;
+    }
+    let weight = spatial.at(pos);
+    Some(if spatial.is_occupied(pos) {
+        0.0
+    } else {
+        weight
+    })
 }
 
 /// Peso de una base como **ancla de un *indel***: `None` si no es A/C/G/T;
 /// cero si es la última de la secuencia (detrás no cabe una inserción ni
-/// queda base tras una deleción) o si está en un microsatélite o es la base
-/// anterior a uno; si no, el peso espacial.
+/// queda base tras una deleción), si está en un microsatélite o es la base
+/// anterior a uno, o si está en un sitio suministrado; si no, el peso
+/// espacial.
 fn anchor_weight(bases: &[u8], pos: usize, spatial: &mut SpatialWeights<'_>) -> Option<f64> {
     if !is_acgt(bases[pos]) {
         return None;
     }
     let weight = spatial.at(pos);
-    let blocked = spatial.blocks_anchor(pos);
+    let blocked = spatial.blocks_anchor(pos) | spatial.is_occupied(pos);
     Some(if pos + 1 >= bases.len() || blocked {
         0.0
     } else {
@@ -688,14 +768,13 @@ pub fn generate(
             let position_text = (anchor + 1).to_string();
             let mut shape = seed.stream("indel_shape", &[&sequence.id, &position_text]);
             let mut content = seed.stream("indel_content", &[&sequence.id, &position_text]);
-            let next = config
-                .tracts
-                .partition_point(|(s, start, _)| (*s, *start) <= (seq, anchor));
-            let next_tract = config
-                .tracts
-                .get(next)
-                .filter(|(s, _, _)| *s == seq)
-                .map_or(usize::MAX, |(_, start, _)| *start);
+            // Una deleción no alcanza el microsatélite ni el sitio
+            // suministrado siguientes.
+            let next_tract = next_start(&config.tracts, seq, anchor).min(next_start(
+                &config.occupied,
+                seq,
+                anchor,
+            ));
             let (reference_allele, alternate) = indel_alleles(
                 &sequence.bases,
                 anchor,
@@ -925,8 +1004,9 @@ pub fn parse_supplied(
 
 /// Juzga una fila contra su secuencia: alelos A/C/G/T, forma de SNP o de
 /// *indel* anclado, `ref` igual a la referencia, longitud de 1 a 49 pb, una
-/// base detrás del `ref` en un *indel* y forma normalizada.
-fn check_row(
+/// base detrás del `ref` en un *indel* y forma normalizada. La usan el TSV
+/// de sitios, el VCF de frecuencias y los cambios por copia.
+pub(crate) fn check_row(
     bases: &[u8],
     contig: &str,
     pos: usize,
@@ -1023,7 +1103,7 @@ fn left_aligned_form(
 ) -> Option<Option<(usize, Vec<u8>, Vec<u8>)>> {
     let mut anchor = pos;
     match kind {
-        SiteKind::Snp => None,
+        SiteKind::Snp | SiteKind::Complex => None,
         SiteKind::Deletion => {
             let length = reference.len() - 1;
             let aligned = |anchor: usize| bases[anchor] != bases[anchor + length];
@@ -1071,10 +1151,17 @@ fn left_aligned_form(
 /// matriz generada se reparten «por el resto» y en la suministrada se
 /// rechaza. Los sitios con frecuencia 0 en todas las poblaciones se
 /// descartan antes de agrupar: nunca aparecen y no deben unir loci.
-pub fn build(
+pub fn build(sites: Vec<Site>, reference: &Reference, generated: bool) -> Result<Matrix, String> {
+    build_named(sites, reference, generated, &[])
+}
+
+/// [`build`] con los nombres de las poblaciones, en el orden de las
+/// frecuencias, para los mensajes; sin nombres, se dice su número.
+pub fn build_named(
     mut sites: Vec<Site>,
     reference: &Reference,
     generated: bool,
+    names: &[String],
 ) -> Result<Matrix, String> {
     let before = sites.len();
     sites.retain(|site| site.frequencies.iter().any(|f| *f > 0.0));
@@ -1087,7 +1174,7 @@ pub fn build(
         let describe = |sites: &[Site]| {
             let site = &sites[first];
             format!(
-                "el locus compuesto que empieza en {}:{}",
+                "del locus compuesto que empieza en {}:{}",
                 reference.sequences[site.seq].id,
                 site.pos + 1
             )
@@ -1095,8 +1182,8 @@ pub fn build(
         let alternates = last - first;
         if alternates > LOCUS_ALTERNATE_LIMIT {
             return Err(format!(
-                "{} tiene {alternates} alelos alternativos (máximo {LOCUS_ALTERNATE_LIMIT})",
-                describe(&sites)
+                "el {} tiene {alternates} alelos alternativos (máximo {LOCUS_ALTERNATE_LIMIT})",
+                &describe(&sites)[4..]
             ));
         }
         let mut alleles = Vec::with_capacity(populations);
@@ -1123,9 +1210,12 @@ pub fn build(
             let sum = neumaier_sum(frequencies.iter().copied());
             if sum > 1.0 + FREQUENCY_SUM_TOLERANCE {
                 return Err(format!(
-                    "las frecuencias de {} suman {sum} en la población número {} (máximo 1)",
+                    "las frecuencias {} suman {sum} en {} (máximo 1)",
                     describe(&sites),
-                    population + 1
+                    names.get(population).map_or_else(
+                        || format!("la población número {}", population + 1),
+                        |name| format!("la población «{name}»")
+                    )
                 ));
             }
             let mut weights = Vec::with_capacity(alternates + 1);
@@ -1136,7 +1226,7 @@ pub fn build(
         loci.push(Locus {
             first,
             last,
-            alleles,
+            draw: Draw::Sampled(alleles),
         });
     }
     Ok(Matrix {
@@ -1166,7 +1256,7 @@ impl Matrix {
             loci.push(Locus {
                 first,
                 last: sites.len(),
-                alleles: locus.alleles,
+                draw: locus.draw,
             });
         }
         Self {
@@ -1174,6 +1264,82 @@ impl Matrix {
             loci,
             dropped_all_zero: self.dropped_all_zero,
         }
+    }
+}
+
+impl Matrix {
+    /// Los tramos `(secuencia, inicio, fin)` de sus loci, base 0 y
+    /// semiabiertos, en orden: la unión de los `REF` con ancla de cada locus.
+    #[must_use]
+    pub fn spans(&self) -> Vec<(usize, usize, usize)> {
+        self.loci
+            .iter()
+            .map(|locus| {
+                let sites = &self.sites[locus.first..locus.last];
+                let end = sites.iter().map(Site::end).max().unwrap_or(0);
+                (sites[0].seq, sites[0].pos, end)
+            })
+            .collect()
+    }
+
+    /// **Junta matrices cuyos loci no comparten bases** (lo suministrado de
+    /// cada forma y lo generado, F1-SNV-09) en una sola, con los loci en
+    /// orden de posición. Si un locus de una comparte alguna base con uno de
+    /// otra, lo suministrado choca consigo mismo y se rechaza, nombrando los
+    /// dos; lo generado nunca debería chocar, porque evita lo suministrado.
+    ///
+    /// Cada parte va con el nombre de su fuente, para el mensaje.
+    pub fn merge(parts: Vec<(Self, String)>, reference: &Reference) -> Result<Self, String> {
+        let (parts, sources): (Vec<Self>, Vec<String>) = parts.into_iter().unzip();
+        let mut order: Vec<((usize, usize, usize), usize, usize)> = Vec::new();
+        for (part, matrix) in parts.iter().enumerate() {
+            for (index, span) in matrix.spans().into_iter().enumerate() {
+                order.push((span, part, index));
+            }
+        }
+        order.sort_unstable();
+        for pair in order.windows(2) {
+            let ((seq, start, end), part, _) = pair[0];
+            let ((next_seq, next_start, next_end), next_part, _) = pair[1];
+            if seq == next_seq && next_start < end {
+                let id = &reference.sequences[seq].id;
+                return Err(format!(
+                    "lo suministrado choca: el sitio de {id}:{}-{end} ({}) y el de \
+                     {id}:{}-{next_end} ({}) comparten bases; cada base puede venir de una sola \
+                     fuente",
+                    start + 1,
+                    sources[part],
+                    next_start + 1,
+                    sources[next_part]
+                ));
+            }
+        }
+        let dropped_all_zero = parts.iter().map(|m| m.dropped_all_zero).sum();
+        let mut slots: Vec<Vec<Option<Locus>>> = Vec::with_capacity(parts.len());
+        let mut part_sites: Vec<Vec<Option<Site>>> = Vec::with_capacity(parts.len());
+        for matrix in parts {
+            slots.push(matrix.loci.into_iter().map(Some).collect());
+            part_sites.push(matrix.sites.into_iter().map(Some).collect());
+        }
+        let mut sites = Vec::with_capacity(part_sites.iter().map(Vec::len).sum());
+        let mut loci = Vec::with_capacity(order.len());
+        for (_, part, index) in order {
+            let locus = slots[part][index].take().expect("each locus once");
+            let first = sites.len();
+            for slot in &mut part_sites[part][locus.first..locus.last] {
+                sites.push(slot.take().expect("each site belongs to one locus"));
+            }
+            loci.push(Locus {
+                first,
+                last: sites.len(),
+                draw: locus.draw,
+            });
+        }
+        Ok(Self {
+            sites,
+            loci,
+            dropped_all_zero,
+        })
     }
 }
 
@@ -1205,6 +1371,7 @@ fn composite_ranges(sites: &[Site]) -> Vec<(usize, usize)> {
 pub(crate) mod tests {
     use super::*;
     use crate::reference::Sequence;
+    use crate::rng::uniform_below;
 
     pub(crate) fn reference_of(bases: &[u8]) -> Reference {
         Reference {
@@ -1239,6 +1406,7 @@ pub(crate) mod tests {
             substitution: SubstitutionProfile::Uniform,
             spectra: vec![("P1".to_owned(), Spectrum::uniform(0.05, 0.5))],
             tracts: Vec::new(),
+            occupied: Vec::new(),
         }
     }
 
@@ -1599,8 +1767,13 @@ pub(crate) mod tests {
         let effective: Vec<f64> = matrix.sites.iter().map(|s| s.frequencies[0]).collect();
         assert_eq!(effective[0], 0.7);
         assert!((effective[1] - 0.6 * 0.3).abs() < 1e-15);
-        let error = build(sites, &reference, false).unwrap_err();
-        assert!(error.contains("suman"), "{error}");
+        let error = build_named(sites, &reference, false, &["P1".to_owned()]).unwrap_err();
+        assert!(
+            error
+                .starts_with("las frecuencias del locus compuesto que empieza en chr1:2 suman 1.2")
+                && error.ends_with("en la población «P1» (máximo 1)"),
+            "{error}"
+        );
     }
 
     /// Caso límite 9: más de 255 alternativos o demasiados genotipos se
@@ -1624,7 +1797,10 @@ pub(crate) mod tests {
             })
             .collect();
         let error = build(sites[..256].to_vec(), &reference, false).unwrap_err();
-        assert!(error.contains("256 alelos"), "{error}");
+        assert!(
+            error.starts_with("el locus compuesto que empieza en chr1:1 tiene 256 alelos"),
+            "{error}"
+        );
         // 255 alternativos caben: ya no hay tope de genotipos, que con
         // ploidía 2 habría rechazado más de 139.
         assert!(build(sites[..255].to_vec(), &reference, false).is_ok());
@@ -1733,6 +1909,123 @@ pub(crate) mod tests {
         )];
         let (sites, _) = generate(&config, &reference, RootSeed::from_bytes([6; 32])).unwrap();
         assert_eq!(sites.iter().filter(|s| s.frequencies[0] == 0.5).count(), 75);
+    }
+
+    /// El cambio de un sitio deja fuera las bases que `ref` y `alt`
+    /// comparten, primero por delante y después por detrás: en un sitio
+    /// normalizado es el de siempre (sin el ancla), y en el alelo de una
+    /// copia sobre un tramo más ancho (lo suministrado con genotipos por
+    /// copia) es solo lo que cambia. Muere si no se quita el sufijo común.
+    #[test]
+    fn the_change_of_a_site_leaves_out_the_bases_it_shares() {
+        type Edit<'a> = (usize, usize, &'a [u8]);
+        let cases: [(&str, &str, Edit<'_>, SiteKind); 7] = [
+            ("C", "T", (9, 10, b"T"), SiteKind::Snp),
+            ("C", "CTT", (10, 10, b"TT"), SiteKind::Insertion),
+            ("CGT", "C", (10, 12, b""), SiteKind::Deletion),
+            ("ATG", "ACG", (10, 11, b"C"), SiteKind::Snp),
+            ("ATG", "ATGTG", (12, 12, b"TG"), SiteKind::Insertion),
+            ("GCACA", "GCA", (12, 14, b""), SiteKind::Deletion),
+            ("A", "CTG", (9, 10, b"CTG"), SiteKind::Complex),
+        ];
+        for (reference, alternate, edit, kind) in cases {
+            let site = site(10, reference, alternate, 0.1);
+            assert_eq!(site.edit(), edit, "{reference}>{alternate}");
+            assert_eq!(site.kind(), kind, "{reference}>{alternate}");
+        }
+    }
+
+    /// **F1-SNV-09**: lo generado no comparte ninguna base con lo
+    /// suministrado. Con todas las posiciones elegibles pedidas, ningún SNP
+    /// ni ancla cae en un tramo ocupado y pedir una más falla (lo ocupado no
+    /// cuenta como elegible); con solo deleciones largas y todas las anclas,
+    /// ninguna alcanza el tramo siguiente (las anclas justo delante, 10, 50
+    /// y 100, quedan como inserciones). Muere si el SNP, el ancla o la
+    /// longitud de la deleción ignoran lo ocupado.
+    #[test]
+    fn generated_sites_never_share_a_base_with_supplied_ones() {
+        let mut rng = RootSeed::from_bytes([9; 32]).stream("reference", &[]);
+        let bases: Vec<u8> = (0..300)
+            .map(|_| b"ACGT"[uniform_below(&mut rng, 4) as usize])
+            .collect();
+        let reference = reference_of(&bases);
+        let occupied = vec![(0, 10, 20), (0, 50, 53), (0, 100, 101)];
+        let touches = |site: &Site| {
+            occupied
+                .iter()
+                .any(|(_, start, end)| site.pos < *end && *start < site.end())
+        };
+        let free = 300 - 14;
+        let mut config = base_config(free, 0);
+        config.occupied = occupied.clone();
+        let seed = RootSeed::from_bytes([3; 32]);
+        let (sites, _) = generate(&config, &reference, seed).unwrap();
+        assert_eq!(sites.len() as u64, free);
+        assert!(!sites.iter().any(touches));
+        config.snps = Count::Exact(free + 1);
+        let error = generate(&config, &reference, seed).unwrap_err();
+        assert!(error.contains(&format!("{free} posiciones")), "{error}");
+
+        let anchors = 299 - 14;
+        let mut config = base_config(0, anchors);
+        config.occupied = occupied.clone();
+        let parameters = config.indels.as_mut().unwrap();
+        parameters.insertion_fraction = 0.0;
+        parameters.length_geometric_p = 0.1;
+        for round in 0..5_u8 {
+            let (sites, report) =
+                generate(&config, &reference, RootSeed::from_bytes([round; 32])).unwrap();
+            assert_eq!(sites.len() as u64, anchors);
+            assert!(!sites.iter().any(touches));
+            assert!(report.deletions > 200, "{report:?}");
+        }
+        parameters_count(&mut config, anchors + 1);
+        assert!(generate(&config, &reference, seed).is_err());
+    }
+
+    /// Juntar matrices deja los loci en orden de posición, cada uno con sus
+    /// sitios; dos sitios de fuentes distintas que comparten una base se
+    /// rechazan nombrando los dos.
+    #[test]
+    fn merging_keeps_position_order_and_rejects_sources_that_share_bases() {
+        let reference = reference_of(b"ACGTACGTAC");
+        let parts = || {
+            vec![
+                build(
+                    vec![site(2, "C", "A", 0.1), site(8, "G", "T", 0.2)],
+                    &reference,
+                    false,
+                )
+                .unwrap(),
+                build(vec![site(5, "A", "C", 0.3)], &reference, true).unwrap(),
+            ]
+        };
+        let named = |parts: Vec<Matrix>| {
+            parts
+                .into_iter()
+                .enumerate()
+                .map(|(i, m)| (m, format!("fuente {i}")))
+                .collect::<Vec<_>>()
+        };
+        let merged = Matrix::merge(named(parts()), &reference).unwrap();
+        let got: Vec<(usize, f64)> = merged
+            .sites
+            .iter()
+            .map(|s| (s.pos + 1, s.frequencies[0]))
+            .collect();
+        assert_eq!(got, [(2, 0.1), (5, 0.3), (8, 0.2)]);
+        let ranges: Vec<(usize, usize)> = merged.loci.iter().map(|l| (l.first, l.last)).collect();
+        assert_eq!(ranges, [(0, 1), (1, 2), (2, 3)]);
+        let mut clashing = parts();
+        clashing.push(build(vec![site(4, "TA", "T", 0.1)], &reference, false).unwrap());
+        let error = Matrix::merge(named(clashing), &reference).unwrap_err();
+        assert!(
+            error.contains(
+                "el sitio de chr1:4-5 (fuente 2) y el de chr1:5-5 (fuente 1) comparten bases; \
+                 cada base puede venir de una sola fuente"
+            ),
+            "{error}"
+        );
     }
 
     #[test]
