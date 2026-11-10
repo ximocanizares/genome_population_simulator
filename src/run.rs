@@ -1,4 +1,5 @@
-//! Ejecución de un escenario: `gps run` y `gps batch`.
+//! Ejecución de un escenario: `gps run` (y cada proceso de trabajo de
+//! `gps batch`).
 //!
 //! 1. Referencia (simulada o leída), con los microsatélites plantados si se
 //!    piden → `reference.fa`; detección de microsatélites sobre ella.
@@ -62,6 +63,12 @@ pub struct RunOptions {
     pub output: PathBuf,
     pub threads: usize,
     pub seed: Option<RootSeed>,
+    /// Directorio contra el que se resuelven las rutas relativas de la
+    /// configuración; por omisión, el de la propia configuración.
+    pub config_base: Option<PathBuf>,
+    /// Ignora la sección `[reads]`: solo verdad y VCF (y haplotipos, si se
+    /// piden).
+    pub no_reads: bool,
 }
 
 /// Lo que devuelve un escenario terminado.
@@ -87,7 +94,13 @@ fn bgzf_writer(path: &Path, level: u8) -> Result<bgzf::io::Writer<BufWriter<File
 /// Ejecuta el escenario de `config` y lo deja en `options.output`, que no
 /// debe existir.
 pub fn run(config: &Path, options: &RunOptions) -> Result<RunSummary, String> {
-    let scenario = Scenario::load(config)?;
+    let mut scenario = match &options.config_base {
+        Some(base) => Scenario::load_with_base(config, base)?,
+        None => Scenario::load(config)?,
+    };
+    if options.no_reads {
+        scenario.reads = None;
+    }
     let seed = options.seed.or(scenario.seed).ok_or_else(|| {
         "falta la semilla: escribe `seed` en la configuración o usa --seed".to_owned()
     })?;
@@ -937,36 +950,4 @@ fn scenario_document(
             "stutter_events": c.reads.stutter.applied,
         })).collect::<Vec<_>>(),
     })
-}
-
-/// El resultado de un escenario del lote.
-pub type BatchResult = (RootSeed, Result<RunSummary, String>);
-
-/// `gps batch`: un escenario por semilla, cada uno en `salida/<semilla>`.
-/// Sigue con las demás semillas si una falla y devuelve los fallos.
-pub fn batch(
-    config: &Path,
-    seeds: &[RootSeed],
-    output: &Path,
-    threads: usize,
-) -> Result<Vec<BatchResult>, String> {
-    let scenario = Scenario::load(config)?;
-    let mut unique = seeds.to_vec();
-    unique.sort_by_key(|seed| seed.to_hex());
-    unique.dedup();
-    if unique.len() != seeds.len() {
-        return Err("la lista de semillas tiene semillas repetidas".to_owned());
-    }
-    fs::create_dir_all(output).map_err(io_error("no se puede crear", output))?;
-    Ok(seeds
-        .iter()
-        .map(|seed| {
-            let options = RunOptions {
-                output: output.join(seed.to_hex()),
-                threads,
-                seed: Some(*seed),
-            };
-            (*seed, run_scenario(&scenario, *seed, &options))
-        })
-        .collect())
 }

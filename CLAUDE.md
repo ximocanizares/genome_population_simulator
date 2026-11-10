@@ -27,7 +27,8 @@ Antes de crear un subagente:
 |---|---|---|
 | Estado, inventario, búsquedas acotadas, ejecución de comandos, formato, documentación mecánica | Haiku 4.5 | bajo o medio |
 | Exploración concreta del código | Haiku 4.5, o Sonnet 5 si hay que razonar sobre lo hallado | medio |
-| Implementación ordinaria, correcciones ya diagnosticadas, pruebas, planificación, documentación técnica | Sonnet 5 | medio |
+| Planificación, documentación técnica | Sonnet 5 | medio |
+| **Toda implementación**, también la ordinaria, sus correcciones y sus pruebas (decidido por el responsable el 10/11/2026, tras dos graves en un lote implementado con Sonnet) | Opus 5 | alto |
 | Implementación compleja entre módulos, corrección de un defecto grave | Opus 5 | alto |
 | Arquitectura material, decisiones biológicas o estadísticas difíciles, **revisión adversarial**, revisión independiente de cierre | Opus 5 | alto |
 | Solo cuando Opus 5 en alto se ha quedado corto **de forma demostrada** | Fable 5.1 | alto |

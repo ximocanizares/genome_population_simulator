@@ -4,6 +4,7 @@
 //! La especificación vigente es `design/especificaciones-funcion-1-0.1.md`.
 #![forbid(unsafe_code)]
 
+pub mod batch;
 pub mod config;
 pub mod detection;
 pub mod individual;
@@ -28,14 +29,34 @@ gps: simulador de poblaciones genómicas para probar llamadores de variantes
 
 Uso:
   gps run <config.toml> --output <dir> [--threads N] [--seed <64 hex>]
+          [--no-reads]
       ejecuta un escenario; <dir> no debe existir
-  gps batch <config.toml> --seeds <fichero> --output <dir> [--threads N]
-      un escenario por semilla del fichero (una por línea), en <dir>/<semilla>
+  gps batch <plantilla.toml> <tabla.tsv> --output <lote> --seed <64 hex>
+          [--jobs N] [--threads N] [--no-reads] [--after <orden>]
+      un escenario por fila de la tabla, en <lote>/<scenario_id>, y el
+      resumen en <lote>/batch.tsv; se reanuda volviendo a lanzarlo
   gps -h, --help       muestra esta ayuda
   gps -V, --version    muestra la versión
 
---threads: hilos por escenario (por omisión, los núcleos disponibles). El
-resultado es idéntico byte a byte con cualquier número de hilos.
+--threads: hilos por escenario (en `run`, por omisión los núcleos
+disponibles; en `batch`, 1). El resultado es idéntico byte a byte con
+cualquier número de hilos. --jobs: escenarios a la vez, cada uno en su
+proceso (por omisión, los núcleos disponibles). --no-reads: ignora [reads].
+
+Lote: la plantilla es un TOML con huecos {{nombre}} (sin escape: toda «{{»
+es un hueco); la tabla, un TSV con la columna scenario_id y una columna por
+hueco, y cada fila rellena la plantilla (el valor se inserta tal cual, con
+sus comillas si es una cadena). La semilla de cada escenario sale de --seed
+y de su scenario_id, no del número de fila. batch.tsv: scenario_id, seed,
+status (complete o failed), seconds, bytes (tamaño de los ficheros del
+escenario, tras --after), vcf_blake3 (BLAKE3 de truth.vcf.gz, antes de
+--after), config_hash y error. --after <orden>: se ejecuta con `sh -c` al
+terminar cada escenario, desde el directorio actual, con GPS_SCENARIO_ID,
+GPS_SCENARIO_DIR (ruta absoluta de un directorio de trabajo que pasa a
+<lote>/<scenario_id> al terminar) y GPS_SEED en el entorno; si sale con
+error, el escenario queda failed. Un escenario complete se salta al
+reanudar si no han cambiado su semilla, su texto, --no-reads, el ejecutable
+de gps ni sus ficheros de entrada; recompilar gps rehace el lote.
 
 Salida de un escenario:
   reference.fa                 la referencia, en mayúsculas

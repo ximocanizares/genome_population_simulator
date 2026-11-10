@@ -3,17 +3,21 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use genome_population_simulator::batch::{BatchOptions, batch};
 use genome_population_simulator::rng::RootSeed;
-use genome_population_simulator::run::{RunOptions, batch, run};
+use genome_population_simulator::run::{RunOptions, run};
 use genome_population_simulator::{USAGE, VERSION};
 
 /// Los argumentos de `run` y `batch`, ya separados.
 struct Parsed {
-    config: PathBuf,
+    positional: Vec<PathBuf>,
     output: PathBuf,
-    threads: usize,
+    threads: Option<usize>,
+    jobs: Option<usize>,
     seed: Option<RootSeed>,
-    seeds: Option<PathBuf>,
+    config_base: Option<PathBuf>,
+    no_reads: bool,
+    after: Option<String>,
 }
 
 fn usage_error() -> ExitCode {
@@ -21,12 +25,25 @@ fn usage_error() -> ExitCode {
     ExitCode::from(2)
 }
 
+fn positive(name: &str, text: &str) -> Result<usize, String> {
+    text.parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("{name} necesita un entero positivo: {text}"))
+}
+
 fn parse(args: &[String]) -> Result<Parsed, String> {
-    let mut config = None;
+    let mut parsed = Parsed {
+        positional: Vec::new(),
+        output: PathBuf::new(),
+        threads: None,
+        jobs: None,
+        seed: None,
+        config_base: None,
+        no_reads: false,
+        after: None,
+    };
     let mut output = None;
-    let mut threads = None;
-    let mut seed = None;
-    let mut seeds = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let mut value = |name: &str| {
@@ -36,31 +53,22 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
         };
         match arg.as_str() {
             "--output" => output = Some(PathBuf::from(value("--output")?)),
-            "--threads" => {
-                let text = value("--threads")?;
-                threads = Some(
-                    text.parse::<usize>()
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .ok_or_else(|| format!("--threads necesita un entero positivo: {text}"))?,
-                );
-            }
-            "--seed" => seed = Some(RootSeed::parse(&value("--seed")?)?),
-            "--seeds" => seeds = Some(PathBuf::from(value("--seeds")?)),
+            "--threads" => parsed.threads = Some(positive("--threads", &value("--threads")?)?),
+            "--jobs" => parsed.jobs = Some(positive("--jobs", &value("--jobs")?)?),
+            "--seed" => parsed.seed = Some(RootSeed::parse(&value("--seed")?)?),
+            "--config-base" => parsed.config_base = Some(PathBuf::from(value("--config-base")?)),
+            "--after" => parsed.after = Some(value("--after")?),
+            "--no-reads" => parsed.no_reads = true,
             other if other.starts_with('-') => return Err(format!("opción desconocida: {other}")),
-            other if config.is_none() => config = Some(PathBuf::from(other)),
-            other => return Err(format!("argumento de más: {other}")),
+            other => parsed.positional.push(PathBuf::from(other)),
         }
     }
-    Ok(Parsed {
-        config: config.ok_or("falta la configuración")?,
-        output: output.ok_or("falta --output")?,
-        threads: threads.unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
-        }),
-        seed,
-        seeds,
-    })
+    parsed.output = output.ok_or("falta --output")?;
+    Ok(parsed)
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
 fn main() -> ExitCode {
@@ -86,30 +94,17 @@ fn main() -> ExitCode {
                 }
             };
             let result = if command == "run" {
-                if parsed.seeds.is_some() {
-                    eprintln!("gps: --seeds es de `gps batch`");
-                    return usage_error();
-                }
-                run(
-                    &parsed.config,
-                    &RunOptions {
-                        output: parsed.output,
-                        threads: parsed.threads,
-                        seed: parsed.seed,
-                    },
-                )
-                .map(|summary| {
-                    println!(
-                        "gps: escenario terminado: {} registros en la verdad, {} parejas de lecturas",
-                        summary.records, summary.read_pairs
-                    );
-                })
+                run_one(parsed)
             } else {
-                run_batch(&parsed)
+                run_batch(parsed)
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
+                Err(Failure::Usage(error)) => {
+                    eprintln!("gps: {error}");
+                    usage_error()
+                }
+                Err(Failure::Run(error)) => {
                     eprintln!("gps: error: {error}");
                     ExitCode::FAILURE
                 }
@@ -119,44 +114,66 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_batch(parsed: &Parsed) -> Result<(), String> {
-    if parsed.seed.is_some() {
-        return Err("--seed es de `gps run`; `gps batch` lee --seeds".to_owned());
+/// Por qué no terminó bien una orden.
+enum Failure {
+    /// Los argumentos no valen: sale con el texto de uso y código 2.
+    Usage(String),
+    /// La orden falló al ejecutarse: código 1.
+    Run(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Run(error)
     }
-    let path = parsed.seeds.as_ref().ok_or("falta --seeds")?;
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("no se puede leer {}: {e}", path.display()))?;
-    let seeds = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(RootSeed::parse)
-        .collect::<Result<Vec<_>, _>>()?;
-    if seeds.is_empty() {
-        return Err(format!("{} no contiene ninguna semilla", path.display()));
+}
+
+fn misuse(text: &str) -> Failure {
+    Failure::Usage(text.to_owned())
+}
+
+fn run_one(parsed: Parsed) -> Result<(), Failure> {
+    if parsed.jobs.is_some() || parsed.after.is_some() {
+        return Err(misuse("--jobs y --after son de `gps batch`"));
     }
-    let results = batch(&parsed.config, &seeds, &parsed.output, parsed.threads)?;
-    let mut failures = 0;
-    for (seed, result) in &results {
-        match result {
-            Ok(summary) => println!(
-                "{}\tcomplete\t{} registros\t{} parejas",
-                seed.to_hex(),
-                summary.records,
-                summary.read_pairs
-            ),
-            Err(error) => {
-                failures += 1;
-                println!("{}\tfailed", seed.to_hex());
-                eprintln!("gps: error en la semilla {}: {error}", seed.to_hex());
-            }
-        }
+    let [config] = &parsed.positional[..] else {
+        return Err(misuse("`gps run` lleva una configuración"));
+    };
+    let summary = run(
+        config,
+        &RunOptions {
+            output: parsed.output,
+            threads: parsed.threads.unwrap_or_else(cores),
+            seed: parsed.seed,
+            config_base: parsed.config_base,
+            no_reads: parsed.no_reads,
+        },
+    )?;
+    println!(
+        "gps: escenario terminado: {} registros en la verdad, {} parejas de lecturas",
+        summary.records, summary.read_pairs
+    );
+    Ok(())
+}
+
+fn run_batch(parsed: Parsed) -> Result<(), Failure> {
+    if parsed.config_base.is_some() {
+        return Err(misuse("--config-base es de `gps run`"));
     }
-    if failures > 0 {
-        return Err(format!(
-            "{failures} de {} escenarios fallaron",
-            results.len()
-        ));
-    }
+    let [template, table] = &parsed.positional[..] else {
+        return Err(misuse("`gps batch` lleva una plantilla y una tabla"));
+    };
+    batch(&BatchOptions {
+        template: template.clone(),
+        table: table.clone(),
+        output: parsed.output,
+        seed: parsed
+            .seed
+            .ok_or_else(|| misuse("falta --seed (la raíz del lote)"))?,
+        jobs: parsed.jobs.unwrap_or_else(cores),
+        threads: parsed.threads.unwrap_or(1),
+        no_reads: parsed.no_reads,
+        after: parsed.after,
+    })?;
     Ok(())
 }

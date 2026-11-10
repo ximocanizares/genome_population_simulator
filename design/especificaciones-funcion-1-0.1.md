@@ -300,10 +300,97 @@
   escenario. Un error sale en `stderr` con un mensaje claro y código de salida
   distinto de cero; un escenario a medias no queda como terminado.
 - **F1-LOT-02 (E1).** `gps batch` mínimo: un escenario por semilla de una lista.
+  *Sustituido en E5 por F1-LOT-03:* `--seeds` desaparece y la reproducibilidad
+  entre `gps run` y `gps batch` se comprueba en `tests/batch.rs` (propuesto
+  por el implementador de E5; quitar `--seeds`, aceptado por el responsable el
+  10/11/2026, decisión D3 de E5).
 - **F1-LOT-03 (E5).** `gps batch plantilla.toml tabla.tsv --seed <raíz> --jobs
   N`: cada fila rellena la plantilla; semilla derivada de la raíz y del
   `scenario_id`; `batch.tsv` con identificador, semilla, estado, segundos,
   bytes y huella del VCF; reanudable; opciones `--no-reads` y `--after`.
+  *Propuesto por el implementador de E5 y aceptado por el responsable el
+  10/11/2026, con las decisiones D1 a D3 de abajo y las correcciones de la
+  revisión:*
+  - **Plantilla:** toda `{{` abre un hueco `{{nombre}}` (se admiten espacios
+    dentro); no hay escape. El valor de la tabla se inserta tal cual, con sus
+    comillas si es una cadena. Un hueco sin columna, o una columna (salvo
+    `scenario_id`) sin hueco, es error. Se rellenan y validan **todas** las
+    filas antes de lanzar nada; el error nombra fichero y línea.
+  - **Tabla:** TSV; líneas en blanco ignoradas; campos recortados; una marca
+    de orden de bytes al principio se descarta; una columna sin nombre (por
+    ejemplo, por un tabulador al final de la cabecera) es error.
+    `scenario_id` de letras, cifras, `_`, `-`, `.`, sin empezar por `.` ni
+    `-`, hasta 100 caracteres, sin repetirse ni terminar en `.gps-partial`,
+    y distinto de los nombres que usa el propio lote (`batch.tsv`,
+    `batch.tsv.tmp`, `batch.lock`).
+  - **Semilla** del escenario: subsemilla del ámbito `scenario` con el
+    identificador como componente; la `seed` de la plantilla, si la hay, no
+    cuenta (`--seed` manda, como en `gps run`), y el lote lo avisa en
+    `stderr`.
+  - **Proceso de trabajo:** el mismo binario con `gps run`, con `--threads`
+    (por omisión 1 en el lote) hilos; `--jobs` por omisión, los núcleos.
+    El texto rellenado queda en `lote/.configs/<id>.toml`; las rutas
+    relativas de la plantilla se resuelven contra su directorio (el
+    trabajador recibe ese directorio con `--config-base`), se lance el lote
+    desde donde se lance.
+  - **Directorio de trabajo por intento:** cada intento escribe en
+    `lote/.work/<id>.<marca>`, con una marca que no se repite (número de
+    proceso, instante y contador), y solo al terminar (`gps run` y
+    `--after`) se anota en `batch.tsv` y después se renombra a `lote/<id>`.
+    Un proceso huérfano de un lote muerto (murió el padre y siguen vivos su
+    `gps run` o su `--after`) escribe así en un directorio que la
+    reanudación ya ha borrado, nunca en el escenario rehecho. Al empezar, el
+    lote vacía `lote/.work`.
+  - **La salida es del usuario salvo lo que el lote anota.** Una salida que
+    existe, no está vacía y no tiene `batch.tsv` (salvo que solo contenga
+    nombres propios del lote: `batch.tsv.tmp`, `batch.lock`, `.configs`,
+    `.work`) no se usa: el lote sale con error sin tocarla, como `gps run`,
+    que no sobrescribe. Un `lote/<id>` que `batch.tsv` no anota tampoco se
+    borra nunca: el lote sale con error antes de lanzar nada.
+  - **Un solo lote a la vez** sobre una salida: el lote toma un cerrojo
+    sobre `lote/batch.lock`; un segundo lote sale con un error que lo dice.
+    El cerrojo se suelta al morir el proceso, y los trabajadores no lo
+    heredan.
+  - **`batch.tsv`** (se reescribe entero y de forma atómica, con el
+    temporal llevado al disco antes del renombrado, al terminar cada
+    escenario): `scenario_id`, `seed`, `status` (`complete` o `failed`),
+    `seconds` (incluye el tiempo de `--after`), `bytes` (suma de tamaños de
+    ficheros del escenario, después de `--after`), `vcf_blake3` (BLAKE3 de
+    `truth.vcf.gz`, antes de `--after`), `config_hash` (16 cifras de la
+    huella de reanudación, D1) y `error`. Un escenario solo entra como
+    `complete` tras terminar `gps run` y `--after`. La salida estándar repite
+    cada fila en corto; si está cerrada (`gps batch … | head -1`), el lote
+    sigue: manda `batch.tsv`.
+  - **D1. Huella de reanudación** (*decidido por el responsable el
+    10/11/2026*): un escenario `complete` se salta solo si coinciden la
+    semilla y la huella, que junta el texto rellenado, `--no-reads`, la
+    BLAKE3 del ejecutable (`std::env::current_exe`) y la BLAKE3 de cada
+    fichero de entrada que usa el escenario (FASTA, TSV o VCF de
+    frecuencias, VCF de genotipos, TSV de cambios), y si su directorio
+    sigue en su sitio. Si algo cambia, se borra y se rehace. Por tanto
+    **recompilar el programa rehace el lote entero**, aunque la versión sea
+    la misma, y cambiar un comentario de la plantilla también (aceptado).
+    Una entrada que no es un fichero regular (una tubería con nombre, por
+    ejemplo) no se puede leer sin consumirla: su escenario no se salta
+    nunca.
+  - **Reanudación:** todo lo que no se salta (fallido, a medias, cambiado o
+    sin directorio) se borra, si `batch.tsv` lo anota, y se rehace.
+  - **D2. Escenarios que ya no están en la tabla** (*decidido por el
+    responsable el 10/11/2026*): sus filas se conservan en `batch.tsv`, sin
+    tocarlas, al final, y su directorio no se toca; si vuelven a la tabla
+    sin cambios, no se rehacen.
+  - **`--no-reads`:** ignora `[reads]` (también existe en `gps run`);
+    los haplotipos, si se piden, se escriben.
+  - **`--after <orden>`:** `sh -c`, ejecutada desde el directorio desde el
+    que se lanzó `gps batch` (no desde el lote), con `GPS_SCENARIO_ID`,
+    `GPS_SCENARIO_DIR` y `GPS_SEED` en el entorno. `GPS_SCENARIO_DIR` es una
+    ruta absoluta: la del directorio de trabajo del intento, que pasa a
+    `lote/<id>` al terminar; la orden no debe guardarla para después
+    (*aceptado por el responsable el 10/11/2026*). Si
+    sale con error, el escenario queda `failed` (su directorio se conserva en
+    `lote/<id>`) y el lote sigue.
+  - **Salida:** si algún escenario falla, el lote termina los demás y sale con
+    código 1.
 - **F1-LOT-04 (E1).** Semilla raíz de 256 bits y subsemillas por ámbito con
   nombre (individuo, locus, biblioteca…), con ChaCha12; sin catálogos
   congelados (decisión D12). *Origen:* DTC-037.

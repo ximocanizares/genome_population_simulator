@@ -349,10 +349,31 @@ fn error<T>(detail: impl Into<String>) -> Result<T, String> {
 impl Scenario {
     /// Lee y valida el TOML del fichero `path`.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_with_base(path, path.parent().unwrap_or(Path::new(".")))
+    }
+
+    /// Como `load`, con las rutas relativas resueltas contra `base`.
+    pub fn load_with_base(path: &Path, base: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("no se puede leer la configuración {}: {e}", path.display()))?;
-        let base = path.parent().unwrap_or(Path::new("."));
         Self::parse(&text, base)
+    }
+
+    /// Los ficheros de entrada que lee el escenario (FASTA, sitios con
+    /// frecuencia, genotipos, cambios), ya resueltos contra la base.
+    #[must_use]
+    pub fn input_files(&self) -> Vec<&Path> {
+        let mut files = Vec::new();
+        if let ReferenceSource::Supplied { fasta } = &self.reference {
+            files.push(fasta.as_path());
+        }
+        match &self.snvs.frequencies {
+            Some(FrequencyFile::Tsv(path) | FrequencyFile::Vcf(path)) => files.push(path),
+            None => {}
+        }
+        files.extend(self.snvs.genotypes.as_deref());
+        files.extend(self.snvs.changes.as_deref());
+        files
     }
 
     /// Valida el texto TOML; `base` es el directorio de las rutas relativas.
