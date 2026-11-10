@@ -234,3 +234,149 @@ pub fn write_structural_cases(dir: &Path) -> Vec<u8> {
     .unwrap();
     bases
 }
+
+/// Complementario inverso.
+pub fn reverse_complement(bases: &[u8]) -> Vec<u8> {
+    bases
+        .iter()
+        .rev()
+        .map(|base| match base {
+            b'A' => b'T',
+            b'C' => b'G',
+            b'G' => b'C',
+            b'T' => b'A',
+            other => *other,
+        })
+        .collect()
+}
+
+/// La base de un SNP de la referencia `bases` en `position` (base 1): A, o
+/// C si la referencia es A.
+pub fn snp_base(bases: &[u8], position: usize) -> u8 {
+    if bases[position - 1] == b'A' {
+        b'C'
+    } else {
+        b'A'
+    }
+}
+
+/// **Duplicaciones dispersas e invertidas escritas a mano** (entrega 6b,
+/// F1-EST-07), en `dir`: referencia `ref.fa` con `chr1` (4000 pb) y `chr2`
+/// (2000 pb), SNP por copia (`changes.tsv`), duplicaciones en lista
+/// (`sv.tsv`, con las columnas de la entrega 6b), dos individuos diploides
+/// y `config.toml` con haplotipos. Todas explícitas. Posiciones en base 1:
+///
+/// - `I1` copia 1: dispersa de `chr1:1001-1100` a `chr2`, tras la 500; su
+///   SNP de 1050 se copia y el de 1100 (última base del origen) se anula;
+/// - `I1` copia 2: de tándem **invertida**, 3 copias, ancla 2000 y cuerpo
+///   2001..2080: dos repeticiones invertidas y complementadas delante del
+///   cuerpo; su SNP de 2001 (la primera base, que da la última insertada)
+///   se anula y el de 2080 se copia;
+/// - `I2` copia 1: dispersa **invertida** de `chr1:501-580` a `chr1`, tras
+///   la 3000; su SNP de 540 se copia, el de 501 se anula y el del ancla
+///   (3000) se conserva;
+/// - `I2` copia 2: de tándem de las de la entrega 6 en `chr2`, ancla 1200,
+///   60 pb y 2 copias.
+///
+/// Devuelve las dos secuencias de la referencia.
+pub fn write_duplication_cases(dir: &Path) -> (Vec<u8>, Vec<u8>) {
+    let mut chr1 = lcg_bases(4000, 77);
+    let mut chr2 = lcg_bases(2000, 78);
+    for (at, base) in [
+        (1100, b'G'),
+        (2000, b'C'),
+        (2001, b'T'),
+        (2080, b'G'),
+        (501, b'A'),
+        (3000, b'C'),
+    ] {
+        chr1[at - 1] = base;
+    }
+    for (at, base) in [(500, b'A'), (1200, b'A'), (1260, b'C')] {
+        chr2[at - 1] = base;
+    }
+    fs::write(
+        dir.join("ref.fa"),
+        format!(
+            ">chr1\n{}\n>chr2\n{}\n",
+            String::from_utf8_lossy(&chr1),
+            String::from_utf8_lossy(&chr2)
+        ),
+    )
+    .unwrap();
+    let mut changes = String::from("individual\tcopy\tcontig\tposition\tref\talt\n");
+    for (individual, copy, position) in [
+        ("I1", 1, 1050),
+        ("I1", 1, 1100),
+        ("I1", 2, 2001),
+        ("I1", 2, 2080),
+        ("I2", 1, 540),
+        ("I2", 1, 501),
+        ("I2", 1, 3000),
+    ] {
+        changes.push_str(&format!(
+            "{individual}\t{copy}\tchr1\t{position}\t{}\t{}\n",
+            chr1[position - 1] as char,
+            snp_base(&chr1, position) as char
+        ));
+    }
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\tsource_contig\t\
+         source_position\torientation\n\
+         I1\t1\tchr2\t500\tDISP\t100\t.\tchr1\t1001\t+\n\
+         I1\t2\tchr1\t2000\tDUP\t80\t3\t.\t.\t-\n\
+         I2\t1\tchr1\t3000\tDISP\t80\t.\tchr1\t501\t-\n\
+         I2\t2\tchr2\t1200\tDUP\t60\t.\t.\t.\t.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            changes = "changes.tsv"
+            [[populations]]
+            id = "P"
+            individual_ids = ["I1", "I2"]
+            [structural]
+            list = "sv.tsv"
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    (chr1, chr2)
+}
+
+/// Añade divergencia a las dos clases de duplicación del escenario escrito a
+/// mano y dos duplicaciones simbólicas: una de tándem de `I1` copia 1 (ancla
+/// 1500, 520 pb × 3) y una dispersa de `I2` copia 2 (de `chr1:1201-2300` a
+/// `chr2`, tras la 300).
+pub fn with_divergence(dir: &std::path::Path) {
+    let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        config.replace(
+            "[output]",
+            "[structural.tandem_duplications]\nmean = 0.0\ndivergence = 0.05\n\
+             [structural.dispersed_duplications]\nmean = 0.0\ndivergence = 0.05\n\
+             divergence_indel_fraction = 0.3\n[output]",
+        ),
+    )
+    .unwrap();
+    let list = fs::read_to_string(dir.join("sv.tsv")).unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        format!(
+            "{list}I1\t1\tchr1\t1500\tDUP\t520\t3\t.\t.\t.\n\
+             I2\t2\tchr2\t300\tDISP\t1100\t.\tchr1\t1201\t.\n"
+        ),
+    )
+    .unwrap();
+}

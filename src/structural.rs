@@ -1,6 +1,22 @@
 //! Cambios estructurales por individuo y copia (F1-EST-01 a 04): deleciones
 //! e inserciones de 50 pb o más, duplicaciones en tándem e inversiones, con
-//! recuento de Poisson por copia o lista explícita.
+//! recuento de Poisson por copia o lista explícita. Desde la entrega 6b
+//! (F1-EST-07), también duplicaciones **dispersas** (la copia de una región
+//! de origen insertada en otro sitio de la misma copia), duplicaciones
+//! **invertidas** (en las dos clases) y **divergencia** de las repeticiones
+//! añadidas por una duplicación.
+//!
+//! **Duplicación dispersa.** Tiene un destino como el de una inserción (ancla
+//! `q`, lo insertado va entre `q` y `q+1`, huella `[q, q]`) y un **origen**,
+//! las bases `s..s+longitud` de una secuencia, que se leen y no cambian. El
+//! origen cuenta como una huella más: no comparte bases con ninguna huella ni
+//! con el origen de otro estructural de su copia (ni con su propio destino).
+//!
+//! **Lo insertado por una duplicación** (en tándem: `copias − 1`
+//! repeticiones delante del cuerpo original; dispersa: una) es el cuerpo con
+//! los cambios de su copia, invertido y complementado si la duplicación es
+//! invertida, y después, si su clase tiene divergencia, cada repetición con
+//! sus cambios propios ([`Divergence`]).
 //!
 //! **Coordenadas.** Un estructural tiene una **base de anclaje** `p` (base 0,
 //! la `POS` del VCF menos uno) y un **cuerpo**: la deleción borra, la
@@ -13,9 +29,15 @@
 //! y la última base del cuerpo difieran (si no, alineadas a la izquierda
 //! empezarían antes); la inversión, que sus extremos no sean complementarios
 //! (si no, recortada sería más corta); la última base de una inserción nunca es
-//! la del ancla. Así el registro explícito ya está como lo deja `bcftools
-//! norm`. Lo sorteado que no lo cumple se vuelve a sortear; lo escrito a mano
-//! se rechaza diciendo dónde empezaría la forma alineada.
+//! la del ancla. En una duplicación en tándem invertida, la última base
+//! insertada es la complementaria de la primera del cuerpo, y tampoco puede
+//! repetir el ancla (sigue haciendo falta lo de la duplicación: su registro
+//! simbólico, `<DUP:TANDEM>`, lo alinea `bcftools norm` igual); en una
+//! dispersa, la última base insertada (la última del origen, o la
+//! complementaria de la primera si es invertida). Así el registro
+//! explícito ya está como lo deja `bcftools norm`. Lo sorteado que no lo
+//! cumple se vuelve a sortear; lo escrito a mano se rechaza diciendo dónde
+//! empezaría la forma alineada.
 //!
 //! **Sobre las variantes pequeñas de su propia copia** (*propuesto por el
 //! implementador de E6 y aceptado por el responsable el 10/11/2026*): el
@@ -29,7 +51,10 @@
 //!   (caso límite 52);
 //! - la duplicación conserva lo que cae del todo dentro del cuerpo sin tocar
 //!   su última base, que se copia con él (la dosis del caso límite 53), y anula
-//!   lo que cruza sus bordes;
+//!   lo que cruza sus bordes; la invertida, lo mismo con la primera base del
+//!   cuerpo en lugar de la última (la que da la última base insertada);
+//! - la dispersa trata su origen como el cuerpo de una duplicación (sin
+//!   ancla) y su destino como una inserción;
 //! - la inserción anula lo que toca su ancla;
 //! - en todas, **un SNP de la copia en la base de anclaje se conserva** si el
 //!   registro que lo contiene no puede pasar de esa base.
@@ -48,11 +73,12 @@
 
 use std::path::PathBuf;
 
+use crate::individual::PlacedRepeat;
 use crate::matrix::{Matrix, SiteKind};
 use crate::microsatellite::Microsatellite;
 use crate::reads::reverse_complement_into;
 use crate::reference::Reference;
-use crate::rng::{RootSeed, WordSource, categorical, poisson, uniform_below};
+use crate::rng::{LocalRng, RootSeed, WordSource, bernoulli, categorical, poisson, uniform_below};
 use crate::vcf::normalize;
 
 /// Longitud mínima de un estructural (F1-EST-01, D3 de la propuesta).
@@ -73,8 +99,16 @@ pub const DEFAULT_COPIES: u8 = 2;
 pub const MAX_COPIES: u8 = 10;
 /// Intentos de colocar un estructural sorteado antes de descartarlo.
 pub const MAX_ATTEMPTS: usize = 10;
-/// Cabecera de la lista explícita.
-pub const LIST_HEADER: &str = "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies";
+/// Cabecera de la lista explícita (desde la entrega 6b, F1-EST-07): con el
+/// contig y la posición de origen de una duplicación dispersa y la
+/// orientación de una duplicación.
+pub const LIST_HEADER: &str = "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\t\
+                               source_contig\tsource_position\torientation";
+/// La cabecera de la entrega 6, sin las tres últimas columnas, que se sigue
+/// admitiendo (las columnas que faltan valen `.`).
+pub const LIST_HEADER_E6: &str = "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies";
+/// Fracción de *indels* de la divergencia por omisión (F1-EST-07).
+pub const DEFAULT_DIVERGENCE_INDEL_FRACTION: f64 = 0.1;
 
 /// La clase de un estructural.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -83,17 +117,19 @@ pub enum Class {
     Insertion,
     TandemDuplication,
     Inversion,
+    DispersedDuplication,
 }
 
 impl Class {
-    pub const ALL: [Class; 4] = [
+    pub const ALL: [Class; 5] = [
         Class::Deletion,
         Class::Insertion,
         Class::TandemDuplication,
         Class::Inversion,
+        Class::DispersedDuplication,
     ];
 
-    /// El nombre en la lista explícita y en `SVTYPE`.
+    /// El nombre en la lista explícita.
     #[must_use]
     pub fn code(self) -> &'static str {
         match self {
@@ -101,7 +137,24 @@ impl Class {
             Class::Insertion => "INS",
             Class::TandemDuplication => "DUP",
             Class::Inversion => "INV",
+            Class::DispersedDuplication => "DISP",
         }
+    }
+
+    /// El `SVTYPE` de su registro: la dispersa es una inserción en el destino.
+    #[must_use]
+    pub fn svtype(self) -> &'static str {
+        match self {
+            Class::DispersedDuplication => "INS",
+            other => other.code(),
+        }
+    }
+
+    /// Si es una duplicación (en tándem o dispersa): lo que admite
+    /// divergencia y orientación.
+    #[must_use]
+    pub fn is_duplication(self) -> bool {
+        matches!(self, Class::TandemDuplication | Class::DispersedDuplication)
     }
 
     /// La clave de su sección en la configuración.
@@ -112,13 +165,14 @@ impl Class {
             Class::Insertion => "insertions",
             Class::TandemDuplication => "tandem_duplications",
             Class::Inversion => "inversions",
+            Class::DispersedDuplication => "dispersed_duplications",
         }
     }
 
     fn symbol(self) -> &'static [u8] {
         match self {
             Class::Deletion => b"<DEL>",
-            Class::Insertion => b"<INS>",
+            Class::Insertion | Class::DispersedDuplication => b"<INS>",
             Class::TandemDuplication => b"<DUP:TANDEM>",
             Class::Inversion => b"<INV>",
         }
@@ -135,25 +189,65 @@ impl Class {
 
 /// Los parámetros de una clase sorteada: media de Poisson por copia y
 /// longitud uniforme en `[min_length, max_length]`; `copies` solo en la
-/// duplicación.
+/// duplicación en tándem. En las dos duplicaciones, además, la divergencia
+/// (tasa de cambios por base de cada repetición añadida y fracción de ellos
+/// que son *indels*) y la fracción de invertidas (F1-EST-07); en las demás
+/// clases valen 0, 0,1 y 0. La divergencia de una clase vale también para
+/// las duplicaciones de esa clase escritas en la lista.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassConfig {
     pub mean: f64,
     pub min_length: usize,
     pub max_length: usize,
     pub copies: u8,
+    pub divergence: f64,
+    pub divergence_indel_fraction: f64,
+    pub inverted_fraction: f64,
 }
 
-/// La sección `[structural]`.
-#[derive(Clone, Debug, Default, PartialEq)]
+impl ClassConfig {
+    /// Una clase sin divergencia ni invertidas.
+    #[must_use]
+    pub fn new(mean: f64, min_length: usize, max_length: usize, copies: u8) -> Self {
+        Self {
+            mean,
+            min_length,
+            max_length,
+            copies,
+            divergence: 0.0,
+            divergence_indel_fraction: DEFAULT_DIVERGENCE_INDEL_FRACTION,
+            inverted_fraction: 0.0,
+        }
+    }
+}
+
+/// La sección `[structural]`. `indel_length_p` y `indel_max_length` son la
+/// ley de longitud de los *indels* pequeños de la matriz (`[snvs]`), que
+/// siguen los *indels* de la divergencia.
+#[derive(Clone, Debug, PartialEq)]
 pub struct StructuralConfig {
     pub classes: Vec<(Class, ClassConfig)>,
     pub list: Option<PathBuf>,
+    pub indel_length_p: f64,
+    pub indel_max_length: usize,
+}
+
+impl StructuralConfig {
+    /// Los parámetros de la clase `class`, si está configurada.
+    #[must_use]
+    pub fn class(&self, class: Class) -> Option<&ClassConfig> {
+        self.classes
+            .iter()
+            .find(|(c, _)| *c == class)
+            .map(|(_, parameters)| parameters)
+    }
 }
 
 /// Un estructural de una copia. `copy` es la copia global (columna del
 /// individuo × ploidía + copia); `length` es la del cuerpo (en la inserción,
-/// la de lo insertado).
+/// la de lo insertado; en la dispersa, la del origen). `inverted`, solo en
+/// una duplicación invertida; `source`, solo en la dispersa: la secuencia y
+/// la primera base (base 0) de su origen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Structural {
     pub class: Class,
@@ -163,6 +257,8 @@ pub struct Structural {
     pub copies: u8,
     pub inserted: Vec<u8>,
     pub copy: u32,
+    pub inverted: bool,
+    pub source: Option<(usize, usize)>,
 }
 
 fn is_acgt(base: u8) -> bool {
@@ -179,21 +275,187 @@ fn complement(base: u8) -> u8 {
     }
 }
 
+/// La **divergencia** de una clase de duplicación (F1-EST-07): cada
+/// repetición añadida recibe un recuento de Poisson de cambios, de media
+/// `rate` × su longitud, en posiciones uniformes; cada uno es un *indel* con
+/// probabilidad `indel_fraction` (mitad inserciones, mitad deleciones, con la
+/// longitud de los *indels* pequeños de la matriz, `lengths`, y lo insertado
+/// con la composición de la referencia) y si no, un cambio de base a una de
+/// las otras tres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Divergence {
+    pub rate: f64,
+    pub indel_fraction: f64,
+    /// Pesos de la longitud de un *indel*, de 1 en adelante: la geométrica
+    /// truncada de `[snvs]`.
+    pub lengths: Vec<f64>,
+    /// La composición de bases de la referencia (A, C, G, T).
+    pub composition: [f64; 4],
+}
+
+/// Lo que inserta una duplicación en su copia: las bases, dónde quedan en
+/// ellas los tractos de microsatélite que siguen intactos (para el
+/// tartamudeo) y cuántos cambios de base e *indels* de la divergencia se
+/// aplicaron.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Added {
+    pub bases: Vec<u8>,
+    pub tracts: Vec<PlacedRepeat>,
+    pub base_changes: u64,
+    pub indels: u64,
+}
+
+/// Un cambio aplicado de la divergencia, en coordenadas de la repetición: las
+/// bases `[start, end)` pasan a ser `inserted` bases (una inserción tiene
+/// `start == end`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Change {
+    start: usize,
+    end: usize,
+    inserted: usize,
+}
+
+/// Un cambio sorteado de la divergencia, antes de aplicarlo.
+#[derive(Clone, Debug)]
+enum Drawn {
+    Insertion(Vec<u8>),
+    Deletion(usize),
+    Substitution(u8),
+}
+
+/// **Divergencia de una repetición añadida** (F1-EST-07): sortea sus
+/// cambios, los aplica en una pasada ordenada y añade el resultado a
+/// `out.bases`. Devuelve los cambios aplicados.
+///
+/// *Propuesto por el implementador de E6b, pendiente del responsable:* un
+/// *indel* queda dentro de su repetición: la inserción va delante de una de
+/// sus bases y la deleción no pasa de su final. En la última repetición
+/// insertada (la que da la última base del registro), la deleción tampoco se
+/// lleva su última base, y el cambio de base en ella elige entre las que no
+/// repiten el ancla (el normalizado del contrato), de modo que la última base
+/// insertada nunca repite el ancla. Dos cambios que se pisan (el segundo cae
+/// en lo que el primero ya cambió) se quedan en el primero; solo se cuentan
+/// los aplicados.
+fn diverge(
+    repeat: &[u8],
+    last: bool,
+    anchor: u8,
+    model: &Divergence,
+    rng: &mut LocalRng,
+    out: &mut Added,
+) -> Result<Vec<Change>, String> {
+    let length = repeat.len();
+    if length == 0 {
+        return Ok(Vec::new());
+    }
+    let count = poisson(rng, model.rate * length as f64)?;
+    let mut drawn: Vec<(usize, u8, Drawn)> = Vec::with_capacity(count.min(1 << 20) as usize);
+    for _ in 0..count {
+        if bernoulli(rng, model.indel_fraction) {
+            if bernoulli(rng, 0.5) {
+                let at = uniform_below(rng, length as u64) as usize;
+                let size = categorical(rng, &model.lengths) + 1;
+                let content = (0..size)
+                    .map(|_| b"ACGT"[categorical(rng, &model.composition)])
+                    .collect();
+                drawn.push((at, 0, Drawn::Insertion(content)));
+            } else {
+                let limit = length - usize::from(last);
+                if limit == 0 {
+                    continue;
+                }
+                let at = uniform_below(rng, limit as u64) as usize;
+                let longest = model.lengths.len().min(limit - at);
+                let size = categorical(rng, &model.lengths[..longest]) + 1;
+                drawn.push((at, 1, Drawn::Deletion(size)));
+            }
+        } else {
+            let at = uniform_below(rng, length as u64) as usize;
+            let protected = last && at + 1 == length;
+            let others: Vec<u8> = b"ACGT"
+                .iter()
+                .copied()
+                .filter(|base| *base != repeat[at] && !(protected && *base == anchor))
+                .collect();
+            let base = others[uniform_below(rng, others.len() as u64) as usize];
+            drawn.push((at, 1, Drawn::Substitution(base)));
+        }
+    }
+    // Las inserciones van delante del cambio de la misma base; el orden de
+    // sorteo deshace los empates.
+    drawn.sort_by_key(|(at, rank, _)| (*at, *rank));
+    let mut changes = Vec::with_capacity(drawn.len());
+    let mut cursor = 0;
+    for (at, _, change) in drawn {
+        if at < cursor {
+            continue;
+        }
+        out.bases.extend_from_slice(&repeat[cursor..at]);
+        let (removed, inserted) = match &change {
+            Drawn::Insertion(content) => {
+                out.bases.extend_from_slice(content);
+                out.indels += 1;
+                (0, content.len())
+            }
+            Drawn::Deletion(size) => {
+                out.indels += 1;
+                (*size, 0)
+            }
+            Drawn::Substitution(base) => {
+                out.bases.push(*base);
+                out.base_changes += 1;
+                (1, 1)
+            }
+        };
+        changes.push(Change {
+            start: at,
+            end: at + removed,
+            inserted,
+        });
+        cursor = at + removed;
+    }
+    out.bases.extend_from_slice(&repeat[cursor..]);
+    Ok(changes)
+}
+
+/// Dónde empieza, tras los cambios `changes` de su repetición, el tracto
+/// `[start, end)` de la repetición; `None` si un cambio le cae dentro (cambia
+/// una de sus bases o inserta entre dos de ellas): ese tracto no tartamudea
+/// (F1-EST-07). Una inserción justo delante o justo detrás no le cae dentro.
+/// Una sola condición cubre los dos casos: una inserción entre dos bases del
+/// tracto tiene `start < change.start = change.end < end`.
+fn shifted(start: usize, end: usize, changes: &[Change]) -> Option<usize> {
+    let mut shift = 0_isize;
+    for change in changes {
+        if change.end > start && change.start < end {
+            return None;
+        }
+        if change.end <= start {
+            shift += change.inserted as isize - (change.end - change.start) as isize;
+        }
+    }
+    start.checked_add_signed(shift)
+}
+
 impl Structural {
-    /// La última base de la huella: la del cuerpo, o el ancla en la inserción.
-    /// La suma es saturada por si acaso: la lista y la configuración ya
-    /// rechazan longitudes por encima de [`MAX_LENGTH`], así que ninguna
-    /// prueba puede ejercitar el desbordamiento desde fuera.
+    /// La última base de la huella: la del cuerpo, o el ancla en la inserción
+    /// y en el destino de la dispersa. La suma es saturada por si acaso: la
+    /// lista y la configuración ya rechazan longitudes por encima de
+    /// [`MAX_LENGTH`], así que ninguna prueba puede ejercitar el
+    /// desbordamiento desde fuera.
     #[must_use]
     pub fn last(&self) -> usize {
         match self.class {
-            Class::Insertion => self.anchor,
+            Class::Insertion | Class::DispersedDuplication => self.anchor,
             _ => self.anchor.saturating_add(self.length),
         }
     }
 
     /// La longitud del cambio, la que decide entre explícito y simbólico: en
-    /// la duplicación, lo añadido.
+    /// la duplicación en tándem, lo añadido; en la dispersa, su origen.
+    /// *Propuesto por el implementador de E6b, pendiente del responsable:* se
+    /// mide en la referencia, sin los cambios de la copia ni la divergencia,
+    /// como en la entrega 6.
     #[must_use]
     pub fn change_length(&self) -> usize {
         match self.class {
@@ -210,18 +472,55 @@ impl Structural {
         self.change_length() <= EXPLICIT_MAX_LENGTH
     }
 
-    /// Si dos estructurales de la misma copia se tocan: sus huellas
-    /// comparten alguna base (dos de una copia no pueden tocarse).
+    /// Cuántas repeticiones añade una duplicación (0 en las demás clases).
+    #[must_use]
+    pub fn added_repeats(&self) -> usize {
+        match self.class {
+            Class::TandemDuplication => usize::from(self.copies.saturating_sub(1)),
+            Class::DispersedDuplication => 1,
+            _ => 0,
+        }
+    }
+
+    /// El tramo que copia una duplicación, `(secuencia, inicio, fin)` con fin
+    /// exclusivo: el cuerpo de la de tándem o el origen de la dispersa.
+    #[must_use]
+    pub fn body(&self) -> (usize, usize, usize) {
+        match self.source {
+            Some((seq, start)) => (seq, start, start.saturating_add(self.length)),
+            None => (self.seq, self.anchor + 1, self.last() + 1),
+        }
+    }
+
+    /// Sus huellas, `(secuencia, primera, última)`: la de siempre y, en la
+    /// dispersa, su origen.
+    fn footprints(&self) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        let source = self.source.map(|(seq, start)| {
+            (
+                seq,
+                start,
+                start.saturating_add(self.length).saturating_sub(1),
+            )
+        });
+        std::iter::once((self.seq, self.anchor, self.last())).chain(source)
+    }
+
+    /// Si dos estructurales de la misma copia se tocan: alguna de sus huellas
+    /// (el origen de una dispersa también lo es) comparte bases con alguna
+    /// de las del otro (dos de una copia no pueden tocarse).
     #[must_use]
     pub fn touches(&self, other: &Structural) -> bool {
         self.copy == other.copy
-            && self.seq == other.seq
-            && self.anchor <= other.last()
-            && other.anchor <= self.last()
+            && self.footprints().any(|(seq, first, last)| {
+                other
+                    .footprints()
+                    .any(|(s, f, l)| s == seq && first <= l && f <= last)
+            })
     }
 
-    /// Si cabe sobre la secuencia `bases` (F1-EST-02 y el normalizado de
-    /// origen de la cabecera); si no, por qué.
+    /// Si cabe sobre la secuencia `bases` de su ancla (F1-EST-02 y el
+    /// normalizado de origen de la cabecera); si no, por qué. El origen de una
+    /// dispersa se juzga en [`Structural::fits`].
     pub fn check(&self, bases: &[u8]) -> Result<(), String> {
         if self.class == Class::TandemDuplication && !(2..=MAX_COPIES).contains(&self.copies) {
             return Err(format!(
@@ -268,6 +567,14 @@ impl Structural {
                         self.anchor - shift + 1
                     ));
                 }
+                let first = bases[self.anchor + 1];
+                if self.inverted && complement(first) == anchor {
+                    return Err(format!(
+                        "es invertida y su última base insertada, la complementaria de la primera \
+                         del cuerpo ({}), repite la del ancla; elige otra posición",
+                        first as char
+                    ));
+                }
             }
             Class::Inversion => {
                 let (first, end) = (bases[self.anchor + 1], bases[last]);
@@ -287,16 +594,139 @@ impl Structural {
                     return Err("la última base insertada repite la del ancla".to_owned());
                 }
             }
+            Class::DispersedDuplication => {}
         }
         Ok(())
     }
 
-    /// El cambio de la copia como sustitución del tramo `[start, end)` por
-    /// bases: la deleción y la inversión sustituyen el cuerpo; la inserción y
-    /// la duplicación ponen bases detrás del ancla. `duplicated` es el cuerpo
-    /// de la duplicación con los cambios de la copia que conserva.
+    /// Si cabe en la referencia: [`Structural::check`] y, en una dispersa, su
+    /// origen: dentro de su secuencia, sin contener el destino y con su
+    /// última base insertada distinta del ancla (F1-EST-07).
+    /// *Propuesto por el implementador de E6b, pendiente del responsable:* el
+    /// destino no puede caer dentro del origen (sí justo antes o justo
+    /// detrás).
+    pub fn fits(&self, reference: &Reference) -> Result<(), String> {
+        let bases = &reference.sequences[self.seq].bases;
+        self.check(bases)?;
+        let Some((seq, start)) = self.source else {
+            return Ok(());
+        };
+        let source = &reference.sequences[seq].bases;
+        let end = start
+            .checked_add(self.length)
+            .filter(|end| *end <= source.len())
+            .ok_or_else(|| {
+                format!(
+                    "el origen ({}, desde la base {}, {} pb) pasa del final de su secuencia ({})",
+                    reference.sequences[seq].id,
+                    start + 1,
+                    self.length,
+                    source.len()
+                )
+            })?;
+        if seq == self.seq && (start..end).contains(&self.anchor) {
+            return Err("el destino cae dentro del origen".to_owned());
+        }
+        let last_inserted = if self.inverted {
+            complement(source[start])
+        } else {
+            source[end - 1]
+        };
+        if last_inserted == bases[self.anchor] {
+            return Err(format!(
+                "la última base insertada ({}{}) repite la del ancla; elige otro destino",
+                last_inserted as char,
+                if self.inverted {
+                    ", la complementaria de la primera del origen"
+                } else {
+                    ", la última del origen"
+                }
+            ));
+        }
+        Ok(())
+    }
+
+    /// **Lo que inserta esta duplicación** en su copia: `body` es su cuerpo
+    /// (u origen) con los cambios de la copia y `tracts`, dónde quedan en él
+    /// sus tractos de microsatélite; `anchor`, la base de anclaje en la
+    /// referencia. Cada repetición añadida es el cuerpo, invertido y
+    /// complementado si la duplicación es invertida (también sus tractos, que
+    /// se leen con el motivo complementado) y, con `divergence`, con sus
+    /// cambios propios; un tracto con un cambio dentro no se devuelve.
+    ///
+    /// *Propuesto por el implementador de E6b, pendiente del responsable:* en
+    /// la duplicación en tándem invertida, todas las repeticiones añadidas van
+    /// invertidas y delante del cuerpo original, que no cambia (`ancla,
+    /// inv(cuerpo), …, inv(cuerpo), cuerpo`).
+    pub fn added(
+        &self,
+        body: &[u8],
+        tracts: &[PlacedRepeat],
+        anchor: u8,
+        mut divergence: Option<(&Divergence, &mut LocalRng)>,
+    ) -> Result<Added, String> {
+        let repeats = self.added_repeats();
+        let mut oriented = Vec::with_capacity(body.len());
+        let oriented_tracts: Vec<PlacedRepeat> = if self.inverted {
+            reverse_complement_into(body, &mut oriented);
+            tracts
+                .iter()
+                .map(|tract| PlacedRepeat {
+                    start: body.len() - tract.end,
+                    end: body.len() - tract.start,
+                    repeat: tract.repeat,
+                    inverted: !tract.inverted,
+                })
+                .collect()
+        } else {
+            oriented.extend_from_slice(body);
+            tracts.to_vec()
+        };
+        let mut added = Added {
+            bases: Vec::with_capacity(body.len() * repeats),
+            ..Added::default()
+        };
+        for repeat in 0..repeats {
+            let offset = added.bases.len();
+            let changes = match divergence.as_mut() {
+                Some((model, rng)) if model.rate > 0.0 => diverge(
+                    &oriented,
+                    repeat + 1 == repeats,
+                    anchor,
+                    model,
+                    rng,
+                    &mut added,
+                )?,
+                _ => {
+                    added.bases.extend_from_slice(&oriented);
+                    Vec::new()
+                }
+            };
+            for tract in &oriented_tracts {
+                if let Some(start) = shifted(tract.start, tract.end, &changes) {
+                    added.tracts.push(PlacedRepeat {
+                        start: offset + start,
+                        end: offset + start + (tract.end - tract.start),
+                        ..*tract
+                    });
+                }
+            }
+        }
+        Ok(added)
+    }
+
+    /// El cambio de la copia como sustitución del tramo `[start, end)` de la
+    /// secuencia de su ancla por bases: la deleción y la inversión sustituyen
+    /// el cuerpo; la inserción y las duplicaciones ponen bases detrás del
+    /// ancla. `added` es lo que inserta la duplicación ([`Structural::added`]);
+    /// sin él, el cuerpo de la referencia, orientado y sin divergencia.
     #[must_use]
-    pub fn replacement(&self, bases: &[u8], duplicated: Option<&[u8]>) -> (usize, usize, Vec<u8>) {
+    pub fn replacement(
+        &self,
+        reference: &Reference,
+        added: Option<&[u8]>,
+    ) -> (usize, usize, Vec<u8>) {
+        let bases = &reference.sequences[self.seq].bases;
         let (start, end) = (self.anchor + 1, self.last() + 1);
         match self.class {
             Class::Deletion => (start, end, Vec::new()),
@@ -306,12 +736,48 @@ impl Structural {
                 reverse_complement_into(&bases[start..end], &mut inverted);
                 (start, end, inverted)
             }
-            Class::TandemDuplication => {
-                let body = duplicated.unwrap_or(&bases[start..end]);
-                (start, start, body.repeat(usize::from(self.copies - 1)))
+            Class::TandemDuplication | Class::DispersedDuplication => {
+                let inserted = match added {
+                    Some(added) => added.to_vec(),
+                    None => {
+                        let (seq, from, to) = self.body();
+                        let body = &reference.sequences[seq].bases[from..to];
+                        let mut oriented = Vec::with_capacity(body.len());
+                        if self.inverted {
+                            reverse_complement_into(body, &mut oriented);
+                        } else {
+                            oriented.extend_from_slice(body);
+                        }
+                        oriented.repeat(self.added_repeats())
+                    }
+                };
+                (start, start, inserted)
             }
         }
     }
+}
+
+/// El flujo de azar de la divergencia de una duplicación (F1-EST-07): uno
+/// por duplicación, por su identidad (individuo, copia de 0 en adelante,
+/// secuencia y ancla de su destino), del que salen sus repeticiones añadidas
+/// una tras otra. Activar la divergencia no gasta azar de nada más.
+#[must_use]
+pub fn divergence_stream(
+    seed: RootSeed,
+    individual: &str,
+    copy: usize,
+    contig: &str,
+    anchor: usize,
+) -> LocalRng {
+    seed.stream(
+        "divergence",
+        &[
+            individual,
+            &(copy + 1).to_string(),
+            contig,
+            &(anchor + 1).to_string(),
+        ],
+    )
 }
 
 /// Recuentos de los estructurales, para `scenario.json`.
@@ -319,7 +785,7 @@ impl Structural {
 pub struct DrawReport {
     /// Colocados por clase, en el orden de [`Class::ALL`] (sorteados y de la
     /// lista).
-    pub placed: [u64; 4],
+    pub placed: [u64; 5],
     /// De la lista explícita.
     pub listed: u64,
     /// Sorteados que no cupieron tras [`MAX_ATTEMPTS`] intentos.
@@ -370,12 +836,18 @@ fn insertion_content(
 
 /// **Lista explícita**: un TSV con [`LIST_HEADER`]; `position` es la base de
 /// anclaje en base 1 (la `POS` del VCF), en coordenadas de la referencia;
-/// `class` es `DEL`, `INS`, `DUP` o `INV`; `length`, la del cuerpo o la de lo
-/// insertado; `copies`, `.` (o el número de copias de una duplicación, 2 por
-/// omisión). Lo que no cabe, o dos de una copia que se tocan, se rechaza con
-/// la línea. El contenido de una inserción sale de un flujo propio de su
-/// secuencia, posición y longitud: la misma inserción escrita en dos copias
-/// es la misma secuencia.
+/// `class` es `DEL`, `INS`, `DUP`, `INV` o `DISP`; `length`, la del cuerpo,
+/// la de lo insertado o la del origen; `copies`, `.` (o el número de copias
+/// de una duplicación en tándem, 2 por omisión). Desde la entrega 6b
+/// (F1-EST-07), `source_contig` y `source_position` dan el origen de una
+/// dispersa (su primera base, en base 1) y son `.` en las demás clases;
+/// `orientation` es `+` o `-` (invertida) en una duplicación, donde `.` vale
+/// `+`, y `.` en las demás. *Propuesto por el implementador de E6b, pendiente
+/// del responsable:* la cabecera de la entrega 6, sin esas tres columnas,
+/// se sigue admitiendo. Lo que no cabe, o dos de una copia que se tocan, se
+/// rechaza con la línea. El contenido de una inserción sale de un flujo
+/// propio de su secuencia, posición y longitud: la misma inserción escrita en
+/// dos copias es la misma secuencia.
 pub fn parse_list(
     text: &str,
     reference: &Reference,
@@ -384,15 +856,20 @@ pub fn parse_list(
     seed: RootSeed,
 ) -> Result<Vec<Structural>, String> {
     let mut lines = text.lines().enumerate();
-    match lines.next() {
-        Some((_, header)) if header.trim_end_matches('\r') == LIST_HEADER => {}
+    let columns = match lines
+        .next()
+        .map(|(_, header)| header.trim_end_matches('\r'))
+    {
+        Some(LIST_HEADER) => 10,
+        Some(LIST_HEADER_E6) => 7,
         _ => {
             return Err(format!(
-                "la primera línea de la lista de estructurales debe ser «{}»",
+                "la primera línea de la lista de estructurales debe ser «{}» (o, sin las tres \
+                 últimas columnas, la de la entrega 6)",
                 LIST_HEADER.replace('\t', "<tab>")
             ));
         }
-    }
+    };
     let weights = composition(reference);
     let mut listed: Vec<(Structural, usize)> = Vec::new();
     for (index, raw) in lines {
@@ -402,10 +879,11 @@ pub fn parse_list(
         }
         let number = index + 1;
         let at = |detail: String| format!("línea {number} de la lista de estructurales: {detail}");
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() != 7 {
-            return Err(at("se esperan 7 columnas".to_owned()));
+        let mut fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != columns {
+            return Err(at(format!("se esperan {columns} columnas")));
         }
+        fields.resize(10, ".");
         let column = individuals
             .iter()
             .position(|id| id == fields[0])
@@ -439,7 +917,7 @@ pub fn parse_list(
             - 1;
         let class = Class::parse(fields[4]).ok_or_else(|| {
             at(format!(
-                "clase «{}» desconocida (DEL, INS, DUP o INV)",
+                "clase «{}» desconocida (DEL, INS, DUP, INV o DISP)",
                 fields[4]
             ))
         })?;
@@ -459,7 +937,49 @@ pub fn parse_list(
             (_, ".") => 1,
             (_, _) => {
                 return Err(at(
-                    "copies solo se escribe en una duplicación (DUP)".to_owned()
+                    "copies solo se escribe en una duplicación en tándem (DUP)".to_owned(),
+                ));
+            }
+        };
+        let source = match (class, fields[7], fields[8]) {
+            (Class::DispersedDuplication, ".", _) | (Class::DispersedDuplication, _, ".") => {
+                return Err(at(
+                    "una duplicación dispersa (DISP) necesita source_contig y source_position, \
+                     las columnas de la cabecera de 10"
+                        .to_owned(),
+                ));
+            }
+            (Class::DispersedDuplication, contig, position) => {
+                let source_seq = reference.index_of(contig).ok_or_else(|| {
+                    at(format!(
+                        "la secuencia de origen «{contig}» no está en la referencia"
+                    ))
+                })?;
+                let start = position
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|position| *position >= 1)
+                    .ok_or_else(|| at(format!("posición de origen «{position}» inválida")))?;
+                Some((source_seq, start - 1))
+            }
+            (_, ".", ".") => None,
+            _ => {
+                return Err(at(
+                    "source_contig y source_position solo se escriben en una duplicación \
+                     dispersa (DISP); en las demás clases, «.»"
+                        .to_owned(),
+                ));
+            }
+        };
+        let inverted = match (class.is_duplication(), fields[9]) {
+            (_, ".") | (true, "+") => false,
+            (true, "-") => true,
+            (true, other) => {
+                return Err(at(format!("orientación «{other}» inválida (+, - o .)")));
+            }
+            (false, _) => {
+                return Err(at(
+                    "orientation solo se escribe en una duplicación (DUP o DISP)".to_owned(),
                 ));
             }
         };
@@ -488,8 +1008,10 @@ pub fn parse_list(
             copies,
             inserted,
             copy: (column * ploidy + copy - 1) as u32,
+            inverted,
+            source,
         };
-        structural.check(bases).map_err(at)?;
+        structural.fits(reference).map_err(at)?;
         if let Some((_, other)) = listed.iter().find(|(s, _)| s.touches(&structural)) {
             return Err(at(format!(
                 "toca al estructural de la línea {other} en la misma copia; dos estructurales \
@@ -504,14 +1026,29 @@ pub fn parse_list(
         .collect())
 }
 
+/// La secuencia y la posición de la base `at` de la referencia contada de
+/// principio a fin.
+fn locate(reference: &Reference, mut at: usize) -> (usize, usize) {
+    let mut seq = 0;
+    while at >= reference.sequences[seq].bases.len() {
+        at -= reference.sequences[seq].bases.len();
+        seq += 1;
+    }
+    (seq, at)
+}
+
 /// **Sorteo** de los estructurales de cada copia, junto a los de la lista
 /// (que fijan su sitio): por clase configurada, un recuento de Poisson con su
 /// media por copia, y cada estructural con longitud uniforme y posición
-/// uniforme en la referencia. Lo que no cabe (fuera de la secuencia, sin
-/// normalizar o tocando otro de la copia) se vuelve a sortear hasta
-/// [`MAX_ATTEMPTS`] veces y después se descarta, contado. Cada copia y clase
-/// tiene su flujo de azar (ámbito `structural`, con individuo, copia y
-/// clase): añadir una clase o un individuo no cambia lo demás.
+/// uniforme en la referencia (la dispersa, también su origen). Lo que no
+/// cabe (fuera de la secuencia, sin normalizar o tocando otro de la copia) se
+/// vuelve a sortear hasta [`MAX_ATTEMPTS`] veces y después se descarta,
+/// contado. Cada copia y clase tiene su flujo de azar (ámbito `structural`,
+/// con individuo, copia y clase): añadir una clase o un individuo no cambia
+/// lo demás. La dispersa se sortea la última de cada copia, de modo que
+/// activarla no mueve las demás. La orientación de cada duplicación sale de
+/// otro flujo (`structural-orientation`), que con `inverted_fraction = 0` no
+/// se consume.
 pub fn draw(
     config: &StructuralConfig,
     listed: Vec<Structural>,
@@ -541,18 +1078,19 @@ pub fn draw(
             let copy_name = (local + 1).to_string();
             for (class, parameters) in &config.classes {
                 let mut rng = seed.stream("structural", &[id, &copy_name, class.code()]);
+                let mut orientation =
+                    seed.stream("structural-orientation", &[id, &copy_name, class.code()]);
                 let count = poisson(&mut rng, parameters.mean)?;
                 for _ in 0..count {
+                    let inverted = class.is_duplication()
+                        && bernoulli(&mut orientation, parameters.inverted_fraction);
                     let mut placed = None;
                     for _ in 0..MAX_ATTEMPTS {
                         let span = (parameters.max_length - parameters.min_length + 1) as u64;
                         let length = parameters.min_length + uniform_below(&mut rng, span) as usize;
-                        let mut at = uniform_below(&mut rng, total) as usize;
-                        let mut seq = 0;
-                        while at >= reference.sequences[seq].bases.len() {
-                            at -= reference.sequences[seq].bases.len();
-                            seq += 1;
-                        }
+                        let (seq, at) = locate(reference, uniform_below(&mut rng, total) as usize);
+                        let source = (*class == Class::DispersedDuplication)
+                            .then(|| locate(reference, uniform_below(&mut rng, total) as usize));
                         let bases = &reference.sequences[seq].bases;
                         let mut candidate = Structural {
                             class: *class,
@@ -562,6 +1100,8 @@ pub fn draw(
                             copies: parameters.copies,
                             inserted: Vec::new(),
                             copy: copy as u32,
+                            inverted,
+                            source,
                         };
                         if *class == Class::Insertion {
                             // Antes de crear el contenido: ancla y base detrás.
@@ -573,7 +1113,7 @@ pub fn draw(
                             candidate.inserted =
                                 insertion_content(&mut rng, &weights, length, bases[at]);
                         }
-                        if candidate.check(bases).is_ok()
+                        if candidate.fits(reference).is_ok()
                             && !placed_by_copy[copy].iter().any(|s| s.touches(&candidate))
                         {
                             placed = Some(candidate);
@@ -626,15 +1166,20 @@ pub struct SvRecord {
     pub svlen: usize,
     /// `END` en base 1, solo en los simbólicos.
     pub end: Option<usize>,
-    /// `CN`, solo en la duplicación.
+    /// `CN`, solo en la duplicación en tándem.
     pub copy_number: Option<u8>,
+    /// Solo en la dispersa: la región de origen, `(secuencia, primera,
+    /// última)` en base 0 (el campo `ORIGIN`).
+    pub origin: Option<(usize, usize, usize)>,
     pub carriers: Vec<u32>,
 }
 
 /// La clave de orden y de fusión de un registro estructural: todo salvo
 /// quién lo lleva. Incluye `SVTYPE` y `SVLEN`, porque dos inserciones
 /// simbólicas en la misma ancla tienen el mismo `ALT` y el mismo `END` aunque
-/// midan distinto (hallazgo de la revisión de la entrega 6).
+/// midan distinto (hallazgo de la revisión de la entrega 6), y el origen,
+/// porque dos dispersas simbólicas en la misma ancla y de la misma longitud
+/// pueden venir de sitios distintos.
 type RecordKey<'a> = (
     usize,
     usize,
@@ -644,6 +1189,7 @@ type RecordKey<'a> = (
     usize,
     Option<usize>,
     Option<u8>,
+    Option<(usize, usize, usize)>,
 );
 
 impl SvRecord {
@@ -657,6 +1203,7 @@ impl SvRecord {
             self.svlen,
             self.end,
             self.copy_number,
+            self.origin,
         )
     }
 
@@ -678,6 +1225,68 @@ pub struct Plan {
     /// Cuerpos de las deleciones, `(secuencia, inicio, fin exclusivo, copia)`.
     deletions: Vec<(usize, usize, usize, u32)>,
     max_deletion: usize,
+    /// La divergencia de cada clase de duplicación que la tiene.
+    divergences: Vec<(Class, Divergence)>,
+}
+
+/// Lo que inserta una duplicación, para su registro: las bases, si el
+/// registro es explícito; su longitud, si no (la de una dispersa simbólica
+/// es su `SVLEN`); o nada, y entonces se toma el cuerpo de la referencia
+/// orientado y sin divergencia.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Inserted {
+    #[default]
+    FromReference,
+    Bases(Vec<u8>),
+    Length(usize),
+}
+
+/// Una zona de la huella de un estructural para lo que anula en su copia:
+/// `[start, end)` de `seq`; `keep`, el tramo de un cuerpo cuyo contenido se
+/// conserva (lo que cae del todo en él); `anchor`, la base de anclaje cuyo
+/// SNP se conserva.
+struct Zone {
+    seq: usize,
+    start: usize,
+    end: usize,
+    keep: Option<(usize, usize)>,
+    anchor: Option<usize>,
+}
+
+impl Structural {
+    /// Las zonas de su huella. Un cuerpo copiado conserva lo de dentro salvo
+    /// lo que toca la base que da la última base insertada: la última del
+    /// cuerpo, o la primera si la duplicación es invertida.
+    fn zones(&self) -> Vec<Zone> {
+        let (inverted, forward) = (usize::from(self.inverted), usize::from(!self.inverted));
+        let main = Zone {
+            seq: self.seq,
+            start: self.anchor,
+            end: self.last() + 1,
+            keep: None,
+            anchor: Some(self.anchor),
+        };
+        match self.class {
+            Class::TandemDuplication => vec![Zone {
+                keep: Some((self.anchor + 1 + inverted, self.last() + 1 - forward)),
+                ..main
+            }],
+            Class::DispersedDuplication => {
+                let (seq, start, end) = self.body();
+                vec![
+                    main,
+                    Zone {
+                        seq,
+                        start,
+                        end,
+                        keep: Some((start + inverted, end - forward)),
+                        anchor: None,
+                    },
+                ]
+            }
+            _ => vec![main],
+        }
+    }
 }
 
 /// El envoltorio de cada variante pequeña: los tramos de registro (sitios con
@@ -759,30 +1368,31 @@ impl Plan {
         let clusters = envelopes(matrix, repeats, reference);
         let mut by_small = Vec::new();
         for structural in &svs {
-            let (seq, zone_start, zone_end) =
-                (structural.seq, structural.anchor, structural.last() + 1);
-            let first = clusters.partition_point(|c| (c.0, c.2) <= (seq, zone_start));
-            for (_, start, end, members) in clusters[first..]
-                .iter()
-                .take_while(|c| c.0 == seq && c.1 < zone_end)
-            {
-                if structural.class == Class::TandemDuplication
-                    && *start > structural.anchor
-                    && *end <= structural.last()
+            for zone in structural.zones() {
+                let first = clusters.partition_point(|c| (c.0, c.2) <= (zone.seq, zone.start));
+                for (_, start, end, members) in clusters[first..]
+                    .iter()
+                    .take_while(|c| c.0 == zone.seq && c.1 < zone.end)
                 {
-                    continue;
-                }
-                let keep_snp_at = (*start == structural.anchor && *end == structural.anchor + 1)
-                    .then_some(structural.anchor);
-                for small in members {
-                    by_small.push(Cancel {
-                        small: *small,
-                        copy: structural.copy,
-                        keep_snp_at: match small {
-                            Small::Locus(_) => keep_snp_at,
-                            Small::Repeat(_) => None,
-                        },
-                    });
+                    if zone
+                        .keep
+                        .is_some_and(|(low, high)| *start >= low && *end <= high)
+                    {
+                        continue;
+                    }
+                    let keep_snp_at = zone
+                        .anchor
+                        .filter(|anchor| *start == *anchor && *end == *anchor + 1);
+                    for small in members {
+                        by_small.push(Cancel {
+                            small: *small,
+                            copy: structural.copy,
+                            keep_snp_at: match small {
+                                Small::Locus(_) => keep_snp_at,
+                                Small::Repeat(_) => None,
+                            },
+                        });
+                    }
                 }
             }
         }
@@ -806,7 +1416,46 @@ impl Plan {
             by_copy,
             deletions,
             max_deletion,
+            divergences: Vec::new(),
         }
+    }
+
+    /// Añade la divergencia de las clases de duplicación de `config` que la
+    /// tienen (F1-EST-07), con la composición de `reference` para lo
+    /// insertado.
+    #[must_use]
+    pub fn with_divergence(mut self, config: &StructuralConfig, reference: &Reference) -> Self {
+        let lengths = crate::matrix::truncated_geometric_weights(
+            config.indel_length_p,
+            config.indel_max_length,
+        );
+        let composition = composition(reference);
+        self.divergences = config
+            .classes
+            .iter()
+            .filter(|(class, parameters)| class.is_duplication() && parameters.divergence > 0.0)
+            .map(|(class, parameters)| {
+                (
+                    *class,
+                    Divergence {
+                        rate: parameters.divergence,
+                        indel_fraction: parameters.divergence_indel_fraction,
+                        lengths: lengths.clone(),
+                        composition,
+                    },
+                )
+            })
+            .collect();
+        self
+    }
+
+    /// La divergencia de la clase `class`, si la tiene.
+    #[must_use]
+    pub fn divergence(&self, class: Class) -> Option<&Divergence> {
+        self.divergences
+            .iter()
+            .find(|(c, _)| *c == class)
+            .map(|(_, divergence)| divergence)
     }
 
     #[must_use]
@@ -909,10 +1558,12 @@ impl Plan {
     }
 
     /// Los registros estructurales, en orden y con los idénticos de varias
-    /// copias fundidos en uno. `duplicated[i]` es el cuerpo, con los cambios
-    /// de su copia, de la duplicación explícita `i` de [`Plan::svs`].
+    /// copias fundidos en uno. `inserted[i]` es lo que inserta la duplicación
+    /// `i` de [`Plan::svs`] en su copia ([`Inserted`]). La dispersa es una
+    /// inserción en su destino, con `SVLEN` la longitud de lo insertado y su
+    /// origen en `ORIGIN` (F1-EST-07).
     #[must_use]
-    pub fn records(&self, reference: &Reference, duplicated: &[Option<Vec<u8>>]) -> Vec<SvRecord> {
+    pub fn records(&self, reference: &Reference, inserted: &[Inserted]) -> Vec<SvRecord> {
         let mut records: Vec<SvRecord> = self
             .svs
             .iter()
@@ -921,21 +1572,33 @@ impl Plan {
                 let bases = &reference.sequences[structural.seq].bases;
                 let (p, e) = (structural.anchor, structural.last());
                 let explicit = structural.is_explicit();
+                let added = match &inserted[index] {
+                    Inserted::Bases(bases) => Some(bases.as_slice()),
+                    _ => None,
+                };
+                let svlen = match (structural.class, &inserted[index]) {
+                    (Class::DispersedDuplication, Inserted::Bases(bases)) => bases.len(),
+                    (Class::DispersedDuplication, Inserted::Length(length)) => *length,
+                    _ => structural.length,
+                };
                 let mut record = SvRecord {
                     seq: structural.seq,
                     pos: p,
                     reference: vec![bases[p]],
                     alternate: structural.class.symbol().to_vec(),
-                    svtype: structural.class.code(),
-                    svlen: structural.length,
+                    svtype: structural.class.svtype(),
+                    svlen,
                     end: (!explicit).then_some(e + 1),
                     copy_number: (structural.class == Class::TandemDuplication)
                         .then_some(structural.copies),
+                    origin: structural.source.map(|_| {
+                        let (seq, start, end) = structural.body();
+                        (seq, start, end - 1)
+                    }),
                     carriers: vec![structural.copy],
                 };
                 if explicit {
-                    let (start, end, bases_new) =
-                        structural.replacement(bases, duplicated[index].as_deref());
+                    let (start, end, bases_new) = structural.replacement(reference, added);
                     match structural.class {
                         Class::Inversion => {
                             record.pos = start;
@@ -989,6 +1652,8 @@ mod tests {
                 Vec::new()
             },
             copy,
+            inverted: false,
+            source: None,
         }
     }
 
@@ -1264,7 +1929,7 @@ mod tests {
         svs.push(sv(Class::Inversion, 0, 1000, 5));
         svs.push(sv(Class::Insertion, 4, 1001, 6));
         let plan = Plan::new(svs.clone(), &empty, &[], &reference);
-        let records = plan.records(&reference, &vec![None; svs.len()]);
+        let records = plan.records(&reference, &vec![Inserted::FromReference; svs.len()]);
         type Summary = (usize, usize, String, Option<usize>, Vec<u32>);
         let summary: Vec<Summary> = records
             .iter()
@@ -1319,7 +1984,7 @@ mod tests {
             sv(Class::Insertion, 4, 1300, 2),
         ];
         let plan = Plan::new(svs, &empty, &[], &reference);
-        let records = plan.records(&reference, &[None, None, None]);
+        let records = plan.records(&reference, &vec![Inserted::FromReference; 3]);
         let summary: Vec<(usize, Vec<u32>)> = records
             .iter()
             .map(|r| (r.svlen, r.carriers.clone()))
@@ -1355,7 +2020,7 @@ mod tests {
         let seed = RootSeed::from_bytes([3; 32]);
         let parse = |body: &str| {
             parse_list(
-                &format!("{LIST_HEADER}\n{body}"),
+                &format!("{LIST_HEADER_E6}\n{body}"),
                 &reference,
                 &individuals,
                 2,
@@ -1380,7 +2045,7 @@ mod tests {
             &[],
             &reference,
         );
-        let records = plan.records(&reference, &[None, None, None]);
+        let records = plan.records(&reference, &vec![Inserted::FromReference; 3]);
         assert_eq!(
             records
                 .iter()
@@ -1436,20 +2101,22 @@ mod tests {
                 .map(|(class, mean)| {
                     (
                         *class,
-                        ClassConfig {
-                            mean: *mean,
-                            min_length: 50,
+                        ClassConfig::new(
+                            *mean,
+                            50,
                             max_length,
-                            copies: if *class == Class::TandemDuplication {
+                            if *class == Class::TandemDuplication {
                                 3
                             } else {
                                 1
                             },
-                        },
+                        ),
                     )
                 })
                 .collect(),
             list: None,
+            indel_length_p: crate::matrix::DEFAULT_LENGTH_GEOMETRIC_P,
+            indel_max_length: crate::matrix::MAX_INDEL_LENGTH,
         }
     }
 
@@ -1508,5 +2175,683 @@ mod tests {
             }
         }
         total
+    }
+
+    /// Bases A/C/G/T pseudoaleatorias y deterministas.
+    fn pseudo_bases(length: usize, mut state: u64) -> Vec<u8> {
+        (0..length)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                b"ACGT"[(state >> 62) as usize]
+            })
+            .collect()
+    }
+
+    fn duplication(class: Class, anchor: usize, length: usize, copies: u8) -> Structural {
+        Structural {
+            copies,
+            ..sv(class, anchor, length, 0)
+        }
+    }
+
+    fn divergence(rate: f64, indel_fraction: f64, composition: [f64; 4]) -> Divergence {
+        Divergence {
+            rate,
+            indel_fraction,
+            lengths: crate::matrix::truncated_geometric_weights(0.3, 49),
+            composition,
+        }
+    }
+
+    /// **Lo que inserta una duplicación, sin divergencia** (F1-EST-07): la de
+    /// tándem con 3 copias, dos repeticiones del cuerpo; invertida, dos del
+    /// complementario inverso, con sus tractos reflejados y marcados como
+    /// invertidos; la dispersa, una sola. Muere si la orientación no se aplica,
+    /// si los tractos no se reflejan o si se cuentan mal las repeticiones.
+    #[test]
+    fn added_repeats_follow_the_orientation_and_keep_their_tracts() {
+        let body = b"AACCGGTTTTACGTAAAAAAAAAAGG".to_vec();
+        let tract = PlacedRepeat {
+            start: 14,
+            end: 24,
+            repeat: 7,
+            inverted: false,
+        };
+        let forward = duplication(Class::TandemDuplication, 0, 60, 3);
+        let added = forward.added(&body, &[tract], b'C', None).unwrap();
+        assert_eq!(added.bases, [body.clone(), body.clone()].concat());
+        assert_eq!(
+            added.tracts,
+            [
+                tract,
+                PlacedRepeat {
+                    start: 40,
+                    end: 50,
+                    ..tract
+                }
+            ]
+        );
+        assert_eq!((added.base_changes, added.indels), (0, 0));
+        let inverted = Structural {
+            inverted: true,
+            ..forward.clone()
+        };
+        let added = inverted.added(&body, &[tract], b'C', None).unwrap();
+        let mut reverse = Vec::new();
+        reverse_complement_into(&body, &mut reverse);
+        assert_eq!(&reverse[2..12], b"TTTTTTTTTT");
+        assert_eq!(added.bases, [reverse.clone(), reverse.clone()].concat());
+        let mirrored = PlacedRepeat {
+            start: 2,
+            end: 12,
+            repeat: 7,
+            inverted: true,
+        };
+        assert_eq!(
+            added.tracts,
+            [
+                mirrored,
+                PlacedRepeat {
+                    start: 28,
+                    end: 38,
+                    ..mirrored
+                }
+            ]
+        );
+        let dispersed = Structural {
+            source: Some((0, 100)),
+            ..duplication(Class::DispersedDuplication, 0, 26, 1)
+        };
+        let added = dispersed.added(&body, &[tract], b'C', None).unwrap();
+        assert_eq!((added.bases, added.tracts), (body, vec![tract]));
+    }
+
+    /// **Recuento de la divergencia** (F1-EST-07): con tasa 0,01 sobre un
+    /// origen de 200 000 pb, unos 2000 cambios, y la fracción de *indels*
+    /// pedida. Las comprobaciones no se fían de los contadores:
+    ///
+    /// - sin *indels*, los cambios de base son las diferencias, base a base,
+    ///   entre lo insertado y el cuerpo (y lo insertado mide lo mismo);
+    /// - solo con *indels*, sobre un cuerpo sin T y con lo insertado solo de
+    ///   T (la composición), las tiras de T son las inserciones (la mitad) y
+    ///   las bases que faltan, las borradas: la mitad de los *indels* por la
+    ///   longitud media de la geométrica truncada (unas 3,33).
+    ///
+    /// Muere si la tasa no se multiplica por la longitud, si la fracción de
+    /// *indels* o la mitad de inserciones se invierte, si los cambios se
+    /// cuentan sin aplicarse o si lo insertado no sigue la composición.
+    #[test]
+    fn divergence_counts_follow_the_rate_and_the_indel_fraction() {
+        let body = pseudo_bases(200_000, 11);
+        let dispersed = Structural {
+            source: Some((0, 0)),
+            ..duplication(Class::DispersedDuplication, 0, body.len(), 1)
+        };
+        let anchor = b'A';
+        let run = |model: &Divergence, seed: u8| {
+            let mut rng = RootSeed::from_bytes([seed; 32]).stream("t", &[]);
+            dispersed
+                .added(&body, &[], anchor, Some((model, &mut rng)))
+                .unwrap()
+        };
+        let mixed = run(&divergence(0.01, 0.25, [1.0; 4]), 1);
+        let total = (mixed.base_changes + mixed.indels) as f64;
+        assert!((total - 2000.0).abs() < 130.0, "{total}");
+        let fraction = mixed.indels as f64 / total;
+        assert!((fraction - 0.25).abs() < 0.03, "{fraction}");
+        let substitutions = run(&divergence(0.01, 0.0, [1.0; 4]), 2);
+        assert_eq!(substitutions.indels, 0);
+        assert_eq!(substitutions.bases.len(), body.len());
+        let differences = substitutions
+            .bases
+            .iter()
+            .zip(&body)
+            .filter(|(a, b)| a != b)
+            .count() as u64;
+        assert_eq!(differences, substitutions.base_changes);
+        assert!((differences as f64 - 2000.0).abs() < 130.0, "{differences}");
+        // Solo indels, sobre un cuerpo sin T, con lo insertado solo de T.
+        let no_t: Vec<u8> = body
+            .iter()
+            .map(|b| if *b == b'T' { b'G' } else { *b })
+            .collect();
+        let mut rng = RootSeed::from_bytes([3; 32]).stream("t", &[]);
+        let indels = dispersed
+            .added(
+                &no_t,
+                &[],
+                anchor,
+                Some((&divergence(0.01, 1.0, [0.0, 0.0, 0.0, 1.0]), &mut rng)),
+            )
+            .unwrap();
+        assert_eq!(indels.base_changes, 0);
+        let n = indels.indels as f64;
+        assert!((n - 2000.0).abs() < 130.0, "{n}");
+        let inserted_bases = indels.bases.iter().filter(|b| **b == b'T').count();
+        let runs = indels
+            .bases
+            .windows(2)
+            .filter(|w| w[1] == b'T' && w[0] != b'T')
+            .count() as f64;
+        assert!((runs - n / 2.0).abs() < 0.08 * n / 2.0, "{runs} de {n}");
+        let deleted = (no_t.len() + inserted_bases - indels.bases.len()) as f64;
+        let mean = 1.0 / 0.3;
+        assert!(
+            (deleted - n / 2.0 * mean).abs() < 0.1 * n / 2.0 * mean,
+            "{deleted}"
+        );
+        // Cada repetición añadida se sortea por separado: en una de tándem
+        // con 3 copias, las dos añadidas salen distintas.
+        let tandem = duplication(Class::TandemDuplication, 0, 1000, 3);
+        let mut rng = RootSeed::from_bytes([4; 32]).stream("t", &[]);
+        let two = tandem
+            .added(
+                &body[..1000],
+                &[],
+                anchor,
+                Some((&divergence(0.01, 0.0, [1.0; 4]), &mut rng)),
+            )
+            .unwrap();
+        assert_ne!(two.bases[..1000], two.bases[1000..]);
+        for half in [&two.bases[..1000], &two.bases[1000..]] {
+            assert_ne!(half, &body[..1000]);
+        }
+    }
+
+    /// **Normalizado** (F1-EST-07): la última base insertada nunca repite el
+    /// ancla, aunque la divergencia le caiga encima. Con tasa 0,2 y la mitad
+    /// de *indels* sobre un cuerpo de 60 pb que acaba en C, ancla A, en 3000
+    /// sorteos de una dispersa y de una de tándem con 4 copias (la última base
+    /// es la de su tercera repetición añadida): la última base cambia muchas
+    /// veces y nunca es A. Muere si el cambio de base de la última no excluye
+    /// el ancla, si una deleción se la puede llevar (la nueva última sería
+    /// cualquier base) o si la protección cae en otra repetición que la
+    /// última.
+    #[test]
+    fn the_last_inserted_base_never_repeats_the_anchor() {
+        let mut body = pseudo_bases(60, 5);
+        body[59] = b'C';
+        let dispersed = Structural {
+            source: Some((0, 0)),
+            ..duplication(Class::DispersedDuplication, 0, 60, 1)
+        };
+        let tandem = duplication(Class::TandemDuplication, 0, 60, 4);
+        let model = divergence(0.2, 0.5, [1.0; 4]);
+        for duplication in [dispersed, tandem] {
+            let mut changed = 0;
+            for index in 0..3000_u32 {
+                let mut rng = RootSeed::from_bytes([9; 32]).stream("t", &[&index.to_string()]);
+                let added = duplication
+                    .added(&body, &[], b'A', Some((&model, &mut rng)))
+                    .unwrap();
+                let last = *added.bases.last().unwrap();
+                assert_ne!(last, b'A', "{:?}, sorteo {index}", duplication.class);
+                changed += usize::from(last != b'C');
+            }
+            assert!(changed > 200, "{changed}");
+        }
+    }
+
+    /// **Un tracto con un cambio dentro no tartamudea; los demás se mueven**
+    /// (F1-EST-07): para el tracto 10..20 de una repetición, una inserción
+    /// delante o justo en su inicio lo desplaza, una deleción delante lo
+    /// acerca, y una inserción justo detrás no lo toca; un cambio de base, una
+    /// deleción que lo pisa o una inserción entre dos de sus bases lo quitan.
+    #[test]
+    fn a_tract_with_a_change_inside_is_dropped_and_the_others_shift() {
+        let change = |start: usize, end: usize, inserted: usize| Change {
+            start,
+            end,
+            inserted,
+        };
+        assert_eq!(shifted(10, 20, &[]), Some(10));
+        assert_eq!(shifted(10, 20, &[change(3, 3, 4)]), Some(14));
+        assert_eq!(shifted(10, 20, &[change(10, 10, 2)]), Some(12));
+        assert_eq!(shifted(10, 20, &[change(2, 7, 0)]), Some(5));
+        assert_eq!(shifted(10, 20, &[change(4, 5, 1)]), Some(10));
+        assert_eq!(shifted(10, 20, &[change(20, 20, 3)]), Some(10));
+        assert_eq!(shifted(10, 20, &[change(20, 21, 1)]), Some(10));
+        assert_eq!(shifted(10, 20, &[change(19, 20, 1)]), None);
+        assert_eq!(shifted(10, 20, &[change(10, 11, 1)]), None);
+        assert_eq!(shifted(10, 20, &[change(15, 15, 2)]), None);
+        assert_eq!(shifted(10, 20, &[change(11, 11, 2)]), None);
+        assert_eq!(shifted(10, 20, &[change(5, 11, 0)]), None);
+        assert_eq!(shifted(10, 20, &[change(19, 25, 0)]), None);
+    }
+
+    /// **Lo que anulan una duplicación invertida y una dispersa en su copia**
+    /// (F1-EST-07), en base 1. En la copia 0, la de tándem invertida (ancla 11,
+    /// cuerpo 12..=61) anula el SNP de la primera base del cuerpo, que daría
+    /// la última insertada, y conserva el de la última; una dispersa con
+    /// destino en 181 anula la deleción anclada en 179 que cruza su ancla. En
+    /// la copia 1, una dispersa con destino en 151 y origen 100..=129 conserva
+    /// el SNP de dentro del origen, anula el de su última base y la deleción
+    /// que cruza su borde izquierdo, y conserva el SNP del ancla. Muere si la
+    /// invertida protege la base que no toca, si el origen no cuenta como
+    /// zona o si el destino no se trata como una inserción.
+    #[test]
+    fn an_inverted_and_a_dispersed_duplication_cancel_what_their_insertion_end_touches() {
+        let bases = bases_200();
+        let reference = reference_of(&bases);
+        let snp = |pos1: usize| {
+            let base = bases[pos1 - 1];
+            let alternate = if base == b'A' { "C" } else { "A" };
+            site(pos1, &(base as char).to_string(), alternate, 0.1)
+        };
+        let crossing = site(
+            99,
+            std::str::from_utf8(&bases[98..101]).unwrap(),
+            std::str::from_utf8(&bases[98..99]).unwrap(),
+            0.1,
+        );
+        let at_destination = site(
+            179,
+            std::str::from_utf8(&bases[178..181]).unwrap(),
+            std::str::from_utf8(&bases[178..179]).unwrap(),
+            0.1,
+        );
+        let matrix = build(
+            vec![
+                snp(12),
+                snp(61),
+                crossing,
+                snp(115),
+                snp(129),
+                snp(151),
+                at_destination,
+            ],
+            &reference,
+            false,
+        )
+        .unwrap();
+        assert_eq!(matrix.loci.len(), 7);
+        let inverted = Structural {
+            inverted: true,
+            ..duplication(Class::TandemDuplication, 10, 50, 2)
+        };
+        let elsewhere = Structural {
+            source: Some((0, 62)),
+            ..duplication(Class::DispersedDuplication, 180, 30, 1)
+        };
+        let dispersed = Structural {
+            source: Some((0, 99)),
+            copy: 1,
+            ..duplication(Class::DispersedDuplication, 150, 30, 1)
+        };
+        let plan = Plan::new(
+            vec![inverted, elsewhere, dispersed],
+            &matrix,
+            &[],
+            &reference,
+        );
+        let mut alleles = vec![1; 14];
+        plan.cancel_individual(&matrix, 0, 2, &mut alleles, &mut []);
+        let by_locus: Vec<[u8; 2]> = alleles.chunks(2).map(|c| [c[0], c[1]]).collect();
+        assert_eq!(
+            by_locus,
+            [
+                [0, 1], // 12: primera base del cuerpo invertido
+                [1, 1], // 61: última base del cuerpo invertido
+                [1, 0], // 99: cruza el borde izquierdo del origen
+                [1, 1], // 115: dentro del origen
+                [1, 0], // 129: última base del origen
+                [1, 1], // 151: ancla del destino
+                [0, 1], // 179: cruza el ancla del destino de la copia 0
+            ]
+        );
+    }
+
+    /// **Lo que cabe de una duplicación dispersa o invertida** (F1-EST-07):
+    /// el origen dentro de su secuencia; el destino fuera de él (justo delante
+    /// sí); la última base insertada distinta del ancla, en la dispersa (la
+    /// última del origen, o la complementaria de la primera si es invertida)
+    /// y en la de tándem invertida (la complementaria de la primera del
+    /// cuerpo); y el origen cuenta como huella para tocarse con otro de la
+    /// copia, en los dos sentidos.
+    #[test]
+    fn dispersed_and_inverted_duplications_fit_only_where_they_can() {
+        let mut bases = pseudo_bases(400, 21);
+        bases[199] = b'A'; // ancla del destino
+        bases[99] = b'G'; // primera base del origen 99..=158
+        bases[158] = b'C'; // última base del origen
+        bases[9] = b'C'; // ancla de la de tándem
+        bases[10] = b'G'; // primera base de su cuerpo
+        let reference = reference_of(&bases);
+        let dispersed = |anchor: usize, start: usize, inverted: bool| Structural {
+            source: Some((0, start)),
+            inverted,
+            ..duplication(Class::DispersedDuplication, anchor, 60, 1)
+        };
+        assert_eq!(dispersed(199, 99, false).fits(&reference), Ok(()));
+        assert_eq!(dispersed(98, 99, false).fits(&reference), Ok(()));
+        let error = dispersed(120, 99, false).fits(&reference).unwrap_err();
+        assert!(error.contains("dentro del origen"), "{error}");
+        let error = dispersed(199, 341, false).fits(&reference).unwrap_err();
+        assert!(error.contains("pasa del final"), "{error}");
+        assert_eq!(dispersed(199, 340, false).fits(&reference), Ok(()));
+        // La última del origen (C) repite un ancla C; invertida, la
+        // complementaria de la primera (G → C), también.
+        let mut other = bases.clone();
+        other[199] = b'C';
+        let other = reference_of(&other);
+        for inverted in [false, true] {
+            let error = dispersed(199, 99, inverted).fits(&other).unwrap_err();
+            assert!(error.contains("repite la del ancla"), "{inverted}: {error}");
+        }
+        // Invertida con ancla A: la complementaria de G es C, cabe.
+        assert_eq!(dispersed(199, 99, true).fits(&reference), Ok(()));
+        // De tándem invertida: ancla C y primera base del cuerpo G (su
+        // complementaria repite el ancla), con la última del cuerpo T; sin
+        // invertir, cabe. Con la primera T cabe invertida, pero no si la
+        // última del cuerpo repite el ancla: `bcftools norm` alinea su
+        // registro simbólico como el de cualquier duplicación.
+        let tandem = |inverted: bool| Structural {
+            inverted,
+            ..duplication(Class::TandemDuplication, 9, 60, 2)
+        };
+        let mut body_ends = bases.clone();
+        body_ends[69] = b'T';
+        let error = tandem(true).fits(&reference_of(&body_ends)).unwrap_err();
+        assert!(error.contains("es invertida"), "{error}");
+        assert_eq!(tandem(false).fits(&reference_of(&body_ends)), Ok(()));
+        body_ends[10] = b'T';
+        assert_eq!(tandem(true).fits(&reference_of(&body_ends)), Ok(()));
+        body_ends[69] = b'C';
+        let error = tandem(true).fits(&reference_of(&body_ends)).unwrap_err();
+        assert!(error.contains("alineada a la izquierda"), "{error}");
+        // El origen es huella: una deleción sobre él lo toca, y al revés.
+        let deletion = sv(Class::Deletion, 140, 50, 0);
+        assert!(deletion.touches(&dispersed(250, 99, false)));
+        assert!(dispersed(250, 99, false).touches(&deletion));
+        assert!(!sv(Class::Deletion, 159, 50, 0).touches(&dispersed(250, 99, false)));
+        assert!(!sv(Class::Deletion, 159, 50, 1).touches(&dispersed(140, 30, false)));
+    }
+
+    /// **El registro de una dispersa** (F1-EST-07): una inserción en su
+    /// destino (`SVTYPE=INS`), explícita con lo insertado o `<INS>` por
+    /// encima de 1000 pb, con `SVLEN` la longitud de lo insertado y su
+    /// origen; dos simbólicas en la misma ancla, de la misma longitud y de
+    /// orígenes distintos, son dos registros. Muere si la clave de fusión no
+    /// lleva el origen o si `SVLEN` no es lo insertado.
+    #[test]
+    fn a_dispersed_duplication_is_an_insertion_with_its_origin() {
+        let bases = pseudo_bases(5000, 31);
+        let reference = reference_of(&bases);
+        let empty = Matrix {
+            sites: Vec::new(),
+            loci: Vec::new(),
+            dropped_all_zero: 0,
+        };
+        let dispersed = |start: usize, length: usize, copy: u32| Structural {
+            source: Some((0, start)),
+            copy,
+            ..duplication(Class::DispersedDuplication, 10, length, 1)
+        };
+        let svs = vec![
+            dispersed(100, 60, 0),
+            dispersed(2000, 1200, 1),
+            dispersed(3500, 1200, 2),
+        ];
+        let plan = Plan::new(svs, &empty, &[], &reference);
+        let inserted = [
+            Inserted::Bases(b"ACGT".repeat(16)),
+            Inserted::Length(1190),
+            Inserted::Length(1190),
+        ];
+        let records = plan.records(&reference, &inserted);
+        let summary: Vec<_> = records
+            .iter()
+            .map(|r| {
+                (
+                    r.svtype,
+                    r.svlen,
+                    r.origin,
+                    r.is_symbolic(),
+                    r.alternate.len(),
+                    r.carriers.clone(),
+                )
+            })
+            .collect();
+        // `<` va antes que las bases: los simbólicos, delante.
+        assert_eq!(
+            summary,
+            [
+                ("INS", 1190, Some((0, 2000, 3199)), true, 5, vec![1]),
+                ("INS", 1190, Some((0, 3500, 4699)), true, 5, vec![2]),
+                ("INS", 64, Some((0, 100, 159)), false, 65, vec![0]),
+            ]
+        );
+        assert_eq!(records[0].end, Some(11));
+        assert_eq!(records[2].reference, [bases[10]]);
+        assert_eq!(records[2].alternate[1..], b"ACGT".repeat(16)[..]);
+    }
+
+    /// **La lista con las columnas de la entrega 6b** (F1-EST-07): origen y
+    /// orientación de una dispersa, orientación de una de tándem, y sus
+    /// errores con la línea. Muere si una columna se lee en la clase que no
+    /// le toca o si un error pierde la línea.
+    #[test]
+    fn the_list_reads_the_origin_and_the_orientation() {
+        let mut bases = pseudo_bases(600, 41);
+        bases[299] = b'A'; // ancla del destino (300)
+        bases[59] = b'C'; // última base del origen 1..=60
+        bases[0] = b'C'; // primera base del origen
+        bases[399] = b'C'; // ancla de la de tándem (400)
+        bases[400] = b'T'; // primera base de su cuerpo
+        bases[459] = b'G'; // última base de su cuerpo
+        let reference = reference_of(&bases);
+        let individuals = vec!["I1".to_owned()];
+        let seed = RootSeed::from_bytes([3; 32]);
+        let parse = |body: &str| {
+            parse_list(
+                &format!("{LIST_HEADER}\n{body}"),
+                &reference,
+                &individuals,
+                2,
+                seed,
+            )
+        };
+        let listed = parse(
+            "I1\t1\tchr1\t300\tDISP\t60\t.\tchr1\t1\t-\n\
+             I1\t2\tchr1\t400\tDUP\t60\t3\t.\t.\t-\n\
+             I1\t2\tchr1\t300\tDISP\t60\t.\tchr1\t1\t.\n\
+             I1\t1\tchr1\t500\tDEL\t60\t.\t.\t.\t.\n",
+        )
+        .unwrap();
+        let summary: Vec<_> = listed
+            .iter()
+            .map(|s| (s.class, s.anchor, s.copies, s.source, s.inverted, s.copy))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (Class::DispersedDuplication, 299, 1, Some((0, 0)), true, 0),
+                (Class::TandemDuplication, 399, 3, None, true, 1),
+                (Class::DispersedDuplication, 299, 1, Some((0, 0)), false, 1),
+                (Class::Deletion, 499, 1, None, false, 0),
+            ]
+        );
+        for (body, expected) in [
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t.\tchrX\t1\t+",
+                "línea 2 de la lista de estructurales: la secuencia de origen «chrX»",
+            ),
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t.\tchr1\t0\t+",
+                "línea 2 de la lista de estructurales: posición de origen «0»",
+            ),
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t2\tchr1\t1\t+",
+                "copies solo se escribe en una duplicación en tándem",
+            ),
+            (
+                "I1\t1\tchr1\t500\tDEL\t60\t.\tchr1\t1\t.",
+                "línea 2 de la lista de estructurales: source_contig y source_position solo",
+            ),
+            (
+                "I1\t1\tchr1\t500\tINV\t60\t.\t.\t.\t-",
+                "línea 2 de la lista de estructurales: orientation solo se escribe",
+            ),
+            (
+                "I1\t1\tchr1\t400\tDUP\t60\t.\t.\t.\tx",
+                "orientación «x» inválida",
+            ),
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t.\tchr1\t560\t+",
+                "línea 2 de la lista de estructurales: el origen (chr1, desde la base 560, 60 pb) \
+                 pasa del final",
+            ),
+            (
+                "I1\t1\tchr1\t30\tDISP\t60\t.\tchr1\t1\t+",
+                "el destino cae dentro del origen",
+            ),
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t.\tchr1\t1",
+                "se esperan 10 columnas",
+            ),
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t.\t.\t.\t+",
+                "línea 2 de la lista de estructurales: una duplicación dispersa (DISP) necesita \
+                 source_contig y source_position",
+            ),
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t.\tchr1\t.\t+",
+                "una duplicación dispersa (DISP) necesita",
+            ),
+            (
+                "I1\t1\tchr1\t300\tDISP\t60\t.\tchr1\t1\t+\nI1\t1\tchr1\t30\tDEL\t60\t.\t.\t.\t.",
+                "línea 3 de la lista de estructurales: toca al estructural de la línea 2",
+            ),
+        ] {
+            let error = parse(body).unwrap_err();
+            assert!(error.contains(expected), "{body}: {error}");
+        }
+        // Una dispersa en la lista de 7 columnas de la entrega 6.
+        let error = parse_list(
+            &format!("{LIST_HEADER_E6}\nI1\t1\tchr1\t300\tDISP\t60\t.\n"),
+            &reference,
+            &individuals,
+            2,
+            seed,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "línea 2 de la lista de estructurales: una duplicación dispersa (DISP) necesita"
+            ),
+            "{error}"
+        );
+    }
+
+    /// **El sorteo de la dispersa y de la orientación** (F1-EST-07): cada
+    /// dispersa sorteada cabe y no toca a otro de su copia; añadirla no
+    /// cambia las demás clases (se sortea la última); la fracción de
+    /// invertidas se acerca a la pedida, y con fracción 0 las duplicaciones
+    /// salen como sin ella. Muere si la dispersa se sortea antes que las
+    /// demás o si la orientación sale del flujo de la posición.
+    #[test]
+    fn dispersed_duplications_and_orientation_are_drawn_independently() {
+        let bases: Vec<u8> = pseudo_bases(30_000, 51);
+        let reference = reference_of(&bases);
+        let individuals: Vec<String> = (0..150).map(|i| format!("I{i}")).collect();
+        let seed = RootSeed::from_bytes([6; 32]);
+        let others = config(
+            &[
+                (Class::Deletion, 0.5),
+                (Class::TandemDuplication, 1.0),
+                (Class::Inversion, 0.5),
+            ],
+            300,
+        );
+        let (alone, _) = draw(&others, Vec::new(), &reference, seed, &individuals, 2).unwrap();
+        let mut with = others.clone();
+        with.classes.push((
+            Class::DispersedDuplication,
+            ClassConfig::new(1.0, 50, 300, 1),
+        ));
+        let (together, report) =
+            draw(&with, Vec::new(), &reference, seed, &individuals, 2).unwrap();
+        let dispersed: Vec<&Structural> = together
+            .iter()
+            .filter(|s| s.class == Class::DispersedDuplication)
+            .collect();
+        assert_eq!(report.placed[4], dispersed.len() as u64);
+        let mean = dispersed.len() as f64 / 300.0;
+        assert!((mean - 1.0).abs() < 0.12, "{mean}");
+        for structural in &dispersed {
+            assert_eq!(structural.fits(&reference), Ok(()));
+            assert!(
+                !together
+                    .iter()
+                    .any(|other| other != *structural && other.touches(structural))
+            );
+        }
+        let rest: Vec<&Structural> = together
+            .iter()
+            .filter(|s| s.class != Class::DispersedDuplication)
+            .collect();
+        assert_eq!(rest, alone.iter().collect::<Vec<_>>());
+        // Orientación: con fracción 0,5, cerca de la mitad invertidas; con 0,
+        // ninguna y las mismas posiciones que sin la clave.
+        let mut half = others.clone();
+        half.classes[1].1.inverted_fraction = 0.5;
+        let (inverted, _) = draw(&half, Vec::new(), &reference, seed, &individuals, 2).unwrap();
+        let duplications: Vec<&Structural> = inverted
+            .iter()
+            .filter(|s| s.class == Class::TandemDuplication)
+            .collect();
+        let fraction =
+            duplications.iter().filter(|s| s.inverted).count() as f64 / duplications.len() as f64;
+        assert!((fraction - 0.5).abs() < 0.07, "{fraction}");
+        for structural in &duplications {
+            assert_eq!(structural.fits(&reference), Ok(()));
+        }
+        // Invertir no mueve la duplicación: solo las que necesitan otro
+        // intento para quedar normalizadas (y las siguientes de su copia)
+        // cambian de sitio. Si la orientación gastara el azar de la
+        // posición, casi ninguna quedaría donde estaba.
+        let place = |s: &Structural| (s.copy, s.seq, s.anchor, s.length);
+        let before: std::collections::BTreeSet<_> = alone
+            .iter()
+            .filter(|s| s.class == Class::TandemDuplication)
+            .map(place)
+            .collect();
+        let kept = duplications
+            .iter()
+            .filter(|s| before.contains(&place(s)))
+            .count() as f64;
+        assert!(
+            kept > 0.7 * before.len() as f64,
+            "{kept} de {}",
+            before.len()
+        );
+        let mut zero = others.clone();
+        zero.classes[1].1.inverted_fraction = 0.0;
+        let (same, _) = draw(&zero, Vec::new(), &reference, seed, &individuals, 2).unwrap();
+        assert_eq!(same, alone);
+    }
+
+    /// **El flujo de la divergencia es propio de cada duplicación**
+    /// (F1-EST-07): cambia con el individuo, la copia, la secuencia y el ancla
+    /// de su destino, y solo con ellos. Muere si se olvida uno de los cuatro
+    /// (dos duplicaciones de una copia saldrían con la misma divergencia).
+    #[test]
+    fn each_duplication_has_its_own_divergence_stream() {
+        let seed = RootSeed::from_bytes([8; 32]);
+        let word = |individual: &str, copy: usize, contig: &str, anchor: usize| {
+            divergence_stream(seed, individual, copy, contig, anchor).next_word()
+        };
+        let base = word("I1", 0, "chr1", 100);
+        assert_eq!(base, word("I1", 0, "chr1", 100));
+        for other in [
+            word("I2", 0, "chr1", 100),
+            word("I1", 1, "chr1", 100),
+            word("I1", 0, "chr2", 100),
+            word("I1", 0, "chr1", 101),
+        ] {
+            assert_ne!(base, other);
+        }
     }
 }

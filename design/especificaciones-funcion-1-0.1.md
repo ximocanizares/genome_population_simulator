@@ -246,8 +246,7 @@
     una inversión de la copia, sus variantes pequeñas se anulan y su
     microsatélite queda con el alelo de referencia, sin deslizamiento,
     invertido y complementado (caso límite 52).
-  - **Pendiente:** que las copias de una duplicación en tándem puedan diferir
-    entre sí. Hoy salen idénticas.
+  - **Copias que difieren entre sí:** ver F1-EST-07 (E6b).
   - **Tartamudeo de las lecturas** (*decidido por el responsable el
     10/11/2026*): el tartamudeo sin PCR y el clonal de la PCR actúan sobre
     todo tracto de microsatélite que aparece en el haplotipo: el original,
@@ -308,6 +307,133 @@
     sigue aplicando como un SNV (D4 de F1-SNV-07). Queda para cuando se
     decida.
 
+- **F1-EST-07 (E6b). Duplicaciones divergentes, dispersas e invertidas.**
+  *Decidido por el responsable el 10/11/2026:*
+  - **Divergencia.** Las repeticiones **añadidas** por una duplicación (la
+    original no) acumulan cambios propios: `divergence`, tasa de cambios por
+    base (0 por omisión: sin ella, todo sale como en E6), y
+    `divergence_indel_fraction`, la fracción de esos cambios que son *indels*
+    (0,1 por omisión); el resto son cambios de base a una de las otras tres.
+    Los *indels* siguen la ley de longitud de los *indels* pequeños de la
+    matriz (parámetros de `[snvs]`), mitad inserciones y mitad deleciones; lo
+    insertado, con la composición de la referencia. Cada repetición añadida
+    se sortea por separado, con un flujo de azar propio de cada duplicación:
+    activar la divergencia no cambia nada más del escenario. Se aplica igual
+    a las duplicaciones sorteadas y a las de la lista.
+  - **Verdad.** La divergencia va dentro de la secuencia insertada del
+    registro de la duplicación, sin registros nuevos. En las simbólicas
+    (más de 1000 pb añadidos) también se aplica, aunque el VCF no la
+    exprese: solo la recoge el FASTA de haplotipos, y `scenario.json`
+    cuenta esas duplicaciones.
+  - **Normalizado.** Si un cambio deja la última base insertada igual a la
+    de anclaje, se elige otra base.
+  - **Tartamudeo.** Un tracto de microsatélite de una repetición añadida que
+    recibe un cambio dentro no tartamudea.
+  - **Duplicación dispersa,** clase nueva (`[structural.dispersed_duplications]`,
+    clase `DISP` en la lista): una copia de una región de origen insertada
+    en otro sitio de la misma copia, en la misma o en otra secuencia. El
+    origen lleva las variantes de esa copia (como el cuerpo de la
+    duplicación en tándem) y no puede pisar otro estructural de la copia.
+    En el VCF es una inserción en el destino (explícita hasta 1000 pb,
+    `<INS>` con `SVLEN` por encima), con un campo informativo que da la
+    región de origen, declarado en la cabecera. Media, longitudes y
+    divergencia propias.
+  - **Duplicación invertida,** en las dos clases de duplicación: una
+    fracción de ellas (`inverted_fraction`, 0 por omisión) inserta la copia
+    invertida y complementada; en la lista, una columna de orientación. Sus
+    tractos tartamudean con el motivo complementado, como en la inversión.
+  - **Lista.** Gana columnas al final: contig y posición de origen (`.` salvo
+    en `DISP`) y orientación.
+  - Las translocaciones siguen fuera de la función 1.
+- **F1-EST-08 (E6b). Detalles de las duplicaciones.** *Propuesto por el
+  implementador de E6b y aceptado por el responsable el 10/11/2026* (cada
+  punto con su
+  alternativa):
+  - **Lista.** Cabecera `individual, copy, contig, position, class, length,
+    copies, source_contig, source_position, orientation`. En `DISP`,
+    `position` es el ancla del destino, `length` la del origen y
+    `source_position` la primera base del origen (base 1); `copies` es `.`.
+    `orientation` es `+` o `-` en `DUP` y `DISP` (`.` vale `+`) y `.` en las
+    demás; las columnas de origen, `.` salvo en `DISP`. La cabecera de E6, de
+    7 columnas, se sigue admitiendo. *Alternativa:* solo la nueva.
+  - **Configuración.** `divergence`, `divergence_indel_fraction` e
+    `inverted_fraction` solo en `[structural.tandem_duplications]` y
+    `[structural.dispersed_duplications]`, en [0, 1]. Las duplicaciones de la
+    lista toman la divergencia de la sección de su clase (con `mean = 0` si
+    no se quieren sorteadas). Sin matriz generada, los *indels* de la
+    divergencia siguen la ley por omisión de `[snvs]` (p = 0,30, hasta 49).
+    La dispersa sorteada elige destino y origen uniformes en la referencia.
+  - **Verdad de la dispersa.** `SVTYPE=INS`, sin `CN`; `SVLEN` es la
+    longitud de lo insertado en la copia (con sus cambios y la divergencia),
+    también en la simbólica, de modo que la comprobación propia sabe cuánto
+    mide el hueco; el origen va en `ORIGIN=contig:inicio-fin` (base 1,
+    inclusivo), declarado en la cabecera solo si hay alguna. Dos dispersas
+    de copias distintas se funden en un registro solo si coinciden también
+    en el origen. *Alternativa:* `SVLEN` del origen en la referencia, como en
+    la duplicación en tándem.
+  - **Frontera de 1000 pb.** Se mide sobre lo añadido en la referencia:
+    cuerpo × (copias − 1) en la de tándem, el origen en la dispersa; ni los
+    cambios de la copia ni la divergencia la mueven, como en E6.
+    *Alternativa:* medir lo insertado de verdad.
+  - **Origen y destino.** El origen cuenta como una huella más: no comparte
+    bases con la huella ni con el origen de otro estructural de su copia. El
+    destino no puede caer dentro de su propio origen (sí justo delante o
+    detrás). Para lo que anula en su copia, el origen es como el cuerpo de
+    una duplicación (sin ancla) y el destino, como una inserción. Una
+    inserción pequeña de la copia anclada justo antes del cuerpo o del origen
+    (o en su última base) no se copia: queda solo en su sitio (hallado al
+    revisar la entrega 6b: copiada, la dispersa invertida podía acabar en
+    una base igual al ancla y salir sin normalizar).
+    *Alternativas:* permitir que dos orígenes se solapen; permitir el destino
+    dentro del origen.
+  - **Duplicación en tándem invertida.** Todas las repeticiones añadidas van
+    invertidas y complementadas, delante del cuerpo original, que no cambia
+    (`ancla, inv(cuerpo), …, inv(cuerpo), cuerpo`). La última base insertada
+    es la complementaria de la primera del cuerpo: no puede repetir el ancla,
+    y lo que anula en su copia es lo que toca esa primera base en lugar de la
+    última. Sigue exigiendo además ancla y última base del cuerpo distintas,
+    porque `bcftools norm` alinea su registro simbólico (`<DUP:TANDEM>`)
+    como el de cualquier duplicación (comprobado al implementar: lo movía una
+    base). La dispersa invertida inserta el origen invertido y complementado,
+    y su última base insertada es la complementaria de la primera del
+    origen. *Alternativas:* alternar la orientación de las repeticiones;
+    poner la invertida detrás del cuerpo.
+  - **Modelo de la divergencia.** Por repetición añadida, un recuento de
+    Poisson de media tasa × longitud, en posiciones uniformes; los cambios se
+    aplican en una pasada ordenada sobre la repetición sin divergencia, y uno
+    que cae en lo que otro ya cambió no se aplica (solo se cuentan los
+    aplicados). Un *indel* queda dentro de su repetición: la inserción va
+    delante de una de sus bases y la deleción no pasa de su final. En la
+    última repetición insertada, la deleción no se lleva su última base y el
+    cambio de base en ella elige entre las que no repiten el ancla: así se
+    cumple el normalizado del contrato. Un cambio de base sobre una N elige
+    entre las cuatro. *Alternativa:* volver a sortear los cambios que se
+    pisan.
+  - **Azar.** La divergencia de cada duplicación sale de su flujo (ámbito
+    `divergence`, con individuo, copia, secuencia y ancla del destino), del
+    que salen sus repeticiones una tras otra. La orientación de las sorteadas
+    sale de otro flujo por individuo, copia y clase (un sorteo por
+    estructural, que con fracción 0 no se gasta), y la dispersa se sortea la
+    última de cada copia: activar cualquiera de las tres cosas no cambia las
+    demás clases ni las variantes pequeñas. Con fracción de invertidas mayor
+    que 0, una de tándem puede necesitar otro intento para quedar
+    normalizada y moverse.
+  - **Tartamudeo.** Un cambio cae «dentro» de un tracto si cambia una de sus
+    bases o inserta entre dos de ellas; una inserción justo delante o detrás
+    no lo toca.
+  - **Lo que el VCF no expresa de una simbólica.** Ni la divergencia (como
+    manda F1-EST-07) ni la orientación de una duplicación simbólica están en
+    la verdad; solo en el FASTA de haplotipos. `scenario.json` cuenta las
+    simbólicas con divergencia y las invertidas (`counts.structural`:
+    `dispersed_duplications`, `inverted_duplications`,
+    `divergence_base_changes`, `divergence_indels` y
+    `symbolic_duplications_with_divergence`). *Alternativa (descartada por ahora):* un
+    campo informativo que marque la orientación.
+  - **Puerta externa.** Con divergencia o invertidas, la comprobación propia
+    trata lo que añade un `<DUP:TANDEM>` como un hueco de longitud
+    desconocida y comprueba los bordes de cada tramo entre huecos; la
+    dispersa simbólica es un `<INS>` de `SVLEN` bases, como siempre.
+
 ## 7. Variantes privadas
 
 - **F1-PRIV-01 (E7).** SNP e *indels* pequeños **privados** de un individuo
@@ -351,6 +477,17 @@
   copia cuya deleción pequeña borró su posición; en un registro de
   microsatélite, el `*` lleva `RN=0` y nada en `RUS`, `RUL`, `RUC` ni `RB`;
   un microsatélite contraído no da `*` (qué unidad se pierde es ambiguo).
+  *Corregido tras la revisión de la entrega 6b (hallazgo grave) y aceptado
+  por el responsable el 10/11/2026:* qué base perdió una copia por una deleción pequeña se
+  decide sobre el registro que se escribe (fundido y normalizado), no sobre
+  el sitio de la matriz, que puede venir sin normalizar (forma 2) o quedar
+  en otro sitio al recortar un multialélico. Si el borrado puede ir en
+  varios sitios dentro del `REF` (en una tirada), solo se pierde con
+  seguridad lo que borran todas las colocaciones: en `TTG>TG` la copia
+  conserva la base de la `POS` y lleva 0. Así un `*` cae siempre dentro de
+  un cambio aplicado a la copia y nunca en una base que conserva.
+  *Alternativa:* la colocación alineada a la izquierda, que pondría `*` en
+  bases que la copia puede conservar.
 - **F1-VER-05 (E1).** Opcionalmente, un FASTA por individuo con la secuencia
   de cada copia, de la que salen sus lecturas.
 - **F1-VER-06 (E1).** **Puerta externa** en cada entrega, con `bcftools` y
@@ -608,7 +745,7 @@ Queda en la etiqueta `v0.2.0-alfa-f5`: BAM o CRAM (el BAM colocado sin
 mapeador es la primera ampliación, D9), lecturas largas o simples, varios
 eventos técnicos, estimación previa de recursos, referencias estructurales
 derivadas, reducción de referencias, genomas grandes, LD y fundadores (F5 o
-coalescente), evolución, cruces y recombinación, translocaciones y
-duplicaciones dispersas, Marimo (D10), y el aparato de contratos viejo
+coalescente), evolución, cruces y recombinación, translocaciones
+(las duplicaciones dispersas entraron en E6b el 10/11/2026), Marimo (D10), y el aparato de contratos viejo
 (`truth.jsonl`, manifiestos, identidades, configuración efectiva, publicación
 atómica, catálogo de diagnósticos, jueces que releen lo publicado).

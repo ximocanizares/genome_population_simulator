@@ -46,7 +46,7 @@ use crate::planting::{PlantedTract, plant, undetected};
 use crate::reads::{PairSampler, ReadStats, Template, pair_count};
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
-use crate::structural::{self, DrawReport, Plan, Small, Structural};
+use crate::structural::{self, Added, Divergence, DrawReport, Inserted, Plan, Small, Structural};
 use crate::stutter::TractSpan;
 use crate::supplied;
 use crate::vcf::{TruthStats, TruthWriter};
@@ -434,7 +434,10 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
             };
             let (svs, report) =
                 structural::draw(config, listed, &reference, seed, &individuals, ploidy)?;
-            Some((Plan::new(svs, &matrix, &repeats, &reference), report))
+            Some((
+                Plan::new(svs, &matrix, &repeats, &reference).with_divergence(config, &reference),
+                report,
+            ))
         }
     };
     Ok(Prepared {
@@ -476,7 +479,7 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         structural: prepared.structural.as_ref().map(|(plan, _)| plan),
     };
 
-    let (truth, alternate_sites, cancelled) = write_truth(&truth_input, &samples, dir)?;
+    let (truth, alternate_sites, structural_counts) = write_truth(&truth_input, &samples, dir)?;
     let mut counts: Vec<IndividualCounts> = alternate_sites
         .chunks(ploidy)
         .map(|chunk| IndividualCounts {
@@ -518,7 +521,7 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         &truth_input,
         &prepared,
         truth,
-        cancelled,
+        structural_counts,
         &individuals,
         &counts,
         &zero_coverage,
@@ -584,20 +587,24 @@ struct TruthSampler<'a> {
 }
 
 /// Escribe `truth.vcf.gz` y su índice; devuelve los recuentos, los alelos
-/// alternativos de cada copia (individuo a individuo, copia a copia) y
-/// cuántos alelos de variantes pequeñas anularon los estructurales.
+/// alternativos de cada copia (individuo a individuo, copia a copia),
+/// cuántos alelos de variantes pequeñas anularon los estructurales y los
+/// recuentos de la divergencia.
 fn write_truth(
     input: &TruthInput<'_>,
     samples: &[String],
     dir: &Path,
-) -> Result<(TruthStats, Vec<u64>, u64), String> {
+) -> Result<(TruthStats, Vec<u64>, StructuralCounts), String> {
     let scenario = input.scenario;
     let ploidy = usize::from(scenario.ploidy);
     let path = dir.join("truth.vcf.gz");
     let writer = bgzf_writer(&path, VCF_COMPRESSION)?;
-    let sv_records = match input.structural {
-        Some(plan) => plan.records(input.reference, &duplicated_bodies(input, plan)?),
-        None => Vec::new(),
+    let (sv_records, mut counts) = match input.structural {
+        Some(plan) => {
+            let (inserted, counts) = added_sequences(input, plan)?;
+            (plan.records(input.reference, &inserted), counts)
+        }
+        None => (Vec::new(), StructuralCounts::default()),
     };
     let mut truth = TruthWriter::with_structural(
         writer,
@@ -637,7 +644,6 @@ fn write_truth(
     let order = truth_order(input.matrix, input.repeats);
     let copies = samples.len() * ploidy;
     let mut alternate_sites = vec![0_u64; copies];
-    let mut cancelled = 0;
     let mut column = vec![0_u8; copies];
     for batch in order.chunks(LOCI_PER_BATCH) {
         let matrix_count = batch
@@ -687,7 +693,7 @@ fn write_truth(
                     Item::Locus(index) => Small::Locus(*index as u32),
                     Item::Repeat(index) => Small::Repeat(*index as u32),
                 };
-                cancelled += plan.cancel_column(small, input.matrix, &mut column);
+                counts.cancelled += plan.cancel_column(small, input.matrix, &mut column);
             }
             for (copy, allele) in column.iter().enumerate() {
                 if *allele > 0 {
@@ -709,7 +715,7 @@ fn write_truth(
     let index_path = dir.join("truth.vcf.gz.tbi");
     noodles_tabix::fs::write(&index_path, &index)
         .map_err(io_error("no se puede escribir", &index_path))?;
-    Ok((stats, alternate_sites, cancelled))
+    Ok((stats, alternate_sites, counts))
 }
 
 /// Las copias de un individuo: `haplotypes[copia][secuencia]` y, en las
@@ -806,67 +812,138 @@ fn small_edits<'a>(
     edits
 }
 
-/// El cuerpo de una duplicación con los cambios pequeños de su copia que
-/// conserva (los que caen del todo dentro, sin tocar su última base): lo que
-/// se copia (caso límite 53).
+/// El cuerpo de una duplicación (o el origen de una dispersa) con los
+/// cambios pequeños de su copia que conserva (los que caen del todo dentro):
+/// lo que se copia (caso límite 53). Una inserción anclada justo antes del
+/// cuerpo (su tramo, vacío, empieza en la primera base) o en su última base
+/// no se copia: queda solo en su sitio. En la de tándem, la primera la anula
+/// ya su ancla; en el origen de una dispersa no la anula nada, y copiada
+/// podría dejar la última base insertada de la invertida igual al ancla
+/// (hallado al revisar la entrega 6b). `bases` y `edits` son los de la
+/// secuencia del cuerpo. Devuelve también dónde quedan en él sus tractos de
+/// microsatélite.
 fn duplicated_body(
     bases: &[u8],
     edits: &[Edit<'_>],
     structural: &Structural,
-) -> Result<Vec<u8>, String> {
-    let (start, last) = (structural.anchor + 1, structural.last());
+) -> Result<(Vec<u8>, Vec<PlacedRepeat>), String> {
+    let (_, start, end) = structural.body();
     let mut inside: Vec<Edit<'_>> = edits
         .iter()
-        .filter(|edit| edit.start >= start && edit.end <= last + 1 && edit.start <= last)
+        .filter(|edit| {
+            edit.start >= start && edit.end > start && edit.end <= end && edit.start < end
+        })
         .map(|edit| Edit {
             start: edit.start - start,
             end: edit.end - start,
-            bases: edit.bases,
-            repeat: None,
+            ..*edit
         })
         .collect();
-    apply_edits(&bases[start..=last], &mut inside, &mut Vec::new())
+    let mut tracts = Vec::new();
+    let body = apply_edits(&bases[start..end], &mut inside, &mut tracts)?;
+    Ok((body, tracts))
 }
 
-/// Los cuerpos de las duplicaciones explícitas, con los cambios de su copia,
-/// para sus registros: un sorteo más de los individuos que las llevan.
-fn duplicated_bodies(input: &TruthInput<'_>, plan: &Plan) -> Result<Vec<Option<Vec<u8>>>, String> {
+/// **Lo que inserta la duplicación** `structural` (en tándem o dispersa) en
+/// la copia `copy` (de 0 en adelante) del individuo `id`: su cuerpo con los
+/// cambios de la copia (`edits`, los de la secuencia del cuerpo), orientado
+/// y, si su clase la tiene, con la divergencia de su propio flujo de azar
+/// (F1-EST-07).
+fn added_sequence(
+    input: &TruthInput<'_>,
+    id: &str,
+    copy: usize,
+    structural: &Structural,
+    edits: &[Edit<'_>],
+) -> Result<Added, String> {
+    let reference = input.reference;
+    let (seq, ..) = structural.body();
+    let (body, tracts) = duplicated_body(&reference.sequences[seq].bases, edits, structural)?;
+    let destination = &reference.sequences[structural.seq];
+    let anchor = destination.bases[structural.anchor];
+    let divergence: Option<&Divergence> = input
+        .structural
+        .and_then(|plan| plan.divergence(structural.class));
+    match divergence {
+        None => structural.added(&body, &tracts, anchor, None),
+        Some(model) => {
+            let mut rng = structural::divergence_stream(
+                input.seed,
+                id,
+                copy,
+                &destination.id,
+                structural.anchor,
+            );
+            structural.added(&body, &tracts, anchor, Some((model, &mut rng)))
+        }
+    }
+}
+
+/// Recuentos de los estructurales que salen al escribir la verdad, para
+/// `scenario.json`: alelos de variantes pequeñas anulados y, de la
+/// divergencia (F1-EST-07), cambios de base e *indels* aplicados y cuántas
+/// duplicaciones simbólicas la llevan (el VCF no la expresa; solo la recoge
+/// el FASTA de haplotipos).
+#[derive(Clone, Copy, Debug, Default)]
+struct StructuralCounts {
+    cancelled: u64,
+    base_changes: u64,
+    indels: u64,
+    symbolic_with_divergence: u64,
+}
+
+/// Lo que inserta cada duplicación (en tándem o dispersa) en su copia, para
+/// sus registros (las bases si el registro es explícito, su longitud si no),
+/// y los recuentos de su divergencia: un sorteo más de los individuos que
+/// las llevan.
+fn added_sequences(
+    input: &TruthInput<'_>,
+    plan: &Plan,
+) -> Result<(Vec<Inserted>, StructuralCounts), String> {
     let ploidy = usize::from(input.scenario.ploidy);
     let individuals = input.scenario.individuals();
     let mut owners: Vec<usize> = plan
         .svs()
         .iter()
-        .filter(|s| s.class == structural::Class::TandemDuplication && s.is_explicit())
+        .filter(|s| s.class.is_duplication())
         .map(|s| s.copy as usize / ploidy)
         .collect();
     owners.sort_unstable();
     owners.dedup();
-    let bodies: Vec<Vec<(usize, Vec<u8>)>> = owners
+    let added: Vec<Vec<(usize, Added)>> = owners
         .par_iter()
         .map(|&column| {
             let (id, population) = &individuals[column];
             let variants = sample_individual(input, id, column, *population);
             let mut out = Vec::new();
             for (index, structural) in plan.svs().iter().enumerate() {
-                if structural.class != structural::Class::TandemDuplication
-                    || !structural.is_explicit()
-                    || structural.copy as usize / ploidy != column
+                if !structural.class.is_duplication() || structural.copy as usize / ploidy != column
                 {
                     continue;
                 }
                 let copy = structural.copy as usize % ploidy;
-                let edits = small_edits(input, &variants, copy, structural.seq);
-                let bases = &input.reference.sequences[structural.seq].bases;
-                out.push((index, duplicated_body(bases, &edits, structural)?));
+                let edits = small_edits(input, &variants, copy, structural.body().0);
+                out.push((index, added_sequence(input, id, copy, structural, &edits)?));
             }
             Ok(out)
         })
         .collect::<Result<_, String>>()?;
-    let mut result = vec![None; plan.svs().len()];
-    for (index, body) in bodies.into_iter().flatten() {
-        result[index] = Some(body);
+    let mut inserted = vec![Inserted::FromReference; plan.svs().len()];
+    let mut counts = StructuralCounts::default();
+    for (index, added) in added.into_iter().flatten() {
+        let explicit = plan.svs()[index].is_explicit();
+        counts.base_changes += added.base_changes;
+        counts.indels += added.indels;
+        if !explicit && added.base_changes + added.indels > 0 {
+            counts.symbolic_with_divergence += 1;
+        }
+        inserted[index] = if explicit {
+            Inserted::Bases(added.bases)
+        } else {
+            Inserted::Length(added.bases.len())
+        };
     }
-    Ok(result)
+    Ok((inserted, counts))
 }
 
 /// Vuelve a sortear un individuo y construye sus copias: sus cambios
@@ -892,22 +969,32 @@ fn build_copies(
         for (seq, sequence) in reference.sequences.iter().enumerate() {
             let mut edits = small_edits(input, &variants, copy, seq);
             let mut replacements = Vec::new();
-            // Por estructural, la longitud del cuerpo duplicado en la copia.
-            let mut bodies = Vec::new();
+            // Por estructural, los tractos de lo que inserta una duplicación.
+            let mut added_tracts = Vec::new();
             let on_sequence: Vec<&Structural> = structurals
                 .iter()
                 .copied()
                 .filter(|s| s.seq == seq)
                 .collect();
             for structural in &on_sequence {
-                let duplicated = match structural.class {
-                    structural::Class::TandemDuplication => {
-                        Some(duplicated_body(&sequence.bases, &edits, structural)?)
-                    }
-                    _ => None,
+                let added = if structural.class.is_duplication() {
+                    // El origen de una dispersa puede estar en otra secuencia.
+                    let source = structural.body().0;
+                    let source_edits;
+                    let body_edits = if source == seq {
+                        &edits
+                    } else {
+                        source_edits = small_edits(input, &variants, copy, source);
+                        &source_edits
+                    };
+                    Some(added_sequence(input, id, copy, structural, body_edits)?)
+                } else {
+                    None
                 };
-                bodies.push(duplicated.as_ref().map_or(0, Vec::len));
-                replacements.push(structural.replacement(&sequence.bases, duplicated.as_deref()));
+                replacements.push(
+                    structural.replacement(reference, added.as_ref().map(|a| a.bases.as_slice())),
+                );
+                added_tracts.push(added.map(|a| a.tracts));
             }
             edits.extend(replacements.iter().map(|(start, end, bases)| Edit {
                 start: *start,
@@ -917,7 +1004,7 @@ fn build_copies(
             }));
             let mut placed = Vec::new();
             by_sequence.push(apply_edits(&sequence.bases, &mut edits, &mut placed)?);
-            place_structural_tracts(input, &edits, &on_sequence, &bodies, &mut placed);
+            place_structural_tracts(input, &edits, &on_sequence, &added_tracts, &mut placed);
             placed_by_sequence.push(placed);
         }
         haplotypes.push(by_sequence);
@@ -928,17 +1015,19 @@ fn build_copies(
 
 /// **Los tractos que añaden los estructurales**, para el tartamudeo de las
 /// lecturas (decidido por el responsable el 10/11/2026): cada copia que
-/// añade una duplicación en tándem de un tracto colocado en su cuerpo, y el
-/// tracto de referencia que contiene una inversión, en su sitio invertido y
-/// con el motivo invertido y complementado. `edits` son los cambios de la
-/// copia ya ordenados por [`apply_edits`]; `bodies`, la longitud del cuerpo
-/// duplicado de cada estructural (0 si no es duplicación). Deja `placed` en
-/// orden de inicio.
+/// añade una duplicación (en tándem o dispersa) de un tracto de su cuerpo,
+/// salvo si la divergencia le cambió algo dentro (con el motivo invertido y
+/// complementado si la duplicación es invertida, F1-EST-07), y el tracto de
+/// referencia que contiene una inversión, en su sitio invertido y con el
+/// motivo invertido y complementado. `edits` son los cambios de la copia ya
+/// ordenados por [`apply_edits`]; `added`, por estructural, los tractos de
+/// lo que inserta una duplicación ([`Added::tracts`]). Deja `placed` en orden
+/// de inicio.
 fn place_structural_tracts(
     input: &TruthInput<'_>,
     edits: &[Edit<'_>],
     structurals: &[&Structural],
-    bodies: &[usize],
+    added: &[Option<Vec<PlacedRepeat>>],
     placed: &mut Vec<PlacedRepeat>,
 ) {
     if structurals.is_empty() {
@@ -956,26 +1045,18 @@ fn place_structural_tracts(
             .sum();
         at.checked_add_signed(shift).expect("haplotype position")
     };
-    let mut added = Vec::new();
-    for (structural, body) in structurals.iter().zip(bodies) {
+    let mut new = Vec::new();
+    for (structural, tracts) in structurals.iter().zip(added) {
         let start = start_after_anchor(structural);
         match structural.class {
-            structural::Class::TandemDuplication => {
-                let copies = usize::from(structural.copies);
-                let original = start + (copies - 1) * body;
-                for tract in placed
-                    .iter()
-                    .filter(|p| p.start >= original && p.end <= original + body)
-                {
-                    // Las copias añadidas van delante del cuerpo original.
-                    for copy in 0..copies - 1 {
-                        let at = start + copy * body + (tract.start - original);
-                        added.push(PlacedRepeat {
-                            start: at,
-                            end: at + (tract.end - tract.start),
-                            ..*tract
-                        });
-                    }
+            structural::Class::TandemDuplication | structural::Class::DispersedDuplication => {
+                // Lo añadido va justo detrás del ancla.
+                for tract in tracts.iter().flatten() {
+                    new.push(PlacedRepeat {
+                        start: start + tract.start,
+                        end: start + tract.end,
+                        ..*tract
+                    });
                 }
             }
             structural::Class::Inversion => {
@@ -989,7 +1070,7 @@ fn place_structural_tracts(
                 {
                     let tract = &repeat.tract;
                     if tract.start > structural.anchor && tract.end <= end {
-                        added.push(PlacedRepeat {
+                        new.push(PlacedRepeat {
                             start: start + (end - tract.end),
                             end: start + (end - tract.start),
                             repeat: (first + offset) as u32,
@@ -1001,8 +1082,8 @@ fn place_structural_tracts(
             _ => {}
         }
     }
-    if !added.is_empty() {
-        placed.extend(added);
+    if !new.is_empty() {
+        placed.extend(new);
         placed.sort_unstable_by_key(|p| p.start);
     }
 }
@@ -1144,7 +1225,7 @@ fn scenario_document(
     input: &TruthInput<'_>,
     prepared: &Prepared,
     truth: TruthStats,
-    cancelled: u64,
+    structural_counts: StructuralCounts,
     individuals: &[(String, usize)],
     counts: &[IndividualCounts],
     zero_coverage: &[String],
@@ -1188,9 +1269,13 @@ fn scenario_document(
         let mut value = json!({
             "listed": report.listed,
             "not_placed": report.not_placed,
-            "small_alleles_cancelled": cancelled,
+            "small_alleles_cancelled": structural_counts.cancelled,
             "vcf_records": truth.structural_records,
             "vcf_symbolic_records": truth.symbolic_records,
+            "inverted_duplications": input.structural.map_or(0, |plan| plan.svs().iter().filter(|s| s.inverted).count()),
+            "divergence_base_changes": structural_counts.base_changes,
+            "divergence_indels": structural_counts.indels,
+            "symbolic_duplications_with_divergence": structural_counts.symbolic_with_divergence,
         });
         for (class, placed) in structural::Class::ALL.iter().zip(report.placed) {
             value[class.key()] = json!(placed);

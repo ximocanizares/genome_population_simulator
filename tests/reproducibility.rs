@@ -2,7 +2,8 @@
 //! las salidas con cualquier número de hilos; otra semilla da otra cosa. La
 //! configuración lleva microsatélites plantados, deslizamiento, tartamudeo,
 //! PCR con curva de composición y tartamudeo clonal y, desde la entrega 6,
-//! estructurales de las cuatro clases, explícitos y simbólicos.
+//! estructurales de las cuatro clases, explícitos y simbólicos; desde la
+//! entrega 6b, duplicaciones dispersas, invertidas y con divergencia.
 
 mod common;
 
@@ -56,8 +57,16 @@ mean = 0.5
 mean = 0.5
 max_length = 400
 copies = 3
+divergence = 0.03
+inverted_fraction = 0.5
 [structural.inversions]
 mean = 0.5
+[structural.dispersed_duplications]
+mean = 0.5
+max_length = 1500
+divergence = 0.03
+divergence_indel_fraction = 0.3
+inverted_fraction = 0.5
 [output]
 haplotypes = true
 "#;
@@ -138,4 +147,12 @@ fn one_and_eight_threads_give_identical_bytes_in_every_output() {
         structural["vcf_symbolic_records"].as_u64().unwrap() > 0,
         "{structural}"
     );
+    for key in [
+        "dispersed_duplications",
+        "inverted_duplications",
+        "divergence_base_changes",
+        "divergence_indels",
+    ] {
+        assert!(structural[key].as_u64().unwrap() > 0, "{key}: {structural}");
+    }
 }

@@ -644,7 +644,7 @@ fn substitution_weights(
 
 /// Pesos de la geométrica truncada en `[1, max_length]`, `p (1 − p)^(k−1)`,
 /// por productos sucesivos.
-fn truncated_geometric_weights(p: f64, max_length: usize) -> Vec<f64> {
+pub(crate) fn truncated_geometric_weights(p: f64, max_length: usize) -> Vec<f64> {
     let mut weights = Vec::with_capacity(max_length);
     let mut weight = p;
     for _ in 0..max_length {

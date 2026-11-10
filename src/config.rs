@@ -56,10 +56,16 @@
 //! [structural]                       # opcional: estructurales por copia
 //! list = "estructurales.tsv"           # opcional: lista explícita
 //! [structural.deletions]               # y insertions, tandem_duplications,
-//! mean = 1.0                           # inversions; media de Poisson por copia
+//! mean = 1.0                           # inversions, dispersed_duplications;
+//!                                      # media de Poisson por copia
 //! min_length = 50                      # por omisión (al menos 50)
 //! max_length = 2000                    # por omisión
 //! # copies = 2                         # solo en tandem_duplications: de 2 a 10
+//! # Solo en tandem_duplications y dispersed_duplications (F1-EST-07):
+//! # divergence = 0.0                   # cambios por base de cada repetición
+//! #                                    # añadida; vale también para la lista
+//! # divergence_indel_fraction = 0.1    # fracción de ellos que son indels
+//! # inverted_fraction = 0.0            # fracción de duplicaciones invertidas
 //!
 //! [output]
 //! haplotypes = false
@@ -116,6 +122,7 @@ struct RawStructural {
     insertions: Option<RawStructuralClass>,
     tandem_duplications: Option<RawStructuralClass>,
     inversions: Option<RawStructuralClass>,
+    dispersed_duplications: Option<RawStructuralClass>,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +132,9 @@ struct RawStructuralClass {
     min_length: Option<usize>,
     max_length: Option<usize>,
     copies: Option<u8>,
+    divergence: Option<f64>,
+    divergence_indel_fraction: Option<f64>,
+    inverted_fraction: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -454,6 +464,10 @@ impl Scenario {
         if reads.as_ref().is_some_and(|r| r.stutter.is_some()) && microsatellites.is_none() {
             return error("[reads.stutter] necesita la sección [microsatellites]");
         }
+        let structural = raw
+            .structural
+            .map(|raw| parse_structural(raw, base, snvs.generated.as_ref()))
+            .transpose()?;
         Ok(Self {
             seed,
             ploidy,
@@ -462,10 +476,7 @@ impl Scenario {
             populations,
             microsatellites,
             reads,
-            structural: raw
-                .structural
-                .map(|raw| parse_structural(raw, base))
-                .transpose()?,
+            structural,
             haplotypes: raw.output.and_then(|o| o.haplotypes).unwrap_or(false),
         })
     }
@@ -615,6 +626,10 @@ fn structural_json(structural: &StructuralConfig) -> Value {
         "max_copies": MAX_COPIES,
         "max_attempts": MAX_ATTEMPTS,
         "insertion_content": "bases al azar con la composición de la referencia; la última, distinta del ancla",
+        "divergence_indel_lengths": {
+            "length_geometric_p": structural.indel_length_p,
+            "max_length": structural.indel_max_length,
+        },
     });
     for class in Class::ALL {
         value[class.key()] =
@@ -631,20 +646,33 @@ fn structural_json(structural: &StructuralConfig) -> Value {
                     if class == Class::TandemDuplication {
                         entry["copies"] = json!(p.copies);
                     }
+                    if class.is_duplication() {
+                        entry["divergence"] = json!(p.divergence);
+                        entry["divergence_indel_fraction"] = json!(p.divergence_indel_fraction);
+                        entry["inverted_fraction"] = json!(p.inverted_fraction);
+                    }
                     entry
                 });
     }
     value
 }
 
-/// `[structural]`: la lista explícita y una sección por clase sorteada.
-fn parse_structural(raw: RawStructural, base: &Path) -> Result<StructuralConfig, String> {
+/// `[structural]`: la lista explícita y una sección por clase sorteada. La
+/// dispersa va la última: se sortea después de las demás. Los *indels* de la
+/// divergencia siguen la ley de longitud de la matriz generada (`generated`)
+/// o, sin ella, la de por omisión.
+fn parse_structural(
+    raw: RawStructural,
+    base: &Path,
+    generated: Option<&GeneratedSnvs>,
+) -> Result<StructuralConfig, String> {
     let mut classes = Vec::new();
     for (class, section) in [
         (Class::Deletion, raw.deletions),
         (Class::Insertion, raw.insertions),
         (Class::TandemDuplication, raw.tandem_duplications),
         (Class::Inversion, raw.inversions),
+        (Class::DispersedDuplication, raw.dispersed_duplications),
     ] {
         let Some(section) = section else { continue };
         let name = format!("[structural.{}]", class.key());
@@ -680,24 +708,51 @@ fn parse_structural(raw: RawStructural, base: &Path) -> Result<StructuralConfig,
                 ));
             }
         };
-        classes.push((
-            class,
-            ClassConfig {
-                mean: section.mean,
-                min_length,
-                max_length,
-                copies,
-            },
-        ));
+        let mut parameters = ClassConfig::new(section.mean, min_length, max_length, copies);
+        for (key, value, slot) in [
+            ("divergence", section.divergence, &mut parameters.divergence),
+            (
+                "divergence_indel_fraction",
+                section.divergence_indel_fraction,
+                &mut parameters.divergence_indel_fraction,
+            ),
+            (
+                "inverted_fraction",
+                section.inverted_fraction,
+                &mut parameters.inverted_fraction,
+            ),
+        ] {
+            let Some(value) = value else { continue };
+            if !class.is_duplication() {
+                return error(format!(
+                    "{name}: {key} solo se admite en [structural.tandem_duplications] y \
+                     [structural.dispersed_duplications]"
+                ));
+            }
+            if !(0.0..=1.0).contains(&value) {
+                return error(format!("{name} {key} debe estar en [0, 1]"));
+            }
+            *slot = value;
+        }
+        classes.push((class, parameters));
     }
     let list = raw.list.map(|path| base.join(path));
     if classes.is_empty() && list.is_none() {
         return error(
             "[structural] necesita `list` o alguna de [structural.deletions], insertions, \
-             tandem_duplications o inversions",
+             tandem_duplications, inversions o dispersed_duplications",
         );
     }
-    Ok(StructuralConfig { classes, list })
+    let (indel_length_p, indel_max_length) = generated.map_or(
+        (DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH),
+        |generated| (generated.length_geometric_p, generated.max_indel_length),
+    );
+    Ok(StructuralConfig {
+        classes,
+        list,
+        indel_length_p,
+        indel_max_length,
+    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -1339,6 +1394,90 @@ mod tests {
         assert!(error.contains("cycles"), "{error}");
     }
 
+    /// `[structural]` de la entrega 6b (F1-EST-07): la dispersa, y
+    /// divergencia, fracción de *indels* e invertidas solo en las dos
+    /// duplicaciones, en [0, 1] y con sus valores por omisión; los *indels*
+    /// de la divergencia toman la ley de longitud de `[snvs]`. Muere si una de
+    /// las claves se admite fuera de las duplicaciones, si se acepta fuera de
+    /// [0, 1] o si la ley de longitud no se toma de `[snvs]`.
+    #[test]
+    fn the_divergence_and_orientation_keys_are_validated() {
+        let parse = |snvs: &str, extra: &str| {
+            Scenario::parse(
+                &format!("{}{extra}", MINIMAL.replace("indels = 2", snvs)),
+                Path::new("/x"),
+            )
+        };
+        let scenario = parse(
+            "indels = 2\nlength_geometric_p = 0.5\nmax_indel_length = 7",
+            "[structural.dispersed_duplications]\nmean = 0.5\ndivergence = 0.02\n\
+             inverted_fraction = 0.3\n[structural.tandem_duplications]\nmean = 1\n\
+             divergence_indel_fraction = 0.4\n",
+        )
+        .unwrap();
+        let structural = scenario.structural.clone().unwrap();
+        let mut dispersed = ClassConfig::new(0.5, 50, 2000, 1);
+        dispersed.divergence = 0.02;
+        dispersed.inverted_fraction = 0.3;
+        let mut tandem = ClassConfig::new(1.0, 50, 2000, 2);
+        tandem.divergence_indel_fraction = 0.4;
+        assert_eq!(
+            structural.classes,
+            [
+                (Class::TandemDuplication, tandem),
+                (Class::DispersedDuplication, dispersed),
+            ]
+        );
+        assert_eq!(
+            (structural.indel_length_p, structural.indel_max_length),
+            (0.5, 7)
+        );
+        let parameters = scenario.effective_json()["structural"].clone();
+        assert_eq!(parameters["dispersed_duplications"]["divergence"], 0.02);
+        assert_eq!(parameters["divergence_indel_lengths"]["max_length"], 7);
+        for (extra, expected) in [
+            (
+                "[structural.deletions]\nmean = 1\ndivergence = 0.1\n",
+                "[structural.deletions]: divergence solo se admite",
+            ),
+            (
+                "[structural.inversions]\nmean = 1\ninverted_fraction = 0.1\n",
+                "[structural.inversions]: inverted_fraction solo se admite",
+            ),
+            (
+                "[structural.dispersed_duplications]\nmean = 1\ndivergence = 1.5\n",
+                "divergence debe estar en [0, 1]",
+            ),
+            (
+                "[structural.tandem_duplications]\nmean = 1\ndivergence_indel_fraction = -0.1\n",
+                "divergence_indel_fraction debe estar en [0, 1]",
+            ),
+            (
+                "[structural.dispersed_duplications]\nmean = 1\ninverted_fraction = 1.01\n",
+                "inverted_fraction debe estar en [0, 1]",
+            ),
+            (
+                "[structural.dispersed_duplications]\nmean = 1\ncopies = 2\n",
+                "copies solo se admite",
+            ),
+        ] {
+            let error = parse("indels = 2", extra).unwrap_err();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
+        for (extra, ok) in [
+            (
+                "[structural.dispersed_duplications]\nmean = 1\ndivergence = 1.0\n",
+                true,
+            ),
+            (
+                "[structural.dispersed_duplications]\nmean = 1\ndivergence = 0.0\n",
+                true,
+            ),
+        ] {
+            assert_eq!(parse("indels = 2", extra).is_ok(), ok, "{extra}");
+        }
+    }
+
     /// `[structural]`: valores por omisión, la lista resuelta contra la base y
     /// los dominios (al menos 50 pb, copias solo en la duplicación y de 2 a
     /// 10, alguna clase o la lista).
@@ -1355,25 +1494,13 @@ mod tests {
         assert_eq!(
             structural.classes,
             [
-                (
-                    Class::Deletion,
-                    ClassConfig {
-                        mean: 1.5,
-                        min_length: 50,
-                        max_length: 2000,
-                        copies: 1
-                    }
-                ),
-                (
-                    Class::TandemDuplication,
-                    ClassConfig {
-                        mean: 0.5,
-                        min_length: 50,
-                        max_length: 300,
-                        copies: 2
-                    }
-                ),
+                (Class::Deletion, ClassConfig::new(1.5, 50, 2000, 1)),
+                (Class::TandemDuplication, ClassConfig::new(0.5, 50, 300, 2)),
             ]
+        );
+        assert_eq!(
+            (structural.indel_length_p, structural.indel_max_length),
+            (DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH)
         );
         assert_eq!(scenario.input_files(), [Path::new("/x/sv.tsv")]);
         for (extra, expected) in [

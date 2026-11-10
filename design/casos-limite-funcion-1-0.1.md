@@ -100,6 +100,22 @@
 | 53 | Duplicación en tándem que copia un sitio polimórfico: dosis y tope de copias |
 | 54 | Dos estructurales de copias distintas que se solapan |
 
+## Duplicaciones divergentes, dispersas e invertidas (pruebas en la entrega 6b; deducidos)
+
+| # | Caso |
+|---|---|
+| 55 | Duplicación dispersa a otra secuencia, con un SNP de su copia dentro del origen (se copia) y otro en la última base del origen (se anula) |
+| 56 | Duplicación en tándem invertida con tres copias: las dos añadidas invertidas; el SNP de su copia en la primera base del cuerpo se anula y el de la última se copia |
+| 57 | Dispersa invertida tras un SNP de su copia en el ancla (dos registros en la misma posición, el pequeño primero) |
+| 58 | La divergencia cae en la última base insertada: el registro sigue normalizado |
+| 59 | Duplicación simbólica con divergencia: solo la recoge el FASTA de haplotipos; `scenario.json` la cuenta |
+| 60 | Tracto de microsatélite de una repetición añadida con un cambio dentro: no tartamudea |
+| 61 | Tracto de una duplicación invertida: tartamudea con el motivo complementado |
+| 62 | Origen de una dispersa que pasa del final de su secuencia, destino dentro del origen, origen que pisa otro estructural de la copia |
+| 63 | Duplicación en tándem invertida y simbólica con el ancla igual a la última base del cuerpo: `bcftools norm` alinea el `<DUP:TANDEM>` (hallado al implementar la entrega 6b) |
+| 64 | Inserción pequeña de la copia anclada justo antes del origen de una dispersa invertida: no se copia (si se copiara, lo insertado podría acabar en una base igual al ancla; hallado al revisar la entrega 6b) |
+| 65 | `*` o 0 en el registro de un estructural según la deleción pequeña de otra copia: se decide con el registro escrito (fundido, recortado o desde un sitio sin normalizar de la forma 2), no con el sitio de la matriz; en una tirada, solo cuenta lo que se borra con seguridad (hallazgo grave de la revisión de la entrega 6b; venía de la entrega 6) |
+
 ## Dónde está la prueba de cada caso de la entrega 2
 
 Añadido por el implementador de la entrega 2 (9 de noviembre de 2026). Las
@@ -261,3 +277,41 @@ Tartamudeo de los tractos que añaden los estructurales (decidido por el
 responsable el 10/11/2026): `tests/structural.rs::tracts_added_by_structurals_stutter_in_the_reads`
 (la copia añadida de un `(CAG)×8` duplicado y el `(AC)×12` invertido, leído
 como `(GT)×12`, tartamudean en las lecturas).
+
+## Dónde está la prueba de cada caso de la entrega 6b
+
+Añadido por el implementador de la entrega 6b (10 de noviembre de 2026,
+duplicaciones divergentes, dispersas e invertidas, F1-EST-07 y F1-EST-08).
+El escenario escrito a mano de los casos 55 a 57 está en
+`tests/common/mod.rs::write_duplication_cases`, y su versión con
+divergencia y dos simbólicas, en `tests/common/mod.rs::with_divergence`.
+
+| # | Prueba |
+|---|---|
+| 55 | `tests/structural.rs::dispersed_and_inverted_duplications_reach_haplotypes_and_truth` (haplotipos y registros con `ORIGIN`); lo que anula, `structural::an_inverted_and_a_dispersed_duplication_cancel_what_their_insertion_end_touches`; frente a `bcftools`, `tests/external_gate.rs::hand_written_duplication_cases_pass_the_external_gate` |
+| 56 | Las mismas tres pruebas; la orientación de lo añadido y sus tractos, `structural::added_repeats_follow_the_orientation_and_keep_their_tracts` |
+| 57 | `dispersed_and_inverted_duplications_reach_haplotypes_and_truth` y `hand_written_duplication_cases_pass_the_external_gate` |
+| 58 | `structural::the_last_inserted_base_never_repeats_the_anchor`; de punta a punta, con divergencia 0,5 y duplicaciones cortas, `tests/external_gate.rs::heavily_diverged_short_duplications_pass_the_external_gate` |
+| 59 | `tests/structural.rs::divergence_reaches_the_inserted_sequence_and_is_counted`; la comprobación propia con huecos, `tests/external_gate.rs::hand_written_diverged_duplications_pass_the_own_check`, `symbolic_dispersed_inverted_and_diverged_duplications_pass_the_own_check` y su guarda, `the_own_check_with_gaps_still_judges_the_borders` |
+| 60 | `structural::a_tract_with_a_change_inside_is_dropped_and_the_others_shift`; de punta a punta, `tests/structural.rs::a_diverged_tract_of_an_added_repeat_does_not_stutter` (un solo cambio en el tracto, que conserva una tirada de 5 unidades; rehecha tras la revisión, que la vio sin poder fallar con divergencia 1) |
+| 61 | `tests/structural.rs::an_inverted_duplication_tract_stutters_with_the_complemented_motif`; el tracto copiado por una dispersa también tartamudea, `tests/structural.rs::a_dispersed_duplication_tract_stutters_in_the_reads` |
+| 62 | `structural::dispersed_and_inverted_duplications_fit_only_where_they_can` y `structural::the_list_reads_the_origin_and_the_orientation`; con el fichero y la línea, `tests/structural.rs::new_list_column_errors_name_the_file_and_line_and_leave_no_output` |
+| 63 | `structural::dispersed_and_inverted_duplications_fit_only_where_they_can`; de punta a punta, `symbolic_dispersed_inverted_and_diverged_duplications_pass_the_own_check` (lo encontró) |
+| 64 | `tests/external_gate.rs::an_insertion_before_an_inverted_origin_is_not_copied` |
+| 65 | `vcf::tests::a_fused_record_trimmed_past_a_structural_anchor_gives_no_star`, `vcf::tests::a_star_where_the_written_record_deletes_the_position` y `vcf::tests::surely_lost_bases_are_those_every_placement_deletes`; un microsatélite contraído sigue sin dar `*`, `vcf::tests::a_contracted_microsatellite_gives_no_star`; de punta a punta, la reproducción de la revisión, `tests/external_gate.rs::a_star_follows_the_written_record_not_the_supplied_site`; la regla en la comprobación propia, `tests/external_gate.rs::the_own_check_judges_stars_against_small_deletions` |
+
+Requisitos propios de la entrega 6b: identidad byte a byte con la entrega 6
+sin las tres cosas, `tests/structural.rs::without_the_new_duplications_the_output_is_that_of_entrega_6`
+(huellas tomadas con el programa de la entrega 6); recuento de la
+divergencia, `structural::divergence_counts_follow_the_rate_and_the_indel_fraction`
+(con jueces que no son los contadores) y, de punta a punta,
+`explicit_dispersed_inverted_and_diverged_duplications_pass_the_external_gate`;
+activar cada cosa no cambia lo demás,
+`tests/structural.rs::activating_the_new_duplications_changes_nothing_else`
+y `structural::dispersed_duplications_and_orientation_are_drawn_independently`;
+un flujo de divergencia por duplicación,
+`structural::each_duplication_has_its_own_divergence_stream`;
+configuración, `config::tests::the_divergence_and_orientation_keys_are_validated`;
+la dispersa como inserción con su origen,
+`structural::a_dispersed_duplication_is_an_insertion_with_its_origin`;
+reproducibilidad con 1 y 8 hilos, `tests/reproducibility.rs`.

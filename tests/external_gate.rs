@@ -18,7 +18,11 @@
 //!    `<DUP:TANDEM>` con su `CN`) y lo insertado por un `<INS>` como hueco de
 //!    `SVLEN` bases, tiene la longitud de su haplotipo y coincide con él en
 //!    todo lo demás, bordes incluidos. Con algún simbólico, `consensus` no
-//!    se ejecuta (solo admite `<DEL>`) y queda esta comprobación.
+//!    se ejecuta (solo admite `<DEL>`) y queda esta comprobación. Desde la
+//!    entrega 6b, con divergencia o duplicaciones invertidas, lo que añade un
+//!    `<DUP:TANDEM>` no está en la verdad (F1-EST-07): es un hueco de
+//!    longitud desconocida, y se comprueban los bordes de cada tramo entre
+//!    huecos.
 //!
 //! Las herramientas son jueces de prueba, nunca dependencias del simulador.
 //! Si faltan o no son la 1.24, la prueba falla: la integración continua las
@@ -279,9 +283,10 @@ fn reverse_complement(bases: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// Una copia reconstruida y la máscara de lo que no se sabe (lo insertado
-/// por un `<INS>`).
-type Rebuilt = (Vec<u8>, Vec<bool>);
+/// Una copia reconstruida, la máscara de lo que no se sabe (lo insertado
+/// por un `<INS>`) y dónde hay un hueco de longitud desconocida (lo que añade
+/// un `<DUP:TANDEM>` cuya divergencia u orientación la verdad no expresa).
+type Rebuilt = (Vec<u8>, Vec<bool>, Vec<usize>);
 
 /// **Reconstrucción propia** de la copia `copy` (base 1) de la muestra de la
 /// columna `column` en cada secuencia, desde los registros de la verdad y la
@@ -297,12 +302,16 @@ type Rebuilt = (Vec<u8>, Vec<bool>);
 /// además la regla de la verdad de que una copia sin la base nunca sale como
 /// referencia frente a las deleciones estructurales (`SVTYPE=DEL`): en un
 /// registro cuya posición borró una de la copia, la copia lleva `*`, nunca
-/// 0. Devuelve, por secuencia, la copia y la máscara de lo desconocido.
+/// 0. Con `opaque` (entrega 6b), lo que añade un `<DUP:TANDEM>` es un hueco
+/// de longitud desconocida: con divergencia o invertido, la verdad no lo
+/// expresa (F1-EST-07). Devuelve, por secuencia, la copia, la máscara de lo
+/// desconocido y los huecos.
 fn rebuild_copy(
     records: &[String],
     sequences: &BTreeMap<String, Vec<u8>>,
     column: usize,
     copy: usize,
+    opaque: bool,
 ) -> Result<BTreeMap<String, Rebuilt>, String> {
     struct State {
         out: Vec<u8>,
@@ -311,8 +320,13 @@ fn rebuild_copy(
         /// Duplicaciones simbólicas: inicio en la copia, fin del tramo en la
         /// referencia, fin del tramo en la copia (cuando se sabe) y copias.
         duplications: Vec<(usize, usize, Option<usize>, usize)>,
-        /// Lo que borraron las deleciones estructurales aplicadas.
+        /// Lo que borraron con seguridad las deleciones aplicadas:
+        /// estructurales y, desde la revisión de la entrega 6b, pequeñas.
         deleted: Vec<(usize, usize)>,
+        /// Lo que pudo borrar una deleción pequeña que no se sabe dónde va
+        /// (una de microsatélite, o un alelo que no es deleción pura):
+        /// ahí valen `*` y 0.
+        ambiguous: Vec<(usize, usize)>,
     }
     impl State {
         fn copy_reference(&mut self, bases: &[u8], to: usize) {
@@ -337,6 +351,7 @@ fn rebuild_copy(
                     cursor: 0,
                     duplications: Vec::new(),
                     deleted: Vec::new(),
+                    ambiguous: Vec::new(),
                 },
             )
         })
@@ -385,7 +400,22 @@ fn rebuild_copy(
                     "`*` outside a change applied to the copy: {record}"
                 ));
             }
+            let within =
+                |spans: &[(usize, usize)]| spans.iter().any(|(s, e)| (*s..*e).contains(&pos));
+            if !within(&state.deleted) && !within(&state.ambiguous) {
+                return Err(format!("`*` where the copy keeps the base: {record}"));
+            }
             continue;
+        }
+        if !info.contains_key("SVTYPE") && alternate.len() < reference.len() {
+            match surely_lost(reference, alternate) {
+                Some(lost) if !f[7].contains("RN=") => {
+                    if let (Some(first), Some(last)) = (lost.first(), lost.last()) {
+                        state.deleted.push((pos + first, pos + last + 1));
+                    }
+                }
+                _ => state.ambiguous.push((pos, pos + reference.len())),
+            }
         }
         let anchored = alternate[0] == b'<' || alternate[0] == reference[0];
         // Cambio anclado en la base de un SNP aplicado justo antes.
@@ -437,6 +467,12 @@ fn rebuild_copy(
         state.copy_reference(bases, bases.len());
         let mut duplications = state.duplications;
         duplications.sort_unstable_by_key(|dup| std::cmp::Reverse(dup.0));
+        if opaque {
+            let mut gaps: Vec<usize> = duplications.iter().map(|dup| dup.0).collect();
+            gaps.reverse();
+            rebuilt.insert(name, (state.out, state.unknown, gaps));
+            continue;
+        }
         for (start, _, end, copies) in duplications {
             let end = end.ok_or("a duplication without its end")?;
             let body = state.out[start..end].to_vec();
@@ -446,15 +482,90 @@ fn rebuild_copy(
                 state.unknown.splice(start..start, mask.iter().copied());
             }
         }
-        rebuilt.insert(name, (state.out, state.unknown));
+        rebuilt.insert(name, (state.out, state.unknown, Vec::new()));
     }
     Ok(rebuilt)
+}
+
+/// **Compara una copia reconstruida con su haplotipo**: sin huecos de
+/// longitud desconocida, misma longitud y las mismas bases salvo lo
+/// desconocido. Con huecos (entrega 6b), cada tramo entre ellos debe
+/// aparecer en orden: el primero al principio del haplotipo, el último al
+/// final y los de en medio en la primera posición en que encajan tras el
+/// anterior; así se comprueban los bordes de cada hueco.
+fn compare_rebuilt(haplotype: &[u8], rebuilt: &Rebuilt) -> Result<(), String> {
+    let (bases, unknown, gaps) = rebuilt;
+    let fits = |at: usize, from: usize, to: usize| {
+        at + (to - from) <= haplotype.len()
+            && (from..to).all(|i| unknown[i] || bases[i] == haplotype[at + i - from])
+    };
+    if gaps.is_empty() {
+        if haplotype.len() != bases.len() {
+            return Err(format!(
+                "length: {} rebuilt, {} in the haplotype",
+                bases.len(),
+                haplotype.len()
+            ));
+        }
+        return match (0..bases.len()).find(|&i| !unknown[i] && bases[i] != haplotype[i]) {
+            Some(i) => Err(format!("first difference at {i}")),
+            None => Ok(()),
+        };
+    }
+    let mut bounds = vec![0];
+    bounds.extend(gaps);
+    bounds.push(bases.len());
+    let pieces: Vec<(usize, usize)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
+    let (first, last) = (pieces[0], pieces[pieces.len() - 1]);
+    if !fits(0, first.0, first.1) {
+        return Err("the first piece is not at the start".to_owned());
+    }
+    let mut cursor = first.1 - first.0;
+    for &(from, to) in &pieces[1..pieces.len() - 1] {
+        let length = to - from;
+        let at = (cursor..=haplotype.len().saturating_sub(length))
+            .find(|&at| fits(at, from, to))
+            .ok_or_else(|| format!("the piece {from}..{to} is not after {cursor}"))?;
+        cursor = at + length;
+    }
+    let length = last.1 - last.0;
+    match haplotype.len().checked_sub(length) {
+        Some(at) if at >= cursor && fits(at, last.0, last.1) => Ok(()),
+        _ => Err("the last piece is not at the end".to_owned()),
+    }
+}
+
+/// **Lo que pierde con seguridad** una copia con el alelo `alternate` en un
+/// registro de `reference` (posiciones relativas a la `POS`): si el alelo
+/// es una deleción pura, lo que borran todas las colocaciones posibles del
+/// borrado dentro de `REF`, probándolas una a una; `None` si no es una
+/// deleción pura. Es el criterio del juez de la revisión de la entrega 6b,
+/// escrito aquí sin mirar el del programa.
+fn surely_lost(reference: &[u8], alternate: &[u8]) -> Option<Vec<usize>> {
+    let deleted = reference.len().checked_sub(alternate.len())?;
+    let mut sure: Option<Vec<usize>> = None;
+    for at in 0..=reference.len() - deleted {
+        if [&reference[..at], &reference[at + deleted..]].concat() == alternate {
+            let here: Vec<usize> = (at..at + deleted).collect();
+            sure = Some(match sure {
+                None => here,
+                Some(before) => before.into_iter().filter(|p| here.contains(p)).collect(),
+            });
+        }
+    }
+    sure
 }
 
 /// Las comprobaciones sobre una salida. Devuelve cuántos registros, cuántas
 /// comparaciones de haplotipo, cuántos registros de microsatélite, cuántos
 /// de ellos recortó `norm` y cuántas veces los reordenó.
 fn gate(out: &Path, ploidy: usize) -> GateCounts {
+    gate_with(out, ploidy, false)
+}
+
+/// [`gate`] con la comprobación propia en modo `opaque` (ver
+/// [`rebuild_copy`]).
+fn gate_with(out: &Path, ploidy: usize, opaque: bool) -> GateCounts {
     let truth = out.join("truth.vcf.gz");
     let reference = out.join("reference.fa");
     let truth_text = read_gz(&truth);
@@ -532,20 +643,12 @@ fn gate(out: &Path, ploidy: usize) -> GateCounts {
             &fs::read_to_string(out.join("haplotypes").join(format!("{sample}.fa"))).unwrap(),
         );
         for copy in 1..=ploidy {
-            let rebuilt = rebuild_copy(&records, &sequences, column, copy).unwrap();
-            for (sequence, (bases, unknown)) in &rebuilt {
+            let rebuilt = rebuild_copy(&records, &sequences, column, copy, opaque).unwrap();
+            for (sequence, copy_rebuilt) in &rebuilt {
                 let haplotype = haplotypes[&format!("{sample}#{copy}#{sequence}")].concat();
-                let haplotype = haplotype.as_bytes();
-                assert_eq!(
-                    haplotype.len(),
-                    bases.len(),
-                    "{sample} copy {copy} {sequence}: length"
-                );
-                let differs = (0..bases.len()).find(|&i| !unknown[i] && bases[i] != haplotype[i]);
-                assert_eq!(
-                    differs, None,
-                    "{sample} copy {copy} {sequence}: first difference"
-                );
+                if let Err(error) = compare_rebuilt(haplotype.as_bytes(), copy_rebuilt) {
+                    panic!("{sample} copy {copy} {sequence}: {error}");
+                }
             }
             if symbolic {
                 compared += rebuilt.len();
@@ -1420,12 +1523,12 @@ fn the_gate_rejects_a_star_before_the_copy_change() {
     };
     // Copia 1: borra 21..80 (ancla 20, base 1); copia 2: borra 51..120.
     let literal = [deletion(19, 60, "1|2"), deletion(49, 70, "2|1")];
-    let error = rebuild_copy(&literal, &sequences, 0, 2).unwrap_err();
+    let error = rebuild_copy(&literal, &sequences, 0, 2, false).unwrap_err();
     assert!(error.contains("outside a change"), "{error}");
     let written = [deletion(19, 60, "1|0"), deletion(49, 70, "2|1")];
-    let first = &rebuild_copy(&written, &sequences, 0, 1).unwrap()["c"].0;
+    let first = &rebuild_copy(&written, &sequences, 0, 1, false).unwrap()["c"].0;
     assert_eq!(first, &[&bases[..20], &bases[80..]].concat());
-    let second = &rebuild_copy(&written, &sequences, 0, 2).unwrap()["c"].0;
+    let second = &rebuild_copy(&written, &sequences, 0, 2, false).unwrap()["c"].0;
     assert_eq!(second, &[&bases[..50], &bases[120..]].concat());
 }
 
@@ -1689,14 +1792,14 @@ fn the_own_check_rejects_overlapping_applied_changes() {
     let snp = record(10, &base(10).to_string(), &other(10).to_string());
     // SNP y después una inserción anclada en la misma base: se admite.
     let insertion = record(10, &base(10).to_string(), &format!("{}GG", base(10)));
-    let rebuilt = &rebuild_copy(&[snp.clone(), insertion], &sequences, 0, 1).unwrap()["c"].0;
+    let rebuilt = &rebuild_copy(&[snp.clone(), insertion], &sequences, 0, 1, false).unwrap()["c"].0;
     let mut expected = bases[..10].to_vec();
     expected.extend_from_slice(format!("{}GG", other(10)).as_bytes());
     expected.extend_from_slice(&bases[11..]);
     assert_eq!(rebuilt, &expected);
     // SNP sobre SNP en la misma posición: no anclado, solape.
     let second = record(10, &base(10).to_string(), "N");
-    let error = rebuild_copy(&[snp, second], &sequences, 0, 1).unwrap_err();
+    let error = rebuild_copy(&[snp, second], &sequences, 0, 1, false).unwrap_err();
     assert!(error.contains("overlap"), "{error}");
     // Deleción de 11..14 y un cambio anclado en 12: dentro de lo borrado.
     let deletion = record(
@@ -1705,6 +1808,482 @@ fn the_own_check_rejects_overlapping_applied_changes() {
         &base(10).to_string(),
     );
     let inside = record(12, &base(12).to_string(), &format!("{}T", base(12)));
-    let error = rebuild_copy(&[deletion, inside], &sequences, 0, 1).unwrap_err();
+    let error = rebuild_copy(&[deletion, inside], &sequences, 0, 1, false).unwrap_err();
     assert!(error.contains("overlap"), "{error}");
+}
+
+/// **Las duplicaciones dispersas e invertidas escritas a mano** (entrega 6b,
+/// F1-EST-07) frente a `bcftools`: dispersa a otra secuencia, de tándem
+/// invertida con tres copias, dispersa invertida tras un SNP de su ancla y
+/// una de tándem de las de la entrega 6. Todas explícitas: `consensus`
+/// reconstruye cada copia y `norm` no cambia nada.
+#[test]
+fn hand_written_duplication_cases_pass_the_external_gate() {
+    check_versions();
+    let dir = workdir("gate_duplication_cases");
+    common::write_duplication_cases(&dir);
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts {
+        records, compared, ..
+    } = gate(&out, 2);
+    assert_eq!(compared, 2 * 2 * 2);
+    // Cuatro duplicaciones y los SNP de 1050, 2080, 540 y 3000.
+    assert_eq!(records, 8);
+}
+
+/// **Las mismas, con divergencia y dos simbólicas** (F1-EST-07): las
+/// explícitas llevan la divergencia en `ALT` y la reconstrucción propia las
+/// sigue base a base; de la de tándem simbólica solo se comprueban los
+/// bordes de lo añadido (la verdad no expresa su divergencia) y la dispersa
+/// simbólica es un hueco de `SVLEN` bases. `norm` no cambia nada.
+#[test]
+fn hand_written_diverged_duplications_pass_the_own_check() {
+    check_versions();
+    let dir = workdir("gate_duplication_divergence");
+    common::write_duplication_cases(&dir);
+    common::with_divergence(&dir);
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { compared, .. } = gate_with(&out, 2, true);
+    assert_eq!(compared, 2 * 2 * 2);
+}
+
+/// **La comprobación propia con huecos de longitud desconocida sigue
+/// juzgando los bordes** (entrega 6b): una copia con un hueco encaja con
+/// cualquier relleno del hueco, pero no si cambia una base justo antes o
+/// justo después de él, ni si falta el último tramo; con dos huecos, el
+/// tramo de en medio debe estar entre los dos, después del primero (no vale
+/// encontrarlo en lo que ya casó el primero), y el último tramo debe acabar
+/// el haplotipo (no vale que aparezca antes del final). Los dos últimos
+/// casos los añadió la revisión de la entrega 6b: sin ellos sobrevivían
+/// buscar el tramo de en medio desde el principio y no exigir el final.
+#[test]
+fn the_own_check_with_gaps_still_judges_the_borders() {
+    let rebuilt: Rebuilt = (b"AACCGGTTACGTTTGGCCAA".to_vec(), vec![false; 20], vec![8]);
+    let haplotype = b"AACCGGTTxxxxxACGTTTGGCCAA";
+    assert_eq!(compare_rebuilt(haplotype, &rebuilt), Ok(()));
+    assert_eq!(compare_rebuilt(b"AACCGGTTACGTTTGGCCAA", &rebuilt), Ok(()));
+    for wrong in [
+        b"AACCGGTAxxxxxACGTTTGGCCAA".as_slice(),
+        b"AACCGGTTxxxxxCCGTTTGGCCAA".as_slice(),
+        b"AACCGGTTxxxxxACGTTTGGCCA".as_slice(),
+        b"AACCGGT".as_slice(),
+    ] {
+        assert!(
+            compare_rebuilt(wrong, &rebuilt).is_err(),
+            "{}",
+            String::from_utf8_lossy(wrong)
+        );
+    }
+    let two: Rebuilt = (b"AAAACCCCGGGG".to_vec(), vec![false; 12], vec![4, 8]);
+    assert_eq!(compare_rebuilt(b"AAAAxCCCCyyGGGG", &two), Ok(()));
+    assert!(compare_rebuilt(b"AAAAxCCyyGGGG", &two).is_err());
+    assert!(compare_rebuilt(b"AAAAxGGGGyyCCCC", &two).is_err());
+    let repeated: Rebuilt = (b"AAAAAAAAGGGG".to_vec(), vec![false; 12], vec![4, 8]);
+    assert!(compare_rebuilt(b"AAAAGGGG", &repeated).is_err());
+    assert_eq!(compare_rebuilt(b"AAAAxAAAAGGGG", &repeated), Ok(()));
+    assert!(compare_rebuilt(b"AAAAxCCCCGGGGzz", &two).is_err());
+}
+
+/// El escenario sorteado de las duplicaciones de la entrega 6b: el de la
+/// entrega 6 con divergencia e invertidas en las de tándem y dispersas con
+/// divergencia, invertidas y origen hasta `dispersed_max`.
+fn duplication_scenario(
+    ploidy: usize,
+    max_length: usize,
+    duplication_max: usize,
+    dispersed_max: usize,
+) -> String {
+    structural_scenario(ploidy, max_length, duplication_max)
+        .replace(
+            "copies = 3\n",
+            "copies = 3\n        divergence = 0.02\n        divergence_indel_fraction = 0.3\n        \
+             inverted_fraction = 0.4\n",
+        )
+        .replace(
+            "[output]",
+            &format!(
+                "[structural.dispersed_duplications]\n        mean = 2.0\n        \
+                 max_length = {dispersed_max}\n        divergence = 0.02\n        \
+                 divergence_indel_fraction = 0.3\n        inverted_fraction = 0.4\n        \
+                 [output]"
+            ),
+        )
+}
+
+/// **Duplicaciones dispersas, invertidas y divergentes sorteadas entre
+/// variación densa**, diploides y triploides (F1-EST-07): todas explícitas,
+/// de modo que `consensus` reconstruye cada copia, y `norm` no cambia ningún
+/// registro. Con divergencia 0,02, la última base insertada casi nunca
+/// cambia: eso lo cubre
+/// [`heavily_diverged_short_duplications_pass_the_external_gate`]. El
+/// recuento de la divergencia se acerca a la tasa por lo añadido, medido en
+/// la verdad (`SVLEN × (CN − 1)` en las de tándem, el origen en las
+/// dispersas), y a la fracción de *indels* pedida.
+#[test]
+fn explicit_dispersed_inverted_and_diverged_duplications_pass_the_external_gate() {
+    check_versions();
+    for ploidy in [2, 3] {
+        let dir = workdir(&format!("gate_duplication_dense_{ploidy}"));
+        fs::write(
+            dir.join("config.toml"),
+            duplication_scenario(ploidy, 1000, 500, 1000),
+        )
+        .unwrap();
+        let out = dir.join("out");
+        run_ok(&dir.join("config.toml"), &out, 3);
+        let GateCounts {
+            records, compared, ..
+        } = gate(&out, ploidy);
+        assert!(records > 1000, "{records}");
+        assert_eq!(compared, 7 * ploidy * 2);
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        let structural = &scenario["counts"]["structural"];
+        assert_eq!(structural["vcf_symbolic_records"], 0, "{structural}");
+        for key in [
+            "dispersed_duplications",
+            "tandem_duplications",
+            "inverted_duplications",
+        ] {
+            assert!(
+                structural[key].as_u64().unwrap() > 10,
+                "{key}: {structural}"
+            );
+        }
+        let mut added = 0;
+        for record in vcf_records(&read_gz(&out.join("truth.vcf.gz"))) {
+            let f: Vec<&str> = record.split('\t').collect();
+            let info: BTreeMap<&str, &str> = f[7]
+                .split(';')
+                .filter_map(|field| field.split_once('='))
+                .collect();
+            let carriers = f[9..]
+                .iter()
+                .flat_map(|gt| gt.split('|'))
+                .filter(|allele| *allele == "1")
+                .count();
+            if info.get("SVTYPE") == Some(&"DUP") {
+                let length: usize = info["SVLEN"].split(',').next().unwrap().parse().unwrap();
+                let copies: usize = info["CN"].split(',').next().unwrap().parse().unwrap();
+                added += length * (copies - 1) * carriers;
+            } else if let Some(origin) = info.get("ORIGIN") {
+                let (from, to) = origin.split_once(':').unwrap().1.split_once('-').unwrap();
+                let length = to.parse::<usize>().unwrap() - from.parse::<usize>().unwrap() + 1;
+                added += length * carriers;
+            }
+        }
+        let changes = structural["divergence_base_changes"].as_u64().unwrap() as f64;
+        let indels = structural["divergence_indels"].as_u64().unwrap() as f64;
+        let expected = 0.02 * added as f64;
+        assert!(
+            ((changes + indels) - expected).abs() < 0.1 * expected,
+            "{} de {expected}",
+            changes + indels
+        );
+        let fraction = indels / (changes + indels);
+        assert!((fraction - 0.3).abs() < 0.06, "{fraction}");
+    }
+}
+
+/// **Duplicaciones dispersas, invertidas y divergentes simbólicas** (por
+/// encima de 1000 pb) mezcladas con explícitas (F1-EST-07): la comprobación
+/// propia (con lo añadido por un `<DUP:TANDEM>` como hueco de longitud
+/// desconocida y la dispersa simbólica como `<INS>` de `SVLEN` bases) y
+/// `norm`. `scenario.json` cuenta las simbólicas con divergencia, y las
+/// dispersas simbólicas llevan su origen.
+#[test]
+fn symbolic_dispersed_inverted_and_diverged_duplications_pass_the_own_check() {
+    check_versions();
+    let dir = workdir("gate_duplication_symbolic");
+    fs::write(
+        dir.join("config.toml"),
+        duplication_scenario(2, 3000, 1500, 3000),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts {
+        records, compared, ..
+    } = gate_with(&out, 2, true);
+    assert!(records > 1000, "{records}");
+    assert_eq!(compared, 7 * 2 * 2);
+    let text = read_gz(&out.join("truth.vcf.gz"));
+    let symbolic_dispersed = vcf_records(&text)
+        .iter()
+        .filter(|r| r.contains("\t<INS>") && r.contains("ORIGIN="))
+        .count();
+    assert!(symbolic_dispersed > 2, "{symbolic_dispersed}");
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let structural = &scenario["counts"]["structural"];
+    assert!(
+        structural["symbolic_duplications_with_divergence"]
+            .as_u64()
+            .unwrap()
+            > 5,
+        "{structural}"
+    );
+}
+
+/// **Una inserción de la copia justo delante del origen de una dispersa
+/// invertida no entra en lo copiado** (hallado al revisar la entrega 6b). La
+/// copia 1 de I1 inserta `GA` tras la 1000 y copia, invertido, el origen
+/// 1001..1080 tras la 2000 (una C). Si la inserción entrara en el cuerpo, lo
+/// insertado acabaría en la complementaria de su G, una C como el ancla, y
+/// `norm` alinearía el registro; sin ella, acaba en la complementaria de la
+/// A de 1001. `consensus` reconstruye las copias y `norm` no cambia nada.
+#[test]
+fn an_insertion_before_an_inverted_origin_is_not_copied() {
+    check_versions();
+    let dir = workdir("gate_duplication_origin_insertion");
+    let mut bases = random_bases(3000, 55);
+    bases[999] = b'T';
+    bases[1000] = b'A';
+    bases[1079] = b'G';
+    bases[1999] = b'C';
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">chr1\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("changes.tsv"),
+        "individual\tcopy\tcontig\tposition\tref\talt\nI1\t1\tchr1\t1000\tT\tTGA\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\tsource_contig\t\
+         source_position\torientation\n\
+         I1\t1\tchr1\t2000\tDISP\t80\t.\tchr1\t1001\t-\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            changes = "changes.tsv"
+            [[populations]]
+            id = "P"
+            individual_ids = ["I1", "I2"]
+            [structural]
+            list = "sv.tsv"
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { records, .. } = gate(&out, 2);
+    assert_eq!(records, 2);
+    let disp = vcf_records(&read_gz(&out.join("truth.vcf.gz")))
+        .into_iter()
+        .find(|r| r.contains("ORIGIN="))
+        .unwrap();
+    let alternate = disp.split('\t').nth(4).unwrap();
+    assert_eq!(alternate.len(), 81, "{disp}");
+    assert!(alternate.ends_with('T'), "{disp}");
+}
+
+/// **Un `*` solo donde la copia perdió la base según el registro escrito**
+/// (hallazgo grave de la revisión de la entrega 6b, su reproducción `rep1`).
+/// La forma 2 trae `350 CC>C` sin normalizar sobre `T C C` (349..351): la
+/// verdad lo escribe `349 TC>T`, que borra la 350. Una inserción de la
+/// copia 1 de I1 tras la 351 (que anula su deleción) tiene su registro en
+/// la 351, que las copias de la deleción conservan: llevan 0. Antes
+/// llevaban `*` (se decidía con la 351 que borraba el sitio sin normalizar)
+/// y `consensus` escribía el asterisco en la secuencia. La comprobación
+/// propia exige ahora que un `*` caiga en una base que la copia perdió con
+/// seguridad.
+#[test]
+fn a_star_follows_the_written_record_not_the_supplied_site() {
+    check_versions();
+    let dir = workdir("gate_star_written_record");
+    let mut bases = random_bases(2000, 61);
+    bases[347] = b'A';
+    bases[348] = b'T';
+    bases[349] = b'C';
+    bases[350] = b'C';
+    bases[351] = b'A';
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">s0\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("gt.vcf"),
+        "##fileformat=VCFv4.2\n##contig=<ID=s0,length=2000>\n\
+         ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n\
+         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tI1\tI2\n\
+         s0\t350\t.\tCC\tC\t.\tPASS\t.\tGT\t1|1\t1|0\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\n\
+         I1\t1\ts0\t351\tINS\t60\t.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        r#"
+        seed = "00000000000000000000000000000000000000000000000000000000000000aa"
+        [reference]
+        fasta = "ref.fa"
+        [snvs]
+        genotypes = "gt.vcf"
+        [[populations]]
+        id = "P"
+        individual_ids = ["I1", "I2"]
+        [structural]
+        list = "sv.tsv"
+        [output]
+        haplotypes = true
+        "#,
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    gate(&out, 2);
+    let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    assert_eq!(
+        records[0], "s0\t349\t.\tTC\tT\t.\tPASS\t.\tGT\t0|1\t1|0",
+        "{records:#?}"
+    );
+    let insertion: Vec<&str> = records[1].split('\t').collect();
+    assert_eq!(insertion[1], "351");
+    assert!(!insertion[4].contains('*'), "{}", records[1]);
+    assert_eq!((insertion[9], insertion[10]), ("1|0", "0|0"));
+}
+
+/// **La guarda de la comprobación propia**: un `*` en un registro cuya
+/// `POS` la copia no perdió con seguridad se rechaza aunque caiga dentro de
+/// un cambio aplicado (`5 TCC>TC` borra una de las dos C, no se sabe cuál:
+/// la 7 puede seguir ahí), y una copia que perdió con seguridad la `POS` por
+/// una deleción pequeña no puede llevar 0 en él (`5 TCC>T` borra la 6 y la
+/// 7).
+#[test]
+fn the_own_check_judges_stars_against_small_deletions() {
+    let bases = b"AAAATCCAGGGG".to_vec();
+    let mut sequences = BTreeMap::new();
+    sequences.insert("c".to_owned(), bases);
+    let small = |reference: &str, alternate: &str, gt: &str| {
+        format!("c\t5\t.\t{reference}\t{alternate}\t.\tPASS\t.\tGT\t{gt}")
+    };
+    let insertion =
+        |gt: &str| format!("c\t7\t.\tC\tCAAAT,*\t.\tPASS\tSVTYPE=INS;SVLEN=4,.\tGT\t{gt}");
+    let kept = [small("TCC", "TC", "1|0"), insertion("2|1")];
+    let error = rebuild_copy(&kept, &sequences, 0, 1, false).unwrap_err();
+    assert!(error.contains("keeps the base"), "{error}");
+    let fine = [small("TCC", "TC", "1|0"), insertion("0|1")];
+    assert!(rebuild_copy(&fine, &sequences, 0, 1, false).is_ok());
+    let lost = [small("TCC", "T", "1|0"), insertion("0|1")];
+    let error = rebuild_copy(&lost, &sequences, 0, 1, false).unwrap_err();
+    assert!(error.contains("shows the reference"), "{error}");
+    let starred = [small("TCC", "T", "1|0"), insertion("2|1")];
+    assert!(rebuild_copy(&starred, &sequences, 0, 1, false).is_ok());
+}
+
+/// **Duplicaciones cortas con divergencia alta** (F1-EST-07, caso límite 58,
+/// a petición de la revisión de la entrega 6b): de 50 a 80 pb, en tándem de
+/// 3 copias y dispersas, la mitad invertidas, con divergencia 0,5 y un 30 %
+/// de *indels*. La última base insertada cambia en muchas de ellas (se
+/// cuenta abajo, contra el cuerpo de la copia), y aun así `norm` no cambia
+/// ningún registro y `consensus` reconstruye cada copia: el cambio de base
+/// en ella evita el ancla y ninguna deleción se la lleva.
+#[test]
+fn heavily_diverged_short_duplications_pass_the_external_gate() {
+    check_versions();
+    let dir = workdir("gate_duplication_heavy");
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            sequences = [{{ id = "c1", length = 30000 }}, {{ id = "c2", length = 4000 }}]
+            [snvs]
+            snp_density = 0.005
+            indel_density = 0.001
+            [[populations]]
+            id = "P"
+            size = 6
+            frequencies = {{ model = "uniform", min = 0.1, max = 0.5 }}
+            [structural.tandem_duplications]
+            mean = 4.0
+            min_length = 50
+            max_length = 80
+            copies = 3
+            divergence = 0.5
+            divergence_indel_fraction = 0.3
+            inverted_fraction = 0.5
+            [structural.dispersed_duplications]
+            mean = 4.0
+            min_length = 50
+            max_length = 80
+            divergence = 0.5
+            divergence_indel_fraction = 0.3
+            inverted_fraction = 0.5
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts { compared, .. } = gate(&out, 2);
+    assert_eq!(compared, 6 * 2 * 2);
+    // Cuántas duplicaciones acaban lo insertado en otra base que la que
+    // daría el cuerpo de la referencia (la última, o la complementaria de la
+    // primera si es invertida; así lo pide la divergencia: los SNP de la
+    // matriz en esa base se anulan).
+    let sequences = reference_sequences(&out.join("reference.fa"));
+    let complement = |base: u8| match base {
+        b'A' => b'T',
+        b'C' => b'G',
+        b'G' => b'C',
+        _ => b'A',
+    };
+    let (mut duplications, mut changed) = (0, 0);
+    for record in vcf_records(&read_gz(&out.join("truth.vcf.gz"))) {
+        let f: Vec<&str> = record.split('\t').collect();
+        let info: BTreeMap<&str, &str> = f[7]
+            .split(';')
+            .filter_map(|field| field.split_once('='))
+            .collect();
+        let (seq, from, to) = match (info.get("SVTYPE"), info.get("ORIGIN")) {
+            (_, Some(origin)) => {
+                let (contig, span) = origin.split_once(':').unwrap();
+                let (a, b) = span.split_once('-').unwrap();
+                (
+                    contig,
+                    a.parse::<usize>().unwrap(),
+                    b.parse::<usize>().unwrap(),
+                )
+            }
+            (Some(&"DUP"), None) => {
+                let pos: usize = f[1].parse().unwrap();
+                let length: usize = info["SVLEN"].split(',').next().unwrap().parse().unwrap();
+                (f[0], pos + 1, pos + length)
+            }
+            _ => continue,
+        };
+        let bases = &sequences[seq];
+        let last = *f[4].split(',').next().unwrap().as_bytes().last().unwrap();
+        duplications += 1;
+        if last != bases[to - 1] && last != complement(bases[from - 1]) {
+            changed += 1;
+        }
+    }
+    assert!(duplications > 30, "{duplications}");
+    assert!(changed > 5, "{changed} de {duplications}");
 }

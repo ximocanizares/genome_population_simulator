@@ -1,14 +1,20 @@
 //! Cambios estructurales por individuo y copia (entrega 6), de punta a punta:
 //! los casos límite 51 a 54 sobre el escenario escrito a mano de
 //! [`common::write_structural_cases`], las lecturas que cruzan los puntos de
-//! ruptura y la independencia del azar.
+//! ruptura y la independencia del azar. Desde la entrega 6b (F1-EST-07), las
+//! duplicaciones dispersas, invertidas y divergentes, sobre
+//! [`common::write_duplication_cases`], y la identidad con la entrega 6 sin
+//! ellas.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
 
-use common::{fasta_records, read_gz, run_ok, vcf_records, workdir, write_structural_cases};
+use common::{
+    SEED, fasta_records, read_gz, run_ok, snp_base, tree, vcf_records, workdir,
+    write_duplication_cases, write_structural_cases,
+};
 
 fn reverse_complement(bases: &[u8]) -> Vec<u8> {
     bases
@@ -424,4 +430,827 @@ fn tracts_added_by_structurals_stutter_in_the_reads() {
     let in_inversion = count("I2", "2", &inverted, usize::MAX);
     assert!(in_duplicate > 5, "{in_duplicate}");
     assert!(in_inversion > 3, "{in_inversion}");
+}
+
+/// Los haplotipos de un FASTA, por «individuo#copia#secuencia».
+fn haplotypes_by_sequence(text: &str) -> BTreeMap<String, Vec<u8>> {
+    fasta_records(text)
+        .into_iter()
+        .map(|(name, lines)| (name, lines.concat().into_bytes()))
+        .collect()
+}
+
+/// Los haplotipos de los dos individuos de una salida.
+fn all_haplotypes(out: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    for individual in ["I1", "I2"] {
+        all.extend(haplotypes_by_sequence(
+            &fs::read_to_string(out.join(format!("haplotypes/{individual}.fa"))).unwrap(),
+        ));
+    }
+    all
+}
+
+/// Los campos de los registros estructurales que empiezan en `contig:pos`.
+fn structural_records(records: &[String], contig: &str, pos: usize) -> Vec<Vec<String>> {
+    records
+        .iter()
+        .map(|line| line.split('\t').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|f| f[0] == contig && f[1] == pos.to_string() && f[7].contains("SVTYPE"))
+        .collect()
+}
+
+/// **Duplicaciones dispersas e invertidas escritas a mano** (entrega 6b,
+/// F1-EST-07), sin divergencia: los haplotipos, construidos aquí desde la
+/// referencia, y los registros de la verdad (la dispersa, inserción en su
+/// destino con `ORIGIN`; la invertida, con lo invertido en `ALT`), con los
+/// SNP de cada copia copiados o anulados como manda el lado que da la
+/// última base insertada.
+#[test]
+fn dispersed_and_inverted_duplications_reach_haplotypes_and_truth() {
+    let dir = workdir("duplication_cases");
+    let (chr1, chr2) = write_duplication_cases(&dir);
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let haplotypes = all_haplotypes(&out);
+    let with_snps = |bases: &[u8], positions: &[usize]| {
+        let mut copy = bases.to_vec();
+        for &position in positions {
+            copy[position - 1] = snp_base(bases, position);
+        }
+        copy
+    };
+    // I1 copia 1: el origen 1001..1100 con su SNP de 1050 (el de 1100,
+    // anulado), tras la 500 de chr2.
+    let source = with_snps(&chr1, &[1050])[1000..1100].to_vec();
+    assert_eq!(haplotypes["I1#1#chr1"], with_snps(&chr1, &[1050]));
+    assert_eq!(
+        haplotypes["I1#1#chr2"],
+        [&chr2[..500], &source, &chr2[500..]].concat()
+    );
+    // I1 copia 2: dos repeticiones invertidas delante del cuerpo, con el SNP
+    // de 2080 (el de 2001, anulado).
+    let body = with_snps(&chr1, &[2080])[2000..2080].to_vec();
+    let inverted = common::reverse_complement(&body);
+    assert_eq!(
+        haplotypes["I1#2#chr1"],
+        [&chr1[..2000], &inverted, &inverted, &body, &chr1[2080..]].concat()
+    );
+    assert_eq!(haplotypes["I1#2#chr2"], chr2);
+    // I2 copia 1: el origen 501..580 con su SNP de 540 (el de 501, anulado),
+    // invertido, tras el SNP del ancla 3000.
+    let own = with_snps(&chr1, &[540, 3000]);
+    let origin = common::reverse_complement(&own[500..580]);
+    assert_eq!(
+        haplotypes["I2#1#chr1"],
+        [&own[..3000], &origin, &own[3000..]].concat()
+    );
+    let tandem = &chr2[1200..1260];
+    assert_eq!(
+        haplotypes["I2#2#chr2"],
+        [&chr2[..1200], tandem, tandem, &chr2[1260..]].concat()
+    );
+    assert_eq!(haplotypes["I2#2#chr1"], chr1);
+
+    let text = read_gz(&out.join("truth.vcf.gz"));
+    assert!(text.contains("##INFO=<ID=ORIGIN,Number=1,Type=String,"));
+    let records = vcf_records(&text);
+    let text_of = |bases: &[u8]| String::from_utf8_lossy(bases).into_owned();
+    let expected = [
+        (
+            "chr2",
+            500,
+            format!("A{}", text_of(&source)),
+            "SVTYPE=INS;SVLEN=100;ORIGIN=chr1:1001-1100",
+            "1|0",
+            "0|0",
+        ),
+        (
+            "chr1",
+            2000,
+            format!("C{}{}", text_of(&inverted), text_of(&inverted)),
+            "SVTYPE=DUP;SVLEN=80;CN=3",
+            "0|1",
+            "0|0",
+        ),
+        (
+            "chr1",
+            3000,
+            format!("C{}", text_of(&origin)),
+            "SVTYPE=INS;SVLEN=80;ORIGIN=chr1:501-580",
+            "0|0",
+            "1|0",
+        ),
+        (
+            "chr2",
+            1200,
+            format!("A{}", text_of(tandem)),
+            "SVTYPE=DUP;SVLEN=60;CN=2",
+            "0|0",
+            "0|1",
+        ),
+    ];
+    for (contig, pos, alternate, info, i1, i2) in expected {
+        let found = structural_records(&records, contig, pos);
+        assert_eq!(found.len(), 1, "{contig}:{pos}");
+        let f = &found[0];
+        assert_eq!(
+            (f[4].as_str(), f[7].as_str(), f[9].as_str(), f[10].as_str()),
+            (alternate.as_str(), info, i1, i2),
+            "{contig}:{pos}"
+        );
+    }
+    // Los SNP anulados no salen (eran de una sola copia); el del ancla de la
+    // dispersa invertida va delante de su registro.
+    for position in ["1100", "2001", "501"] {
+        assert!(
+            !records
+                .iter()
+                .any(|r| r.starts_with(&format!("chr1\t{position}\t"))),
+            "{position}"
+        );
+    }
+    let at_3000: Vec<&String> = records
+        .iter()
+        .filter(|r| r.starts_with("chr1\t3000\t"))
+        .collect();
+    assert_eq!(at_3000.len(), 2);
+    assert!(!at_3000[0].contains("SVTYPE") && at_3000[1].contains("SVTYPE=INS"));
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let structural = &scenario["counts"]["structural"];
+    assert_eq!(structural["dispersed_duplications"], 2, "{structural}");
+    assert_eq!(structural["tandem_duplications"], 2, "{structural}");
+    assert_eq!(structural["inverted_duplications"], 2, "{structural}");
+    assert_eq!(structural["small_alleles_cancelled"], 3, "{structural}");
+    assert_eq!(structural["divergence_base_changes"], 0, "{structural}");
+}
+
+/// **La divergencia llega a lo insertado y se cuenta** (F1-EST-07). En las
+/// explícitas, va dentro de `ALT`, que coincide con el haplotipo y ya no es
+/// el cuerpo; en las simbólicas, solo la recoge el FASTA de haplotipos: los
+/// bordes son los de la referencia y lo añadido no es la copia del cuerpo;
+/// `SVLEN` de la dispersa simbólica es lo que mide lo insertado en su
+/// haplotipo, y `scenario.json` cuenta las dos simbólicas con divergencia.
+/// La copia original del cuerpo no cambia (la divergencia es de las
+/// repeticiones añadidas).
+#[test]
+fn divergence_reaches_the_inserted_sequence_and_is_counted() {
+    let dir = workdir("duplication_divergence");
+    let (chr1, chr2) = write_duplication_cases(&dir);
+    common::with_divergence(&dir);
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let haplotypes = all_haplotypes(&out);
+    let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    // Explícita: la dispersa de I1 copia 1 en chr2.
+    let disp = &structural_records(&records, "chr2", 500)[0];
+    let inserted = &disp[4].as_bytes()[1..];
+    let i1_1_chr2 = &haplotypes["I1#1#chr2"];
+    assert_eq!(i1_1_chr2.len(), 2000 + inserted.len());
+    assert_eq!(&i1_1_chr2[500..500 + inserted.len()], inserted);
+    let mut source = chr1[1000..1100].to_vec();
+    source[49] = snp_base(&chr1, 1050);
+    assert_ne!(inserted, source.as_slice(), "la divergencia cambió algo");
+    assert!(disp[7].contains(&format!("SVLEN={}", inserted.len())));
+    // Explícita: la de tándem invertida de I1 copia 2. El cuerpo original
+    // sigue tal cual tras lo añadido.
+    let dup = &structural_records(&records, "chr1", 2000)[0];
+    let added = &dup[4].as_bytes()[1..];
+    let mut body = chr1[2000..2080].to_vec();
+    body[79] = snp_base(&chr1, 2080);
+    let inverted = common::reverse_complement(&body);
+    assert_ne!(added, [inverted.clone(), inverted].concat().as_slice());
+    let i1_2 = &haplotypes["I1#2#chr1"];
+    assert_eq!(i1_2, &[&chr1[..2000], added, &body, &chr1[2080..]].concat());
+    // Simbólica de tándem: bordes de la referencia (con el SNP de 1050 de la
+    // copia delante) y lo añadido, que no es el cuerpo dos veces.
+    let i1_1_chr1 = &haplotypes["I1#1#chr1"];
+    let mut prefix = chr1[..1500].to_vec();
+    prefix[1049] = snp_base(&chr1, 1050);
+    assert_eq!(&i1_1_chr1[..1500], prefix.as_slice());
+    let tail = &chr1[1500..];
+    assert!(i1_1_chr1.ends_with(tail));
+    let symbolic = &i1_1_chr1[1500..i1_1_chr1.len() - tail.len()];
+    let body = &chr1[1500..2020];
+    assert_ne!(symbolic, [body, body].concat().as_slice());
+    assert!(symbolic.len().abs_diff(1040) < 60, "{}", symbolic.len());
+    let differences = symbolic
+        .iter()
+        .zip(body.repeat(2))
+        .filter(|(a, b)| **a != *b)
+        .count();
+    assert!(differences > 0);
+    let record = &structural_records(&records, "chr1", 1500)[0];
+    assert_eq!(record[4], "<DUP:TANDEM>");
+    // Simbólica dispersa: `SVLEN` es lo que mide lo insertado.
+    let i2_2_chr2 = &haplotypes["I2#2#chr2"];
+    assert_eq!(&i2_2_chr2[..300], &chr2[..300]);
+    let length = i2_2_chr2.len() - 2000 - 60;
+    let record = &structural_records(&records, "chr2", 300)[0];
+    assert_eq!(record[4], "<INS>");
+    assert_eq!(
+        record[7],
+        format!("SVTYPE=INS;SVLEN={length};END=300;ORIGIN=chr1:1201-2300")
+    );
+    assert_ne!(&i2_2_chr2[300..300 + length], &chr1[1200..2300]);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let structural = &scenario["counts"]["structural"];
+    assert_eq!(
+        structural["symbolic_duplications_with_divergence"], 2,
+        "{structural}"
+    );
+    let changes = structural["divergence_base_changes"].as_u64().unwrap()
+        + structural["divergence_indels"].as_u64().unwrap();
+    // 0,05 × (100 + 80 × 2 + 80 + 60 + 520 × 2 + 1100) ≈ 127.
+    assert!((80..180).contains(&changes), "{structural}");
+}
+
+/// Escribe el escenario de los casos 51 a 54 con lecturas sin errores y
+/// tartamudeo de tasa 1 y solo pasos de −1 (como en
+/// [`tracts_added_by_structurals_stutter_in_the_reads`]), con la lista en las
+/// columnas de la entrega 6b, la orientación dada para la duplicación de la
+/// copia 2 de I1, las líneas de lista `extra` y la sección de duplicaciones
+/// en tándem dada.
+fn stutter_scenario(
+    name: &str,
+    orientation: &str,
+    tandem: &str,
+    extra: &str,
+) -> std::path::PathBuf {
+    let dir = workdir(name);
+    write_structural_cases(&dir);
+    let list = fs::read_to_string(dir.join("sv.tsv")).unwrap();
+    let mut lines = list.lines();
+    let mut rewritten = format!(
+        "{}\tsource_contig\tsource_position\torientation\n",
+        lines.next().unwrap()
+    );
+    for line in lines {
+        let last = if line.contains("\tDUP\t") {
+            orientation
+        } else {
+            "."
+        };
+        rewritten.push_str(&format!("{line}\t.\t.\t{last}\n"));
+    }
+    rewritten.push_str(extra);
+    fs::write(dir.join("sv.tsv"), rewritten).unwrap();
+    let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        config.replace(
+            "[output]",
+            &format!(
+                "{tandem}[reads]\ncoverage = 200\nerrors = false\nread_length = 60\n\
+                 insert_mean = 150\ninsert_sd = 10\ninsert_min = 120\ninsert_max = 180\n\
+                 [reads.stutter]\nstep_weights = [0.0, 0.0, 1.0, 0.0]\n\
+                 rates = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]\n[output]"
+            ),
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    out
+}
+
+/// **Un tracto de una repetición añadida con un cambio dentro no tartamudea**
+/// (F1-EST-07, caso límite 60). La copia 2 de I1 triplica un cuerpo con un
+/// `(CAG)×8` con divergencia 0,01 sin *indels*: con esta semilla, la primera
+/// repetición añadida recibe un solo cambio de base, dentro del tracto, que
+/// conserva una tirada pura de 5 `CAG` (tartamudearía si se colocara), y la
+/// segunda ninguno. Con tartamudeo de tasa 1 y lecturas sin errores, toda
+/// lectura que cubre el tracto cambiado (2471..2494 del haplotipo, base 1)
+/// sin llegar al intacto es un trozo exacto del haplotipo; las que cubren el
+/// intacto (2551..2574), no siempre: ese sí tartamudea.
+#[test]
+fn a_diverged_tract_of_an_added_repeat_does_not_stutter() {
+    let out = stutter_scenario(
+        "duplication_stutter_diverged",
+        "+",
+        "[structural.tandem_duplications]\nmean = 0.0\ndivergence = 0.01\n\
+         divergence_indel_fraction = 0.0\n",
+        "",
+    );
+    let i1 = haplotypes(&fs::read_to_string(out.join("haplotypes/I1.fa")).unwrap());
+    let hap = &i1["I1#2"];
+    // Lo añadido empieza en la 2460 del haplotipo (base 0: 2500 − 40 de la
+    // deleción de 2001..2040) y cada repetición mide 80; el tracto va a 10
+    // bases de su inicio.
+    let (changed, intact) = ((2470, 2494), (2550, 2574));
+    let pure = b"CAG".repeat(8);
+    let differences = hap[changed.0..changed.1]
+        .iter()
+        .zip(&pure)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differences, 1);
+    assert!(
+        hap[changed.0..changed.1]
+            .windows(15)
+            .any(|w| w == b"CAG".repeat(5).as_slice()),
+        "le queda una tirada de 5 unidades"
+    );
+    assert_eq!(&hap[intact.0..intact.1], pure.as_slice());
+    let (mut exact, mut inexact, mut control) = (0, 0, 0);
+    for name in ["R1", "R2"] {
+        let text = read_gz(&out.join(format!("reads/I1_{name}.fastq.gz")));
+        let lines: Vec<&str> = text.lines().collect();
+        for record in lines.chunks(4) {
+            let fields: Vec<&str> = record[0].split(':').collect();
+            if fields[1] != "2" {
+                continue;
+            }
+            let field = if name == "R1" { 3 } else { 5 };
+            // El nombre da el inicio en base 1.
+            let start = fields[field].parse::<usize>().unwrap() - 1;
+            let read = record[1].as_bytes();
+            let end = start + read.len();
+            let slice = &hap[start..end];
+            let same = read == slice || common::reverse_complement(read) == slice;
+            if start <= changed.0 && end >= changed.1 && end <= intact.0 {
+                if same {
+                    exact += 1;
+                } else {
+                    inexact += 1;
+                }
+            }
+            if start >= changed.1 && start <= intact.0 && end >= intact.1 && end <= 2620 && !same {
+                control += 1;
+            }
+        }
+    }
+    assert!(exact > 20, "{exact}");
+    assert_eq!(inexact, 0);
+    assert!(control > 5, "{control}");
+}
+
+/// **Un tracto de una duplicación invertida tartamudea con el motivo
+/// complementado** (F1-EST-07). La copia 2 de I1 triplica, invertido, un
+/// cuerpo con un `(CAG)×8`: las dos repeticiones añadidas lo llevan como
+/// `(CTG)×8` (en 2507..2530 y 2587..2610 del haplotipo, base 1). Con tasa 1
+/// y solo pasos de −1, las lecturas que empiezan antes de la 2541 solo
+/// pueden ver la primera, y la muestran como `(CTG)×7` con sus bordes; leído
+/// con el motivo sin complementar, el tracto no tendría tirada pura y no
+/// tartamudearía.
+#[test]
+fn an_inverted_duplication_tract_stutters_with_the_complemented_motif() {
+    let out = stutter_scenario("duplication_stutter_inverted", "-", "", "");
+    let i1 = haplotypes(&fs::read_to_string(out.join("haplotypes/I1.fa")).unwrap());
+    let hap = &i1["I1#2"];
+    assert_eq!(&hap[2506..2530], b"CTG".repeat(8).as_slice());
+    assert_eq!(&hap[2586..2610], b"CTG".repeat(8).as_slice());
+    let mut needle = hap[2496..2506].to_vec();
+    needle.extend(b"CTG".repeat(7));
+    needle.extend_from_slice(&hap[2530..2540]);
+    let mut found = 0;
+    for (mate, field) in [("R1", 3), ("R2", 5)] {
+        let text = read_gz(&out.join(format!("reads/I1_{mate}.fastq.gz")));
+        let lines: Vec<&str> = text.lines().collect();
+        for record in lines.chunks(4) {
+            let name: Vec<&str> = record[0].split(':').collect();
+            let start: usize = name[field].parse().unwrap();
+            if name[1] != "2" || start > 2540 {
+                continue;
+            }
+            let read = record[1].as_bytes();
+            let reverse = common::reverse_complement(&needle);
+            if read
+                .windows(needle.len())
+                .any(|w| w == needle.as_slice() || w == reverse.as_slice())
+            {
+                found += 1;
+            }
+        }
+    }
+    assert!(found > 5, "{found}");
+}
+
+/// **Un tracto del origen de una duplicación dispersa tartamudea también en
+/// su destino** (el tartamudeo alcanza a todo tracto del haplotipo, decidido
+/// el 10/11/2026, y F1-EST-07). La copia 1 de I2 copia `chr1:2505-2560`, con
+/// el `(CAG)×8` de 2511..2534, tras la 3700: en su haplotipo, con la deleción
+/// de 3001..3100 delante, el tracto copiado queda en 3607..3630 (base 1). Con
+/// tasa 1 y solo pasos de −1, las lecturas muestran `(CAG)×7` con los bordes
+/// del destino (cuatro bases de la referencia antes de lo insertado).
+#[test]
+fn a_dispersed_duplication_tract_stutters_in_the_reads() {
+    let out = stutter_scenario(
+        "duplication_stutter_dispersed",
+        "+",
+        "",
+        "I2\t1\tchr1\t3700\tDISP\t56\t.\tchr1\t2505\t+\n",
+    );
+    let i2 = haplotypes(&fs::read_to_string(out.join("haplotypes/I2.fa")).unwrap());
+    let hap = &i2["I2#1"];
+    assert_eq!(&hap[3606..3630], b"CAG".repeat(8).as_slice());
+    let mut needle = hap[3596..3606].to_vec();
+    needle.extend(b"CAG".repeat(7));
+    needle.extend_from_slice(&hap[3630..3640]);
+    let reverse = common::reverse_complement(&needle);
+    let mut found = 0;
+    for mate in ["R1", "R2"] {
+        let text = read_gz(&out.join(format!("reads/I2_{mate}.fastq.gz")));
+        let lines: Vec<&str> = text.lines().collect();
+        for record in lines.chunks(4) {
+            if record[0].split(':').nth(1) != Some("1") {
+                continue;
+            }
+            let read = record[1].as_bytes();
+            if read
+                .windows(needle.len())
+                .any(|w| w == needle.as_slice() || w == reverse.as_slice())
+            {
+                found += 1;
+            }
+        }
+    }
+    assert!(found > 5, "{found}");
+}
+
+/// Los individuos que llevan algún alelo alternativo en los registros de
+/// `records` que cumplen `select`.
+fn carriers(
+    records: &[String],
+    samples: &[&str],
+    select: impl Fn(&[&str]) -> bool,
+) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    for record in records {
+        let f: Vec<&str> = record.split('\t').collect();
+        if !select(&f) {
+            continue;
+        }
+        for (column, sample) in samples.iter().enumerate() {
+            if f[9 + column].split('|').any(|allele| allele != "0") {
+                found.insert((*sample).to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// **Activar la divergencia, las invertidas o las dispersas no cambia el
+/// resto del escenario** (F1-EST-07). Sobre un escenario sorteado con las
+/// cuatro clases de la entrega 6:
+///
+/// - con divergencia en las de tándem, la verdad es la misma salvo el `ALT`
+///   de sus registros, y los haplotipos de quien no lleva ninguna, iguales;
+/// - con la mitad invertidas, los registros de las demás clases son los
+///   mismos, y los haplotipos de quien no lleva ninguna de tándem en
+///   ninguna de las dos salidas, iguales;
+/// - con dispersas, los registros estructurales de las demás clases son los
+///   mismos, y los haplotipos de quien no lleva ninguna dispersa, iguales.
+///
+/// Muere si la divergencia, la orientación o la dispersa gastan azar de
+/// otro flujo.
+#[test]
+fn activating_the_new_duplications_changes_nothing_else() {
+    let dir = workdir("duplication_independence");
+    let base = format!(
+        r#"
+        seed = "{SEED}"
+        [reference]
+        sequences = [{{ id = "c1", length = 30000 }}, {{ id = "c2", length = 5000 }}]
+        [snvs]
+        snp_density = 0.01
+        indel_density = 0.002
+        [[populations]]
+        id = "P"
+        size = 8
+        frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+        [structural.deletions]
+        mean = 1.0
+        max_length = 400
+        [structural.insertions]
+        mean = 1.0
+        max_length = 400
+        [structural.tandem_duplications]
+        mean = 1.0
+        max_length = 300
+        [structural.inversions]
+        mean = 1.0
+        max_length = 400
+        [output]
+        haplotypes = true
+        "#
+    );
+    let variants = [
+        ("base", base.clone()),
+        (
+            "divergence",
+            base.replace("max_length = 300", "max_length = 300\ndivergence = 0.05"),
+        ),
+        (
+            "inverted",
+            base.replace(
+                "max_length = 300",
+                "max_length = 300\ninverted_fraction = 0.5",
+            ),
+        ),
+        (
+            "dispersed",
+            base.replace(
+                "[output]",
+                "[structural.dispersed_duplications]\nmean = 1.0\nmax_length = 400\n[output]",
+            ),
+        ),
+    ];
+    let mut outputs = BTreeMap::new();
+    for (name, config) in variants {
+        let path = dir.join(format!("{name}.toml"));
+        fs::write(&path, config).unwrap();
+        let out = dir.join(name);
+        run_ok(&path, &out, 2);
+        let files = tree(&out);
+        let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+        outputs.insert(name, (files, records));
+    }
+    let samples: Vec<String> = (1..=8).map(|i| format!("P_{i}")).collect();
+    let samples: Vec<&str> = samples.iter().map(String::as_str).collect();
+    let (base_files, base_records) = &outputs["base"];
+    let svtype = |f: &[&str], kind: &str| f[7].contains(&format!("SVTYPE={kind}"));
+    let is_dispersed = |f: &[&str]| f[7].contains("ORIGIN=");
+    let same_haplotypes = |files: &BTreeMap<std::path::PathBuf, Vec<u8>>,
+                           except: &std::collections::BTreeSet<String>| {
+        let mut compared = 0;
+        for sample in &samples {
+            if except.contains(*sample) {
+                continue;
+            }
+            let path = std::path::PathBuf::from(format!("haplotypes/{sample}.fa"));
+            assert!(files[&path] == base_files[&path], "{sample}");
+            compared += 1;
+        }
+        compared
+    };
+    for (name, (files, _)) in &outputs {
+        assert!(
+            files[std::path::Path::new("reference.fa")]
+                == base_files[std::path::Path::new("reference.fa")],
+            "{name}"
+        );
+    }
+    // Divergencia: la misma verdad salvo el ALT de las de tándem.
+    let (files, records) = &outputs["divergence"];
+    let masked = |records: &[String]| -> Vec<String> {
+        records
+            .iter()
+            .map(|r| {
+                let mut f: Vec<&str> = r.split('\t').collect();
+                if f[7].contains("SVTYPE=DUP") {
+                    f[4] = "?";
+                }
+                f.join("\t")
+            })
+            .collect()
+    };
+    assert_eq!(masked(records), masked(base_records));
+    assert_ne!(records, base_records, "la divergencia cambió algo");
+    let with_duplication = carriers(base_records, &samples, |f| svtype(f, "DUP"));
+    assert!(same_haplotypes(files, &with_duplication) > 0);
+    // Invertidas: los registros de las demás clases, iguales.
+    let others = |records: &[String]| -> Vec<String> {
+        records
+            .iter()
+            .filter(|r| {
+                let f: Vec<&str> = r.split('\t').collect();
+                f[7].contains("SVTYPE=") && !svtype(&f, "DUP")
+            })
+            .cloned()
+            .collect()
+    };
+    let (files, records) = &outputs["inverted"];
+    assert!(!others(base_records).is_empty());
+    assert_eq!(others(records), others(base_records));
+    assert_ne!(records, base_records, "la orientación cambió algo");
+    let mut with_duplication = carriers(base_records, &samples, |f| svtype(f, "DUP"));
+    with_duplication.extend(carriers(records, &samples, |f| svtype(f, "DUP")));
+    assert!(same_haplotypes(files, &with_duplication) > 0);
+    // Dispersas: los registros estructurales de las demás clases, iguales.
+    let not_dispersed = |records: &[String]| -> Vec<String> {
+        records
+            .iter()
+            .filter(|r| {
+                let f: Vec<&str> = r.split('\t').collect();
+                f[7].contains("SVTYPE=") && !is_dispersed(&f)
+            })
+            .cloned()
+            .collect()
+    };
+    let (files, records) = &outputs["dispersed"];
+    assert_eq!(not_dispersed(records), not_dispersed(base_records));
+    let with_dispersed = carriers(records, &samples, |f| is_dispersed(f));
+    assert!(!with_dispersed.is_empty());
+    assert!(same_haplotypes(files, &with_dispersed) > 0);
+}
+
+/// Un error en las columnas nuevas de la lista (entrega 6b) sale con el
+/// fichero y la línea, y no deja salida.
+#[test]
+fn new_list_column_errors_name_the_file_and_line_and_leave_no_output() {
+    let dir = workdir("duplication_errors");
+    write_duplication_cases(&dir);
+    for (from, to, expected) in [
+        (
+            "I2\t1\tchr1\t3000\tDISP\t80\t.\tchr1\t501\t-",
+            "I2\t1\tchr1\t3000\tDISP\t80\t.\tchr1\t501\tx",
+            "sv.tsv: línea 4 de la lista de estructurales: orientación «x» inválida",
+        ),
+        (
+            "I1\t2\tchr1\t2000\tDUP\t80\t3\t.\t.\t-",
+            "I1\t2\tchr1\t2000\tDUP\t80\t3\tchr1\t1\t-",
+            "sv.tsv: línea 3 de la lista de estructurales: source_contig y source_position",
+        ),
+        (
+            "I1\t1\tchr2\t500\tDISP\t100\t.\tchr1\t1001\t+",
+            "I1\t1\tchr2\t500\tDISP\t100\t.\tchr1\t3950\t+",
+            "sv.tsv: línea 2 de la lista de estructurales: el origen (chr1, desde la base 3950",
+        ),
+    ] {
+        let list = fs::read_to_string(dir.join("sv.tsv")).unwrap();
+        assert!(list.contains(from), "{from}");
+        fs::write(dir.join("bad.tsv"), list.replace(from, to)).unwrap();
+        let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+        fs::write(
+            dir.join("bad.toml"),
+            config.replace("\"sv.tsv\"", "\"bad.tsv\""),
+        )
+        .unwrap();
+        let out = dir.join("out");
+        let result = common::gps(&[
+            "run",
+            dir.join("bad.toml").to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr).replace("bad.tsv", "sv.tsv");
+        assert!(error.contains(expected), "{error}");
+        assert!(!out.exists());
+    }
+}
+
+/// FNV-1a de 64 bits: una huella sin dependencias para congelar salidas.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// El escenario sorteado de `tests/reproducibility.rs` tal como era en la
+/// entrega 6: las cuatro clases de entonces, explícitas y simbólicas, con
+/// lecturas, tartamudeo y PCR.
+const ENTREGA_6_SCENARIO: &str = r#"
+[reference]
+sequences = [{ id = "chr1", length = 30000 }, { id = "chr2", length = 4000 }]
+[snvs]
+snps = 300
+indels = 60
+[[populations]]
+id = "A"
+size = 7
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+[[populations]]
+id = "B"
+size = 4
+inbreeding = 0.2
+frequencies = { model = "human_1000g_approx" }
+[microsatellites]
+mean_steps = 2.0
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 1000
+mean_extra_copies = 3.0
+[[microsatellites.planted]]
+motif = "AG"
+per_mb = 600
+mean_extra_copies = 4.0
+[reads]
+coverage = 4
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+[reads.pcr]
+duplicate_fraction = 0.3
+cycles = 12
+efficiency = 0.8
+gc_curve = [[0.0, 0.6], [0.5, 1.0], [1.0, 0.6]]
+homopolymer_pcr_fold = 10.0
+[structural.deletions]
+mean = 1.0
+max_length = 1500
+[structural.insertions]
+mean = 0.5
+[structural.tandem_duplications]
+mean = 0.5
+max_length = 400
+copies = 3
+[structural.inversions]
+mean = 0.5
+[output]
+haplotypes = true
+"#;
+
+/// Las huellas FNV-1a de cada salida (salvo `scenario.json`) de los dos
+/// escenarios de [`without_the_new_duplications_the_output_is_that_of_entrega_6`],
+/// tomadas con el programa de la entrega 6 (commit `aefc3a0`) el 10/11/2026.
+const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
+    ("cases", "haplotypes/I1.fa", 0xa2719bcdfb08194b),
+    ("cases", "haplotypes/I2.fa", 0x2046ea835bef7373),
+    ("cases", "reads/I1_R1.fastq.gz", 0xaa87bf1d2ed741ca),
+    ("cases", "reads/I1_R2.fastq.gz", 0x8d475a2dc68b8278),
+    ("cases", "reads/I2_R1.fastq.gz", 0x69f60fe57bb3f8d3),
+    ("cases", "reads/I2_R2.fastq.gz", 0x2af005045a936989),
+    ("cases", "reference.fa", 0x8cee85bab8161071),
+    ("cases", "truth.vcf.gz", 0x56adae532bc1ef63),
+    ("cases", "truth.vcf.gz.tbi", 0x23939e225900cb26),
+    ("drawn", "haplotypes/A_1.fa", 0x42cf1161203e4e9d),
+    ("drawn", "haplotypes/A_2.fa", 0xc43b59115f75848d),
+    ("drawn", "haplotypes/A_3.fa", 0xd4ef3a70764d5e25),
+    ("drawn", "haplotypes/A_4.fa", 0x44e975ee91d8d9eb),
+    ("drawn", "haplotypes/A_5.fa", 0x834b0cc1c723c6ac),
+    ("drawn", "haplotypes/A_6.fa", 0xd2bbde34c4529ec4),
+    ("drawn", "haplotypes/A_7.fa", 0x2158085829e9917b),
+    ("drawn", "haplotypes/B_1.fa", 0x8f3746c2d1970dd3),
+    ("drawn", "haplotypes/B_2.fa", 0x17593014376e719e),
+    ("drawn", "haplotypes/B_3.fa", 0x8e089500888c252e),
+    ("drawn", "haplotypes/B_4.fa", 0x53c44491671e27a7),
+    ("drawn", "reads/A_1_R1.fastq.gz", 0xe2308ebda04c3a09),
+    ("drawn", "reads/A_1_R2.fastq.gz", 0x5b8bbb8898105241),
+    ("drawn", "reads/A_2_R1.fastq.gz", 0x4839ccd28af563ca),
+    ("drawn", "reads/A_2_R2.fastq.gz", 0xfbb967f0b5473684),
+    ("drawn", "reads/A_3_R1.fastq.gz", 0x13f543cdcb5c2e53),
+    ("drawn", "reads/A_3_R2.fastq.gz", 0x00113b36a3b7437d),
+    ("drawn", "reads/A_4_R1.fastq.gz", 0x280cebb5a2ff2076),
+    ("drawn", "reads/A_4_R2.fastq.gz", 0xf0443b92f7f92323),
+    ("drawn", "reads/A_5_R1.fastq.gz", 0xf865eafd8bd75db6),
+    ("drawn", "reads/A_5_R2.fastq.gz", 0x3e2ea0a7fb33fa8f),
+    ("drawn", "reads/A_6_R1.fastq.gz", 0x0a7fe92cd5d59c83),
+    ("drawn", "reads/A_6_R2.fastq.gz", 0xb88173b9d3e9105f),
+    ("drawn", "reads/A_7_R1.fastq.gz", 0x3b135e1a2672b243),
+    ("drawn", "reads/A_7_R2.fastq.gz", 0xefdabcc0884e5cfc),
+    ("drawn", "reads/B_1_R1.fastq.gz", 0x80c5f2449cd8db1f),
+    ("drawn", "reads/B_1_R2.fastq.gz", 0x14632d740f6cd1f3),
+    ("drawn", "reads/B_2_R1.fastq.gz", 0x640220886e67027d),
+    ("drawn", "reads/B_2_R2.fastq.gz", 0x87e4f827eca2b528),
+    ("drawn", "reads/B_3_R1.fastq.gz", 0x2207a6a2dc612301),
+    ("drawn", "reads/B_3_R2.fastq.gz", 0xe181ed03f0a69360),
+    ("drawn", "reads/B_4_R1.fastq.gz", 0x8a03408efaf2c568),
+    ("drawn", "reads/B_4_R2.fastq.gz", 0xb21554486602a251),
+    ("drawn", "reference.fa", 0x4fb5ccffcd0ea6e7),
+    ("drawn", "truth.vcf.gz", 0x32ca07fbf7e95f60),
+    ("drawn", "truth.vcf.gz.tbi", 0x7288e952fd9dacd5),
+];
+
+/// **Sin divergencia, sin dispersas y sin invertidas, la salida es la de la
+/// entrega 6 byte a byte** (F1-EST-07, «sin ella, todo sale como en E6»).
+/// Dos escenarios: el escrito a mano de los casos 51 a 54 (en la lista de la
+/// entrega 6, de 7 columnas) con lecturas y tartamudeo, que lleva una
+/// duplicación con un microsatélite en su cuerpo, y el sorteado de la
+/// entrega 6 con las cuatro clases. Cada fichero, salvo `scenario.json`
+/// (que puede ganar claves nuevas), tiene la huella que daba el programa de
+/// la entrega 6. Muere ante cualquier cambio de esas salidas: si un cambio
+/// futuro las mueve a propósito, esta tabla se renueva con él.
+#[test]
+fn without_the_new_duplications_the_output_is_that_of_entrega_6() {
+    let dir = workdir("entrega_6_identity");
+    let cases = dir.join("cases");
+    fs::create_dir(&cases).unwrap();
+    write_structural_cases(&cases);
+    let config = fs::read_to_string(cases.join("config.toml")).unwrap();
+    fs::write(
+        cases.join("config.toml"),
+        config.replace(
+            "[output]",
+            "[reads]\ncoverage = 8\n[reads.stutter]\nstep_weights = [0.05, 0.15, 0.6, 0.2]\n\
+             rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]\n[output]",
+        ),
+    )
+    .unwrap();
+    let drawn = dir.join("drawn");
+    fs::create_dir(&drawn).unwrap();
+    fs::write(
+        drawn.join("config.toml"),
+        format!("seed = \"{SEED}\"\n{ENTREGA_6_SCENARIO}"),
+    )
+    .unwrap();
+    let mut digests = Vec::new();
+    for (name, input) in [("cases", &cases), ("drawn", &drawn)] {
+        let out = input.join("out");
+        run_ok(&input.join("config.toml"), &out, 2);
+        for (path, bytes) in tree(&out) {
+            if path != std::path::Path::new("scenario.json") {
+                digests.push((name, path.to_string_lossy().into_owned(), fnv1a(&bytes)));
+            }
+        }
+    }
+    digests.sort();
+    let expected: Vec<(&str, String, u64)> = ENTREGA_6_DIGESTS
+        .iter()
+        .map(|(name, path, digest)| (*name, (*path).to_owned(), *digest))
+        .collect();
+    assert_eq!(digests, expected);
 }

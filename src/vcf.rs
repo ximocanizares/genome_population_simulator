@@ -52,7 +52,10 @@
 //! base aunque pierda la cola: `bcftools consensus` 1.24 solo se salta un `*`
 //! cuando el registro empieza dentro de un cambio que ya aplicó a la copia.
 //! En un registro de microsatélite, el `*` lleva `RN=0` y nada en `RUS`,
-//! `RUL`, `RUC` ni `RB`; en uno estructural, `.` en `SVLEN` y `CN`.
+//! `RUL`, `RUC` ni `RB`; en uno estructural, `.` en `SVLEN` y `CN`. La
+//! duplicación dispersa (F1-EST-07) es una inserción en su destino con
+//! `ORIGIN=contig:inicio-fin` (base 1, inclusivo), declarado en la cabecera
+//! solo si hay alguna.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -221,6 +224,12 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                  ##ALT=<ID=INV,Description=\"Inversion\">\n",
             );
         }
+        if sv_records.iter().any(|record| record.origin.is_some()) {
+            header.push_str(
+                "##INFO=<ID=ORIGIN,Number=1,Type=String,Description=\"Source region copied by a \
+                 dispersed duplication: contig:start-end, 1-based and inclusive\">\n",
+            );
+        }
         header.push_str("##FILTER=<ID=PASS,Description=\"All filters passed\">\n");
         header.push_str(
             "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased genotype, one allele \
@@ -267,15 +276,6 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             .collect();
         if carriers.is_empty() {
             return Ok(());
-        }
-        if !self.sv_records.is_empty() {
-            for (copy, site) in &carriers {
-                let site = &self.matrix.sites[*site as usize];
-                let (start, end, bases) = site.edit();
-                if bases.len() < end - start {
-                    self.mark_lost(site.seq, start + bases.len(), end, *copy);
-                }
-            }
         }
         let mut realized: Vec<u32> = carriers.iter().map(|(_, site)| *site).collect();
         realized.sort_unstable();
@@ -335,7 +335,10 @@ impl<'a, W: Write> TruthWriter<'a, W> {
 
     /// Anota que la copia `copy` perdió las bases `[start, end)` de `seq`
     /// por una deleción pequeña suya: lleva `*` en los registros estructurales
-    /// que empiezan ahí.
+    /// que empiezan ahí. Lo decide el registro que se escribe
+    /// ([`surely_lost`]), no el sitio de la matriz: el registro fundido y
+    /// normalizado puede colocar la deleción en otro sitio (hallazgo grave de
+    /// la revisión de la entrega 6b).
     fn mark_lost(&mut self, seq: usize, start: usize, end: usize, copy: u32) {
         let first = self
             .sv_records
@@ -594,6 +597,17 @@ impl<'a, W: Write> TruthWriter<'a, W> {
 
     fn write(&mut self, built: &Built) -> Result<(), String> {
         self.flush_structural_before(built.group.seq, built.pos)?;
+        // Un registro de microsatélite no da `*` (qué unidad se pierde es
+        // ambiguo, F1-VER-04).
+        if !self.sv_records.is_empty() && built.info.is_none() {
+            for (copy, allele) in &built.alleles {
+                let alternate = &built.alternates[*allele as usize - 1];
+                let (start, end) = surely_lost(&built.reference, alternate);
+                if start < end {
+                    self.mark_lost(built.group.seq, built.pos + start, built.pos + end, *copy);
+                }
+            }
+        }
         let sequence = &self.reference.sequences[built.group.seq];
         self.line.clear();
         self.line.extend_from_slice(sequence.id.as_bytes());
@@ -729,6 +743,14 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         if let Some(copies) = record.copy_number {
             info.push_str(&format!(";CN={copies}{missing}"));
         }
+        if let Some((seq, first, last)) = record.origin {
+            info.push_str(&format!(
+                ";ORIGIN={}:{}-{}",
+                self.reference.sequences[seq].id,
+                first + 1,
+                last + 1
+            ));
+        }
         line.extend_from_slice(b"\t.\tPASS\t");
         line.extend_from_slice(info.as_bytes());
         line.extend_from_slice(b"\tGT");
@@ -759,6 +781,40 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         }
         Ok(())
     }
+}
+
+/// **Las bases que pierde con seguridad** una copia con el alelo `alternate`
+/// en un registro de `reference`, como tramo `[inicio, fin)` relativo a la
+/// `POS` (vacío si ninguna). Solo una deleción pura pierde bases: un alelo
+/// que se obtiene de `REF` borrando `n` bases seguidas. Si el borrado puede ir
+/// en varios sitios (en una tirada), las colocaciones posibles son seguidas,
+/// de la de más a la izquierda (`REF` y `ALT` comparten el sufijo más
+/// largo) a la de más a la derecha (comparten el prefijo más largo), y solo
+/// se pierde con seguridad lo que borran todas: en `TTG>TG`, nada (la `T`
+/// borrada puede ser cualquiera de las dos y la copia conserva la base de la
+/// `POS`); en `TTTATG>G`, las cinco primeras, también la de la `POS`.
+fn surely_lost(reference: &[u8], alternate: &[u8]) -> (usize, usize) {
+    if alternate.len() >= reference.len() {
+        return (0, 0);
+    }
+    let deleted = reference.len() - alternate.len();
+    let prefix = reference
+        .iter()
+        .zip(alternate)
+        .take_while(|(r, a)| r == a)
+        .count();
+    let suffix = reference
+        .iter()
+        .rev()
+        .zip(alternate.iter().rev())
+        .take_while(|(r, a)| r == a)
+        .count();
+    if prefix + suffix < alternate.len() {
+        return (0, 0);
+    }
+    let rightmost = prefix.min(alternate.len());
+    let leftmost = alternate.len() - suffix.min(alternate.len());
+    (rightmost, (leftmost + deleted).max(rightmost))
 }
 
 fn push_number(line: &mut Vec<u8>, value: u32) {
@@ -1178,5 +1234,211 @@ pub(crate) mod tests {
             normalize(b"AAC", 0, vec![b"AA".to_vec(), b"A".to_vec()]),
             (0, vec![b"AA".to_vec(), b"A".to_vec()])
         );
+    }
+
+    /// **Lo que pierde con seguridad un alelo del registro escrito**: en
+    /// `TTG>TG` nada (la T borrada puede ser cualquiera); en `TTG>T`, la `TG`;
+    /// en `TTTATG>G`, también la base de la `POS`; en `CTGCAT>GCAT`, la `CT`;
+    /// un alelo que no es deleción pura (`ACGT>AG`), una inserción o un SNP,
+    /// nada. Muere si se toma la colocación de más a la izquierda (`TTG>TG`
+    /// perdería la `POS`) o la de más a la derecha.
+    #[test]
+    fn surely_lost_bases_are_those_every_placement_deletes() {
+        // `None`: no pierde nada con seguridad.
+        for (reference, alternate, expected) in [
+            ("TTG", "TG", None),
+            ("TTG", "T", Some((1, 3))),
+            ("TTTATG", "G", Some((0, 5))),
+            ("CTGCAT", "GCAT", Some((0, 2))),
+            ("ACCCG", "ACG", Some((2, 3))),
+            ("ACGT", "AG", None),
+            ("A", "AT", None),
+            ("A", "C", None),
+        ] {
+            let (start, end) = surely_lost(reference.as_bytes(), alternate.as_bytes());
+            let lost = (start < end).then_some((start, end));
+            assert_eq!(lost, expected, "{reference}>{alternate}");
+        }
+    }
+
+    /// **Un `*` según el registro escrito, no según el sitio** (hallazgo
+    /// grave de la revisión de la entrega 6b). Sobre `G A C T T G C A`, la
+    /// copia 0 lleva `3 CT>C` (borra la primera T) y la copia 1 `4 TTG>T`;
+    /// se funden y el recorte del prefijo común deja el registro en la 4,
+    /// `TTG>T,TG`, donde el alelo de la copia 0 borra una de las dos T sin que
+    /// se sepa cuál. La copia 2 inserta tras la 4: su registro estructural va
+    /// en la 4, que la copia 0 puede conservar: lleva 0. Antes llevaba `*`,
+    /// decidido con la T que borraba el sitio de la matriz.
+    #[test]
+    fn a_fused_record_trimmed_past_a_structural_anchor_gives_no_star() {
+        use crate::structural::{Class, Inserted, Plan, Structural};
+        let bases = b"GACTTGCAGGTACCA";
+        let reference = reference_of(bases);
+        let sites = vec![site(3, "CT", "C", 0.3), site(4, "TTG", "T", 0.3)];
+        let matrix = build(sites, &reference, false).unwrap();
+        assert_eq!(matrix.loci.len(), 1);
+        let insertion = Structural {
+            class: Class::Insertion,
+            seq: 0,
+            anchor: 3,
+            length: 50,
+            copies: 1,
+            inserted: b"A".repeat(50),
+            copy: 2,
+            inverted: false,
+            source: None,
+        };
+        let plan = Plan::new(vec![insertion], &matrix, &[], &reference);
+        let sv_records = plan.records(&reference, &[Inserted::FromReference]);
+        let samples = vec!["S0".to_owned(), "S1".to_owned(), "S2".to_owned()];
+        let mut writer = TruthWriter::with_structural(
+            Vec::new(),
+            &matrix,
+            &[],
+            &reference,
+            &samples,
+            1,
+            Some(&plan),
+            sv_records,
+        )
+        .unwrap();
+        writer.push_locus(0, &[1, 2, 0]).unwrap();
+        let (out, _) = writer.finish().unwrap();
+        let lines: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split('\t').skip(1).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert_eq!(lines[0], "4 . TTG T,TG . PASS . GT 2 1 0");
+        let fields: Vec<&str> = lines[1].split(' ').collect();
+        assert_eq!(fields[0], "4");
+        assert!(!fields[3].contains('*'), "{}", lines[1]);
+        assert_eq!(&fields[8..], ["0", "0", "1"]);
+    }
+
+    /// **Y al revés: `*` donde el registro escrito borra la `POS`** (el otro
+    /// sentido del mismo hallazgo, y la deuda «`*` o 0 dentro de una
+    /// repetición»). La copia 0 lleva un `4 CC>C` sin normalizar (como puede
+    /// traerlo la forma 2) sobre `T C C A`: el sitio borra la 5, pero la verdad
+    /// lo escribe `3 TC>T`, que borra la 4. La copia 1 inserta tras la 4: la
+    /// copia 0 perdió esa base según el registro y lleva `*`. Antes llevaba 0.
+    #[test]
+    fn a_star_where_the_written_record_deletes_the_position() {
+        use crate::structural::{Class, Inserted, Plan, Structural};
+        let bases = b"GATCCAGGTACCAGT";
+        let reference = reference_of(bases);
+        let matrix = build(vec![site(4, "CC", "C", 0.3)], &reference, false).unwrap();
+        let insertion = Structural {
+            class: Class::Insertion,
+            seq: 0,
+            anchor: 3,
+            length: 50,
+            copies: 1,
+            inserted: b"A".repeat(50),
+            copy: 1,
+            inverted: false,
+            source: None,
+        };
+        let plan = Plan::new(vec![insertion], &matrix, &[], &reference);
+        let sv_records = plan.records(&reference, &[Inserted::FromReference]);
+        let samples = vec!["S0".to_owned(), "S1".to_owned()];
+        let mut writer = TruthWriter::with_structural(
+            Vec::new(),
+            &matrix,
+            &[],
+            &reference,
+            &samples,
+            1,
+            Some(&plan),
+            sv_records,
+        )
+        .unwrap();
+        writer.push_locus(0, &[1, 0]).unwrap();
+        let (out, _) = writer.finish().unwrap();
+        let lines: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split('\t').skip(1).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(lines[0], "3 . TC T . PASS . GT 1 0");
+        let fields: Vec<&str> = lines[1].split(' ').collect();
+        assert_eq!(fields[0], "4");
+        assert!(fields[3].ends_with(",*"), "{}", lines[1]);
+        assert_eq!(&fields[8..], ["2", "1"]);
+    }
+
+    /// **Un microsatélite contraído no da `*`** (F1-VER-04), ni aunque la
+    /// contracción sea tan grande que se sepa qué bases borra: la copia 0
+    /// lleva el `(CA)×10` de 6..25 (base 1) contraído a una unidad, que borra
+    /// con seguridad 8..23, y la copia 1 inserta tras la 16. En el registro de
+    /// la inserción la copia 0 lleva 0. Muere si las bases perdidas se toman
+    /// también de los registros de microsatélite.
+    #[test]
+    fn a_contracted_microsatellite_gives_no_star() {
+        use crate::detection::Tract;
+        use crate::matrix::{Draw, Matrix};
+        use crate::microsatellite::Microsatellite;
+        use crate::structural::{Class, Inserted, Plan, Structural};
+        let mut bases = b"GTAGT".to_vec();
+        bases.extend(b"CA".repeat(10));
+        bases.extend_from_slice(b"TTGACCGTA");
+        let reference = reference_of(&bases);
+        let matrix = Matrix {
+            sites: Vec::new(),
+            loci: Vec::new(),
+            dropped_all_zero: 0,
+        };
+        let repeats = [Microsatellite {
+            tract: Tract {
+                seq: 0,
+                start: 5,
+                end: 25,
+                motif: b"CA".to_vec(),
+            },
+            id: "r".to_owned(),
+            alleles: vec![bases[5..25].to_vec(), b"CA".to_vec()],
+            draw: Draw::Fixed(Vec::new()),
+        }];
+        let insertion = Structural {
+            class: Class::Insertion,
+            seq: 0,
+            anchor: 15,
+            length: 50,
+            copies: 1,
+            inserted: b"A".repeat(50),
+            copy: 1,
+            inverted: false,
+            source: None,
+        };
+        let plan = Plan::new(vec![insertion], &matrix, &[], &reference);
+        let sv_records = plan.records(&reference, &[Inserted::FromReference]);
+        let samples = vec!["S0".to_owned(), "S1".to_owned()];
+        let mut writer = TruthWriter::with_structural(
+            Vec::new(),
+            &matrix,
+            &repeats,
+            &reference,
+            &samples,
+            1,
+            Some(&plan),
+            sv_records,
+        )
+        .unwrap();
+        writer.push_repeat(0, &[1, 0]).unwrap();
+        let (out, _) = writer.finish().unwrap();
+        let lines: Vec<Vec<String>> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split('\t').map(str::to_owned).collect())
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert_eq!((lines[0][1].as_str(), lines[0][4].as_str()), ("5", "TCA"));
+        assert_eq!(lines[1][1], "16");
+        assert!(!lines[1][4].contains('*'), "{:?}", lines[1]);
+        assert_eq!((lines[1][9].as_str(), lines[1][10].as_str()), ("0", "1"));
     }
 }
