@@ -157,6 +157,19 @@ Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`. Los
 | 88 | El segundo trozo sale de otra copia y de otra secuencia, y nunca solapa ni toca el primero en la misma copia |
 | 89 | Una copia con una deleción grande: el segundo trozo no se elige dentro de lo borrado ni lee fuera de la copia |
 
+## Salto de índice y contaminación (pruebas en la entrega 7c; del planteamiento)
+
+Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`.
+
+| # | Caso |
+|---|---|
+| 90 | Salto de índice con un solo individuo: error de configuración; con tasa 1, ninguna pareja se queda en su fichero y no hay cadenas (ninguna salta dos veces) |
+| 91 | La suma de parejas de todos los ficheros con salto es la de sin salto; una pareja saltada conserva el nombre de su donante |
+| 92 | Salto de índice con PCR: los duplicados de una familia pueden acabar en ficheros distintos y el campo de familia no cambia |
+| 93 | Contaminación con un individuo único en su población: error de configuración claro; con fracción 1, todas las parejas del receptor son de otros |
+| 94 | Bytes idénticos de salto y contaminación con 1 y con 8 hilos y entre `gps run` y `gps batch` |
+| 95 | Quimera y salto juntos: una pareja quimérica que salta lleva en el nombre sus dos orígenes |
+
 ## Dónde está la prueba de cada caso de la entrega 2
 
 Añadido por el implementador de la entrega 2 (9 de noviembre de 2026). Las
@@ -433,3 +446,51 @@ realizada frente a la pedida, `reads::tests::realized_chimera_fraction_with_a_fi
 reproducibilidad con 1 y 8 hilos,
 `tests/chimeras.rs::chimeras_give_identical_bytes_with_one_and_eight_threads`;
 configuración, `config::tests::the_chimera_section_is_validated`.
+
+## Dónde está la prueba de cada caso de la entrega 7c
+
+Añadido por el implementador de la entrega 7c (12 de noviembre de 2026,
+salto de índice y contaminación, F1-LEC-09). Las pruebas de punta a punta
+están en `tests/hopping_contamination.rs`; las del reparto, en
+`src/exchange.rs`. El juez de las de punta a punta es la salida sin los
+fenómenos con la misma semilla, leída aparte.
+
+| # | Prueba |
+|---|---|
+| 90 | `tests/hopping_contamination.rs::with_rate_one_no_pair_stays_and_none_hops_twice` (tasa 1: ningún fichero tiene parejas propias, cada pareja está una sola vez y es la que el donante escribe sin salto; con un individuo, error y ninguna salida) y `config::tests::the_exchange_sections_are_validated` (solo con la sección activa); que el destino nunca es el propio individuo y es uniforme entre los demás, `exchange::tests::a_hop_never_goes_to_its_own_individual_and_is_uniform_among_the_others` |
+| 91 | `tests/hopping_contamination.rs::hopping_conserves_every_pair_and_moves_it_unchanged` (el multiconjunto de todas las parejas, con nombre, bases y calidades, es el de sin salto; las que se quedan, en su orden; las recibidas, en orden de donante y de pareja) |
+| 92 | La misma prueba: hay familias (mismo donante y mismo campo de familia) en ficheros distintos, con el campo intacto porque cada pareja es idéntica a la de sin salto |
+| 93 | `tests/hopping_contamination.rs::with_fraction_one_every_pair_comes_from_others_of_the_population` (fracción 1: ninguna pareja propia y todas de la misma población; una población de un individuo, error que la nombra y ninguna salida), `config::tests::the_exchange_sections_are_validated` y `exchange::tests::a_fixed_fraction_of_one_replaces_every_own_pair` |
+| 94 | `tests/hopping_contamination.rs::hopping_and_contamination_give_identical_bytes_with_one_and_eight_threads` (con PCR y quimeras); entre `gps run` y `gps batch`, `tests/batch.rs::a_batch_is_reproducible_and_matches_gps_run`, cuya plantilla lleva los dos fenómenos desde esta entrega (también la reanudación y el directorio por intento, con todas las pruebas del lote) |
+| 95 | `tests/hopping_contamination.rs::hopping_conserves_every_pair_and_moves_it_unchanged` (una pareja recibida con el campo de segundo trozo, idéntica a la del donante sin salto) |
+
+Requisitos propios de la entrega 7c: identidad byte a byte con la entrega 7b
+sin los fenómenos, con tasa 0 y con `max = 0`, `scenario.json` incluido,
+`tests/hopping_contamination.rs::without_hopping_or_contamination_or_at_zero_the_output_is_that_of_entrega_7b`
+(huellas tomadas con el programa de la entrega 7b; con PCR, tartamudeo y
+quimeras); la contaminación, solo de la misma población y llegada
+terminada, con sus recuentos frente a los ficheros y la fracción realizada
+frente a la sorteada,
+`tests/hopping_contamination.rs::contamination_comes_only_from_the_same_population_and_arrives_finished`;
+los dos a la vez, con las cuentas de `scenario.json` cerradas,
+`tests/hopping_contamination.rs::hopping_and_contamination_together_add_up`,
+que exige además que ningún nombre se repita dentro de un fichero y
+recalcula las fracciones y la media de `scenario.json` (tras la revisión);
+el salto y la copia de una pareja nunca al mismo receptor,
+`exchange::tests::a_hop_and_a_copy_never_go_to_the_same_receptor` (grave de
+la revisión); un error del temporal nombra el temporal,
+`exchange::tests::a_failing_temporary_is_named_in_the_error`;
+cada pareja en el fichero (o los ficheros) que dice la decisión de su
+donante, rehecha aparte desde la semilla, el donante y el número de pareja,
+`tests/hopping_contamination.rs::every_pair_lands_where_its_donor_decides`
+(añadida tras la verificación de mutaciones: un reparto que entregaba cada
+pareja una vez, pero a otro receptor, pasaba todas las demás);
+fracción realizada del salto frente a la pedida,
+`exchange::tests::realized_hop_fraction_with_a_fixed_seed` (con el recuento
+de la semilla congelado) y la de punta a punta del caso 91; la
+contaminación, a cada receptor de la población con probabilidad `c / k`,
+`exchange::tests::contamination_copies_only_to_the_same_population_with_probability_c_over_k`;
+activar la contaminación no cambia qué parejas saltan,
+`exchange::tests::activating_contamination_changes_no_hop_decision`;
+ficheros BGZF válidos (un solo bloque de final, el último; `gzip -dc` y el
+lector de las pruebas dan lo mismo), la prueba del caso 94.

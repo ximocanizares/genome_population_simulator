@@ -760,6 +760,81 @@
   contaminante llega terminada y no pasa por la PCR del receptor
   (limitación publicada). Un donante indicado por receptor queda como mejora
   posterior. Condición para entrar: bytes idénticos con 1 y con 8 hilos.
+  *Propuesto por el implementador de E7c y aceptado por el responsable el
+  12/11/2026:*
+  - **Configuración:** sección `[reads.index_hopping]` con `rate`
+    obligatoria en [0, 1], y sección `[reads.contamination]` con `min` y
+    `max` obligatorios, `0 ≤ min ≤ max ≤ 1`: la fracción de cada individuo
+    es uniforme en `[min, max]` (fija y sin gastar azar si son iguales), de
+    un flujo propio por individuo. `rate = 0` y `max = 0` equivalen a no
+    poner la sección: ni claves nuevas en `scenario.json`, ni azar gastado
+    (bytes idénticos). El salto exige dos individuos o más en el escenario
+    y la contaminación, dos o más en **cada** población; si no, error de
+    configuración, solo con la sección activa. *Alternativa:* una
+    distribución con nombre, como `individual_inbreeding = { model =
+    "uniform", min, max }`; o permitir poblaciones de un individuo, que
+    simplemente no se contaminan.
+  - **De dónde sale la contaminante y qué pasa con la sustituida:** cada
+    pareja propia del receptor `R` sale de su fichero con probabilidad
+    `c_R` y no va a ningún sitio. Cada pareja terminada de otro individuo
+    `D` de su población se **copia** a `R` con probabilidad `c_R / k`, con
+    `k` los otros individuos de la población (opción (b) del
+    planteamiento): en esperanza entran tantas como salen, y la fracción
+    realizada fluctúa. Una pareja de `D` se copia a lo sumo a un receptor
+    (un solo sorteo entre todos, cuyas probabilidades suman `≤ 1`) y `D` la
+    conserva en su fichero, salvo que la pierda por su propia contaminación
+    o por un salto. *Alternativas:* emparejar cada sustituida con una
+    pareja concreta de un donante sorteado (sustitución exacta), que exige
+    precalcular y guardar la lista de todas las sustituciones; o que el
+    donante pierda la pareja que contamina.
+  - **Salto y contaminación en la misma pareja:** la contaminación va
+    primero y el salto después, sobre la biblioteca resultante: una pareja
+    sustituida no salta. **Una contaminante recibida nunca salta** (como una
+    pareja recibida por salto, ya no se mueve; *aceptado por el
+    responsable el 12/11/2026, tras la revisión de E7c*). Consecuencia: en la biblioteca
+    del receptor `R` solo saltan sus parejas propias, así que la fracción
+    de su biblioteca que sale por salto es `rate × (1 − c_R)`, no `rate`;
+    `hopped_fraction_realized` se mide sobre las candidatas (las propias no
+    sustituidas) y por eso sí se acerca a `rate`. Las decisiones salen de
+    dos flujos del donante (ámbitos `index_hopping` y `contamination`) que
+    avanzan igual en cada pareja, sea cual sea su suerte, así que activar
+    uno no cambia las decisiones del otro. **Si el salto y la copia de una
+    misma pareja eligen el mismo receptor, la copia no se hace** (*corregido
+    tras la revisión de E7c, hallazgo grave*: el fichero del receptor
+    recibía la misma pareja dos veces, con el mismo nombre, y `gatk
+    MarkDuplicates` se detiene ante eso). Así el par (individuo del nombre,
+    número de pareja) es único dentro de cada fichero. Se pierde una
+    fracción `rate × (1 − c_D) / (n − 1)` de las copias de cada donante `D`
+    (con `n` individuos en el escenario), que la fracción realizada
+    publicada ya recoge. *Alternativa:* que las contaminantes recibidas
+    también puedan saltar (lo que hacía el programa viejo), que necesita un
+    tercer sorteo por pareja copiada.
+  - **Orden en el fichero del receptor:** primero sus parejas propias que
+    quedan, en su orden; después las recibidas, por salto o por
+    contaminación, en el orden de las columnas de sus donantes y, dentro
+    de un donante, en orden de pareja. *Alternativa:* intercalarlas al
+    azar, que exige recomponer el fichero entero.
+  - **Mecanismo:** cada individuo escribe sus parejas que se quedan en su
+    fichero, sin el bloque de final de BGZF, y las que salen, sin
+    comprimir, en un temporal suyo (`.exchange/` dentro de la salida a
+    medias); en memoria, solo 24 bytes por pareja que sale. Al terminar
+    todos, un paso final (en paralelo por receptor) añade a cada fichero
+    lo que recibe, comprimido una sola vez, y el bloque de final; el
+    temporal se borra. Ninguna pareja se comprime dos veces.
+  - **`scenario.json`**, solo con alguno activo: en `parameters.reads`,
+    `index_hopping.rate` y `contamination` (`model`, `min`, `max` y
+    `limitations`, que publica la limitación de la PCR); en `counts`,
+    `read_pairs_in_files` (las parejas que hay en los ficheros; con
+    contaminación difiere de `read_pairs`, que sigue contando las parejas
+    sorteadas de cada individuo), `index_hopping` (`rate_requested`,
+    `candidate_pairs`, las que quedaron en su biblioteca, `hopped_pairs` y
+    `hopped_fraction_realized`) y `contamination` (`fraction_min`,
+    `fraction_max`, `fraction_drawn_mean`, `replaced_pairs`,
+    `contaminant_pairs` y `contaminant_fraction_realized`, contaminantes
+    entre parejas de las bibliotecas); por individuo, `read_pairs_in_file`,
+    `index_hopping` (`sent`, `received`) y `contamination` (`fraction`
+    sorteada, `replaced`, `sent`, `received` y `fraction_realized`, que es
+    `received / (read_pairs − replaced + received)`).
 
 ## 10. Lotes, paralelismo y reproducibilidad
 

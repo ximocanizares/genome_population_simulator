@@ -27,6 +27,9 @@
 //!    haplotipos y sus lecturas, con el tartamudeo sobre los microsatélites
 //!    de cada copia y, con PCR, en familias de duplicados con tartamudeo
 //!    clonal. En memoria, las copias de los individuos en curso.
+//!    Con salto de índice o contaminación ([`crate::exchange`]), las parejas
+//!    que salen de un individuo van a un temporal suyo y, al terminar
+//!    todos, un paso final las añade a los ficheros de sus receptores.
 //! 5. `scenario.json`, y el directorio temporal pasa a ser el de salida: un
 //!    escenario a medias nunca queda con el nombre de uno terminado.
 
@@ -40,6 +43,7 @@ use serde_json::{Value, json};
 
 use crate::config::{FrequencyFile, ReferenceSource, Scenario};
 use crate::detection::{Tract, detect};
+use crate::exchange::{self, Exchange, Outbox, Received, Routed, Sent};
 use crate::inbreeding::{Runs, individual_inbreeding};
 use crate::individual::{
     Edit, GenotypeSampler, PlacedRepeat, apply_edits, inbreeding_threshold, sites_per_copy,
@@ -370,6 +374,21 @@ fn occupied_spans(supplied: &Matrix, tracts: &[Tract]) -> Vec<(usize, usize, usi
 struct IndividualCounts {
     alternate_sites: Vec<u64>,
     reads: ReadStats,
+    /// Con salto de índice o contaminación: lo que salió y lo que entró.
+    exchange: Option<(Sent, Received)>,
+}
+
+/// El directorio, dentro de la salida a medias, de los temporales de las
+/// parejas que salen de cada individuo; se borra al terminar.
+const EXCHANGE_DIR: &str = ".exchange";
+
+/// Los ficheros R1 y R2 de un individuo.
+fn read_files(dir: &Path, id: &str) -> (PathBuf, PathBuf) {
+    let reads = dir.join("reads");
+    (
+        reads.join(format!("{id}_R1.fastq.gz")),
+        reads.join(format!("{id}_R2.fastq.gz")),
+    )
 }
 
 /// Lo que sale de preparar la referencia y los microsatélites.
@@ -539,7 +558,7 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         .chunks(ploidy)
         .map(|chunk| IndividualCounts {
             alternate_sites: chunk.to_vec(),
-            reads: ReadStats::default(),
+            ..IndividualCounts::default()
         })
         .collect();
 
@@ -559,15 +578,53 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
                 .map(|sequence| sequence.id.clone())
                 .collect();
         }
-        let read_stats: Vec<ReadStats> = individuals
+        let exchange = scenario.reads.as_ref().and_then(|reads| {
+            Exchange::new(
+                seed,
+                reads.index_hopping_rate,
+                reads.contamination,
+                &individuals,
+            )
+        });
+        let exchange_dir = dir.join(EXCHANGE_DIR);
+        if exchange.is_some() {
+            fs::create_dir(&exchange_dir).map_err(io_error("no se puede crear", &exchange_dir))?;
+        }
+        let outputs: Vec<(ReadStats, Option<(Outbox, Sent)>)> = individuals
             .par_iter()
             .enumerate()
             .map(|(column, (id, population))| {
-                individual_outputs(&truth_input, dir, id, column, *population)
+                individual_outputs(
+                    &truth_input,
+                    dir,
+                    id,
+                    column,
+                    *population,
+                    exchange.as_ref(),
+                )
             })
             .collect::<Result<_, _>>()?;
-        for (count, stats) in counts.iter_mut().zip(read_stats) {
+        let mut outboxes = Vec::new();
+        for (count, (stats, sent)) in counts.iter_mut().zip(outputs) {
             count.reads = stats;
+            if let Some((outbox, sent)) = sent {
+                outboxes.push(outbox);
+                count.exchange = Some((sent, Received::default()));
+            }
+        }
+        if exchange.is_some() {
+            let files: Vec<(PathBuf, PathBuf)> = individuals
+                .iter()
+                .map(|(id, _)| read_files(dir, id))
+                .collect();
+            let received = exchange::compose(&outboxes, &files, FASTQ_COMPRESSION)?;
+            for (count, received) in counts.iter_mut().zip(received) {
+                if let Some((_, slot)) = &mut count.exchange {
+                    *slot = received;
+                }
+            }
+            fs::remove_dir_all(&exchange_dir)
+                .map_err(io_error("no se puede borrar", &exchange_dir))?;
         }
     }
 
@@ -1173,14 +1230,18 @@ fn place_structural_tracts(
     }
 }
 
-/// Haplotipos y lecturas de un individuo.
+/// Haplotipos y lecturas de un individuo. Con salto de índice o
+/// contaminación (`exchange`), sus ficheros de lecturas quedan sin el bloque
+/// de final de BGZF, para que el paso final les añada lo que reciben, y
+/// devuelve también lo que sale de ellos.
 fn individual_outputs(
     input: &TruthInput<'_>,
     dir: &Path,
     id: &str,
     column: usize,
     population: usize,
-) -> Result<ReadStats, String> {
+    exchange: Option<&Exchange>,
+) -> Result<(ReadStats, Option<(Outbox, Sent)>), String> {
     let scenario = input.scenario;
     let reference = input.reference;
     let (haplotypes, placed) = build_copies(input, id, column, population)?;
@@ -1202,7 +1263,7 @@ fn individual_outputs(
             .map_err(io_error("no se puede escribir", &path))?;
     }
     let Some(reads) = &scenario.reads else {
-        return Ok(ReadStats::default());
+        return Ok((ReadStats::default(), None));
     };
     // El motivo invertido y complementado de cada microsatélite, solo si
     // alguna copia lleva un tracto invertido.
@@ -1275,29 +1336,70 @@ fn individual_outputs(
     if let Some(rate) = reads.chimera_rate {
         sampler = sampler.with_chimeras(rate);
     }
-    let r1_path = dir.join("reads").join(format!("{id}_R1.fastq.gz"));
-    let r2_path = dir.join("reads").join(format!("{id}_R2.fastq.gz"));
+    let (r1_path, r2_path) = read_files(dir, id);
     let mut r1 = bgzf_writer(&r1_path, FASTQ_COMPRESSION)?;
     let mut r2 = bgzf_writer(&r2_path, FASTQ_COMPRESSION)?;
+    let mut rng = input.seed.stream("reads", &[id]);
+    let mut stutter_rng = input.seed.stream("stutter", &[id]);
+    let mut pcr_rng = input.seed.stream("pcr", &[id]);
+    let mut chimera_rng = input.seed.stream("chimera", &[id]);
+    let Some(exchange) = exchange else {
+        let stats = sampler
+            .write_pairs(
+                &mut rng,
+                &mut stutter_rng,
+                &mut pcr_rng,
+                &mut chimera_rng,
+                id,
+                pairs,
+                &mut r1,
+                &mut r2,
+            )
+            .map_err(io_error("no se pueden escribir las lecturas de", &r1_path))?;
+        for (writer, path) in [(r1, r1_path), (r2, r2_path)] {
+            writer
+                .finish()
+                .and_then(|mut inner| inner.flush())
+                .map_err(io_error("no se puede cerrar", &path))?;
+        }
+        return Ok((stats, None));
+    };
+    let temporary = dir.join(EXCHANGE_DIR).join(format!("{column}.pairs"));
+    let mut sink = Routed::new(
+        r1,
+        r2,
+        exchange.router(input.seed, column, id),
+        temporary.clone(),
+    )
+    .map_err(io_error("no se puede crear", &temporary))?;
     let stats = sampler
-        .write_pairs(
-            &mut input.seed.stream("reads", &[id]),
-            &mut input.seed.stream("stutter", &[id]),
-            &mut input.seed.stream("pcr", &[id]),
-            &mut input.seed.stream("chimera", &[id]),
+        .write_pairs_to(
+            &mut rng,
+            &mut stutter_rng,
+            &mut pcr_rng,
+            &mut chimera_rng,
             id,
             pairs,
-            &mut r1,
-            &mut r2,
+            &mut sink,
         )
-        .map_err(io_error("no se pueden escribir las lecturas de", &r1_path))?;
-    for (writer, path) in [(r1, r1_path), (r2, r2_path)] {
+        .map_err(|e| {
+            // Un error del temporal ya lleva su ruta.
+            format!(
+                "no se pueden escribir las lecturas de {id} en {}: {e}",
+                dir.join("reads").display()
+            )
+        })?;
+    let (r1, r2, outbox, sent) = sink
+        .finish()
+        .map_err(|e| format!("no se pueden escribir las lecturas de {id}: {e}"))?;
+    // Sin el bloque de final: lo pone el paso final, tras lo recibido.
+    for (mut writer, path) in [(r1, r1_path), (r2, r2_path)] {
         writer
-            .finish()
-            .and_then(|mut inner| inner.flush())
-            .map_err(io_error("no se puede cerrar", &path))?;
+            .flush()
+            .and_then(|()| writer.into_inner().flush())
+            .map_err(io_error("no se puede escribir", &path))?;
     }
-    Ok(stats)
+    Ok((stats, Some((outbox, sent))))
 }
 
 fn planted_json(reference: &Reference, tract: &PlantedTract) -> Value {
@@ -1494,8 +1596,85 @@ fn scenario_document(
             "not_formed": sum(|c| c.not_formed),
         });
     }
+    // Lo de la entrega 7c, solo con salto de índice o contaminación.
+    let reads = scenario.reads.as_ref();
+    let hop_rate = reads.and_then(|r| r.index_hopping_rate);
+    let contamination = reads.and_then(|r| r.contamination);
+    let fractions: Vec<f64> = contamination.map_or_else(Vec::new, |(min, max)| {
+        individuals
+            .iter()
+            .map(|(id, _)| exchange::contamination_fraction(input.seed, id, min, max))
+            .collect()
+    });
+    let exchanged: Vec<(Sent, Received)> = counts.iter().filter_map(|c| c.exchange).collect();
+    let in_file =
+        |(sent, received): &(Sent, Received)| sent.kept + received.hopped + received.contaminant;
+    // La biblioteca de un individuo, antes del salto: sus parejas no
+    // sustituidas y las contaminantes que recibe.
+    let library = |c: &IndividualCounts, (sent, received): &(Sent, Received)| {
+        c.reads.pairs - sent.replaced + received.contaminant
+    };
+    let fraction = |part: u64, whole: u64| {
+        if whole > 0 {
+            part as f64 / whole as f64
+        } else {
+            0.0
+        }
+    };
+    if !exchanged.is_empty() {
+        document["counts"]["read_pairs_in_files"] =
+            json!(exchanged.iter().map(in_file).sum::<u64>());
+    }
+    if let Some(rate) = hop_rate {
+        let hopped: u64 = exchanged.iter().map(|(sent, _)| sent.hopped).sum();
+        let candidates: u64 = exchanged
+            .iter()
+            .map(|(sent, _)| sent.kept + sent.hopped)
+            .sum();
+        document["counts"]["index_hopping"] = json!({
+            "rate_requested": rate,
+            "candidate_pairs": candidates,
+            "hopped_pairs": hopped,
+            "hopped_fraction_realized": fraction(hopped, candidates),
+        });
+    }
+    if let Some((min, max)) = contamination {
+        let replaced: u64 = exchanged.iter().map(|(sent, _)| sent.replaced).sum();
+        let received: u64 = exchanged.iter().map(|(_, r)| r.contaminant).sum();
+        let libraries: u64 = counts
+            .iter()
+            .filter_map(|c| c.exchange.as_ref().map(|e| library(c, e)))
+            .sum();
+        document["counts"]["contamination"] = json!({
+            "fraction_min": min,
+            "fraction_max": max,
+            "fraction_drawn_mean": if fractions.is_empty() { 0.0 } else { fractions.iter().sum::<f64>() / fractions.len() as f64 },
+            "replaced_pairs": replaced,
+            "contaminant_pairs": received,
+            "contaminant_fraction_realized": fraction(received, libraries),
+        });
+    }
     if let Some(entries) = document["individuals"].as_array_mut() {
         for (column, entry) in entries.iter_mut().enumerate() {
+            if let Some(exchanged) = &counts[column].exchange {
+                let (sent, received) = exchanged;
+                entry["read_pairs_in_file"] = json!(in_file(exchanged));
+                if hop_rate.is_some() {
+                    entry["index_hopping"] = json!({
+                        "sent": sent.hopped,
+                        "received": received.hopped,
+                    });
+                }
+                if contamination.is_some() {
+                    entry["contamination"] = json!({
+                        "fraction": fractions[column],
+                        "replaced": sent.replaced,
+                        "sent": sent.contaminant,
+                        "received": received.contaminant,
+                        "fraction_realized": fraction(received.contaminant, library(&counts[column], exchanged)),
+                    });
+                }
+            }
             if chimera_rate.is_some() {
                 let chimera = counts[column].reads.chimera;
                 entry["chimeras"] = json!({

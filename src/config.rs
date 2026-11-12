@@ -56,6 +56,16 @@
 //! [reads.chimeras]                     # opcional: quimeras (F1-LEC-08)
 //! rate = 0.01                          # en [0, 1]; con 0, como sin la sección
 //!
+//! [reads.index_hopping]                # opcional: salto de índice (F1-LEC-09)
+//! rate = 0.002                         # en [0, 1]; con 0, como sin la sección;
+//!                                      # exige dos individuos o más
+//!
+//! [reads.contamination]                # opcional: contaminación (F1-LEC-09)
+//! min = 0.0                            # fracción de cada receptor, uniforme
+//! max = 0.05                           # en [min, max]; con max = 0, como sin
+//!                                      # la sección; exige poblaciones de dos
+//!                                      # individuos o más
+//!
 //! [structural]                       # opcional: estructurales por copia
 //! list = "estructurales.tsv"           # opcional: lista explícita
 //! [structural.deletions]               # y insertions, tandem_duplications,
@@ -311,6 +321,21 @@ struct RawReads {
     stutter: Option<RawStutter>,
     pcr: Option<RawPcr>,
     chimeras: Option<RawChimeras>,
+    index_hopping: Option<RawIndexHopping>,
+    contamination: Option<RawContamination>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIndexHopping {
+    rate: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawContamination {
+    min: f64,
+    max: f64,
 }
 
 #[derive(Deserialize)]
@@ -424,6 +449,13 @@ pub struct ReadsConfig {
     /// Tasa de quimeras por molécula; `None` sin `[reads.chimeras]` o con
     /// tasa 0, que no cambia nada (F1-LEC-08).
     pub chimera_rate: Option<f64>,
+    /// Probabilidad de salto de índice por pareja; `None` sin
+    /// `[reads.index_hopping]` o con tasa 0, que no cambia nada (F1-LEC-09).
+    pub index_hopping_rate: Option<f64>,
+    /// Rango `(min, max)` de la fracción de contaminación de cada receptor;
+    /// `None` sin `[reads.contamination]` o con `max = 0`, que no cambia
+    /// nada (F1-LEC-09).
+    pub contamination: Option<(f64, f64)>,
 }
 
 /// La sección de microsatélites: detección, deslizamiento y plantado.
@@ -527,6 +559,9 @@ impl Scenario {
             .map(|raw| parse_microsatellites(raw, &reference))
             .transpose()?;
         let reads = raw.reads.map(parse_reads).transpose()?;
+        if let Some(reads) = &reads {
+            check_exchange(reads, &populations)?;
+        }
         if reads.as_ref().is_some_and(|r| r.stutter.is_some()) && microsatellites.is_none() {
             return error("[reads.stutter] necesita la sección [microsatellites]");
         }
@@ -653,6 +688,17 @@ impl Scenario {
         });
         if let Some(rate) = self.reads.as_ref().and_then(|r| r.chimera_rate) {
             parameters["reads"]["chimeras"] = json!({ "rate": rate });
+        }
+        if let Some(rate) = self.reads.as_ref().and_then(|r| r.index_hopping_rate) {
+            parameters["reads"]["index_hopping"] = json!({ "rate": rate });
+        }
+        if let Some((min, max)) = self.reads.as_ref().and_then(|r| r.contamination) {
+            parameters["reads"]["contamination"] = json!({
+                "model": "uniform",
+                "min": min,
+                "max": max,
+                "limitations": CONTAMINATION_LIMITATIONS,
+            });
         }
         if let Some(private) = &self.private {
             parameters["private"] = private_json(private);
@@ -1436,6 +1482,24 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
         }
         Some(RawChimeras { rate }) => (rate > 0.0).then_some(rate),
     };
+    let index_hopping_rate = match raw.index_hopping {
+        None => None,
+        Some(RawIndexHopping { rate }) if !rate.is_finite() || !(0.0..=1.0).contains(&rate) => {
+            return error("[reads.index_hopping] rate debe estar en [0, 1]");
+        }
+        Some(RawIndexHopping { rate }) => (rate > 0.0).then_some(rate),
+    };
+    let contamination = match raw.contamination {
+        None => None,
+        Some(RawContamination { min, max })
+            if !min.is_finite()
+                || !max.is_finite()
+                || !(0.0 <= min && min <= max && max <= 1.0) =>
+        {
+            return error("[reads.contamination] hace falta 0 ≤ min ≤ max ≤ 1");
+        }
+        Some(RawContamination { min, max }) => (max > 0.0).then_some((min, max)),
+    };
     Ok(ReadsConfig {
         coverage: raw.coverage,
         profile: ReadProfile {
@@ -1447,7 +1511,38 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
         stutter: raw.stutter.map(parse_stutter).transpose()?,
         pcr,
         chimera_rate,
+        index_hopping_rate,
+        contamination,
     })
+}
+
+/// Lo que se publica como limitación de la contaminación (F1-LEC-09).
+pub const CONTAMINATION_LIMITATIONS: &[&str] = &[
+    "la pareja contaminante llega terminada, con el tartamudeo y los errores \
+     del donante, y no pasa por la PCR del receptor",
+];
+
+/// El salto de índice necesita dos individuos o más, y la contaminación,
+/// que cada población tenga dos o más (F1-LEC-09; casos límite 90 y 93).
+fn check_exchange(reads: &ReadsConfig, populations: &[Population]) -> Result<(), String> {
+    let individuals: usize = populations.iter().map(|p| p.individuals.len()).sum();
+    if reads.index_hopping_rate.is_some() && individuals < 2 {
+        return error(
+            "[reads.index_hopping] necesita al menos dos individuos: una pareja salta \
+             siempre a otro individuo",
+        );
+    }
+    if reads.contamination.is_some()
+        && let Some(alone) = populations.iter().find(|p| p.individuals.len() < 2)
+    {
+        return error(format!(
+            "[reads.contamination] necesita al menos dos individuos en cada población: \
+             la contaminación viene de otro individuo de la misma, y la población «{}» \
+             tiene uno",
+            alone.id
+        ));
+    }
+    Ok(())
 }
 
 fn parse_pcr(raw: RawPcr) -> Result<PcrModel, String> {
@@ -1597,6 +1692,96 @@ mod tests {
             .unwrap()
             .effective_json();
         assert!(json["reads"].get("chimeras").is_none());
+    }
+
+    /// `[reads.index_hopping]` y `[reads.contamination]` (F1-LEC-09): dominios;
+    /// con tasa 0 o `max = 0` no se activa nada (ni parámetros nuevos ni,
+    /// por tanto, reparto ni azar); el salto exige dos individuos o más y la
+    /// contaminación, dos o más en **cada** población (casos límite 90 y
+    /// 93), y solo cuando están activos.
+    #[test]
+    fn the_exchange_sections_are_validated() {
+        let parse = |extra: &str| {
+            Scenario::parse(
+                &format!("{MINIMAL}[reads]\ncoverage = 5\n{extra}"),
+                Path::new("/x"),
+            )
+        };
+        let hop = |value: &str| {
+            parse(&format!("[reads.index_hopping]\nrate = {value}\n"))
+                .map(|scenario| scenario.reads.unwrap().index_hopping_rate)
+        };
+        let reads = parse("").unwrap().reads.unwrap();
+        assert_eq!(
+            (reads.index_hopping_rate, reads.contamination),
+            (None, None)
+        );
+        assert_eq!(hop("0"), Ok(None));
+        assert_eq!(hop("0.01"), Ok(Some(0.01)));
+        assert_eq!(hop("1"), Ok(Some(1.0)));
+        for bad in ["-0.1", "1.5", "nan", "inf"] {
+            assert!(hop(bad).unwrap_err().contains("rate"), "{bad}");
+        }
+        assert!(parse("[reads.index_hopping]\n").is_err());
+        assert!(parse("[reads.index_hopping]\nrate = 0.1\nfoo = 1\n").is_err());
+        let contamination = |min: &str, max: &str| {
+            parse(&format!(
+                "[reads.contamination]\nmin = {min}\nmax = {max}\n"
+            ))
+            .map(|scenario| scenario.reads.unwrap().contamination)
+        };
+        assert_eq!(contamination("0", "0"), Ok(None));
+        assert_eq!(contamination("0", "0.1"), Ok(Some((0.0, 0.1))));
+        assert_eq!(contamination("0.2", "0.2"), Ok(Some((0.2, 0.2))));
+        assert_eq!(contamination("1", "1"), Ok(Some((1.0, 1.0))));
+        for (min, max) in [
+            ("0.2", "0.1"),
+            ("-0.1", "0.1"),
+            ("0", "1.5"),
+            ("nan", "0.1"),
+        ] {
+            assert!(
+                contamination(min, max).unwrap_err().contains("min ≤ max"),
+                "{min} {max}"
+            );
+        }
+        assert!(parse("[reads.contamination]\nmax = 0.1\n").is_err());
+        let json = parse(
+            "[reads.index_hopping]\nrate = 0.25\n[reads.contamination]\nmin = 0.1\nmax = 0.3\n",
+        )
+        .unwrap()
+        .effective_json();
+        assert_eq!(json["reads"]["index_hopping"]["rate"], 0.25);
+        assert_eq!(json["reads"]["contamination"]["min"], 0.1);
+        assert_eq!(json["reads"]["contamination"]["max"], 0.3);
+        assert!(json["reads"]["contamination"]["limitations"][0].is_string());
+        let json =
+            parse("[reads.index_hopping]\nrate = 0\n[reads.contamination]\nmin = 0\nmax = 0\n")
+                .unwrap()
+                .effective_json();
+        assert!(json["reads"].get("index_hopping").is_none());
+        assert!(json["reads"].get("contamination").is_none());
+
+        // Un individuo solo: el salto es un error, salvo con tasa 0.
+        let alone = MINIMAL.replace("size = 3", "size = 1");
+        let with = |base: &str, extra: &str| {
+            Scenario::parse(
+                &format!("{base}[reads]\ncoverage = 5\n{extra}"),
+                Path::new("/x"),
+            )
+        };
+        let error = with(&alone, "[reads.index_hopping]\nrate = 0.1\n").unwrap_err();
+        assert!(error.contains("dos individuos"), "{error}");
+        assert!(with(&alone, "[reads.index_hopping]\nrate = 0\n").is_ok());
+        // Dos poblaciones de 3 y 1: el salto vale; la contaminación, no, y
+        // el mensaje nombra la población sola.
+        let two = format!(
+            "{MINIMAL}[[populations]]\nid = \"Q\"\nsize = 1\nfrequencies = {{ model = \"uniform\", min = 0.05, max = 0.5 }}\n"
+        );
+        assert!(with(&two, "[reads.index_hopping]\nrate = 0.1\n").is_ok());
+        let error = with(&two, "[reads.contamination]\nmin = 0\nmax = 0.1\n").unwrap_err();
+        assert!(error.contains("«Q»"), "{error}");
+        assert!(with(&two, "[reads.contamination]\nmin = 0\nmax = 0\n").is_ok());
     }
 
     /// `[reads.pcr]`: valores por omisión, dominios y el multiplicador de

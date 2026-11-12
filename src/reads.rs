@@ -529,12 +529,41 @@ impl<'a> PairSampler<'a> {
         r1: &mut impl Write,
         r2: &mut impl Write,
     ) -> io::Result<ReadStats> {
+        self.write_pairs_to(
+            rng,
+            stutter_rng,
+            pcr_rng,
+            chimera_rng,
+            name,
+            pairs,
+            &mut MateFiles { r1, r2 },
+        )
+    }
+
+    /// Como [`Self::write_pairs`], pero cada pareja terminada va a `sink`,
+    /// en orden de pareja, con sus dos registros FASTQ completos (el salto
+    /// de índice y la contaminación deciden allí a qué fichero va,
+    /// F1-LEC-09).
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_pairs_to(
+        &self,
+        rng: &mut impl WordSource,
+        stutter_rng: &mut impl WordSource,
+        pcr_rng: &mut impl WordSource,
+        chimera_rng: &mut impl WordSource,
+        name: &str,
+        pairs: u64,
+        sink: &mut impl PairSink,
+    ) -> io::Result<ReadStats> {
         let mut stats = ReadStats::default();
         if pairs == 0 || !self.can_sample() {
             return Ok(stats);
         }
         let length = self.read_length;
-        let mut record = Vec::with_capacity(2 * length + 128);
+        let mut records = [
+            Vec::with_capacity(2 * length + 128),
+            Vec::with_capacity(2 * length + 128),
+        ];
         let mut mate = [Vec::with_capacity(length), Vec::with_capacity(length)];
         let mut discarded = [Vec::with_capacity(length), Vec::with_capacity(length)];
         let mut header = String::with_capacity(128);
@@ -659,7 +688,7 @@ impl<'a> PairSampler<'a> {
                 }
             }
             header.push('\n');
-            for (which, out) in [(0_usize, &mut *r1 as &mut dyn Write), (1, &mut *r2)] {
+            for (which, record) in records.iter_mut().enumerate() {
                 record.clear();
                 record.extend_from_slice(header.as_bytes());
                 stats.errors += if chimeric.is_some() {
@@ -673,8 +702,8 @@ impl<'a> PairSampler<'a> {
                     record.push(if *base == b'N' { 33 } else { phred + 33 });
                 }
                 record.push(b'\n');
-                out.write_all(&record)?;
             }
+            sink.pair(&records[0], &records[1])?;
             stats.pairs += 1;
             stats.bases += 2 * length as u64;
         }
@@ -777,6 +806,26 @@ impl<'a> PairSampler<'a> {
             }
         }
         errors
+    }
+}
+
+/// **Adónde va cada pareja terminada**: recibe sus dos registros FASTQ
+/// (cabecera, bases, `+` y calidades), en orden de pareja.
+pub trait PairSink {
+    fn pair(&mut self, r1: &[u8], r2: &[u8]) -> io::Result<()>;
+}
+
+/// Cada compañera a su fichero, tal cual: lo de siempre, sin salto de
+/// índice ni contaminación.
+pub struct MateFiles<A, B> {
+    pub r1: A,
+    pub r2: B,
+}
+
+impl<A: Write, B: Write> PairSink for MateFiles<A, B> {
+    fn pair(&mut self, r1: &[u8], r2: &[u8]) -> io::Result<()> {
+        self.r1.write_all(r1)?;
+        self.r2.write_all(r2)
     }
 }
 

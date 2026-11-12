@@ -11,7 +11,9 @@ use std::process::{Command, Output, Stdio};
 use common::{SEED, gps, read_gz, tree, vcf_records, workdir};
 
 /// Plantilla con tres huecos y todo lo que escribe un escenario: lecturas
-/// con tartamudeo y PCR, y haplotipos.
+/// con tartamudeo, PCR, salto de índice y contaminación (que componen los
+/// ficheros en un paso final, dentro del directorio de cada intento), y
+/// haplotipos.
 const TEMPLATE: &str = r#"# lote de prueba
 [reference]
 sequences = [{ id = "chr1", length = {{length}} }]
@@ -38,6 +40,11 @@ duplicate_fraction = 0.3
 cycles = 10
 efficiency = 0.9
 gc_curve = [[0.0, 0.6], [0.5, 1.0], [1.0, 0.6]]
+[reads.index_hopping]
+rate = 0.05
+[reads.contamination]
+min = 0.02
+max = 0.1
 [output]
 haplotypes = true
 "#;
@@ -184,6 +191,19 @@ fn a_batch_is_reproducible_and_matches_gps_run() {
     let scenario: serde_json::Value =
         serde_json::from_slice(&alone_tree[&PathBuf::from("scenario.json")]).unwrap();
     assert!(scenario["counts"]["pcr_duplicates"].as_u64().unwrap() > 0);
+    // Y el salto de índice y la contaminación (caso límite 94).
+    assert!(
+        scenario["counts"]["index_hopping"]["hopped_pairs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        scenario["counts"]["contamination"]["contaminant_pairs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     let records = vcf_records(&read_gz(&alone.join("truth.vcf.gz")));
     assert!(records.iter().any(|r| r.contains("RUS=")), "{records:?}");
     // Y el texto rellenado queda guardado, tal cual.

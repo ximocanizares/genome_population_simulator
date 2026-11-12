@@ -11,3 +11,8 @@ están en `design/especificaciones-funcion-1-0.1.md`.
   cuenta dos alelos. Arreglarlo exige contar sobre los registros escritos y no
   sobre los loci, lo que cambia el recuento en todos los escenarios. Anotado
   el 9 de noviembre de 2026.
+- **Contaminación con un donante indicado por receptor** (entrega 7c,
+  F1-LEC-09). Hoy cada receptor recibe parejas de todos los demás individuos
+  de su población; un donante fijo con una fracción conocida es el caso que
+  prueba las herramientas de identidad entre muestras. Aplazado por el
+  responsable el 12 de noviembre de 2026.

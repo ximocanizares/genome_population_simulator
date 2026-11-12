@@ -7,6 +7,7 @@
 pub mod batch;
 pub mod config;
 pub mod detection;
+pub mod exchange;
 pub mod inbreeding;
 pub mod individual;
 pub mod matrix;

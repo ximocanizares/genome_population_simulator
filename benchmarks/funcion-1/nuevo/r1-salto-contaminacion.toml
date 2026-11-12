@@ -1,0 +1,58 @@
+# Banco de medidas de la función 1, escenario r1 con salto de índice y
+# contaminación (entrega 7c): el r1 de siempre más un salto del 1 % y una
+# contaminación de cada individuo uniforme entre el 1 % y el 5 %.
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+ploidy = 2
+
+[reference]
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+sequences = [{ id = "chr1", length = 1000000 }]
+
+[snvs]
+snps = 5000
+indels = 500
+
+[[populations]]
+id = "P1"
+size = 100
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+
+[microsatellites]
+mean_steps = 1.0
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 330
+mean_extra_copies = 2.0
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 120
+mean_extra_copies = 5.0
+[[microsatellites.planted]]
+motif = "AG"
+per_mb = 60
+mean_extra_copies = 5.0
+[[microsatellites.planted]]
+motif = "AT"
+per_mb = 60
+mean_extra_copies = 5.0
+[[microsatellites.planted]]
+motif = "AAT"
+per_mb = 30
+mean_extra_copies = 3.0
+[[microsatellites.planted]]
+motif = "AAG"
+per_mb = 20
+mean_extra_copies = 3.0
+
+[reads]
+coverage = 30
+
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+
+[reads.index_hopping]
+rate = 0.01
+
+[reads.contamination]
+min = 0.01
+max = 0.05
