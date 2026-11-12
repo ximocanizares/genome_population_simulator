@@ -53,6 +53,9 @@
 //! #   (por omisión, la columna de Gymrek: 0,17 = 6,3 × 0,027)
 //! # Con [reads.stutter], el tartamudeo clonal se hereda dentro de la familia.
 //!
+//! [reads.chimeras]                     # opcional: quimeras (F1-LEC-08)
+//! rate = 0.01                          # en [0, 1]; con 0, como sin la sección
+//!
 //! [structural]                       # opcional: estructurales por copia
 //! list = "estructurales.tsv"           # opcional: lista explícita
 //! [structural.deletions]               # y insertions, tandem_duplications,
@@ -307,6 +310,13 @@ struct RawReads {
     errors: Option<bool>,
     stutter: Option<RawStutter>,
     pcr: Option<RawPcr>,
+    chimeras: Option<RawChimeras>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawChimeras {
+    rate: f64,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +421,9 @@ pub struct ReadsConfig {
     pub errors: bool,
     pub stutter: Option<StutterModel>,
     pub pcr: Option<PcrModel>,
+    /// Tasa de quimeras por molécula; `None` sin `[reads.chimeras]` o con
+    /// tasa 0, que no cambia nada (F1-LEC-08).
+    pub chimera_rate: Option<f64>,
 }
 
 /// La sección de microsatélites: detección, deslizamiento y plantado.
@@ -638,6 +651,9 @@ impl Scenario {
             "structural": self.structural.as_ref().map(structural_json),
             "haplotypes": self.haplotypes,
         });
+        if let Some(rate) = self.reads.as_ref().and_then(|r| r.chimera_rate) {
+            parameters["reads"]["chimeras"] = json!({ "rate": rate });
+        }
         if let Some(private) = &self.private {
             parameters["private"] = private_json(private);
         }
@@ -1413,6 +1429,13 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
     if pcr.as_ref().is_some_and(|p| p.homopolymer_fold.is_some()) && raw.stutter.is_none() {
         return error("[reads.pcr] homopolymer_pcr_fold necesita la sección [reads.stutter]");
     }
+    let chimera_rate = match raw.chimeras {
+        None => None,
+        Some(RawChimeras { rate }) if !rate.is_finite() || !(0.0..=1.0).contains(&rate) => {
+            return error("[reads.chimeras] rate debe estar en [0, 1]");
+        }
+        Some(RawChimeras { rate }) => (rate > 0.0).then_some(rate),
+    };
     Ok(ReadsConfig {
         coverage: raw.coverage,
         profile: ReadProfile {
@@ -1423,6 +1446,7 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
         errors: raw.errors.unwrap_or(true),
         stutter: raw.stutter.map(parse_stutter).transpose()?,
         pcr,
+        chimera_rate,
     })
 }
 
@@ -1538,6 +1562,41 @@ mod tests {
                 ..SnvSource::default()
             }
         );
+    }
+
+    /// `[reads.chimeras]`: `rate` obligatoria en [0, 1]; con 0 no se activa
+    /// nada (ni parámetros nuevos ni, por tanto, muestreador con quimeras).
+    #[test]
+    fn the_chimera_section_is_validated() {
+        let parse = |extra: &str| {
+            Scenario::parse(
+                &format!("{MINIMAL}[reads]\ncoverage = 5\n{extra}"),
+                Path::new("/x"),
+            )
+        };
+        let rate = |value: &str| {
+            parse(&format!("[reads.chimeras]\nrate = {value}\n"))
+                .map(|scenario| scenario.reads.unwrap().chimera_rate)
+        };
+        assert_eq!(parse("").unwrap().reads.unwrap().chimera_rate, None);
+        // Con tasa 0 la sección no activa nada: ni campo en el nombre ni
+        // claves en `scenario.json`.
+        assert_eq!(rate("0"), Ok(None));
+        assert_eq!(rate("0.25"), Ok(Some(0.25)));
+        assert_eq!(rate("1"), Ok(Some(1.0)));
+        for bad in ["-0.1", "1.5", "nan", "inf"] {
+            assert!(rate(bad).unwrap_err().contains("rate"), "{bad}");
+        }
+        assert!(parse("[reads.chimeras]\n").is_err());
+        assert!(parse("[reads.chimeras]\nrate = 0.1\nfoo = 1\n").is_err());
+        let json = parse("[reads.chimeras]\nrate = 0.25\n")
+            .unwrap()
+            .effective_json();
+        assert_eq!(json["reads"]["chimeras"]["rate"], 0.25);
+        let json = parse("[reads.chimeras]\nrate = 0\n")
+            .unwrap()
+            .effective_json();
+        assert!(json["reads"].get("chimeras").is_none());
     }
 
     /// `[reads.pcr]`: valores por omisión, dominios y el multiplicador de

@@ -85,8 +85,8 @@
 | 45 | Orden entre el paso heredado de la PCR y la decisión de base: no conmutan en tractos cortos | E3 | D:1984 (DT-008) |
 | 46 | Multiplicador de homopolímeros con PCR entre 1 y 37; con 1 no se gasta azar | E3 | D:2090 (DT-009); T:2610 |
 | 47 | PCR sin ningún microsatélite (todos retirados): no debe fallar | E3 | M:1514 |
-| 48 | Quimera: cada tracto se busca en el tramo que lo contiene | E7 | D:5560 (DT-060) |
-| 48b | Referencia corta (1200 pb o menos) con muchas quimeras: abortaba como defecto interno por falta de segundo origen | E7 | D:3804 (DT-031) |
+| 48 | Quimera: cada tracto se busca en el tramo que lo contiene | E7b | D:5560 (DT-060) |
+| 48b | Referencia corta (1200 pb o menos) con muchas quimeras: abortaba como defecto interno por falta de segundo origen | E7b | D:3804 (DT-031) |
 | 48c | Variantes privadas frente a sitios de la matriz y tractos: la relación quedó sin decidir en la especificación vieja (allí eran excluyentes con la matriz) | E7 | E:2561 (REQ-IND-64) |
 
 ## Estructurales (pruebas en la entrega 6; deducidos, sin fuente archivada)
@@ -143,6 +143,19 @@ de las entregas 7b y 7c.
 | 82 | Un tramo con un estructural de la copia 2 dentro: verdad y haplotipo coinciden, y los alelos anulados se cuentan |
 | 83 | Tramo en el borde de una secuencia o secuencia más corta que `min_length`: no falla; lo que no cabe se cuenta |
 | 84 | Activar los tramos no cambia los loci de fuera (se sortea y luego se sobrescribe) |
+
+## Quimeras (pruebas en la entrega 7b; del planteamiento)
+
+Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`. Los
+48 y 48b están arriba, con los del programa viejo.
+
+| # | Caso |
+|---|---|
+| 85 | Quimera con PCR: todos los duplicados de una familia quimérica llevan el mismo inserto compuesto y el mismo campo de segundo trozo |
+| 86 | Sin errores de secuenciación, cada pareja quimérica es el prefijo de su primer origen más el trozo de su segundo origen, reconstruido desde el FASTA de haplotipos y el nombre |
+| 87 | Tasa de quimeras 1: todas las moléculas son quimeras (salvo las que no tienen sitio, contadas); tasa 0: bytes idénticos a los de sin quimeras y ningún azar gastado |
+| 88 | El segundo trozo sale de otra copia y de otra secuencia, y nunca solapa ni toca el primero en la misma copia |
+| 89 | Una copia con una deleción grande: el segundo trozo no se elige dentro de lo borrado ni lee fuera de la copia |
 
 ## Dónde está la prueba de cada caso de la entrega 2
 
@@ -390,3 +403,33 @@ lo prohibido desde donde la verdad escribe lo suministrado sin normalizar,
 `private::tests::private_variants_avoid_the_normalized_span_of_an_unnormalized_site`;
 reproducibilidad con 1 y 8 hilos,
 `tests/private.rs::the_new_options_give_identical_bytes_with_one_and_eight_threads`.
+
+## Dónde está la prueba de cada caso de la entrega 7b
+
+Añadido por el implementador de la entrega 7b (12 de noviembre de 2026,
+quimeras, F1-LEC-08). Las pruebas de punta a punta están en
+`tests/chimeras.rs`; las del muestreador, en `src/reads.rs`.
+
+| # | Prueba |
+|---|---|
+| 48 | `reads::tests::each_tract_stutters_in_the_piece_that_contains_it` (dos plantillas de copia y secuencia distintas, cada una con su tracto; tartamudeo de tasa 1 y quimeras de tasa 1: cada pareja es la molécula que dice el nombre con un paso distinto de cero en cada ventana de tracto de su trozo y nada más cambiado; el oráculo rehace la molécula y sus ventanas con su propio código) |
+| 48b | `tests/chimeras.rs::a_short_reference_with_rate_one_finishes_and_counts_the_unformed` (600 pb, una copia, tasa 1 e insertos de 590 a 600: termina, las no formadas salen con `-` y se cuentan; con el inserto por omisión casi todas encuentran sitio y el caso no se ejercita); en pequeño, la misma prueba del caso 88 (un inserto igual a su única plantilla: sin quimera y contada) |
+| 85 | `reads::tests::a_chimeric_family_shares_its_chimera_and_inherits_only_on_the_first_piece` (un solo campo de quimera y una sola molécula por familia; los pasos heredados, solo en las ventanas del primer trozo, y presentes) |
+| 86 | `tests/chimeras.rs::chimeric_pairs_are_rebuilt_from_the_haplotypes_and_the_name` |
+| 87 | Tasa 1: la del caso 48 (todas formadas) y la del 48b (formadas más no formadas son todas); tasa 0: `tests/chimeras.rs::without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7` y `config::tests::the_chimera_section_is_validated` (la tasa 0 no activa nada, así que el muestreador no recibe flujo que gastar) |
+| 88 | `tests/chimeras.rs::chimeric_pairs_are_rebuilt_from_the_haplotypes_and_the_name` (más de 20 segundos trozos de la misma plantilla, sin solapar ni tocar el primero, de otra copia y de otra secuencia) y, con un fixture saturado en el que los inicios que tocan el primer trozo son la mitad de los prohibidos, `reads::tests::the_second_piece_is_drawn_uniformly_among_the_valid_starts` (los 51 inicios válidos contados a mano, también en otra secuencia de la misma copia, cada uno unas 1000 veces de 51 000, y ninguno prohibido) |
+| 89 | La misma prueba: la copia 1 de un individuo pierde 2500 pb, y los segundos trozos que salen de ella se leen en su haplotipo, sin salirse |
+
+Requisitos propios de la entrega 7b: identidad byte a byte con la entrega 7
+sin quimeras y con tasa 0, `scenario.json` incluido,
+`tests/chimeras.rs::without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7`
+(huellas tomadas con el programa de la entrega 7; con microsatélites,
+tartamudeo, PCR con tartamudeo clonal, errores, deleciones, privadas, F por
+individuo y tramos); activar las quimeras no cambia las parejas no
+quiméricas ni lo que no son lecturas,
+`tests/chimeras.rs::activating_chimeras_changes_no_plain_pair`; fracción
+realizada frente a la pedida, `reads::tests::realized_chimera_fraction_with_a_fixed_seed`
+(sin PCR y con ella, con los recuentos de la semilla congelados);
+reproducibilidad con 1 y 8 hilos,
+`tests/chimeras.rs::chimeras_give_identical_bytes_with_one_and_eight_threads`;
+configuración, `config::tests::the_chimera_section_is_validated`.

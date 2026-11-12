@@ -649,6 +649,14 @@
   individuo, copia, secuencia, posición de inicio y hebra (decisión D9).
 - **F1-LEC-04 (E1).** Sin errores, cada lectura es un trozo exacto del
   haplotipo que dice su nombre.
+  **En una quimera (desde E7b, aceptado por el responsable el 12/11/2026),**
+  el origen verdadero lo da el nombre **completo**, incluido su último
+  campo: los inicios de R1 y R2 son los de la molécula en el haplotipo del
+  primer trozo, como sin quimera, y el último campo dice dónde empieza el
+  segundo trozo y cuántas bases tiene el primero (F1-LEC-08). Una lectura
+  que cae entera en el segundo trozo no está, por tanto, en la posición que
+  dicen los campos de siempre: quien lea solo esos campos debe descartar las
+  parejas cuyo último campo no es `-`.
 - **F1-LEC-05 (E2).** **Tartamudeo sin PCR**: por molécula y tracto, con tasa
   por longitud de motivo y por la tirada ininterrumpida más larga y pasos de
   −3, −2, −1 y +1 unidades; las dos lecturas de una pareja ven lo mismo.
@@ -683,7 +691,63 @@
   del segundo trozo). Los microsatélites de cada trozo se buscan en la copia
   de la que viene ese trozo; el tartamudeo clonal heredado, solo en el
   primero. Si no hay sitio para el segundo trozo, el fragmento queda sin
-  quimera y se cuenta.
+  quimera y se cuenta. *Propuesto por el implementador de E7b y aceptado
+  por el responsable* (12/11/2026):
+  - **Configuración:** sección `[reads.chimeras]` con `rate` obligatoria en
+    [0, 1]. `rate = 0` equivale a no poner la sección: ni campo nuevo en el
+    nombre, ni claves nuevas en `scenario.json`, ni azar gastado (bytes
+    idénticos). *Alternativa:* una clave `chimera_rate` dentro de `[reads]`.
+  - **Formato del campo:** es el último del nombre (detrás de la familia, si
+    hay PCR). Vale `-` o `copia,secuencia,inicio,unión`, separados por
+    comas para que sea **un solo campo** (un identificador de secuencia no
+    admite comas ni dos puntos): `inicio` es la primera base del segundo
+    trozo en su haplotipo, en base 1, y `unión` es `b`, las bases del primer
+    trozo. *Alternativa:* separarlos con dos puntos, como proponía el
+    planteamiento, y que el nombre tenga cuatro campos más en las quimeras y
+    uno en las demás.
+  - **Inicios de R1 y R2 en una quimera:** no cambian. Siguen diciendo dónde
+    empieza la molécula y dónde acaba contada desde su final, en el
+    haplotipo del primer trozo y como sin quimera (igual que con
+    tartamudeo). Así el nombre basta para reconstruir la quimera sin
+    ambigüedad: el inserto `L` es la distancia entre los dos inicios más una
+    lectura; la molécula, las `unión` bases del haplotipo del primer trozo
+    desde el inicio menor seguidas de `L − unión` bases del haplotipo del
+    segundo trozo desde su `inicio`; y R1 y R2 son sus extremos en la hebra
+    que dice cada una. El origen verdadero de la lectura derecha, si cae
+    entera en el segundo trozo, empieza en `inicio + (L − unión) − longitud
+    de lectura`. *Alternativa:* que cada inicio sea el de la base más a la
+    izquierda de su lectura en el trozo donde cae (lo que sugería el
+    planteamiento). Con solo cuatro valores en el campo no se puede saber
+    entonces si la lectura derecha empieza en el primer trozo (cruza la
+    unión) o en el segundo, y la reconstrucción sería ambigua; haría falta
+    un quinto valor, la longitud del segundo trozo.
+  - **Azar:** todo lo de una pareja quimérica después de la molécula
+    (tartamudeo y errores) sale del flujo de las quimeras (ámbito `chimera`,
+    por individuo), igual que su Bernoulli, su punto de unión y su segundo
+    trozo; la hebra es la de la pareja descartada, que sale del flujo de las
+    lecturas. Los flujos compartidos (lecturas, tartamudeo y PCR) avanzan
+    exactamente como sin quimera: se sortea la pareja que habría salido y se
+    descarta. Así, activar las quimeras **no cambia ninguna pareja no
+    quimérica**, ni su tartamudeo ni sus errores, con cualquier referencia.
+    *Alternativa:* sortear la quimérica con los flujos compartidos; las
+    parejas siguientes cambiarían de tartamudeo y, si la quimera lee otro
+    número de `N`, de errores y de molécula.
+  - **Linaje de la PCR:** la genealogía de la familia se resuelve, como sin
+    quimera, sobre la molécula original; en la quimérica se aplican solo los
+    pasos netos de los tractos que caen en el primer trozo. El sesgo por
+    composición (GC) y el tamaño de la familia también se calculan sobre la
+    molécula original, porque la familia se abre antes que la quimera
+    (limitación publicada). Los resbalones
+    de la genealogía que publica `scenario.json` incluyen los de tractos que
+    quedaron fuera del primer trozo.
+  - **`scenario.json`**, solo con quimeras activas: en `parameters.reads`,
+    `chimeras.rate`; en `counts.chimeras`, `rate_requested`, `molecules`
+    (una por pareja sin PCR y una por familia con ella),
+    `chimeric_molecules`, `chimeric_molecule_fraction_realized`,
+    `chimeric_pairs` (duplicados incluidos),
+    `chimeric_pair_fraction_realized` y `not_formed`; y por individuo,
+    `chimeras` con `molecules`, `chimeric_molecules`, `chimeric_pairs` y
+    `not_formed`.
 - **F1-LEC-09 (E7c). Salto de índice y contaminación.** *Decidido por el
   responsable el 12/11/2026* (planteamiento, Q5 a Q7): una pareja que salta
   o contamina **conserva el nombre de su donante**, sin campo nuevo. Salto:

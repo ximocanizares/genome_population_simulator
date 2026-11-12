@@ -29,7 +29,32 @@
 //! molécula. El nombre sigue diciendo dónde empieza y acaba la molécula en el
 //! haplotipo: el inicio de la lectura izquierda y el de la derecha contado
 //! desde el final del fragmento, como sin tartamudeo.
+//!
+//! Con **quimeras** (F1-LEC-08; trasplante de `src/chimera.rs` de la etiqueta
+//! `v0.2.0-alfa-f5`, DTC-084), cada molécula se vuelve quimera con la tasa
+//! pedida: conserva su prefijo de `b` bases (`b` uniforme en `1..L−1`, con
+//! `L` el inserto) y le pega un segundo trozo de `L − b` bases en orientación
+//! directa, elegido uniformemente entre todos los inicios válidos de las
+//! plantillas del individuo (cualquier copia y secuencia; en la misma
+//! plantilla, sin solapar ni tocar el primer trozo). Si no hay ninguno, la
+//! molécula queda sin quimera y se cuenta. Se decide por molécula: con PCR,
+//! los duplicados de una familia heredan la quimera. El nombre lleva un
+//! campo más, el último: `-`, o `copia,secuencia,inicio,unión` del segundo
+//! trozo (inicio en base 1 en su haplotipo; `unión` es `b`, las bases del
+//! primer trozo). Los campos de inicio no cambian: siguen diciendo dónde
+//! empieza y acaba la molécula contada en el haplotipo del primer trozo,
+//! como sin quimera, de modo que `L` es la distancia entre los dos inicios
+//! más una lectura y la molécula entera se reconstruye desde el nombre.
+//!
+//! Los tractos de cada trozo se buscan en la plantilla de la que sale ese
+//! trozo (caso límite 48); el tartamudeo clonal heredado de la PCR, solo en
+//! los del primero. Todo el azar de una pareja quimérica (tartamudeo y
+//! errores) sale de su propio flujo (ámbito `chimera`); los flujos
+//! compartidos avanzan como si la molécula no fuera quimera (se sortea la
+//! pareja que habría salido y se descarta), de modo que activar las quimeras
+//! no cambia ninguna pareja no quimérica.
 
+use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use serde::Deserialize;
@@ -153,6 +178,31 @@ pub struct ReadStats {
     pub errors: u64,
     pub stutter: StutterStats,
     pub pcr: PcrStats,
+    pub chimera: ChimeraStats,
+}
+
+/// Recuentos de las quimeras de un individuo (solo con quimeras activas).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChimeraStats {
+    /// Moléculas en las que se decidió: una por pareja sin PCR, una por
+    /// familia con ella.
+    pub molecules: u64,
+    /// Moléculas quiméricas formadas.
+    pub formed: u64,
+    /// Parejas que salen de una molécula quimérica, duplicados incluidos.
+    pub pairs: u64,
+    /// Moléculas elegidas para quimera sin ningún sitio para el segundo
+    /// trozo: quedan sin quimera (caso límite 48b).
+    pub not_formed: u64,
+}
+
+/// La quimera de una molécula: el primer trozo es su prefijo de `junction`
+/// bases y el segundo empieza en `start` (base 0) de la plantilla `index`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Chimera {
+    junction: usize,
+    index: usize,
+    start: usize,
 }
 
 /// Una copia de una secuencia de la que se pueden sacar lecturas, con sus
@@ -178,6 +228,7 @@ pub struct PairSampler<'a> {
     errors: bool,
     stutter: Option<&'a StutterModel>,
     pcr: Option<&'a PcrModel>,
+    chimera_rate: Option<f64>,
 }
 
 /// La familia de PCR en curso: su molécula, lo que le queda por emitir y la
@@ -191,6 +242,7 @@ struct Family {
     remaining: u64,
     next_member: usize,
     lineage: Lineage,
+    chimera: Option<Chimera>,
 }
 
 /// Los tractos de una molécula original que entran en la genealogía: los que
@@ -275,6 +327,7 @@ impl<'a> PairSampler<'a> {
             errors,
             stutter,
             pcr: None,
+            chimera_rate: None,
         }
     }
 
@@ -289,6 +342,74 @@ impl<'a> PairSampler<'a> {
     pub fn with_pcr(mut self, pcr: &'a PcrModel) -> Self {
         self.pcr = Some(pcr);
         self
+    }
+
+    /// Con quimeras a la tasa `rate` por molécula, en `(0, 1]`.
+    #[must_use]
+    pub fn with_chimeras(mut self, rate: f64) -> Self {
+        self.chimera_rate = Some(rate);
+        self
+    }
+
+    /// Decide si la molécula `(index, start, insert)` es quimera, con el
+    /// flujo de las quimeras: Bernoulli de la tasa, punto de unión y segundo
+    /// trozo. Sin quimeras activas no hace nada ni gasta azar.
+    fn draw_chimera(
+        &self,
+        rng: &mut impl WordSource,
+        (index, start, insert): (usize, usize, usize),
+        stats: &mut ChimeraStats,
+    ) -> Option<Chimera> {
+        let rate = self.chimera_rate?;
+        stats.molecules += 1;
+        if !bernoulli(rng, rate) {
+            return None;
+        }
+        if insert < 2 {
+            stats.not_formed += 1;
+            return None;
+        }
+        let junction = 1 + uniform_below(rng, insert as u64 - 1) as usize;
+        let suffix = insert - junction;
+        let first_end = start + junction;
+        // Los inicios válidos del segundo trozo, en orden de plantilla y de
+        // inicio: `(plantilla, primer inicio, cuántos)`. En la plantilla del
+        // primer trozo, solapar o tocar `[start, first_end)` es
+        // `inicio ≤ first_end` y `inicio + suffix ≥ start`.
+        let mut ranges: Vec<(usize, usize, u64)> = Vec::with_capacity(self.templates.len() + 1);
+        for (candidate, template) in self.templates.iter().enumerate() {
+            let Some(last) = template.bases.len().checked_sub(suffix) else {
+                continue;
+            };
+            if candidate != index {
+                ranges.push((candidate, 0, last as u64 + 1));
+                continue;
+            }
+            if let Some(left_last) = start.checked_sub(suffix + 1) {
+                ranges.push((candidate, 0, left_last.min(last) as u64 + 1));
+            }
+            if first_end < last {
+                ranges.push((candidate, first_end + 1, (last - first_end) as u64));
+            }
+        }
+        let total: u64 = ranges.iter().map(|range| range.2).sum();
+        if total == 0 {
+            stats.not_formed += 1;
+            return None;
+        }
+        let mut drawn = uniform_below(rng, total);
+        for (candidate, first, count) in ranges {
+            if drawn < count {
+                stats.formed += 1;
+                return Some(Chimera {
+                    junction,
+                    index: candidate,
+                    start: first + drawn as usize,
+                });
+            }
+            drawn -= count;
+        }
+        unreachable!("the drawn index lies below the counted candidates")
     }
 
     /// Sortea una molécula: plantilla, inicio e inserto.
@@ -382,23 +503,27 @@ impl<'a> PairSampler<'a> {
             remaining: size,
             next_member: 0,
             lineage,
+            chimera: None,
         }
     }
 
     /// Sortea y escribe `pairs` parejas. `name` es el prefijo del nombre (el
-    /// individuo); `stutter_rng` es el flujo del tartamudeo de base y
-    /// `pcr_rng` el de la PCR, que solo se usan con tartamudeo y con PCR.
+    /// individuo); `stutter_rng` es el flujo del tartamudeo de base,
+    /// `pcr_rng` el de la PCR y `chimera_rng` el de las quimeras, que solo se
+    /// usan con tartamudeo, con PCR y con quimeras.
     ///
     /// Con PCR, cada pareja sale de la molécula de su familia; las de una
-    /// familia comparten plantilla, inicio e inserto (los duplicados) y cada
-    /// una sortea su hebra, su tartamudeo de base y sus errores. El nombre
-    /// lleva un noveno campo, la **familia**: el número de su primera pareja.
+    /// familia comparten plantilla, inicio e inserto (los duplicados), y la
+    /// quimera si la hay, y cada una sortea su hebra, su tartamudeo de base y
+    /// sus errores. El nombre lleva un noveno campo, la **familia**: el
+    /// número de su primera pareja. Con quimeras, un campo más al final.
     #[allow(clippy::too_many_arguments)]
     pub fn write_pairs(
         &self,
         rng: &mut impl WordSource,
         stutter_rng: &mut impl WordSource,
         pcr_rng: &mut impl WordSource,
+        chimera_rng: &mut impl WordSource,
         name: &str,
         pairs: u64,
         r1: &mut impl Write,
@@ -411,23 +536,32 @@ impl<'a> PairSampler<'a> {
         let length = self.read_length;
         let mut record = Vec::with_capacity(2 * length + 128);
         let mut mate = [Vec::with_capacity(length), Vec::with_capacity(length)];
+        let mut discarded = [Vec::with_capacity(length), Vec::with_capacity(length)];
+        let mut header = String::with_capacity(128);
         let mut family: Option<Family> = None;
         for pair in 1..=pairs {
-            let (index, start, insert, member) = match self.pcr {
+            let (index, start, insert, member, chimera) = match self.pcr {
                 None => {
-                    let (index, start, insert) = self.draw_molecule(rng);
-                    (index, start, insert, None)
+                    let molecule = self.draw_molecule(rng);
+                    let chimera = self.draw_chimera(chimera_rng, molecule, &mut stats.chimera);
+                    (molecule.0, molecule.1, molecule.2, None, chimera)
                 }
                 Some(pcr) => {
                     if family.as_ref().is_none_or(|f| f.remaining == 0) {
-                        family = Some(self.open_family(
+                        let mut opened = self.open_family(
                             pcr,
                             rng,
                             pcr_rng,
                             pairs - pair + 1,
                             pair,
                             &mut stats.pcr,
-                        ));
+                        );
+                        opened.chimera = self.draw_chimera(
+                            chimera_rng,
+                            (opened.index, opened.start, opened.insert),
+                            &mut stats.chimera,
+                        );
+                        family = Some(opened);
                     }
                     let current = family.as_mut().expect("just opened");
                     current.remaining -= 1;
@@ -437,6 +571,7 @@ impl<'a> PairSampler<'a> {
                         current.start,
                         current.insert,
                         Some(current.next_member - 1),
+                        current.chimera,
                     )
                 }
             };
@@ -448,6 +583,9 @@ impl<'a> PairSampler<'a> {
                     net: f.lineage.member(member)?,
                 })
             });
+            // La molécula que habría salido sin quimera. Con quimera se sortea
+            // igual, con los flujos compartidos, y se descarta.
+            let mut plain_stutter = StutterStats::default();
             let stuttered = self.stutter.and_then(|model| {
                 stutter_fragment(
                     model,
@@ -456,45 +594,79 @@ impl<'a> PairSampler<'a> {
                     start,
                     template.tracts,
                     length,
-                    &mut stats.stutter,
+                    if chimera.is_some() {
+                        &mut plain_stutter
+                    } else {
+                        &mut stats.stutter
+                    },
                     inherited,
                 )
             });
-            let molecule: &[u8] = stuttered.as_deref().unwrap_or(fragment);
+            let plain: &[u8] = stuttered.as_deref().unwrap_or(fragment);
+            let chimeric = chimera.map(|chimera| {
+                self.chimeric_molecule(
+                    chimera_rng,
+                    (index, start, insert),
+                    chimera,
+                    family.as_ref().zip(member),
+                    &mut stats.stutter,
+                )
+            });
             let forward = uniform_below(rng, 2) == 0;
-            let left = (start + 1, &molecule[..length]);
-            let right = (
-                start + insert - length + 1,
-                &molecule[molecule.len() - length..],
-            );
-            // R1 lee la hebra de la que sale el fragmento desde su extremo 5'.
+            if chimeric.is_some() && self.errors {
+                // Los errores de la pareja descartada: mismo consumo del
+                // flujo de las lecturas que sin quimera.
+                fill_mates(plain, length, forward, &mut discarded);
+                for (which, bases) in discarded.iter_mut().enumerate() {
+                    self.observe(rng, which, bases);
+                }
+            }
+            let molecule: &[u8] = chimeric.as_deref().unwrap_or(plain);
+            fill_mates(molecule, length, forward, &mut mate);
+            let (left, right) = (start + 1, start + insert - length + 1);
             let (first, second) = if forward {
                 (left, right)
             } else {
                 (right, left)
             };
-            mate[0].clear();
-            mate[1].clear();
-            if forward {
-                mate[0].extend_from_slice(first.1);
-                reverse_complement_into(second.1, &mut mate[1]);
-            } else {
-                reverse_complement_into(first.1, &mut mate[0]);
-                mate[1].extend_from_slice(second.1);
-            }
             let (s1, s2) = if forward { ('+', '-') } else { ('-', '+') };
-            let mut header = format!(
-                "@{name}:{}:{}:{}:{s1}:{}:{s2}:{pair}",
-                template.copy, template.sequence, first.0, second.0
-            );
+            header.clear();
+            write!(
+                header,
+                "@{name}:{}:{}:{first}:{s1}:{second}:{s2}:{pair}",
+                template.copy, template.sequence
+            )
+            .expect("writing to a String");
             if let Some(current) = &family {
-                header.push_str(&format!(":{}", current.first_pair));
+                write!(header, ":{}", current.first_pair).expect("writing to a String");
+            }
+            if self.chimera_rate.is_some() {
+                match chimera {
+                    None => header.push_str(":-"),
+                    Some(chimera) => {
+                        let source = &self.templates[chimera.index];
+                        write!(
+                            header,
+                            ":{},{},{},{}",
+                            source.copy,
+                            source.sequence,
+                            chimera.start + 1,
+                            chimera.junction
+                        )
+                        .expect("writing to a String");
+                        stats.chimera.pairs += 1;
+                    }
+                }
             }
             header.push('\n');
             for (which, out) in [(0_usize, &mut *r1 as &mut dyn Write), (1, &mut *r2)] {
                 record.clear();
                 record.extend_from_slice(header.as_bytes());
-                stats.errors += self.observe(rng, which, &mut mate[which]);
+                stats.errors += if chimeric.is_some() {
+                    self.observe(chimera_rng, which, &mut mate[which])
+                } else {
+                    self.observe(rng, which, &mut mate[which])
+                };
                 record.extend_from_slice(&mate[which]);
                 record.extend_from_slice(b"\n+\n");
                 for (base, phred) in mate[which].iter().zip(&self.qualities[which]) {
@@ -507,6 +679,79 @@ impl<'a> PairSampler<'a> {
             stats.bases += 2 * length as u64;
         }
         Ok(stats)
+    }
+
+    /// **La molécula quimérica**: el prefijo de `junction` bases de la
+    /// molécula `(index, start, insert)` seguido del segundo trozo, con su
+    /// tartamudeo (flujo de las quimeras). Los tractos de cada trozo son los
+    /// de su propia plantilla, recortados al trozo (caso límite 48); con PCR,
+    /// los pasos heredados del linaje de la familia se aplican solo a los
+    /// tractos del primer trozo.
+    fn chimeric_molecule(
+        &self,
+        rng: &mut impl WordSource,
+        (index, start, insert): (usize, usize, usize),
+        chimera: Chimera,
+        family: Option<(&Family, usize)>,
+        stats: &mut StutterStats,
+    ) -> Vec<u8> {
+        let first = &self.templates[index];
+        let second = &self.templates[chimera.index];
+        let suffix = insert - chimera.junction;
+        let mut molecule = Vec::with_capacity(insert);
+        molecule.extend_from_slice(&first.bases[start..start + chimera.junction]);
+        molecule.extend_from_slice(&second.bases[chimera.start..chimera.start + suffix]);
+        let Some(model) = self.stutter else {
+            return molecule;
+        };
+        let mut tracts = Vec::new();
+        let first_tract = piece_tracts(
+            first.tracts,
+            start,
+            start + chimera.junction,
+            0,
+            &mut tracts,
+        );
+        let in_first = tracts.len();
+        piece_tracts(
+            second.tracts,
+            chimera.start,
+            chimera.start + suffix,
+            chimera.junction,
+            &mut tracts,
+        );
+        // El linaje se resolvió sobre la molécula original: sus índices son
+        // de la plantilla del primer trozo y solo valen los que caen en él.
+        let (indices, net): (Vec<usize>, Vec<i64>) = family
+            .and_then(|(family, member)| {
+                let net = family.lineage.member(member)?;
+                Some(
+                    family
+                        .lineage
+                        .tracts
+                        .iter()
+                        .zip(net)
+                        .filter(|(tract, _)| (first_tract..first_tract + in_first).contains(tract))
+                        .map(|(tract, step)| (tract - first_tract, *step))
+                        .unzip(),
+                )
+            })
+            .unwrap_or_default();
+        let inherited = (!indices.is_empty()).then_some(InheritedSteps {
+            tracts: &indices,
+            net: &net,
+        });
+        stutter_fragment(
+            model,
+            rng,
+            &molecule,
+            0,
+            &tracts,
+            self.read_length,
+            stats,
+            inherited,
+        )
+        .unwrap_or(molecule)
     }
 
     /// Aplica los errores de secuenciación a una compañera; devuelve cuántos.
@@ -573,6 +818,46 @@ pub fn pair_count(coverage: f64, haploid_length: u64, read_length: usize) -> u64
     (coverage * haploid_length as f64 / (2 * read_length) as f64).round() as u64
 }
 
+/// Los tractos de `tracts` que caen en `[from, to)` de su plantilla,
+/// recortados a ese trozo y trasladados a la molécula, donde el trozo empieza
+/// en `offset`. Devuelve el índice en `tracts` del primero que cae.
+fn piece_tracts<'t>(
+    tracts: &[TractSpan<'t>],
+    from: usize,
+    to: usize,
+    offset: usize,
+    out: &mut Vec<TractSpan<'t>>,
+) -> usize {
+    let first = tracts.partition_point(|tract| tract.end <= from);
+    out.extend(
+        tracts[first..]
+            .iter()
+            .take_while(|tract| tract.start < to)
+            .map(|tract| TractSpan {
+                start: tract.start.max(from) - from + offset,
+                end: tract.end.min(to) - from + offset,
+                motif: tract.motif,
+            }),
+    );
+    first
+}
+
+/// Las dos compañeras de una molécula: la lectura izquierda y la derecha,
+/// R1 desde el extremo 5' de la hebra que sale (la directa si `forward`).
+fn fill_mates(molecule: &[u8], length: usize, forward: bool, mate: &mut [Vec<u8>; 2]) {
+    let left = &molecule[..length];
+    let right = &molecule[molecule.len() - length..];
+    mate[0].clear();
+    mate[1].clear();
+    if forward {
+        mate[0].extend_from_slice(left);
+        reverse_complement_into(right, &mut mate[1]);
+    } else {
+        reverse_complement_into(right, &mut mate[0]);
+        mate[1].extend_from_slice(left);
+    }
+}
+
 pub(crate) fn reverse_complement_into(bases: &[u8], out: &mut Vec<u8>) {
     out.extend(bases.iter().rev().map(|base| match base {
         b'A' => b'T',
@@ -589,6 +874,7 @@ mod tests {
     use crate::rng::RootSeed;
     use crate::rng::tests::Scripted;
     use crate::stutter::{StutterModel, TractSpan};
+    use std::collections::BTreeMap;
 
     #[test]
     fn the_bundled_profile_matches_the_specification() {
@@ -657,6 +943,7 @@ mod tests {
         let stats = sampler
             .write_pairs(
                 &mut seed.stream("reads", &[]),
+                &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 "I1",
@@ -729,6 +1016,7 @@ mod tests {
                 &mut RootSeed::from_bytes([1; 32]).stream("r", &[]),
                 &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I",
                 300,
                 &mut r1,
@@ -778,6 +1066,7 @@ mod tests {
                 &mut RootSeed::from_bytes([2; 32]).stream("r", &[]),
                 &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I",
                 200,
                 &mut r1,
@@ -809,6 +1098,7 @@ mod tests {
         let stats = sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([2; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 "I",
@@ -860,6 +1150,7 @@ mod tests {
                 &mut rng,
                 &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I",
                 100,
                 &mut r1,
@@ -890,6 +1181,7 @@ mod tests {
         let stats = sampler
             .write_pairs(
                 &mut RootSeed::from_bytes([4; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 "I",
@@ -954,6 +1246,7 @@ mod tests {
             .write_pairs(
                 &mut seed.stream("reads", &[]),
                 &mut seed.stream("stutter", &[]),
+                &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 "I",
                 400,
@@ -1025,6 +1318,7 @@ mod tests {
                     &mut seed.stream("reads", &[]),
                     &mut seed.stream("stutter", &[]),
                     &mut Scripted::new(&[]),
+                    &mut Scripted::new(&[]),
                     "I",
                     pairs,
                     &mut io::sink(),
@@ -1083,6 +1377,7 @@ mod tests {
                 &mut seed.stream("reads", &[]),
                 &mut seed.stream("stutter", &[]),
                 &mut seed.stream("pcr", &[]),
+                &mut Scripted::new(&[]),
                 "I",
                 pairs,
                 &mut r1,
@@ -1299,6 +1594,7 @@ mod tests {
                 &mut seed.stream("reads", &[]),
                 &mut seed.stream("stutter", &[]),
                 &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
                 "I",
                 500,
                 &mut r1,
@@ -1364,6 +1660,7 @@ mod tests {
         let run = |sampler: &PairSampler<'_>| {
             sampler.write_pairs(
                 &mut RootSeed::from_bytes([73; 32]).stream("r", &[]),
+                &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 &mut Scripted::new(&[]),
                 "I",
@@ -1460,6 +1757,552 @@ mod tests {
         assert!(
             sizes.iter().filter(|alleles| **alleles > 1).count() > 20,
             "{sizes:?}"
+        );
+    }
+
+    // ---- Quimeras (entrega 7b). El oráculo de estas pruebas lee el nombre y
+    // rehace la molécula desde las bases de las plantillas con su propio
+    // código, sin usar el que construye la quimera.
+
+    /// Lo que dice el nombre de una pareja, leído aparte del programa.
+    struct Named {
+        copy: usize,
+        sequence: String,
+        /// Inicio (base 0) de la molécula en la plantilla del primer trozo.
+        left: usize,
+        insert: usize,
+        /// Hebra de R1.
+        forward: bool,
+        family: Option<String>,
+        /// El último campo, tal cual.
+        field: String,
+        /// `(copia, secuencia, inicio base 0, unión)` del segundo trozo.
+        second: Option<(usize, String, usize, usize)>,
+    }
+
+    fn parse_chimeric(name: &str, with_pcr: bool) -> Named {
+        let fields: Vec<&str> = name.trim_start_matches('@').split(':').collect();
+        assert_eq!(fields.len(), if with_pcr { 10 } else { 9 }, "{name}");
+        let (one, two): (usize, usize) = (fields[3].parse().unwrap(), fields[5].parse().unwrap());
+        let field = (*fields.last().unwrap()).to_owned();
+        let second = (field != "-").then(|| {
+            let parts: Vec<&str> = field.split(',').collect();
+            assert_eq!(parts.len(), 4, "{name}");
+            (
+                parts[0].parse().unwrap(),
+                parts[1].to_owned(),
+                parts[2].parse::<usize>().unwrap() - 1,
+                parts[3].parse().unwrap(),
+            )
+        });
+        Named {
+            copy: fields[1].parse().unwrap(),
+            sequence: fields[2].to_owned(),
+            left: one.min(two) - 1,
+            insert: one.abs_diff(two) + 150,
+            forward: fields[4] == "+",
+            family: with_pcr.then(|| fields[8].to_owned()),
+            field,
+            second,
+        }
+    }
+
+    /// Una ventana de tracto en la molécula: inicio, fin, periodo y si es del
+    /// primer trozo.
+    type Window = (usize, usize, usize, bool);
+
+    /// Una plantilla de prueba: copia, secuencia, bases y tractos
+    /// `(inicio, fin, motivo)`.
+    type Plain<'a> = (usize, &'a str, &'a [u8], &'a [(usize, usize, &'a [u8])]);
+
+    fn find<'a>(plain: &'a [Plain<'a>], copy: usize, sequence: &str) -> &'a Plain<'a> {
+        plain
+            .iter()
+            .find(|p| p.0 == copy && p.1 == sequence)
+            .expect("a known template")
+    }
+
+    /// La molécula sin tartamudeo que dice el nombre y sus ventanas de
+    /// tracto en coordenadas de la molécula: `(inicio, fin, periodo, del
+    /// primer trozo)`, recortadas a su trozo.
+    fn expected_molecule(plain: &[Plain<'_>], named: &Named) -> (Vec<u8>, Vec<Window>) {
+        let first = find(plain, named.copy, &named.sequence);
+        let (junction, pieces) = match &named.second {
+            None => (
+                named.insert,
+                vec![(first, named.left, named.insert, 0, true)],
+            ),
+            Some((copy, sequence, start, junction)) => (
+                *junction,
+                vec![
+                    (first, named.left, *junction, 0, true),
+                    (
+                        find(plain, *copy, sequence),
+                        *start,
+                        named.insert - junction,
+                        *junction,
+                        false,
+                    ),
+                ],
+            ),
+        };
+        assert!((1..=named.insert).contains(&junction));
+        let mut molecule = Vec::new();
+        let mut windows = Vec::new();
+        for (template, from, length, offset, is_first) in pieces {
+            molecule.extend_from_slice(&template.2[from..from + length]);
+            for (start, end, motif) in template.3 {
+                let (low, high) = ((*start).max(from), (*end).min(from + length));
+                if low < high {
+                    windows.push((
+                        low - from + offset,
+                        high - from + offset,
+                        motif.len(),
+                        is_first,
+                    ));
+                }
+            }
+        }
+        (molecule, windows)
+    }
+
+    /// Las moléculas que salen de `molecule` si cada ventana gana o pierde
+    /// las unidades enteras que permite `steps(ventana)`, insertando o
+    /// borrando al principio de la ventana; de derecha a izquierda, para
+    /// que las coordenadas de las demás no se muevan.
+    fn candidates(
+        molecule: &[u8],
+        windows: &[Window],
+        steps: &dyn Fn(&Window) -> Vec<i64>,
+    ) -> Vec<(Vec<u8>, Vec<i64>)> {
+        let mut out = vec![(molecule.to_vec(), Vec::new())];
+        for window in windows.iter().rev() {
+            let (start, _, period, _) = *window;
+            let mut next = Vec::new();
+            for (candidate, chosen) in &out {
+                for step in steps(window) {
+                    let mut changed = candidate.clone();
+                    if step > 0 {
+                        let unit = changed[start..start + period].to_vec();
+                        for _ in 0..step {
+                            changed.splice(start..start, unit.iter().copied());
+                        }
+                    } else {
+                        changed.drain(start..start + step.unsigned_abs() as usize * period);
+                    }
+                    let mut chosen = chosen.clone();
+                    chosen.insert(0, step);
+                    next.push((changed, chosen));
+                }
+            }
+            out = next;
+        }
+        out
+    }
+
+    type Ends = (Vec<u8>, Vec<u8>);
+
+    /// Los dos extremos de la molécula, en la hebra directa: la lectura
+    /// izquierda y la derecha.
+    fn ends(named: &Named, read1: &str, read2: &str) -> Ends {
+        let (left, right) = if named.forward {
+            (read1, read2)
+        } else {
+            (read2, read1)
+        };
+        (
+            left.as_bytes().to_vec(),
+            reverse_complement(right.as_bytes()),
+        )
+    }
+
+    /// Las parejas de una semilla fija: `(nombre, R1, R2)`.
+    fn chimera_pairs(
+        sampler: &PairSampler<'_>,
+        seed: u8,
+        pairs: u64,
+    ) -> (ReadStats, Vec<(String, String, String)>) {
+        let seed = RootSeed::from_bytes([seed; 32]);
+        let (mut r1, mut r2) = (Vec::new(), Vec::new());
+        let stats = sampler
+            .write_pairs(
+                &mut seed.stream("reads", &[]),
+                &mut seed.stream("stutter", &[]),
+                &mut seed.stream("pcr", &[]),
+                &mut seed.stream("chimera", &[]),
+                "I",
+                pairs,
+                &mut r1,
+                &mut r2,
+            )
+            .unwrap();
+        let (r1, r2) = (
+            String::from_utf8(r1).unwrap(),
+            String::from_utf8(r2).unwrap(),
+        );
+        let (l1, l2): (Vec<&str>, Vec<&str>) = (r1.lines().collect(), r2.lines().collect());
+        let records = (0..l1.len())
+            .step_by(4)
+            .map(|i| {
+                assert_eq!(l1[i], l2[i]);
+                (l1[i].to_owned(), l1[i + 1].to_owned(), l2[i + 1].to_owned())
+            })
+            .collect();
+        (stats, records)
+    }
+
+    fn fixed_insert(length: usize) -> ReadProfile {
+        let mut profile = ReadProfile::pe150();
+        profile.insert = InsertModel {
+            mean: length as f64,
+            sd: 1.0,
+            min: length,
+            max: length,
+        };
+        profile
+    }
+
+    /// **Caso límite 48**: cada tracto se busca en la plantilla del trozo que
+    /// lo contiene. Plantilla `a` (copia 1) con un `(AGC)×10` y plantilla `b`
+    /// (copia 2, otra secuencia) con un `(ATCC)×8`; inserto de 200 (las dos
+    /// lecturas cubren la molécula entera), tartamudeo de tasa 1 en todos los
+    /// motivos (los de 3 y 4 pb no tienen curva: toda ventana con una unidad
+    /// completa resbala sin gastar azar en el ensayo) y quimeras de tasa 1.
+    /// Cada pareja debe ser la molécula que dice el nombre con **un paso
+    /// distinto de cero en cada ventana de tracto** de su trozo (y nada más
+    /// cambiado). Hay parejas con el `(ATCC)×8` solo en el segundo trozo y
+    /// parejas con el `(AGC)×10` en el primero. Muere contra la variante que
+    /// busca los tractos de toda la molécula en la plantilla del primer
+    /// trozo: el tracto del segundo trozo no resbala, y un tracto de la
+    /// primera plantilla caería sobre bases del segundo trozo que no son
+    /// tracto.
+    #[test]
+    fn each_tract_stutters_in_the_piece_that_contains_it() {
+        let mut a = random_bases(101, 600);
+        a[250..280].copy_from_slice(&b"AGC".repeat(10));
+        let mut b = random_bases(102, 600);
+        b[300..332].copy_from_slice(&b"ATCC".repeat(8));
+        let ta = [TractSpan {
+            start: 250,
+            end: 280,
+            motif: b"AGC",
+        }];
+        let tb = [TractSpan {
+            start: 300,
+            end: 332,
+            motif: b"ATCC",
+        }];
+        let templates = [
+            Template {
+                copy: 1,
+                sequence: "a",
+                bases: &a,
+                tracts: &ta,
+            },
+            Template {
+                copy: 2,
+                sequence: "b",
+                bases: &b,
+                tracts: &tb,
+            },
+        ];
+        let tracts_a: [(usize, usize, &[u8]); 1] = [(250, 280, b"AGC")];
+        let tracts_b: [(usize, usize, &[u8]); 1] = [(300, 332, b"ATCC")];
+        let plain: [Plain<'_>; 2] = [(1, "a", &a, &tracts_a), (2, "b", &b, &tracts_b)];
+        let model = StutterModel {
+            rates: [1.0; 6],
+            step_weights: [1.0, 1.0, 1.0, 1.0],
+        };
+        let profile = fixed_insert(200);
+        let sampler =
+            PairSampler::new(&profile, false, Some(&model), &templates).with_chimeras(1.0);
+        let (stats, records) = chimera_pairs(&sampler, 103, 3000);
+        assert_eq!(stats.chimera.formed, 3000);
+        let (mut only_second, mut in_first) = (0, 0);
+        for (name, read1, read2) in &records {
+            let named = parse_chimeric(name, false);
+            let (molecule, windows) = expected_molecule(&plain, &named);
+            let (left, right) = ends(&named, read1, read2);
+            let steps = |window: &Window| -> Vec<i64> {
+                let units = (window.1 - window.0) / window.2;
+                if units == 0 {
+                    return vec![0];
+                }
+                [-3_i64, -2, -1, 1]
+                    .into_iter()
+                    .filter(|step| *step > 0 || (step.unsigned_abs() as usize) < units)
+                    .collect()
+            };
+            let matched =
+                candidates(&molecule, &windows, &steps)
+                    .into_iter()
+                    .any(|(candidate, _)| {
+                        candidate[..150] == left[..]
+                            && candidate[candidate.len() - 150..] == right[..]
+                    });
+            assert!(matched, "{name}");
+            let whole = |w: &&Window| (w.1 - w.0) >= w.2;
+            let second_windows = windows.iter().filter(|w| !w.3).filter(whole).count();
+            let first_windows = windows.iter().filter(|w| w.3).filter(whole).count();
+            let second = named.second.as_ref().unwrap();
+            only_second += usize::from(
+                second_windows > 0
+                    && first_windows == 0
+                    && (second.0, second.1.as_str()) == (2, "b"),
+            );
+            in_first += usize::from(first_windows > 0 && named.copy == 1);
+        }
+        assert!(
+            only_second > 50 && in_first > 50,
+            "{only_second} {in_first}"
+        );
+    }
+
+    /// **Requisito de la PCR y caso límite 85**: los duplicados de una
+    /// familia quimérica llevan la misma quimera, y el tartamudeo clonal
+    /// heredado solo afecta a los tractos del primer trozo. Plantilla `a`
+    /// con un `(CAG)×10` al principio y un `(CAG)×20` más adelante (con
+    /// moléculas que empiezan después del primero, el linaje no empieza en
+    /// el índice 0 de la plantilla), plantilla `b` con un `(ATCC)×10`;
+    /// tartamudeo de base nulo, resbalón clonal muy probable, divergencia
+    /// forzada al último ciclo (todas las copias heredan el linaje entero) y
+    /// quimeras de tasa 1. Por familia: un solo campo de quimera y una sola
+    /// molécula (los extremos de todas las parejas, iguales); esa molécula
+    /// es la que dice el nombre con pasos solo en las ventanas del primer
+    /// trozo; y hay familias en las que el linaje cambió algo. Muere si la
+    /// quimera se sortea por pareja, si los pasos heredados caen en tractos
+    /// del segundo trozo (índices sin trasladar al primer trozo o sin
+    /// filtrar) o si no se heredan en las moléculas quiméricas.
+    #[test]
+    fn a_chimeric_family_shares_its_chimera_and_inherits_only_on_the_first_piece() {
+        let mut a = random_bases(111, 400);
+        a[0..30].copy_from_slice(&b"CAG".repeat(10));
+        a[200..260].copy_from_slice(&b"CAG".repeat(20));
+        let mut b = random_bases(112, 300);
+        b[130..170].copy_from_slice(&b"ATCC".repeat(10));
+        let ta = [
+            TractSpan {
+                start: 0,
+                end: 30,
+                motif: b"CAG",
+            },
+            TractSpan {
+                start: 200,
+                end: 260,
+                motif: b"CAG",
+            },
+        ];
+        let tb = [TractSpan {
+            start: 130,
+            end: 170,
+            motif: b"ATCC",
+        }];
+        let templates = [
+            Template {
+                copy: 1,
+                sequence: "a",
+                bases: &a,
+                tracts: &ta,
+            },
+            Template {
+                copy: 2,
+                sequence: "b",
+                bases: &b,
+                tracts: &tb,
+            },
+        ];
+        let tracts_a: [(usize, usize, &[u8]); 2] = [(0, 30, b"CAG"), (200, 260, b"CAG")];
+        let tracts_b: [(usize, usize, &[u8]); 1] = [(130, 170, b"ATCC")];
+        let plain: [Plain<'_>; 2] = [(1, "a", &a, &tracts_a), (2, "b", &b, &tracts_b)];
+        let silent = StutterModel {
+            rates: [0.0; 6],
+            step_weights: [0.05, 0.15, 0.6, 0.2],
+        };
+        let mut model = pcr(0.8, 0);
+        model.with_pcr[2] = 0.9;
+        model.divergence = vec![0.0; 11];
+        model.divergence[10] = 1.0;
+        let profile = fixed_insert(200);
+        let sampler = PairSampler::new(&profile, false, Some(&silent), &templates)
+            .with_pcr(&model)
+            .with_chimeras(1.0);
+        let (stats, records) = chimera_pairs(&sampler, 113, 1500);
+        assert!(stats.pcr.duplicates > 500, "{stats:?}");
+        assert_eq!(stats.chimera.molecules, stats.pcr.families);
+        let mut families: BTreeMap<String, Vec<(Named, Ends)>> = BTreeMap::new();
+        for (name, read1, read2) in &records {
+            let named = parse_chimeric(name, true);
+            let (left, right) = ends(&named, read1, read2);
+            families
+                .entry(named.family.clone().unwrap())
+                .or_default()
+                .push((named, (left, right)));
+        }
+        let (mut changed, mut with_second_tract) = (0, 0);
+        for members in families.values() {
+            let (first, (left, right)) = &members[0];
+            for (named, (l, r)) in members {
+                assert_eq!(
+                    (&named.field, named.left, named.insert),
+                    (&first.field, first.left, first.insert)
+                );
+                assert_eq!((l, r), (left, right), "{}", first.field);
+            }
+            let (molecule, windows) = expected_molecule(&plain, first);
+            let steps = |window: &Window| -> Vec<i64> {
+                let units = ((window.1 - window.0) / window.2) as i64;
+                if window.3 && units > 0 {
+                    (1 - units..=20).collect()
+                } else {
+                    vec![0]
+                }
+            };
+            let matched: Vec<Vec<i64>> = candidates(&molecule, &windows, &steps)
+                .into_iter()
+                .filter(|(candidate, _)| {
+                    candidate.len() >= 150
+                        && candidate[..150] == left[..]
+                        && candidate[candidate.len() - 150..] == right[..]
+                })
+                .map(|(_, chosen)| chosen)
+                .collect();
+            assert!(!matched.is_empty(), "{}", first.field);
+            changed += usize::from(matched.iter().all(|steps| steps.iter().any(|s| *s != 0)));
+            with_second_tract += usize::from(windows.iter().any(|w| !w.3 && (w.1 - w.0) >= w.2));
+        }
+        assert!(changed > 50, "{changed}");
+        assert!(with_second_tract > 50, "{with_second_tract}");
+    }
+
+    /// **Requisito del recuento**: la fracción realizada de moléculas
+    /// quiméricas se acerca a la tasa pedida (0,2), sin PCR (una molécula por
+    /// pareja) y con ella (una por familia), a menos de cuatro desviaciones
+    /// binomiales; con plantillas largas ninguna queda sin formar. Las parejas
+    /// quiméricas contadas son las que lo dicen en el nombre (con PCR, los
+    /// duplicados incluidos). Los recuentos con esta semilla se anotan
+    /// exactos: cambian si cambia el modelo o su consumo de azar.
+    #[test]
+    fn realized_chimera_fraction_with_a_fixed_seed() {
+        let copies = [random_bases(121, 20_000), random_bases(122, 20_000)];
+        let templates: Vec<Template<'_>> = copies
+            .iter()
+            .enumerate()
+            .map(|(copy, bases)| Template {
+                copy: copy + 1,
+                sequence: "s",
+                bases,
+                tracts: &[],
+            })
+            .collect();
+        let profile = ReadProfile::pe150();
+        let model = pcr(0.3, 3);
+        let mut realized = Vec::new();
+        for with_pcr in [false, true] {
+            let mut sampler = PairSampler::new(&profile, true, None, &templates).with_chimeras(0.2);
+            if with_pcr {
+                sampler = sampler.with_pcr(&model);
+            }
+            let (stats, records) = chimera_pairs(&sampler, 123, 40_000);
+            let molecules = if with_pcr { stats.pcr.families } else { 40_000 };
+            assert_eq!(stats.chimera.molecules, molecules);
+            assert_eq!(stats.chimera.not_formed, 0);
+            let named = records
+                .iter()
+                .filter(|(name, _, _)| !name.ends_with(":-"))
+                .count();
+            assert_eq!(stats.chimera.pairs, named as u64);
+            let mean = molecules as f64 * 0.2;
+            let sigma = (molecules as f64 * 0.2 * 0.8).sqrt();
+            assert!(
+                (stats.chimera.formed as f64 - mean).abs() < 4.0 * sigma,
+                "{} vs {mean}",
+                stats.chimera.formed
+            );
+            realized.push((stats.chimera.formed, stats.chimera.pairs));
+        }
+        assert_eq!(realized, [(7875, 7875), (5627, 8157)]);
+    }
+
+    /// **Caso límite 88 con un fixture saturado** y caso 48b en pequeño: con
+    /// un inserto de 2 la unión es siempre 1 y el segundo trozo mide 1, de
+    /// modo que los inicios válidos se cuentan a mano: los 12 de otra copia,
+    /// los 12 de otra secuencia de la misma copia (donde 7, 8 y 9 sí valen)
+    /// y los 30 de la primera menos los tres que solapan o tocan el primer
+    /// trozo (7, 8 y 9), 51 en total. Con 51 000 sorteos, cada uno sale unas
+    /// 1000 veces (cuatro desviaciones son unas 125) y ninguno de los
+    /// prohibidos. El end-to-end apenas cae justo en el borde del primer
+    /// trozo; aquí la mitad de los prohibidos lo son por tocar.
+    /// Después, un inserto igual a su única plantilla no deja sitio: la
+    /// molécula queda sin quimera y se cuenta, sin pánico.
+    #[test]
+    fn the_second_piece_is_drawn_uniformly_among_the_valid_starts() {
+        let (t0, t1, t2) = (
+            random_bases(131, 30),
+            random_bases(132, 12),
+            random_bases(133, 12),
+        );
+        let templates = [
+            Template {
+                copy: 1,
+                sequence: "s",
+                bases: &t0,
+                tracts: &[],
+            },
+            Template {
+                copy: 2,
+                sequence: "s",
+                bases: &t1,
+                tracts: &[],
+            },
+            Template {
+                copy: 1,
+                sequence: "t",
+                bases: &t2,
+                tracts: &[],
+            },
+        ];
+        let sampler =
+            PairSampler::new(&ReadProfile::pe150(), false, None, &templates).with_chimeras(1.0);
+        let mut rng = RootSeed::from_bytes([134; 32]).stream("chimera", &[]);
+        let mut stats = ChimeraStats::default();
+        let mut counts: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+        for _ in 0..51_000 {
+            let chimera = sampler
+                .draw_chimera(&mut rng, (0, 8, 2), &mut stats)
+                .expect("there is room");
+            assert_eq!(chimera.junction, 1);
+            *counts.entry((chimera.index, chimera.start)).or_default() += 1;
+        }
+        let valid: Vec<(usize, usize)> = (0..30)
+            .filter(|start| !(7..=9).contains(start))
+            .map(|start| (0, start))
+            .chain((0..12).map(|start| (1, start)))
+            .chain((0..12).map(|start| (2, start)))
+            .collect();
+        assert_eq!(counts.keys().copied().collect::<Vec<_>>(), valid);
+        assert!(
+            counts.values().all(|n| n.abs_diff(1000) < 130),
+            "{counts:?}"
+        );
+        assert_eq!(
+            (stats.molecules, stats.formed, stats.not_formed),
+            (51_000, 51_000, 0)
+        );
+        let only = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &t0,
+            tracts: &[],
+        }];
+        let sampler =
+            PairSampler::new(&ReadProfile::pe150(), false, None, &only).with_chimeras(1.0);
+        let mut stats = ChimeraStats::default();
+        for _ in 0..100 {
+            assert_eq!(sampler.draw_chimera(&mut rng, (0, 0, 30), &mut stats), None);
+        }
+        assert_eq!(
+            (stats.molecules, stats.formed, stats.not_formed),
+            (100, 0, 100)
         );
     }
 }

@@ -49,7 +49,7 @@ use crate::microsatellite::{Classified, Microsatellite, RepeatReport, classify};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
 use crate::private::{self, PrivateReport};
-use crate::reads::{PairSampler, ReadStats, Template, pair_count};
+use crate::reads::{ChimeraStats, PairSampler, ReadStats, Template, pair_count};
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
 use crate::structural::{self, Added, Divergence, DrawReport, Inserted, Plan, Small, Structural};
@@ -1272,6 +1272,9 @@ fn individual_outputs(
     if let Some(pcr) = &reads.pcr {
         sampler = sampler.with_pcr(pcr);
     }
+    if let Some(rate) = reads.chimera_rate {
+        sampler = sampler.with_chimeras(rate);
+    }
     let r1_path = dir.join("reads").join(format!("{id}_R1.fastq.gz"));
     let r2_path = dir.join("reads").join(format!("{id}_R2.fastq.gz"));
     let mut r1 = bgzf_writer(&r1_path, FASTQ_COMPRESSION)?;
@@ -1281,6 +1284,7 @@ fn individual_outputs(
             &mut input.seed.stream("reads", &[id]),
             &mut input.seed.stream("stutter", &[id]),
             &mut input.seed.stream("pcr", &[id]),
+            &mut input.seed.stream("chimera", &[id]),
             id,
             pairs,
             &mut r1,
@@ -1471,8 +1475,36 @@ fn scenario_document(
             },
         });
     }
+    // Lo de la entrega 7b, solo con quimeras activas.
+    let chimera_rate = scenario.reads.as_ref().and_then(|r| r.chimera_rate);
+    if let Some(rate) = chimera_rate {
+        let sum = |field: fn(&ChimeraStats) -> u64| -> u64 {
+            counts.iter().map(|c| field(&c.reads.chimera)).sum()
+        };
+        let molecules = sum(|c| c.molecules);
+        let formed = sum(|c| c.formed);
+        let pairs = sum(|c| c.pairs);
+        document["counts"]["chimeras"] = json!({
+            "rate_requested": rate,
+            "molecules": molecules,
+            "chimeric_molecules": formed,
+            "chimeric_molecule_fraction_realized": if molecules > 0 { formed as f64 / molecules as f64 } else { 0.0 },
+            "chimeric_pairs": pairs,
+            "chimeric_pair_fraction_realized": if read_pairs > 0 { pairs as f64 / read_pairs as f64 } else { 0.0 },
+            "not_formed": sum(|c| c.not_formed),
+        });
+    }
     if let Some(entries) = document["individuals"].as_array_mut() {
         for (column, entry) in entries.iter_mut().enumerate() {
+            if chimera_rate.is_some() {
+                let chimera = counts[column].reads.chimera;
+                entry["chimeras"] = json!({
+                    "molecules": chimera.molecules,
+                    "chimeric_molecules": chimera.formed,
+                    "chimeric_pairs": chimera.pairs,
+                    "not_formed": chimera.not_formed,
+                });
+            }
             if individual_f {
                 entry["inbreeding"] = json!(prepared.inbreeding[column]);
             }
