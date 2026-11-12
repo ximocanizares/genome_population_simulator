@@ -22,7 +22,9 @@
 //! Un locus **fijado** por lo suministrado con genotipos por copia (formas 2
 //! y 3) no se sortea: el individuo copia sus alelos de la columna que le
 //! toca, sin gastar azar, de modo que los loci sorteados no dependen de
-//! cuántos fijados haya entre ellos.
+//! cuántos fijados haya entre ellos. Tampoco se sortea un locus **de
+//! portadores** (una variante privada, F1-PRIV-02): lo llevan sus copias y
+//! las demás llevan la referencia.
 
 use crate::matrix::{Categorical, Draw, Matrix, Site};
 use crate::rng::{LocalRng, RootSeed, WordSource};
@@ -78,6 +80,7 @@ impl GenotypeSampler {
                 Draw::Fixed(copies) => {
                     out.extend_from_slice(fixed_copies(copies, self.column, self.ploidy))
                 }
+                Draw::Owned(carriers) => owned_copies(carriers, self.column, self.ploidy, out),
             }
         }
         self.next_locus = end;
@@ -111,6 +114,22 @@ pub(crate) fn draw_copies(
 #[must_use]
 pub fn fixed_copies(copies: &[u8], column: usize, ploidy: usize) -> &[u8] {
     &copies[column * ploidy..(column + 1) * ploidy]
+}
+
+/// Añade a `out` los alelos de las copias del individuo de la columna
+/// `column` en un locus de portadores ([`Draw::Owned`], `(copia, alelo)` en
+/// orden de copia): el suyo las que lo llevan y la referencia las demás.
+pub fn owned_copies(carriers: &[(u32, u8)], column: usize, ploidy: usize, out: &mut Vec<u8>) {
+    let first = column * ploidy;
+    let base = out.len();
+    out.resize(base + ploidy, 0);
+    let start = carriers.partition_point(|(copy, _)| (*copy as usize) < first);
+    for (copy, allele) in carriers[start..]
+        .iter()
+        .take_while(|(copy, _)| (*copy as usize) < first + ploidy)
+    {
+        out[base + *copy as usize - first] = *allele;
+    }
 }
 
 /// `F × 2^53` si hay endogamia en un diploide.

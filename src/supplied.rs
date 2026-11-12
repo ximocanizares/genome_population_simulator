@@ -630,11 +630,41 @@ fn is_ambiguous(site: &Site) -> bool {
 /// una inserción y una deleción que se anulan y una deleción anclada en una
 /// base que otra deleción de la copia ya borró (las dos se funden).
 pub fn build_fixed(
+    alleles: Vec<FixedAllele>,
+    reference: &Reference,
+    individuals: &[String],
+    ploidy: usize,
+    sources: &[String],
+) -> Result<(Matrix, FixedReport), String> {
+    build_carried(alleles, reference, individuals, ploidy, sources, false)
+}
+
+/// **Reúne las variantes privadas** (F1-PRIV-02) en loci de portadores
+/// ([`Draw::Owned`]), con las mismas reglas que [`build_fixed`]: las de
+/// copias distintas que comparten bases forman un locus, y una copia lleva en
+/// él el tramo con todas las suyas aplicadas. Dos privadas de una misma copia
+/// nunca comparten bases (se colocan así), de modo que los rechazos de
+/// [`build_fixed`] por cambios de una copia que se pisan no pueden darse; sí
+/// el de más de 255 alelos alternativos en un locus (caso límite 73).
+pub(crate) fn build_owned(
+    alleles: Vec<FixedAllele>,
+    reference: &Reference,
+    individuals: &[String],
+    ploidy: usize,
+) -> Result<(Matrix, FixedReport), String> {
+    let sources = ["variantes privadas".to_owned()];
+    build_carried(alleles, reference, individuals, ploidy, &sources, true)
+}
+
+/// [`build_fixed`] y [`build_owned`]: con `owned`, cada locus guarda solo
+/// sus portadores; si no, un byte por copia del escenario.
+fn build_carried(
     mut alleles: Vec<FixedAllele>,
     reference: &Reference,
     individuals: &[String],
     ploidy: usize,
     sources: &[String],
+    owned: bool,
 ) -> Result<(Matrix, FixedReport), String> {
     let copies = individuals.len() * ploidy;
     alleles.sort_by(|left, right| {
@@ -773,9 +803,17 @@ pub fn build_fixed(
         distinct.sort_unstable();
         distinct.dedup();
         if distinct.len() > LOCUS_ALTERNATE_LIMIT {
+            let (what, advice) = if owned {
+                (
+                    "el locus de variantes privadas",
+                    "; baje la media o la densidad de [private]",
+                )
+            } else {
+                ("el locus suministrado", "")
+            };
             return Err(format!(
-                "el locus suministrado {}:{}-{span_end} tiene {} alelos alternativos distintos \
-                 (máximo {LOCUS_ALTERNATE_LIMIT})",
+                "{what} {}:{}-{span_end} tiene {} alelos alternativos distintos \
+                 (máximo {LOCUS_ALTERNATE_LIMIT}){advice}",
                 reference.sequences[seq].id,
                 span_start + 1,
                 distinct.len()
@@ -787,10 +825,20 @@ pub fn build_fixed(
             .enumerate()
             .map(|(index, allele)| (*allele, index as u8 + 1))
             .collect();
-        let mut row = vec![0_u8; copies];
-        for (copy, allele) in &per_copy {
-            row[*copy as usize] = index_of[allele];
-        }
+        let draw = if owned {
+            Draw::Owned(
+                per_copy
+                    .iter()
+                    .map(|(copy, allele)| (*copy, index_of[allele]))
+                    .collect(),
+            )
+        } else {
+            let mut row = vec![0_u8; copies];
+            for (copy, allele) in &per_copy {
+                row[*copy as usize] = index_of[allele];
+            }
+            Draw::Fixed(row)
+        };
         for allele in &distinct {
             sites.push(Site {
                 seq,
@@ -803,7 +851,7 @@ pub fn build_fixed(
         loci.push(Locus {
             first,
             last: sites.len(),
-            draw: Draw::Fixed(row),
+            draw,
         });
         report.loci += 1;
     }

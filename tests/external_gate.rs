@@ -2287,3 +2287,526 @@ fn heavily_diverged_short_duplications_pass_the_external_gate() {
     assert!(duplications > 30, "{duplications}");
     assert!(changed > 5, "{changed} de {duplications}");
 }
+
+/// El escenario de las duplicaciones sorteadas con lo de la entrega 7:
+/// variantes privadas densas con portadores extra y, en diploides, F por
+/// individuo y tramos de homocigosis.
+fn private_scenario(ploidy: usize) -> String {
+    let mut extra = String::from(
+        "[private]\n        snp_per_mb = 1500\n        indel_mean = 25\n        \
+         max_extra_carriers = 2\n        ",
+    );
+    if ploidy == 2 {
+        extra.push_str(
+            "[roh]\n        mean = 3\n        min_length = 2000\n        max_length = 9000\n        ",
+        );
+    }
+    let config = duplication_scenario(ploidy, 1000, 500, 1000)
+        .replace("[output]", &format!("{extra}[output]"));
+    if ploidy == 2 {
+        config.replace(
+            "size = 4\n",
+            "size = 4\n        individual_inbreeding = { model = \"uniform\", min = 0.1, max = 0.9 }\n",
+        )
+    } else {
+        config
+    }
+}
+
+/// **Variantes privadas, F por individuo y tramos de homocigosis entre
+/// variación densa** (entrega 7, F1-PRIV-02 y F1-IND-06): matriz con SNP e
+/// *indels*, microsatélites plantados que deslizan, estructurales explícitos
+/// de las cinco clases con divergencia e invertidas, privadas densas (unas
+/// 60 por copia, *indels* en tiras de A y T que no son microsatélite) con
+/// hasta dos portadores extra; en diploides, además, F por individuo y
+/// tramos de homocigosis. `consensus` reconstruye cada copia y `norm` no
+/// cambia ningún registro sin microsatélite.
+#[test]
+fn private_variants_and_inbreeding_pass_the_external_gate() {
+    check_versions();
+    for ploidy in [2, 3] {
+        let dir = workdir(&format!("gate_private_{ploidy}"));
+        fs::write(dir.join("config.toml"), private_scenario(ploidy)).unwrap();
+        let out = dir.join("out");
+        run_ok(&dir.join("config.toml"), &out, 3);
+        let GateCounts {
+            records,
+            compared,
+            repeats,
+            ..
+        } = gate(&out, ploidy);
+        assert!(records > 1000, "{records}");
+        assert!(repeats > 5, "{repeats}");
+        assert_eq!(compared, 7 * ploidy * 2);
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        let counts = &scenario["counts"];
+        let private = &counts["private"];
+        let at_least = |value: &serde_json::Value, minimum: u64| {
+            assert!(value.as_u64().unwrap() >= minimum, "{counts}");
+        };
+        at_least(&private["placed"], 40 * 7 * ploidy as u64);
+        at_least(&private["insertions"], 20);
+        at_least(&private["deletions"], 20);
+        at_least(&private["extra_carriers"], 100);
+        at_least(&counts["structural"]["small_alleles_cancelled"], 20);
+        at_least(&counts["vcf_star_records"], 20);
+        at_least(&counts["vcf_multiallelic_records"], 5);
+        if ploidy == 2 {
+            assert!(
+                counts["roh"]["genome_fraction_mean"].as_f64().unwrap() > 0.1,
+                "{counts}"
+            );
+            let inbreeding: Vec<f64> = scenario["individuals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|i| i["inbreeding"].as_f64())
+                .collect();
+            assert_eq!(inbreeding.len(), 7);
+        }
+    }
+}
+
+/// **Los casos límite 51 a 54 escritos a mano con privadas, un tramo de
+/// homocigosis que cubre la secuencia entera y F por individuo**: lo
+/// suministrado, los estructurales y las privadas no se tocan dentro del
+/// tramo (F1-IND-06), y `consensus` reconstruye cada copia.
+#[test]
+fn hand_written_structural_cases_with_privates_and_a_run_pass_the_external_gate() {
+    check_versions();
+    let dir = workdir("gate_structural_cases_private");
+    common::write_structural_cases(&dir);
+    let config = fs::read_to_string(dir.join("config.toml")).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        config
+            .replace(
+                "individual_ids = [\"I1\", \"I2\"]",
+                "individual_ids = [\"I1\", \"I2\"]\n            \
+                 individual_inbreeding = { model = \"uniform\", min = 0.5, max = 1.0 }",
+            )
+            .replace(
+                "[output]",
+                "[private]\nsnp_mean = 30\nindel_mean = 10\nmax_extra_carriers = 1\n\
+                 [roh]\nmean = 3\nmin_length = 4000\nmax_length = 4000\n[output]",
+            ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts { compared, .. } = gate(&out, 2);
+    assert_eq!(compared, 2 * 2);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    assert!(
+        scenario["counts"]["private"]["placed"].as_u64().unwrap() > 60,
+        "{scenario}"
+    );
+    for individual in scenario["individuals"].as_array().unwrap() {
+        assert_eq!(individual["roh"]["genome_fraction"], 1.0, "{individual}");
+    }
+}
+
+/// **Caso límite 71**: una inserción privada anclada justo antes del ancla
+/// de un sitio compartido que lleva la misma copia sale fundida con él (caso
+/// 18), y `consensus` reconstruye cada copia. Los sitios suministrados, con
+/// frecuencia 1, ocupan las posiciones pares: un *indel* privado solo cabe
+/// anclado en una impar y sin poder borrar nada, de modo que es una
+/// inserción pegada al sitio siguiente, que llevan todas las copias.
+#[test]
+fn a_private_insertion_before_a_shared_site_is_fused_with_it() {
+    check_versions();
+    let dir = workdir("gate_private_fused");
+    let bases = common::lcg_bases(400, 91);
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">c\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    let mut tsv = String::from("contig\tposition\tref\talt\tpopulation_id\talt_af\n");
+    for position in (2..=400).step_by(2) {
+        let base = bases[position - 1];
+        let alternate = if base == b'A' { 'C' } else { 'A' };
+        tsv.push_str(&format!(
+            "c\t{position}\t{}\t{alternate}\tP\t1\n",
+            base as char
+        ));
+    }
+    fs::write(dir.join("sites.tsv"), tsv).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            tsv = "sites.tsv"
+            [[populations]]
+            id = "P"
+            size = 3
+            [private]
+            indel_mean = 4
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts { records, .. } = gate(&out, 2);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let private = &scenario["counts"]["private"];
+    let placed = private["placed"].as_u64().unwrap();
+    assert!(placed > 5, "{private}");
+    assert_eq!(private["insertions"].as_u64().unwrap(), placed, "{private}");
+    // Cada inserción privada sale en el registro de su sitio siguiente: los
+    // registros son los 200 sitios, y los que llevan una tienen un `ALT`
+    // más largo que el `REF` (ya normalizado).
+    assert_eq!(records, 200);
+    let fused = vcf_records(&read_gz(&out.join("truth.vcf.gz")))
+        .iter()
+        .filter(|record| {
+            let f: Vec<&str> = record.split('\t').collect();
+            f[4].split(',')
+                .any(|alternate| alternate.len() > f[3].len())
+        })
+        .count();
+    assert!(fused > 5, "{fused}");
+    assert_eq!(
+        scenario["counts"]["vcf_fused_records"].as_u64().unwrap(),
+        fused as u64,
+        "{scenario}"
+    );
+}
+
+/// **Casos límite 69 y 70**: con una referencia de 300 pb y unas 30 privadas
+/// por copia en 24 copias, muchas de copias distintas comparten bases y
+/// salen en un solo registro multialélico por posición, con la fase de cada
+/// copia (`consensus` reconstruye cada una); las de una misma copia nunca
+/// comparten bases, y las que no caben se cuentan.
+#[test]
+fn private_variants_of_different_copies_sharing_bases_make_one_record() {
+    check_versions();
+    let dir = workdir("gate_private_dense");
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            sequences = [{{ id = "c", length = 300 }}]
+            [[populations]]
+            id = "P"
+            size = 12
+            [private]
+            snp_mean = 20
+            indel_mean = 10
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts {
+        records, compared, ..
+    } = gate(&out, 2);
+    assert_eq!(compared, 12 * 2);
+    let written = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    assert_eq!(written.len(), records);
+    let mut positions: Vec<&str> = written
+        .iter()
+        .map(|r| r.split('\t').nth(1).unwrap())
+        .collect();
+    positions.dedup();
+    assert_eq!(positions.len(), written.len(), "un registro por posición");
+    let multiallelic = written
+        .iter()
+        .filter(|r| r.split('\t').nth(4).unwrap().contains(','))
+        .count();
+    assert!(multiallelic > 20, "{multiallelic}");
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    assert!(
+        scenario["counts"]["private"]["placed"].as_u64().unwrap() > 400,
+        "{scenario}"
+    );
+}
+
+/// **Casos límite 67 y 68: las privadas frente a los estructurales**, con
+/// las reglas de la entrega 6 y sin código nuevo. En dos pasos: el primero,
+/// sin estructurales, da dónde caen las privadas de cada copia (no dependen
+/// de los estructurales); el segundo pone estructurales en lista sobre
+/// ellas:
+///
+/// - una deleción de `I1` copia 1 sobre una privada suya (`p`): se anula y
+///   se cuenta, y su registro desaparece;
+/// - una deleción de `I2` copia 1 sobre una privada de `I1` copia 1 (`q`):
+///   su registro sale y `I2` copia 1 lleva `*`;
+/// - una duplicación en tándem de `I2` copia 2 con una privada suya dentro
+///   del cuerpo (`r`): se copia con él (la secuencia insertada lleva su
+///   alelo) y sigue en su registro;
+/// - otra con una privada suya en la última base del cuerpo (`s`): se anula
+///   y lo insertado lleva la base de la referencia.
+///
+/// `consensus` reconstruye cada copia y `norm` no cambia nada.
+#[test]
+fn private_variants_under_structurals_follow_the_entrega_6_rules() {
+    check_versions();
+    let dir = workdir("gate_private_structural");
+    let bases = common::lcg_bases(6000, 123);
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">c\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    let config = format!(
+        r#"
+        seed = "{SEED}"
+        [reference]
+        fasta = "ref.fa"
+        [[populations]]
+        id = "P"
+        individual_ids = ["I1", "I2"]
+        [private]
+        snp_mean = 12
+        [output]
+        haplotypes = true
+        "#
+    );
+    fs::write(dir.join("first.toml"), &config).unwrap();
+    let first = dir.join("first");
+    run_ok(&dir.join("first.toml"), &first, 1);
+    // Privadas que lleva una sola copia, por copia (columna × 2 + copia).
+    let mut sole: BTreeMap<usize, Vec<(usize, u8)>> = BTreeMap::new();
+    for record in vcf_records(&read_gz(&first.join("truth.vcf.gz"))) {
+        let (_, pos, _, alternates, genotypes) = fields(&record);
+        let carriers: Vec<usize> = genotypes
+            .iter()
+            .enumerate()
+            .flat_map(|(column, gt)| {
+                gt.split('|')
+                    .enumerate()
+                    .filter(|(_, a)| *a != "0")
+                    .map(move |(copy, _)| column * 2 + copy)
+            })
+            .collect();
+        if let [copy] = carriers[..] {
+            sole.entry(copy).or_default().push((pos, alternates[0][0]));
+        }
+    }
+    let pick = |copy: usize, after: usize| -> (usize, u8) {
+        *sole[&copy]
+            .iter()
+            .find(|(pos, _)| *pos >= after && *pos < 5700)
+            .unwrap_or_else(|| panic!("no private of copy {copy} after {after}"))
+    };
+    let (p, _) = pick(0, 200);
+    let (r, r_alt) = pick(3, p + 300);
+    let (q, _) = pick(0, r + 300);
+    let (s, _) = pick(3, q + 300);
+    // Anclas con la última base del cuerpo distinta (F1-EST-06), base 0.
+    let anchor = |low: usize, high: usize, length: usize| {
+        (low..=high)
+            .find(|a| bases[*a] != bases[a + length])
+            .expect("an anchor with distinct bases")
+    };
+    let p_anchor = anchor(p - 30, p - 1, 50);
+    let q_anchor = anchor(q - 30, q - 1, 50);
+    let r_anchor = anchor(r - 30, r - 1, 60);
+    let s_length = (50..80)
+        .find(|length| bases[s - length] != bases[s])
+        .expect("a length");
+    let s_anchor = s - s_length;
+    fs::write(
+        dir.join("sv.tsv"),
+        format!(
+            "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\n\
+             I1\t1\tc\t{}\tDEL\t50\t.\n\
+             I2\t1\tc\t{}\tDEL\t50\t.\n\
+             I2\t2\tc\t{}\tDUP\t60\t2\n\
+             I2\t2\tc\t{}\tDUP\t{s_length}\t2\n",
+            p_anchor + 1,
+            q_anchor + 1,
+            r_anchor + 1,
+            s_anchor + 1
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("second.toml"),
+        config.replace("[output]", "[structural]\nlist = \"sv.tsv\"\n[output]"),
+    )
+    .unwrap();
+    let out = dir.join("second");
+    run_ok(&dir.join("second.toml"), &out, 1);
+    let GateCounts { compared, .. } = gate(&out, 2);
+    assert_eq!(compared, 2 * 2);
+    let written = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    let small_at = |pos: usize| {
+        written
+            .iter()
+            .map(|r| fields(r))
+            .find(|(_, at, _, _, _)| *at == pos)
+            .filter(|(_, _, reference, _, _)| reference.len() == 1)
+    };
+    let structural_at = |pos: usize| {
+        written
+            .iter()
+            .find(|r| r.contains("SVTYPE=DUP") && fields(r).1 == pos)
+            .map(|r| fields(r))
+            .unwrap()
+    };
+    // p y s: anuladas en su copia, que era la única que las llevaba.
+    assert!(small_at(p).is_none(), "p {}", p + 1);
+    assert!(small_at(s).is_none(), "s {}", s + 1);
+    // q: el registro sale, con `*` en I2 copia 1.
+    let (_, _, _, alternates, genotypes) = small_at(q).expect("q");
+    assert_eq!(genotypes[0], "1|0");
+    let star = alternates.iter().position(|a| a == b"*").unwrap() + 1;
+    assert_eq!(genotypes[1], format!("{star}|0"));
+    // r: sigue en su registro y se copia con el cuerpo.
+    let (_, _, _, _, genotypes) = small_at(r).expect("r");
+    assert_eq!(genotypes[1], "0|1");
+    let (_, _, _, inserted, _) = structural_at(r_anchor);
+    assert_eq!(inserted[0][r - r_anchor], r_alt);
+    // s: lo insertado acaba con la base de la referencia.
+    let (_, _, _, inserted, _) = structural_at(s_anchor);
+    assert_eq!(*inserted[0].last().unwrap(), bases[s]);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    assert!(
+        scenario["counts"]["structural"]["small_alleles_cancelled"]
+            .as_u64()
+            .unwrap()
+            >= 2,
+        "{scenario}"
+    );
+}
+
+/// La referencia de 400 pb de la reproducción del revisor de la entrega 7.
+const ANCHOR_REFERENCE: &str = "GCTAAAGACAATTACATAACATACACGTCAGCACGAAACTTGTTGGCCCAGTGTGAATCGCTTAAGGGTTAAGTAAGTGTGATGCATACGCCTTTACTTGCTGTGTCCACCCCATCGGACTGGCATTTTTATTACACTCAGAAACAGAACTCGGGTAATTTTGACAGGTCACGCAGAGGCGCGCCCTCCTGAAGTGCGTGGACACTCGCTATGAATCTCTGATTTACCCACTCTGCCAAACTCCAGCGCGGTCAGTTCCATCACCCTAAGTAACCGAATAATGCGTTCGCTCTATTGACTACGACGCGCTCATTCCCTTGTCGGAGAGTTATGGAACAAGGACGCTGTCTGAGACTAGAAGACAGATAGTGCACACGACCGGCGTCGGAGAAACTCTATT";
+
+/// El escenario de la reproducción: una deleción de 60 pb de `I1` copia 1
+/// anclada en la base 150, y `records`, el cuerpo del VCF de genotipos
+/// suministrado (de `I1` a `I4`); `extra_section` añade secciones a la
+/// configuración. Pasa la puerta.
+fn anchor_case(name: &str, records: &str, extra_section: &str) -> std::path::PathBuf {
+    let dir = workdir(name);
+    fs::write(dir.join("ref.fa"), format!(">chr1\n{ANCHOR_REFERENCE}\n")).unwrap();
+    fs::write(
+        dir.join("genotypes.vcf"),
+        format!(
+            "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tI1\tI2\tI3\tI4\n\
+             {records}"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\nI1\t1\tchr1\t150\tDEL\t60\t.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\ngenotypes = \"genotypes.vcf\"\n\
+             [[populations]]\nid = \"P\"\nindividual_ids = [\"I1\", \"I2\", \"I3\", \"I4\"]\n\
+             [structural]\nlist = \"sv.tsv\"\n{extra_section}[output]\nhaplotypes = true\n"
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { compared, .. } = gate(&out, 2);
+    assert_eq!(compared, 4 * 2);
+    out
+}
+
+/// Las líneas de registro de la verdad que empiezan por `prefix`.
+fn records_starting(out: &Path, prefix: &str) -> Vec<String> {
+    vcf_records(&read_gz(&out.join("truth.vcf.gz")))
+        .into_iter()
+        .filter(|r| r.starts_with(prefix))
+        .collect()
+}
+
+/// El SNP suministrado de `I1` copia 1 en el ancla de su deleción.
+const ANCHOR_SNP: &str = "chr1\t150\t.\tC\tA\t.\t.\t.\tGT\t1|0\t0|0\t0|0\t0|0\n";
+
+/// **Hallazgo medio de la revisión de la entrega 7, con privadas**: una
+/// privada de `I4` en la base 149, pegada al ancla de la deleción de `I1`
+/// copia 1, no le quita a esa copia el SNP suministrado del ancla (`150
+/// C>A 1|0`): ninguna copia puede llevar a la vez una inserción en la 149 y
+/// un sitio en la 150, así que el escritor no los junta y el envoltorio
+/// tampoco. A esta semilla la privada cae en la 149 (se comprueba). Muere si
+/// el envoltorio une todo lo adyacente.
+#[test]
+fn a_private_next_to_a_structural_anchor_keeps_the_anchor_snp() {
+    check_versions();
+    let out = anchor_case(
+        "gate_anchor_private",
+        ANCHOR_SNP,
+        "[private]\nsnp_mean = 40\n",
+    );
+    assert_eq!(
+        records_starting(&out, "chr1\t149\t"),
+        ["chr1\t149\t.\tA\tT\t.\tPASS\t.\tGT\t0|0\t0|0\t0|0\t0|1"]
+    );
+    assert_eq!(
+        records_starting(&out, "chr1\t150\t.\tC\tA\t"),
+        ["chr1\t150\t.\tC\tA\t.\tPASS\t.\tGT\t1|0\t0|0\t0|0\t0|0"]
+    );
+}
+
+/// **El mismo hallazgo sin privadas**, que ya ocurría en la entrega 6: un
+/// SNP suministrado de `I4` copia 2 en la 149 no le quita a `I1` copia 1 el
+/// SNP de su ancla. Muere si el envoltorio une todo lo adyacente.
+#[test]
+fn an_adjacent_snp_of_another_copy_keeps_the_anchor_snp() {
+    check_versions();
+    let out = anchor_case(
+        "gate_anchor_supplied",
+        &format!("chr1\t149\t.\tA\tT\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t0|1\n{ANCHOR_SNP}"),
+        "",
+    );
+    assert_eq!(
+        records_starting(&out, "chr1\t150\t.\tC\tA\t"),
+        ["chr1\t150\t.\tC\tA\t.\tPASS\t.\tGT\t1|0\t0|0\t0|0\t0|0"]
+    );
+}
+
+/// **Lo que sí une el envoltorio por adyacencia**, la razón de la regla:
+/// `I4` copia 2 lleva una inserción anclada en la 149 y un SNP en la 150, y
+/// el escritor junta los dos registros (caso límite 18); `I3` copia 1 lleva
+/// un SNP en la 149, de modo que el registro fundido no se puede recortar y
+/// empieza en la 149. `I1` copia 1 lleva la misma inserción y la deleción
+/// anclada en la 150: si conservara la inserción dentro de ese registro,
+/// `bcftools consensus` 1.24 se saltaría la deleción («overlaps with another
+/// variant»; comprobado al corregir la revisión de la entrega 7). Por eso se
+/// anula y se cuenta. Muere si el envoltorio deja de unir lo que el escritor
+/// junta.
+#[test]
+fn an_insertion_joined_with_the_anchor_site_is_cancelled() {
+    check_versions();
+    let out = anchor_case(
+        "gate_anchor_joined",
+        "chr1\t149\t.\tA\tAGG,G\t.\t.\t.\tGT\t1|0\t0|0\t2|0\t0|1\n\
+         chr1\t150\t.\tC\tA\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t0|1\n",
+        "",
+    );
+    let fused = records_starting(&out, "chr1\t149\t");
+    assert_eq!(fused.len(), 1, "{fused:?}");
+    assert!(fused[0].ends_with("\t0|0\t0|0\t2|0\t0|1"), "{fused:?}");
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    assert_eq!(
+        scenario["counts"]["structural"]["small_alleles_cancelled"],
+        1
+    );
+}

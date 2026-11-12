@@ -52,7 +52,7 @@
 use std::collections::BTreeMap;
 
 use crate::detection::Tract;
-use crate::individual::{draw_copies, fixed_copies};
+use crate::individual::{draw_copies, fixed_copies, owned_copies};
 use crate::matrix::{Categorical, Draw, FREQUENCY_SUM_TOLERANCE, Matrix, Site};
 use crate::reference::Reference;
 use crate::rng::{LocalRng, RootSeed, WordSource, bernoulli, poisson};
@@ -292,6 +292,9 @@ pub fn classify(
         if loci.is_empty() {
             continue;
         }
+        // Las variantes privadas (`Draw::Owned`) llegan a la matriz después
+        // de clasificar, y nunca tocan un tracto: aquí solo hay sorteados y
+        // fijados.
         let is_fixed = |locus: &usize| matches!(matrix.loci[*locus].draw, Draw::Fixed(_));
         if loci.iter().all(is_fixed) {
             fixed[tract] = true;
@@ -532,6 +535,10 @@ impl Microsatellite {
     ) {
         match &self.draw {
             Draw::Fixed(copies) => out.extend_from_slice(fixed_copies(copies, column, ploidy)),
+            // Las variantes privadas no se absorben (se colocan fuera de los
+            // tractos, F1-PRIV-02); el brazo existe para que ninguna clase de
+            // sorteo caiga en el de los sorteados.
+            Draw::Owned(carriers) => owned_copies(carriers, column, ploidy, out),
             Draw::Sampled(weights) => {
                 let mut rng = seed.stream("repeat_genotypes", &[individual, &self.id]);
                 draw_copies(

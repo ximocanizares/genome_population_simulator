@@ -67,9 +67,24 @@
 //! # divergence_indel_fraction = 0.1    # fracción de ellos que son indels
 //! # inverted_fraction = 0.0            # fracción de duplicaciones invertidas
 //!
+//! [private]                          # opcional: variantes privadas (E7)
+//! snp_mean = 2.0                       # o snp_per_mb: por copia
+//! indel_mean = 0.5                     # o indel_per_mb: por copia
+//! max_extra_carriers = 0               # por omisión: portadores extra,
+//!                                      # uniforme entre 0 y este máximo
+//!
+//! [roh]                                # opcional: tramos de homocigosis
+//! mean = 2.0                           # tramos por individuo (Poisson)
+//! min_length = 10000                   # obligatorio
+//! max_length = 50000                   # obligatorio
+//!
 //! [output]
 //! haplotypes = false
 //! ```
+//!
+//! En `[[populations]]`, `individual_inbreeding = { model = "uniform", min =
+//! 0.0, max = 0.3 }` da a cada individuo su propia F (con `min = max`, fija),
+//! que sustituye a `inbreeding` (F1-IND-06).
 //!
 //! Las rutas relativas se resuelven desde el directorio del TOML.
 
@@ -79,6 +94,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::detection::{Criteria, DEFAULT_MAX_UNITS, DEFAULT_MIN_COPIES, MOTIF_LENGTHS};
+use crate::inbreeding::RohConfig;
 use crate::matrix::{
     Component, Count, DEFAULT_INSERTION_FRACTION, DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH,
     Spectrum, SubstitutionProfile,
@@ -91,6 +107,9 @@ use crate::pcr::{
     INVERSION_METHOD, MAX_FAMILY_SIZE, PCR_ALGORITHM, PcrModel,
 };
 use crate::planting::{PLANTING_MARGIN, PlantedMotif, check_table, layout};
+use crate::private::{
+    Amount, LIMITATIONS as PRIVATE_LIMITATIONS, MAX_ATTEMPTS as PRIVATE_MAX_ATTEMPTS, PrivateConfig,
+};
 use crate::reads::{InsertModel, ReadProfile};
 use crate::reference::{check_identifier, normalize_composition};
 use crate::rng::RootSeed;
@@ -111,7 +130,35 @@ struct RawConfig {
     microsatellites: Option<RawMicrosatellites>,
     reads: Option<RawReads>,
     structural: Option<RawStructural>,
+    private: Option<RawPrivate>,
+    roh: Option<RawRoh>,
     output: Option<RawOutput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPrivate {
+    snp_mean: Option<f64>,
+    snp_per_mb: Option<f64>,
+    indel_mean: Option<f64>,
+    indel_per_mb: Option<f64>,
+    max_extra_carriers: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoh {
+    mean: f64,
+    min_length: usize,
+    max_length: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIndividualInbreeding {
+    model: String,
+    min: f64,
+    max: f64,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +271,7 @@ struct RawPopulation {
     size: Option<usize>,
     individual_ids: Option<Vec<String>>,
     inbreeding: Option<f64>,
+    individual_inbreeding: Option<RawIndividualInbreeding>,
     frequencies: Option<RawFrequencies>,
 }
 
@@ -347,6 +395,9 @@ pub struct Population {
     pub id: String,
     pub individuals: Vec<String>,
     pub inbreeding: f64,
+    /// La F propia de cada individuo, uniforme entre los dos valores (fija
+    /// si son iguales), que sustituye a `inbreeding` (F1-IND-06).
+    pub individual_inbreeding: Option<(f64, f64)>,
     /// Espectro de frecuencias, solo con la matriz generada.
     pub spectrum: Option<Spectrum>,
     /// Nombre del modelo tal como se escribió, para `scenario.json`.
@@ -382,6 +433,8 @@ pub struct Scenario {
     pub microsatellites: Option<MicrosatelliteConfig>,
     pub reads: Option<ReadsConfig>,
     pub structural: Option<StructuralConfig>,
+    pub private: Option<PrivateConfig>,
+    pub roh: Option<RohConfig>,
     pub haplotypes: bool,
 }
 
@@ -468,6 +521,11 @@ impl Scenario {
             .structural
             .map(|raw| parse_structural(raw, base, snvs.generated.as_ref()))
             .transpose()?;
+        let private = raw
+            .private
+            .map(|raw| parse_private(raw, snvs.generated.as_ref()))
+            .transpose()?;
+        let roh = raw.roh.map(|raw| parse_roh(raw, ploidy)).transpose()?;
         Ok(Self {
             seed,
             ploidy,
@@ -477,6 +535,8 @@ impl Scenario {
             microsatellites,
             reads,
             structural,
+            private,
+            roh,
             haplotypes: raw.output.and_then(|o| o.haplotypes).unwrap_or(false),
         })
     }
@@ -525,17 +585,26 @@ impl Scenario {
                 })).collect::<Vec<_>>(),
             })),
         });
-        json!({
+        let mut parameters = json!({
             "ploidy": self.ploidy,
             "reference": reference,
             "snvs": snvs,
-            "populations": self.populations.iter().map(|p| json!({
-                "id": p.id,
-                "size": p.individuals.len(),
-                "individual_ids": p.individuals,
-                "inbreeding": p.inbreeding,
-                "frequencies": p.spectrum.as_ref().map(|s| spectrum_json(p.model.as_deref(), s)),
-            })).collect::<Vec<_>>(),
+            "populations": self.populations.iter().map(|p| {
+                let mut population = json!({
+                    "id": p.id,
+                    "size": p.individuals.len(),
+                    "individual_ids": p.individuals,
+                    "inbreeding": p.inbreeding,
+                    "frequencies": p.spectrum.as_ref().map(|s| spectrum_json(p.model.as_deref(), s)),
+                });
+                // Las claves nuevas solo con lo nuevo: sin ello, la salida es
+                // la de antes byte a byte.
+                if let Some((min, max)) = p.individual_inbreeding {
+                    population["individual_inbreeding"] =
+                        json!({"model": "uniform", "min": min, "max": max});
+                }
+                population
+            }).collect::<Vec<_>>(),
             "reads": self.reads.as_ref().map(|r| json!({
                 "coverage": r.coverage,
                 "read_length": r.profile.read_length,
@@ -568,7 +637,18 @@ impl Scenario {
             })),
             "structural": self.structural.as_ref().map(structural_json),
             "haplotypes": self.haplotypes,
-        })
+        });
+        if let Some(private) = &self.private {
+            parameters["private"] = private_json(private);
+        }
+        if let Some(roh) = &self.roh {
+            parameters["roh"] = json!({
+                "poisson_mean_per_individual": roh.mean,
+                "min_length": roh.min_length,
+                "max_length": roh.max_length,
+            });
+        }
+        parameters
     }
 
     /// Todos los individuos, en el orden de las columnas del VCF, con el
@@ -613,6 +693,91 @@ fn pcr_json(pcr: &PcrModel, stutter: bool) -> Value {
             "coarse": true,
             "coarse_reason": CLONAL_COARSE_REASON,
         })),
+    })
+}
+
+/// Los parámetros efectivos de las variantes privadas.
+fn private_json(private: &PrivateConfig) -> Value {
+    let amount = |amount: Amount| match amount {
+        Amount::Mean(value) => json!({"poisson_mean_per_copy": value}),
+        Amount::PerMb(value) => json!({"poisson_density_per_mb_of_copy": value}),
+    };
+    json!({
+        "snps": amount(private.snps),
+        "indels": amount(private.indels),
+        "max_extra_carriers": private.max_extra_carriers,
+        "insertion_fraction": private.insertion_fraction,
+        "length_geometric_p": private.length_geometric_p,
+        "max_indel_length": private.max_indel_length,
+        "substitution_profile": match private.substitution {
+            SubstitutionProfile::Uniform => "uniform",
+            SubstitutionProfile::HumanHarris2017 => "human_harris2017_approx",
+        },
+        "max_attempts": PRIVATE_MAX_ATTEMPTS,
+        "position": "uniform over the whole reference",
+        "limitations": PRIVATE_LIMITATIONS,
+    })
+}
+
+/// `[private]`: una media o una densidad por Mb para SNP y otra para
+/// *indels* (sin ninguna, 0), y el máximo de portadores extra. La forma de
+/// los *indels* y el perfil de sustituciones son los de la matriz generada
+/// (`generated`) o, sin ella, los de por omisión.
+fn parse_private(
+    raw: RawPrivate,
+    generated: Option<&GeneratedSnvs>,
+) -> Result<PrivateConfig, String> {
+    let amount = |mean: Option<f64>, per_mb: Option<f64>, what: &str| {
+        let amount = match (mean, per_mb) {
+            (None, None) => return Ok(None),
+            (Some(value), None) => Amount::Mean(value),
+            (None, Some(value)) => Amount::PerMb(value),
+            (Some(_), Some(_)) => {
+                return error(format!(
+                    "[private] lleva {what}_mean o {what}_per_mb, no los dos"
+                ));
+            }
+        };
+        let (Amount::Mean(value) | Amount::PerMb(value)) = amount;
+        if !value.is_finite() || !(0.0..=1e6).contains(&value) {
+            return error(format!(
+                "[private] la media o densidad de {what} debe ser finita y estar en [0, 10^6]"
+            ));
+        }
+        Ok(Some(amount))
+    };
+    let snps = amount(raw.snp_mean, raw.snp_per_mb, "snp")?;
+    let indels = amount(raw.indel_mean, raw.indel_per_mb, "indel")?;
+    if snps.is_none() && indels.is_none() {
+        return error("[private] necesita snp_mean, snp_per_mb, indel_mean o indel_per_mb");
+    }
+    Ok(PrivateConfig {
+        snps: snps.unwrap_or(Amount::Mean(0.0)),
+        indels: indels.unwrap_or(Amount::Mean(0.0)),
+        max_extra_carriers: raw.max_extra_carriers.unwrap_or(0),
+        insertion_fraction: generated.map_or(DEFAULT_INSERTION_FRACTION, |g| g.insertion_fraction),
+        length_geometric_p: generated.map_or(DEFAULT_LENGTH_GEOMETRIC_P, |g| g.length_geometric_p),
+        max_indel_length: generated.map_or(MAX_INDEL_LENGTH, |g| g.max_indel_length),
+        substitution: generated.map_or(SubstitutionProfile::Uniform, |g| g.substitution),
+    })
+}
+
+/// `[roh]`: solo en diploides; media en [0, 10^6] y `1 ≤ min_length ≤
+/// max_length ≤ 10^9`.
+fn parse_roh(raw: RawRoh, ploidy: u8) -> Result<RohConfig, String> {
+    if ploidy != 2 {
+        return error("[roh] (tramos de homocigosis) solo se admite en diploides");
+    }
+    if !raw.mean.is_finite() || !(0.0..=1e6).contains(&raw.mean) {
+        return error("[roh] mean debe ser finita y estar en [0, 10^6]");
+    }
+    if raw.min_length == 0 || raw.min_length > raw.max_length || raw.max_length > 1_000_000_000 {
+        return error("[roh] hace falta 1 ≤ min_length ≤ max_length ≤ 10^9");
+    }
+    Ok(RohConfig {
+        mean: raw.mean,
+        min_length: raw.min_length,
+        max_length: raw.max_length,
     })
 }
 
@@ -1005,6 +1170,32 @@ fn parse_population(raw: RawPopulation, ploidy: u8, generated: bool) -> Result<P
             raw.id
         ));
     }
+    let individual_inbreeding = match raw.individual_inbreeding {
+        None => None,
+        Some(distribution) => {
+            if distribution.model != "uniform" {
+                return error(format!(
+                    "la población «{}»: individual_inbreeding solo admite el modelo «uniform» \
+                     (con min = max, una F fija)",
+                    raw.id
+                ));
+            }
+            let (min, max) = (distribution.min, distribution.max);
+            if !min.is_finite() || !max.is_finite() || min < 0.0 || min > max || max > 1.0 {
+                return error(format!(
+                    "la población «{}»: individual_inbreeding necesita 0 ≤ min ≤ max ≤ 1",
+                    raw.id
+                ));
+            }
+            if ploidy != 2 {
+                return error(format!(
+                    "la población «{}»: el coeficiente de endogamia solo se admite en diploides",
+                    raw.id
+                ));
+            }
+            Some((min, max))
+        }
+    };
     let (spectrum, model) = match (raw.frequencies, generated) {
         (Some(frequencies), true) => {
             let model = frequencies.model.clone();
@@ -1030,6 +1221,7 @@ fn parse_population(raw: RawPopulation, ploidy: u8, generated: bool) -> Result<P
         id: raw.id,
         individuals,
         inbreeding,
+        individual_inbreeding,
         spectrum,
         model,
     })
@@ -1475,6 +1667,120 @@ mod tests {
             ),
         ] {
             assert_eq!(parse("indels = 2", extra).is_ok(), ok, "{extra}");
+        }
+    }
+
+    /// `[private]`, `[roh]` e `individual_inbreeding` (entrega 7): valores
+    /// por omisión, la forma de los *indels* tomada de `[snvs]`, dominios, y
+    /// F por individuo y tramos solo en diploides (caso límite 75; las
+    /// privadas valen en cualquier ploidía). Sin ellos, los parámetros
+    /// efectivos no ganan ninguna clave.
+    #[test]
+    fn the_entrega_7_sections_are_validated() {
+        let parse = |text: &str| Scenario::parse(text, Path::new("/x"));
+        let plain = parse(MINIMAL).unwrap();
+        assert!(plain.private.is_none() && plain.roh.is_none());
+        let parameters = plain.effective_json();
+        assert!(parameters.get("private").is_none() && parameters.get("roh").is_none());
+        assert!(
+            parameters["populations"][0]
+                .get("individual_inbreeding")
+                .is_none()
+        );
+        let full = MINIMAL
+            .replace(
+                "indels = 2",
+                "indels = 2\ninsertion_fraction = 0.5\nmax_indel_length = 9",
+            )
+            .replace(
+                "size = 3",
+                "size = 3\nindividual_inbreeding = { model = \"uniform\", min = 0.2, max = 0.2 }",
+            );
+        let scenario = parse(&format!(
+            "{full}[private]\nsnp_per_mb = 12.5\nmax_extra_carriers = 3\n[roh]\nmean = 1.5\n\
+             min_length = 100\nmax_length = 100\n"
+        ))
+        .unwrap();
+        let private = scenario.private.clone().unwrap();
+        assert_eq!(private.snps, Amount::PerMb(12.5));
+        assert_eq!(private.indels, Amount::Mean(0.0));
+        assert_eq!(private.max_extra_carriers, 3);
+        assert_eq!(
+            (private.insertion_fraction, private.max_indel_length),
+            (0.5, 9)
+        );
+        assert_eq!(
+            scenario.roh,
+            Some(RohConfig {
+                mean: 1.5,
+                min_length: 100,
+                max_length: 100
+            })
+        );
+        assert_eq!(
+            scenario.populations[0].individual_inbreeding,
+            Some((0.2, 0.2))
+        );
+        let parameters = scenario.effective_json();
+        assert_eq!(parameters["private"]["max_extra_carriers"], 3);
+        assert_eq!(parameters["roh"]["min_length"], 100);
+        assert_eq!(
+            parameters["populations"][0]["individual_inbreeding"]["max"],
+            0.2
+        );
+        let defaults = parse(&format!("{MINIMAL}[private]\nindel_mean = 1\n"))
+            .unwrap()
+            .private
+            .unwrap();
+        assert_eq!(defaults.max_extra_carriers, 0);
+        assert_eq!(defaults.insertion_fraction, DEFAULT_INSERTION_FRACTION);
+        let triploid = MINIMAL.replace("[reference]", "ploidy = 3\n[reference]");
+        assert!(parse(&format!("{triploid}[private]\nsnp_mean = 1\n")).is_ok());
+        for (text, expected) in [
+            (format!("{MINIMAL}[private]\n"), "[private] necesita"),
+            (
+                format!("{MINIMAL}[private]\nsnp_mean = 1\nsnp_per_mb = 2\n"),
+                "no los dos",
+            ),
+            (format!("{MINIMAL}[private]\nindel_mean = -1\n"), "finita"),
+            (format!("{MINIMAL}[private]\nsnps = 3\n"), "unknown field"),
+            (
+                format!("{triploid}[roh]\nmean = 1\nmin_length = 1\nmax_length = 2\n"),
+                "solo se admite en diploides",
+            ),
+            (
+                format!("{MINIMAL}[roh]\nmean = 1\nmin_length = 0\nmax_length = 2\n"),
+                "1 ≤ min_length",
+            ),
+            (
+                format!("{MINIMAL}[roh]\nmean = 1\nmin_length = 5\nmax_length = 2\n"),
+                "min_length ≤ max_length",
+            ),
+            (format!("{MINIMAL}[roh]\nmean = 1\n"), "min_length"),
+            (
+                triploid.replace(
+                    "size = 3",
+                    "size = 3\nindividual_inbreeding = { model = \"uniform\", min = 0.0, max = 0.1 }",
+                ),
+                "solo se admite en diploides",
+            ),
+            (
+                MINIMAL.replace(
+                    "size = 3",
+                    "size = 3\nindividual_inbreeding = { model = \"uniform\", min = 0.3, max = 0.1 }",
+                ),
+                "0 ≤ min ≤ max ≤ 1",
+            ),
+            (
+                MINIMAL.replace(
+                    "size = 3",
+                    "size = 3\nindividual_inbreeding = { model = \"beta\", min = 0.0, max = 0.1 }",
+                ),
+                "solo admite el modelo",
+            ),
+        ] {
+            let error = parse(&text).unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
         }
     }
 

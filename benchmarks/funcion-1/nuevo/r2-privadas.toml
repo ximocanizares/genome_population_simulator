@@ -1,0 +1,23 @@
+# Banco de medidas de la función 1, escenario r2 con variantes privadas
+# (entrega 7): el r2 de siempre más unas 30 privadas por copia y Mb (27 SNP y
+# 3 indels), para medir el riesgo del tamaño del VCF que señala el
+# planteamiento de la entrega 7 (unos 60 000 registros más, de 1000 columnas).
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+ploidy = 2
+
+[reference]
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+sequences = [{ id = "chr1", length = 1000000 }]
+
+[snvs]
+snps = 9000
+indels = 1000
+
+[[populations]]
+id = "P1"
+size = 1000
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+
+[private]
+snp_per_mb = 27
+indel_per_mb = 3

@@ -74,7 +74,7 @@
 use std::path::PathBuf;
 
 use crate::individual::PlacedRepeat;
-use crate::matrix::{Matrix, SiteKind};
+use crate::matrix::{Draw, Locus, Matrix, Site, SiteKind};
 use crate::microsatellite::Microsatellite;
 use crate::reads::reverse_complement_into;
 use crate::reference::Reference;
@@ -1289,29 +1289,19 @@ impl Structural {
     }
 }
 
-/// El envoltorio de cada variante pequeña: los tramos de registro (sitios con
-/// su ancla; microsatélite con su ancla y el tracto) unidos cuando comparten
-/// bases, y los loci de la matriz solo adyacentes, que la regla de la
-/// inserción justo antes del ancla puede juntar. Un locus empieza donde
-/// empezaría el más a la izquierda de sus sitios alineado como lo alinea el
-/// escritor de la verdad: lo suministrado con genotipos por copia (la forma
-/// 2) no tiene que venir normalizado, y un `1009 TT>T` en una tira de T sale
-/// en el ancla de la tira (hallazgo de la revisión de la entrega 6). Los
-/// registros de microsatélite no se alinean. Lo solo adyacente con un
-/// microsatélite no se une: la regla de la inserción justo antes del ancla
-/// no junta registros de microsatélite. Devuelve `(secuencia, inicio, fin,
-/// miembros)` en orden.
-fn envelopes(
-    matrix: &Matrix,
-    repeats: &[Microsatellite],
-    reference: &Reference,
-) -> Vec<(usize, usize, usize, Vec<Small>)> {
-    let mut items: Vec<(usize, usize, usize, Small)> = matrix
+/// **El tramo de registro de cada locus de la matriz**, `(secuencia, inicio,
+/// fin)`: la unión de los `REF` con ancla de sus sitios, empezando donde
+/// empezaría el más a la izquierda alineado como lo alinea el escritor de la
+/// verdad. Lo suministrado con genotipos por copia (la forma 2) no tiene que
+/// venir normalizado, y un `1009 TT>T` en una tira de T sale en el ancla de
+/// la tira (hallazgo de la revisión de la entrega 6). Lo usan el envoltorio
+/// de los estructurales y lo que no pueden pisar las variantes privadas.
+pub(crate) fn locus_spans(matrix: &Matrix, reference: &Reference) -> Vec<(usize, usize, usize)> {
+    matrix
         .spans()
         .into_iter()
         .zip(&matrix.loci)
-        .enumerate()
-        .map(|(index, ((seq, start, end), locus))| {
+        .map(|((seq, start, end), locus)| {
             let bases = &reference.sequences[seq].bases;
             let leftmost = matrix.sites[locus.first..locus.last]
                 .iter()
@@ -1325,8 +1315,104 @@ fn envelopes(
                 })
                 .min()
                 .unwrap_or(start);
-            (seq, start.min(leftmost), end, Small::Locus(index as u32))
+            (seq, start.min(leftmost), end)
         })
+        .collect()
+}
+
+/// Las copias que pueden llevar en `locus` un sitio que cumple `wanted`:
+/// `None` si ninguna; todas si el locus se sortea (cualquiera puede);
+/// las que lo llevan si está fijado o es de portadores.
+fn possible_carriers(
+    matrix: &Matrix,
+    locus: &Locus,
+    wanted: impl Fn(&Site) -> bool,
+) -> Option<Carriers> {
+    let sites = &matrix.sites[locus.first..locus.last];
+    let allele_wanted = |allele: u8| allele > 0 && wanted(&sites[usize::from(allele) - 1]);
+    match &locus.draw {
+        Draw::Sampled(_) => sites.iter().any(&wanted).then_some(Carriers::All),
+        Draw::Fixed(row) => {
+            let copies: Vec<u32> = row
+                .iter()
+                .enumerate()
+                .filter(|(_, allele)| allele_wanted(**allele))
+                .map(|(copy, _)| copy as u32)
+                .collect();
+            (!copies.is_empty()).then_some(Carriers::Some(copies))
+        }
+        Draw::Owned(carriers) => {
+            let copies: Vec<u32> = carriers
+                .iter()
+                .filter(|(_, allele)| allele_wanted(*allele))
+                .map(|(copy, _)| *copy)
+                .collect();
+            (!copies.is_empty()).then_some(Carriers::Some(copies))
+        }
+    }
+}
+
+/// Copias que pueden llevar algo: todas, o las de la lista (en orden).
+enum Carriers {
+    All,
+    Some(Vec<u32>),
+}
+
+impl Carriers {
+    fn meets(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::All, _) | (_, Self::All) => true,
+            (Self::Some(left), Self::Some(right)) => {
+                left.iter().any(|c| right.binary_search(c).is_ok())
+            }
+        }
+    }
+}
+
+/// **La regla de la inserción justo antes del ancla** (caso límite 18), como
+/// la aplica el escritor de la verdad: el locus `next`, que empieza donde
+/// acaban `members`, sale en el mismo registro si alguna copia puede llevar
+/// a la vez una inserción anclada en la última base de `members` (su cambio
+/// es un tramo vacío en `end`) y algún sitio de `next`, que empieza ahí.
+fn may_join(matrix: &Matrix, members: &[Small], end: usize, next: &Locus) -> bool {
+    // Un locus que empieza en `end` lo empieza con un sitio suyo; solo lo
+    // suministrado sin normalizar podría tenerlo más a la derecha, y unirlo
+    // entonces es anular de más, no de menos.
+    let Some(right) = possible_carriers(matrix, next, |_| true) else {
+        return false;
+    };
+    members.iter().any(|small| {
+        let Small::Locus(index) = small else {
+            return false;
+        };
+        possible_carriers(matrix, &matrix.loci[*index as usize], |site| {
+            let (start, stop, _) = site.edit();
+            start == stop && start == end
+        })
+        .is_some_and(|left| left.meets(&right))
+    })
+}
+
+/// El envoltorio de cada variante pequeña: los tramos de registro
+/// ([`locus_spans`]; microsatélite con su ancla y el tracto) unidos cuando
+/// comparten bases, y los loci de la matriz solo adyacentes que el escritor
+/// de la verdad **puede** juntar en un registro ([`may_join`]; el que el
+/// grupo tenga un microsatélite no lo impide, porque si ninguna copia lo
+/// realiza el escritor no lo ve). Unir todo lo adyacente anulaba de más: una variante de otra copia pegada al ancla de
+/// un estructural le quitaba a la copia del estructural el SNP de su ancla
+/// (hallazgo de la revisión de la entrega 7; ya ocurría en la entrega 6 con
+/// lo suministrado). Lo solo adyacente con un microsatélite no se une: la
+/// regla no junta registros de microsatélite. Devuelve `(secuencia, inicio,
+/// fin, miembros)` en orden.
+fn envelopes(
+    matrix: &Matrix,
+    repeats: &[Microsatellite],
+    reference: &Reference,
+) -> Vec<(usize, usize, usize, Vec<Small>)> {
+    let mut items: Vec<(usize, usize, usize, Small)> = locus_spans(matrix, reference)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (seq, start, end))| (seq, start, end, Small::Locus(index as u32)))
         .chain(repeats.iter().enumerate().map(|(index, repeat)| {
             (
                 repeat.tract.seq,
@@ -1343,8 +1429,14 @@ fn envelopes(
             && cluster.0 == seq
             && (start < cluster.2
                 || (start == cluster.2
-                    && matches!(small, Small::Locus(_))
-                    && matches!(cluster.3.last(), Some(Small::Locus(_)))))
+                    && match small {
+                        // Un microsatélite del grupo no impide unir: si
+                        // ninguna copia lo realiza, el escritor no lo ve.
+                        Small::Locus(index) => {
+                            may_join(matrix, &cluster.3, cluster.2, &matrix.loci[index as usize])
+                        }
+                        Small::Repeat(_) => false,
+                    }))
         {
             cluster.2 = cluster.2.max(end);
             cluster.3.push(small);
@@ -1820,6 +1912,96 @@ mod tests {
         let mut column = vec![snp_allele, snp_allele];
         assert_eq!(plan.cancel_column(Small::Locus(0), &matrix, &mut column), 1);
         assert_eq!(column, [0, snp_allele]);
+    }
+
+    /// **El envoltorio solo une lo adyacente que el escritor puede juntar**
+    /// (hallazgo medio de la revisión de la entrega 7): una inserción
+    /// anclada en la base 10 (base 0) y un SNP en el ancla 11 de la deleción
+    /// de la copia 0, los dos fijados o de portadores. Si ninguna copia
+    /// puede llevar los dos, el SNP del ancla de la copia 0 se conserva; si
+    /// alguna puede (la copia 1 lleva ambos), se anula. Con un locus
+    /// sorteado, cualquiera puede. Muere si se une todo lo adyacente, si no
+    /// se une nada o si las copias posibles se cuentan mal.
+    #[test]
+    fn adjacent_loci_join_only_if_some_copy_can_carry_both() {
+        let bases = bases_200();
+        let reference = reference_of(&bases);
+        let anchor = (bases[11] as char).to_string();
+        let alternate = if bases[11] == b'A' { "C" } else { "A" };
+        let before = (bases[10] as char).to_string();
+        let inserted = format!("{before}{}", if before == "C" { "GG" } else { "CC" });
+        let sites = vec![
+            site(11, &before, &inserted, 0.0),
+            site(12, &anchor, alternate, 0.0),
+        ];
+        let deletion = vec![sv(Class::Deletion, 11, 50, 0)];
+        let with = |left: Draw, right: Draw| {
+            let matrix = Matrix {
+                sites: sites.clone(),
+                loci: vec![
+                    Locus {
+                        first: 0,
+                        last: 1,
+                        draw: left,
+                    },
+                    Locus {
+                        first: 1,
+                        last: 2,
+                        draw: right,
+                    },
+                ],
+                dropped_all_zero: 0,
+            };
+            let plan = Plan::new(deletion.clone(), &matrix, &[], &reference);
+            let mut column = vec![1, 1, 0, 0];
+            plan.cancel_column(Small::Locus(1), &matrix, &mut column);
+            column[0] == 1
+        };
+        // Inserción de la copia 1, SNP de la copia 0: nadie lleva los dos.
+        assert!(with(
+            Draw::Fixed(vec![0, 1, 0, 0]),
+            Draw::Fixed(vec![1, 0, 0, 0])
+        ));
+        assert!(with(Draw::Owned(vec![(1, 1)]), Draw::Owned(vec![(0, 1)])));
+        // La copia 1 lleva los dos: el escritor los junta.
+        assert!(!with(
+            Draw::Fixed(vec![0, 1, 0, 0]),
+            Draw::Fixed(vec![1, 1, 0, 0])
+        ));
+        assert!(!with(
+            Draw::Owned(vec![(1, 1)]),
+            Draw::Owned(vec![(0, 1), (1, 1)])
+        ));
+        // Sorteada, cualquiera puede llevar la inserción.
+        assert!(!with(
+            Draw::Sampled(Vec::new()),
+            Draw::Owned(vec![(0, 1), (3, 1)])
+        ));
+        // Un SNP (no una inserción) delante del ancla no se junta nunca.
+        let snp_before = vec![
+            site(11, &before, if before == "A" { "C" } else { "A" }, 0.0),
+            site(12, &anchor, alternate, 0.0),
+        ];
+        let matrix = Matrix {
+            sites: snp_before,
+            loci: vec![
+                Locus {
+                    first: 0,
+                    last: 1,
+                    draw: Draw::Sampled(Vec::new()),
+                },
+                Locus {
+                    first: 1,
+                    last: 2,
+                    draw: Draw::Sampled(Vec::new()),
+                },
+            ],
+            dropped_all_zero: 0,
+        };
+        let plan = Plan::new(deletion, &matrix, &[], &reference);
+        let mut column = vec![1, 1];
+        plan.cancel_column(Small::Locus(1), &matrix, &mut column);
+        assert_eq!(column, [1, 1]);
     }
 
     /// La duplicación conserva lo que cae del todo dentro de su cuerpo sin

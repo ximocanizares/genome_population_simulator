@@ -159,6 +159,53 @@
 - **F1-IND-04 (E7).** F **por individuo**, fija o sorteada de una distribución.
 - **F1-IND-05 (E7).** **Tramos de homocigosis** por individuo, de longitud
   configurable: dentro del tramo la segunda copia copia a la primera.
+- **F1-IND-06 (E7). Forma de la endogamia por individuo.** *Decidido por el
+  responsable el 12/11/2026* (planteamiento en
+  `design/planteamiento-entrega-7-0.1.md`, decisiones E7-6 a E7-10):
+  - La F del individuo **sustituye** a la de su población, que queda como
+    valor por omisión. Se da fija o uniforme entre dos valores, con la misma
+    forma que las frecuencias. Solo en diploides. `scenario.json` anota la F
+    usada por cada individuo.
+  - Los tramos de homocigosis son **independientes de F**. Sección `[roh]`
+    (solo diploides): número de tramos por individuo con recuento de
+    Poisson, longitud uniforme entre un mínimo y un máximo, posición al azar
+    donde quepa entero; los que se solapan se funden; lo que no cabe se
+    cuenta y no falla; se publica la fracción del genoma en tramos.
+  - Dentro de un tramo se copia de la copia 1 a la 2 lo **heredado**: las
+    variantes sorteadas de la matriz y el alelo de los microsatélites, cuando
+    su registro cae entero dentro. Se sortea como sin tramo y luego se
+    sobrescribe, de modo que activar los tramos no cambia nada fuera. No se
+    tocan lo suministrado, las variantes privadas ni los estructurales
+    (mutaciones posteriores al antepasado común).
+  - Sin lista explícita de tramos por ahora.
+- **F1-IND-07 (E7). Detalles de la endogamia por individuo.** *Propuesto
+  por el implementador de E7 y aceptado por el responsable el 12/11/2026* (cada punto con su
+  alternativa):
+  - **F por individuo:** en `[[populations]]`, `individual_inbreeding = {
+    model = "uniform", min, max }` con `0 ≤ min ≤ max ≤ 1`; con `min = max`,
+    esa F exacta, sin sorteo (la uniforme nunca devuelve su cota alta). Se
+    sortea de un flujo por individuo (ámbito `inbreeding`). `scenario.json`
+    anota `individuals[].inbreeding` solo si alguna población la da (sin
+    ella, el documento sale idéntico al de antes y la F de cada población
+    está en los parámetros). *Alternativas:* un número para la fija; anotar
+    siempre la F de cada individuo.
+  - **`[roh]`:** `mean` (media de Poisson de tramos por individuo en todo su
+    genoma), `min_length` y `max_length` (pb, obligatorias: no hay una
+    longitud por omisión que sirva a genomas de 10 kb y de 1 Mb). La
+    posición es uniforme entre todos los inicios posibles de todas las
+    secuencias en las que el tramo cabe entero; si no cabe en ninguna, se
+    cuenta y no se vuelve a sortear. Los tramos que se solapan **o se
+    tocan** se funden. Flujo por individuo (ámbito `roh`). *Alternativas:*
+    longitudes por omisión (por ejemplo, de 10 a 100 kb); media por Mb.
+  - **Registro de un locus para el tramo:** el de la matriz, la unión de los
+    `REF` con ancla de sus sitios; el de un microsatélite, su base de
+    anclaje y el tracto. Un locus que se funde en la verdad con otro (un SNP
+    en el ancla de un microsatélite) se juzga por separado.
+  - **`scenario.json`:** `counts.roh` (`drawn`, `not_placed`,
+    `runs_after_merging`, `genome_fraction_mean`) e `individuals[].roh`
+    (`runs` con secuencia, inicio base 1 y fin de cada tramo, `bases` y
+    `genome_fraction`), solo con `[roh]`. Publicar los tramos permite usarlos
+    como verdad.
 
 ## 5. Microsatélites
 
@@ -272,8 +319,15 @@
     registro explícito sigue normalizado). El envoltorio es el mayor
     registro posible de la variante: la unión de los loci de la matriz y de
     los microsatélites que comparten bases, y de los loci de la matriz solo
-    adyacentes (la regla de la inserción justo antes del ancla, caso límite
-    18, puede juntarlos); cada locus empieza donde empezaría el más a la
+    adyacentes que la regla de la inserción justo antes del ancla (caso
+    límite 18) puede juntar: los del lado izquierdo con una inserción
+    anclada en su última base y el derecho con un sitio que empieza en la
+    siguiente, si alguna copia puede llevar las dos cosas (cualquiera en lo
+    sorteado; las que las llevan en lo fijado y en las privadas). *Corregido
+    tras la revisión de la entrega 7 y aceptado por el responsable el
+    12/11/2026:* antes se
+    unía todo lo adyacente, y una variante de otra copia pegada al ancla de
+    un estructural le quitaba a su copia el SNP del ancla; cada locus empieza donde empezaría el más a la
     izquierda de sus sitios alineado como lo alinea la verdad, porque la
     forma 2 no tiene que venir normalizada (un `1009 TT>T` en una tira de T
     sale en su ancla, 1000; corregido tras la revisión de la entrega 6). El SNP del ancla se conserva solo si su envoltorio
@@ -439,6 +493,76 @@
 - **F1-PRIV-01 (E7).** SNP e *indels* pequeños **privados** de un individuo
   (sin frecuencia poblacional), con recuento de Poisson por copia a partir de
   una media o densidad. *Origen:* REQ-DIR-02/03.
+- **F1-PRIV-02 (E7). Forma.** *Decidido por el responsable el 12/11/2026*
+  (planteamiento en `design/planteamiento-entrega-7-0.1.md`, decisiones E7-1
+  a E7-5):
+  - **Representación:** una variante privada es un locus más de la matriz
+    cuyo alelo no se sortea: lo llevan sus **portadores** y la referencia
+    todas las demás copias. No gasta azar del sorteo de genotipos ni guarda
+    nada por cada copia del escenario (F1-RAP-01).
+  - **Varios portadores:** además de la copia de origen (Poisson por copia),
+    la llevan hasta `max_extra_carriers` individuos más, uniforme entre 0 y ese máximo
+    (0 por omisión: una sola muestra), elegidos al azar en la población del
+    de origen, cada uno en una sola copia al azar (heterocigoto). Si choca
+    con una privada que el portador ya tiene en esa copia, se prueba su otra
+    copia y, si tampoco cabe, ese portador se quita y se cuenta.
+  - **Dónde no caen:** nunca sobre las bases de un sitio de la matriz ni de
+    lo suministrado; nunca dentro de un microsatélite, en su base de anclaje
+    ni en la siguiente (limitación publicada). Dos privadas de una misma
+    copia no comparten bases (se vuelve a sortear, con tope de intentos, y
+    lo que no cabe se cuenta); de copias distintas sí, y se funden en un
+    registro multialélico. Con los estructurales valen las reglas de la
+    sección 6.
+  - **VCF:** como cualquier locus de la matriz, sin marca propia.
+  - **Parámetros:** sección `[private]`, con SNP e *indels* por separado
+    como media por copia o densidad por Mb de cada copia; la fracción de
+    inserciones, la ley de longitud y el perfil de sustituciones, los de la
+    matriz; posición uniforme.
+- **F1-PRIV-03 (E7). Detalles.** *Propuesto por el implementador de E7 y
+  aceptado por el responsable el 12/11/2026* (cada punto con su alternativa):
+  - **Claves de `[private]`:** `snp_mean` o `snp_per_mb`, `indel_mean` o
+    `indel_per_mb` (una de las dos de cada clase, o ninguna: 0; al menos una
+    clase), en [0, 10⁶], y `max_extra_carriers`, el **máximo** de portadores
+    extra (0 por omisión; nombre elegido por el responsable el 12/11/2026).
+  - **Densidad:** por Mb de la copia, es decir, de la longitud total de la
+    referencia (con ploidía 2, cada copia la suya). No es la `snp_density`
+    de `[snvs]`, que va por base elegible: por eso se llama `_per_mb`.
+    *Alternativa:* por Mb del genoma del escenario.
+  - **Tope de intentos:** 10 por privada, como los estructurales. Un
+    intento falla si la posición es una N, toca lo prohibido, es la última
+    base de su secuencia (un *indel*) o comparte bases con otra privada de
+    su copia. *Alternativa:* un tope mayor.
+  - **Lo prohibido:** el tramo de cada locus de la matriz ya clasificada
+    (sus `REF` con ancla, desde donde lo empieza la verdad: lo suministrado
+    sin normalizar de la forma 2 se escribe desplazado a la izquierda) y, por
+    microsatélite, su base de anclaje, el
+    tracto y la base siguiente. Un tracto retirado ya no es microsatélite y
+    no prohíbe nada. Una deleción privada se corta antes de lo prohibido
+    siguiente (como la de la matriz ante un tracto).
+  - **Portadores extra:** su número es uniforme entre 0 y el máximo, sin
+    repetir individuo y sin el de origen; si la población tiene menos
+    candidatos, la llevan todos. En ploidía distinta de 2, «su otra copia»
+    son las demás, en orden. Se asignan en el orden de las copias de origen
+    y, en cada una, en el de colocación, frente a las privadas de origen del
+    portador y las extra ya asignadas. Salen de un flujo por copia de origen
+    (`private_carriers`), que con máximo 0 no se gasta. **Añadir un
+    individuo a la población puede cambiar quién lleva una privada como
+    extra**; las privadas de origen de los demás no cambian.
+  - **Privadas de una copia en cadena:** si una privada de la copia A y una
+    de la B comparten bases, y la de B con otra de A, las tres forman un
+    locus y la copia A lleva en él el tramo con sus dos privadas aplicadas
+    (como lo suministrado de las formas 2 y 3).
+  - **Más de 255 alelos alternativos** en un locus de privadas: el escenario
+    se rechaza antes de escribir nada, con el locus y la recomendación de
+    bajar la media o la densidad (caso límite 73). *Alternativa:* dejar
+    fuera las privadas que no caben.
+  - **`scenario.json`:** `counts.private` (`placed`, `snps`, `insertions`,
+    `deletions`, `not_placed`, `extra_carriers`, `extra_carriers_removed`,
+    `loci`, `net_null_copies`, `placed_per_copy_mean`) e
+    `individuals[].private` (`placed_per_copy`, `not_placed`,
+    `extra_carried_per_copy`), solo con `[private]`. Los recuentos de la
+    matriz (`sites`, `snps`, `composite_loci`…) siguen siendo de lo
+    compartido; `alternate_alleles_per_copy` cuenta también las privadas.
 
 ## 8. Verdad
 
@@ -545,7 +669,33 @@
   ni gasta azar; la PCR tiene su propio flujo de azar, de modo que con y sin
   PCR a la misma semilla la verdad sale idéntica.
 - **F1-LEC-07 (E7).** Opcionales: quimeras, salto de índice entre muestras y
-  contaminación entre individuos. *Origen:* DTC-083, DTC-084.
+  contaminación entre individuos. *Origen:* DTC-083, DTC-084. *Partido por el
+  responsable el 12/11/2026:* las quimeras van en la entrega 7b y el salto de
+  índice y la contaminación en la 7c.
+- **F1-LEC-08 (E7b). Quimeras.** *Decidido por el responsable el 12/11/2026*
+  (planteamiento, Q1 a Q4): modelo del programa viejo (con probabilidad
+  `rate`, el fragmento conserva su prefijo y le pega un segundo trozo del
+  resto de su longitud, al azar en cualquier copia y secuencia del mismo
+  individuo, sin solapar ni tocar el primero en la misma copia). Se decide
+  **por fragmento**: con PCR, todos los duplicados de una familia heredan la
+  quimera. El nombre de la lectura lleva **un campo más** cuando las
+  quimeras están activas (`-`, o copia, secuencia, inicio y punto de unión
+  del segundo trozo). Los microsatélites de cada trozo se buscan en la copia
+  de la que viene ese trozo; el tartamudeo clonal heredado, solo en el
+  primero. Si no hay sitio para el segundo trozo, el fragmento queda sin
+  quimera y se cuenta.
+- **F1-LEC-09 (E7c). Salto de índice y contaminación.** *Decidido por el
+  responsable el 12/11/2026* (planteamiento, Q5 a Q7): una pareja que salta
+  o contamina **conserva el nombre de su donante**, sin campo nuevo. Salto:
+  cada pareja terminada salta con probabilidad `rate` a otro individuo al
+  azar; una recibida no vuelve a saltar; los duplicados saltan cada uno por
+  su cuenta; exige dos individuos o más. Contaminación pareja a pareja: cada
+  receptor tiene una fracción sorteada en un rango, cada pareja propia se
+  sustituye con esa probabilidad por una de otro individuo de su población,
+  sin cantidad exacta y con la fracción realizada publicada; la pareja
+  contaminante llega terminada y no pasa por la PCR del receptor
+  (limitación publicada). Un donante indicado por receptor queda como mejora
+  posterior. Condición para entrar: bytes idénticos con 1 y con 8 hilos.
 
 ## 10. Lotes, paralelismo y reproducibilidad
 

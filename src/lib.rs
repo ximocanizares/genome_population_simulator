@@ -7,11 +7,13 @@
 pub mod batch;
 pub mod config;
 pub mod detection;
+pub mod inbreeding;
 pub mod individual;
 pub mod matrix;
 pub mod microsatellite;
 pub mod pcr;
 pub mod planting;
+pub mod private;
 pub mod reads;
 pub mod reference;
 pub mod rng;

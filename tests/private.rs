@@ -1,0 +1,878 @@
+//! Variantes privadas, endogamia por individuo y tramos de homocigosis
+//! (entrega 7, F1-PRIV-01/02 y F1-IND-04 a 06), de punta a punta.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::{
+    SEED, gps, read_gz, run_ok, tree, vcf_records, with_divergence, workdir,
+    write_duplication_cases, write_structural_cases,
+};
+
+fn scenario_json(out: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap()
+}
+
+fn records(out: &Path) -> Vec<String> {
+    vcf_records(&read_gz(&out.join("truth.vcf.gz")))
+}
+
+/// Escribe `config` en `dir/<name>.toml`, lo ejecuta en `dir/<name>` y
+/// devuelve la salida.
+fn run_named(dir: &Path, name: &str, config: &str, threads: usize) -> PathBuf {
+    let path = dir.join(format!("{name}.toml"));
+    fs::write(&path, config).unwrap();
+    let out = dir.join(name);
+    run_ok(&path, &out, threads);
+    out
+}
+
+/// Los alelos de la copia `copy` (base 0) de cada muestra en un registro.
+fn alleles(record: &str) -> Vec<Vec<String>> {
+    record
+        .split('\t')
+        .skip(9)
+        .map(|gt| gt.split('|').map(str::to_owned).collect())
+        .collect()
+}
+
+/// FNV-1a de 64 bits: una huella sin dependencias para congelar salidas.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// El escenario sorteado de `tests/reproducibility.rs` tal como era en la
+/// entrega 6b: las cinco clases de estructurales, explícitas y simbólicas,
+/// con divergencia e invertidas, microsatélites plantados, F por población,
+/// lecturas con tartamudeo y PCR.
+const ENTREGA_6B_SCENARIO: &str = r#"
+[reference]
+sequences = [{ id = "chr1", length = 30000 }, { id = "chr2", length = 4000 }]
+[snvs]
+snps = 300
+indels = 60
+[[populations]]
+id = "A"
+size = 7
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+[[populations]]
+id = "B"
+size = 4
+inbreeding = 0.2
+frequencies = { model = "human_1000g_approx" }
+[microsatellites]
+mean_steps = 2.0
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 1000
+mean_extra_copies = 3.0
+[[microsatellites.planted]]
+motif = "AG"
+per_mb = 600
+mean_extra_copies = 4.0
+[reads]
+coverage = 4
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+[reads.pcr]
+duplicate_fraction = 0.3
+cycles = 12
+efficiency = 0.8
+gc_curve = [[0.0, 0.6], [0.5, 1.0], [1.0, 0.6]]
+homopolymer_pcr_fold = 10.0
+[structural.deletions]
+mean = 1.0
+max_length = 1500
+[structural.insertions]
+mean = 0.5
+[structural.tandem_duplications]
+mean = 0.5
+max_length = 400
+copies = 3
+divergence = 0.03
+inverted_fraction = 0.5
+[structural.inversions]
+mean = 0.5
+[structural.dispersed_duplications]
+mean = 0.5
+max_length = 1500
+divergence = 0.03
+divergence_indel_fraction = 0.3
+inverted_fraction = 0.5
+[output]
+haplotypes = true
+"#;
+
+/// Las huellas FNV-1a de **todas** las salidas, `scenario.json` incluido,
+/// de los dos escenarios de
+/// [`without_the_new_options_the_output_is_that_of_entrega_6b`], tomadas con
+/// el programa de la entrega 6b (commit `247dc48`) el 12/11/2026.
+const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
+    ("drawn", "haplotypes/A_1.fa", 0x22cdf5d9f20f12f0),
+    ("drawn", "haplotypes/A_2.fa", 0xaa8961305a5c6722),
+    ("drawn", "haplotypes/A_3.fa", 0x21b865711965d1ee),
+    ("drawn", "haplotypes/A_4.fa", 0x2ba9ef06048e8c1b),
+    ("drawn", "haplotypes/A_5.fa", 0x834b0cc1c723c6ac),
+    ("drawn", "haplotypes/A_6.fa", 0x6d66f05f4a391ff3),
+    ("drawn", "haplotypes/A_7.fa", 0xe563c6c7d7308518),
+    ("drawn", "haplotypes/B_1.fa", 0x8f3746c2d1970dd3),
+    ("drawn", "haplotypes/B_2.fa", 0x01c59f3ca1f1a98d),
+    ("drawn", "haplotypes/B_3.fa", 0x2c0d1876d283288f),
+    ("drawn", "haplotypes/B_4.fa", 0x63cdf2f91507c0e0),
+    ("drawn", "reads/A_1_R1.fastq.gz", 0xb0e408eb05dcb13f),
+    ("drawn", "reads/A_1_R2.fastq.gz", 0xe4dd827b00785230),
+    ("drawn", "reads/A_2_R1.fastq.gz", 0xf04d99c4bdb09785),
+    ("drawn", "reads/A_2_R2.fastq.gz", 0x569de004f1e2279d),
+    ("drawn", "reads/A_3_R1.fastq.gz", 0x13c8923407329a82),
+    ("drawn", "reads/A_3_R2.fastq.gz", 0x50b8f697eec05b87),
+    ("drawn", "reads/A_4_R1.fastq.gz", 0x9b5a0ac850306faf),
+    ("drawn", "reads/A_4_R2.fastq.gz", 0xaa939deff421dced),
+    ("drawn", "reads/A_5_R1.fastq.gz", 0xf865eafd8bd75db6),
+    ("drawn", "reads/A_5_R2.fastq.gz", 0x3e2ea0a7fb33fa8f),
+    ("drawn", "reads/A_6_R1.fastq.gz", 0x488749eba4c46c6b),
+    ("drawn", "reads/A_6_R2.fastq.gz", 0x6002ba13e16bd3c2),
+    ("drawn", "reads/A_7_R1.fastq.gz", 0x4591cfbe26a71e29),
+    ("drawn", "reads/A_7_R2.fastq.gz", 0xf08174088e13bb10),
+    ("drawn", "reads/B_1_R1.fastq.gz", 0x80c5f2449cd8db1f),
+    ("drawn", "reads/B_1_R2.fastq.gz", 0x14632d740f6cd1f3),
+    ("drawn", "reads/B_2_R1.fastq.gz", 0x6a113bbe256c1421),
+    ("drawn", "reads/B_2_R2.fastq.gz", 0x42af8a0ca907b34a),
+    ("drawn", "reads/B_3_R1.fastq.gz", 0x571f71796ad30c5a),
+    ("drawn", "reads/B_3_R2.fastq.gz", 0xc06c3fffa02bf05d),
+    ("drawn", "reads/B_4_R1.fastq.gz", 0xf58f4dd42a944fd2),
+    ("drawn", "reads/B_4_R2.fastq.gz", 0x2404de637ae2bfe4),
+    ("drawn", "reference.fa", 0x4fb5ccffcd0ea6e7),
+    ("drawn", "scenario.json", 0x3d6c82cc724d7c69),
+    ("drawn", "truth.vcf.gz", 0xf1c3540b25456958),
+    ("drawn", "truth.vcf.gz.tbi", 0x9fcb3af4d6597469),
+    ("duplications", "haplotypes/I1.fa", 0xf465586bb42650f2),
+    ("duplications", "haplotypes/I2.fa", 0x3179b780b4092087),
+    ("duplications", "reference.fa", 0x58f307ecabe83208),
+    ("duplications", "scenario.json", 0xd4ebd462d5fc8a70),
+    ("duplications", "truth.vcf.gz", 0x149dc312d5a06aab),
+    ("duplications", "truth.vcf.gz.tbi", 0x62c83b58dc357737),
+];
+
+/// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de
+/// la entrega 6b byte a byte**, `scenario.json` incluido (las claves nuevas
+/// solo aparecen con lo nuevo activado). Dos escenarios: el sorteado de la
+/// entrega 6b con todo (estructurales de las cinco clases, divergencia,
+/// invertidas, microsatélites, F por población, lecturas con tartamudeo y
+/// PCR) y las duplicaciones escritas a mano con divergencia y cambios
+/// suministrados por copia. Muere ante cualquier cambio de esas salidas.
+#[test]
+fn without_the_new_options_the_output_is_that_of_entrega_6b() {
+    let dir = workdir("entrega_6b_identity");
+    let drawn = dir.join("drawn");
+    fs::create_dir(&drawn).unwrap();
+    fs::write(
+        drawn.join("config.toml"),
+        format!("seed = \"{SEED}\"\n{ENTREGA_6B_SCENARIO}"),
+    )
+    .unwrap();
+    let duplications = dir.join("duplications");
+    fs::create_dir(&duplications).unwrap();
+    write_duplication_cases(&duplications);
+    with_divergence(&duplications);
+    let mut digests = Vec::new();
+    for (name, input) in [("drawn", &drawn), ("duplications", &duplications)] {
+        let out = input.join("out");
+        run_ok(&input.join("config.toml"), &out, 2);
+        for (path, bytes) in tree(&out) {
+            digests.push((name, path.to_string_lossy().into_owned(), fnv1a(&bytes)));
+        }
+    }
+    digests.sort();
+    let expected: Vec<(&str, String, u64)> = ENTREGA_6B_DIGESTS
+        .iter()
+        .map(|(name, path, digest)| (*name, (*path).to_owned(), *digest))
+        .collect();
+    assert_eq!(digests, expected);
+}
+
+/// **Caso límite 66**: sin portadores extra, cada privada la lleva
+/// exactamente una copia. Sin matriz ni microsatélites, cada registro de la
+/// verdad es una privada (a esta semilla ninguna comparte bases con otra) y
+/// lleva un solo alelo alternativo en una sola copia; cuántas lleva cada
+/// copia en la verdad es lo que publica `scenario.json`. Muere si el
+/// alelo se reparte entre copias o si el recuento publicado no es el de la
+/// verdad.
+#[test]
+fn a_private_variant_is_carried_by_exactly_one_copy() {
+    let dir = workdir("private_one_copy");
+    let out = run_named(
+        &dir,
+        "run",
+        &format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            sequences = [{{ id = "c", length = 100000 }}]
+            [[populations]]
+            id = "P"
+            size = 10
+            [private]
+            snp_mean = 4
+            indel_mean = 2
+            "#
+        ),
+        2,
+    );
+    let scenario = scenario_json(&out);
+    let written = records(&out);
+    let placed = scenario["counts"]["private"]["placed"].as_u64().unwrap();
+    assert!(placed > 80, "{placed}");
+    assert_eq!(written.len() as u64, placed);
+    let mut per_copy = vec![0_u64; 20];
+    for record in &written {
+        let mut carried = 0;
+        for (column, copies) in alleles(record).iter().enumerate() {
+            for (copy, allele) in copies.iter().enumerate() {
+                if allele != "0" {
+                    assert_eq!(allele, "1", "{record}");
+                    carried += 1;
+                    per_copy[column * 2 + copy] += 1;
+                }
+            }
+        }
+        assert_eq!(carried, 1, "{record}");
+    }
+    let published: Vec<u64> = scenario["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|i| i["private"]["placed_per_copy"].as_array().unwrap().clone())
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(published, per_copy);
+}
+
+/// Un escenario con matriz solo de SNP (así una privada que también es un
+/// SNP nunca se funde con un registro compartido, y cada registro es un
+/// locus) y microsatélites que deslizan; `extra` va antes de `[output]`.
+fn shared_scenario(extra: &str) -> String {
+    format!(
+        r#"
+        seed = "{SEED}"
+        [reference]
+        sequences = [{{ id = "c1", length = 40000 }}, {{ id = "c2", length = 5000 }}]
+        [snvs]
+        snp_density = 0.02
+        [[populations]]
+        id = "A"
+        size = 6
+        frequencies = {{ model = "uniform", min = 0.1, max = 0.6 }}
+        [[populations]]
+        id = "B"
+        size = 4
+        inbreeding = 0.3
+        frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+        [microsatellites]
+        mean_steps = 3.0
+        [[microsatellites.planted]]
+        motif = "AC"
+        per_mb = 800
+        mean_extra_copies = 4.0
+        {extra}
+        [output]
+        haplotypes = true
+        "#
+    )
+}
+
+/// **Caso límite 74, primera mitad**: activar las privadas (con y sin
+/// portadores extra) no cambia ningún genotipo compartido, de los
+/// microsatélites ni de las deleciones estructurales: cada registro sin
+/// privadas sale igual con ellas, y los demás son los loci de privadas.
+/// Privadas solo de SNP, para que ninguna se funda con un registro
+/// compartido. Muere si un locus de portadores gasta azar del flujo de
+/// genotipos, si las privadas cambian la matriz o el sorteo de los
+/// estructurales, o si se cuentan como sitios de la matriz.
+#[test]
+fn activating_private_variants_changes_no_shared_genotype() {
+    let dir = workdir("private_shared_untouched");
+    let deletions = "[structural.deletions]\nmean = 1\nmax_length = 300\n";
+    let base_out = run_named(&dir, "base", &shared_scenario(deletions), 2);
+    let base = records(&base_out);
+    let base_scenario = scenario_json(&base_out);
+    assert!(base.iter().filter(|r| r.contains("SVTYPE=DEL")).count() > 5);
+    for (name, extra) in [
+        ("single", "[private]\nsnp_mean = 15\n"),
+        (
+            "extra",
+            "[private]\nsnp_mean = 15\nmax_extra_carriers = 3\n",
+        ),
+    ] {
+        let out = run_named(
+            &dir,
+            name,
+            &shared_scenario(&format!("{deletions}{extra}")),
+            2,
+        );
+        let written: BTreeSet<String> = records(&out).into_iter().collect();
+        for record in &base {
+            assert!(written.contains(record), "{name}: {record}");
+        }
+        let scenario = scenario_json(&out);
+        let loci = scenario["counts"]["private"]["loci"].as_u64().unwrap() as usize;
+        assert!(loci > 100, "{loci}");
+        // Un locus de privadas desaparece si la deleción de su copia anula
+        // a su único portador; cada uno que falta es al menos un alelo
+        // anulado más que sin privadas.
+        let cancelled = |scenario: &serde_json::Value| {
+            scenario["counts"]["structural"]["small_alleles_cancelled"]
+                .as_u64()
+                .unwrap() as usize
+        };
+        let extra_cancelled = cancelled(&scenario) - cancelled(&base_scenario);
+        let missing = base.len() + loci - written.len();
+        assert!(
+            missing <= extra_cancelled,
+            "{name}: {missing} {extra_cancelled}"
+        );
+        // Los recuentos de la matriz siguen siendo de lo compartido.
+        for key in ["sites", "snps", "composite_loci"] {
+            assert_eq!(
+                scenario["counts"][key], base_scenario["counts"][key],
+                "{name}: {key}"
+            );
+        }
+    }
+}
+
+/// **Caso límite 74, segunda mitad, y requisito de independencia**: añadir
+/// un individuo no cambia nada de los demás, ni sus privadas, ni sus
+/// genotipos compartidos, ni sus estructurales, ni su F ni sus tramos: sus
+/// haplotipos salen idénticos byte a byte. Sin microsatélites, cuyo abanico
+/// depende del número de copias del escenario. Muere si el azar de las
+/// privadas, de la F o de los tramos depende del orden o del número de
+/// individuos.
+#[test]
+fn adding_an_individual_changes_nothing_of_the_others() {
+    let dir = workdir("private_add_individual");
+    let config = |size: usize| {
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            sequences = [{{ id = "c", length = 30000 }}]
+            [snvs]
+            snps = 200
+            indels = 40
+            [[populations]]
+            id = "A"
+            size = {size}
+            individual_inbreeding = {{ model = "uniform", min = 0.0, max = 0.8 }}
+            frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+            [private]
+            snp_mean = 10
+            indel_mean = 4
+            [roh]
+            mean = 2
+            min_length = 1000
+            max_length = 5000
+            [structural.deletions]
+            mean = 1
+            max_length = 300
+            [output]
+            haplotypes = true
+            "#
+        )
+    };
+    let three = run_named(&dir, "three", &config(3), 2);
+    let four = run_named(&dir, "four", &config(4), 2);
+    let (small, large) = (scenario_json(&three), scenario_json(&four));
+    for index in 0..3 {
+        let path = format!("haplotypes/A_{}.fa", index + 1);
+        assert_eq!(
+            fs::read(three.join(&path)).unwrap(),
+            fs::read(four.join(&path)).unwrap(),
+            "{path}"
+        );
+        for key in ["private", "roh", "inbreeding"] {
+            assert_eq!(
+                small["individuals"][index][key], large["individuals"][index][key],
+                "{key}"
+            );
+        }
+    }
+}
+
+/// **Caso límite 73**: un locus de privadas con más de 255 alelos
+/// alternativos se rechaza con un mensaje, antes de escribir nada. Con una
+/// referencia de 2 pb y 400 haploides, cada *indel* privado solo cabe como
+/// inserción anclada en la primera base, con su contenido al azar y una
+/// longitud larga (`length_geometric_p = 0,05` en `[snvs]`, que las
+/// privadas toman de la matriz).
+#[test]
+fn a_locus_of_privates_with_more_than_255_alternates_is_rejected() {
+    let dir = workdir("private_too_many_alleles");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            seed = "{SEED}"
+            ploidy = 1
+            [reference]
+            sequences = [{{ id = "c", length = 2 }}]
+            [snvs]
+            length_geometric_p = 0.05
+            [[populations]]
+            id = "P"
+            size = 400
+            frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+            [private]
+            indel_mean = 3
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let result = gps(&[
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        error.contains("alelos alternativos") && error.contains("[private]"),
+        "{error}"
+    );
+    assert!(!out.exists());
+}
+
+/// **Caso límite 76**: con una referencia sin ninguna base A, C, G o T no
+/// cabe ninguna privada; el escenario termina, en haploides, con 0
+/// colocadas y las pedidas contadas como no colocadas.
+#[test]
+fn a_reference_without_room_places_no_private_variant() {
+    let dir = workdir("private_no_room");
+    fs::write(dir.join("ref.fa"), ">c\nNNNNNNNNNNNN\n").unwrap();
+    let out = run_named(
+        &dir,
+        "run",
+        &format!(
+            r#"
+            seed = "{SEED}"
+            ploidy = 1
+            [reference]
+            fasta = "ref.fa"
+            [[populations]]
+            id = "P"
+            size = 5
+            [private]
+            snp_mean = 3
+            indel_mean = 3
+            "#
+        ),
+        1,
+    );
+    let private = &scenario_json(&out)["counts"]["private"];
+    assert_eq!(private["placed"], 0, "{private}");
+    assert!(private["not_placed"].as_u64().unwrap() > 10, "{private}");
+    assert!(records(&out).is_empty());
+}
+
+/// Los registros por `(secuencia, posición)`, con su `REF`, su `INFO` y el
+/// alelo (la secuencia, no el índice) de cada copia de cada muestra.
+type ByPosition = BTreeMap<(String, usize), (String, String, Vec<Vec<String>>)>;
+
+fn by_position(records: &[String]) -> ByPosition {
+    records
+        .iter()
+        .map(|record| {
+            let f: Vec<&str> = record.split('\t').collect();
+            let mut sequences = vec![f[3].to_owned()];
+            sequences.extend(f[4].split(',').map(str::to_owned));
+            let alleles = alleles(record)
+                .into_iter()
+                .map(|copies| {
+                    copies
+                        .iter()
+                        .map(|a| sequences[a.parse::<usize>().unwrap()].clone())
+                        .collect()
+                })
+                .collect();
+            (
+                (f[0].to_owned(), f[1].parse().unwrap()),
+                (f[3].to_owned(), f[7].to_owned(), alleles),
+            )
+        })
+        .collect()
+}
+
+/// Los tramos de cada individuo que publica `scenario.json`, `(secuencia,
+/// inicio base 1, fin)`.
+fn published_runs(scenario: &serde_json::Value) -> Vec<Vec<(String, usize, usize)>> {
+    scenario["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|individual| {
+            individual["roh"]["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|run| {
+                    (
+                        run["sequence"].as_str().unwrap().to_owned(),
+                        run["start"].as_u64().unwrap() as usize,
+                        run["end"].as_u64().unwrap() as usize,
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// **Casos límite 80 y 84**: dentro de un tramo, la copia 2 copia a la 1 en
+/// lo sorteado que cae entero dentro; fuera, y en lo que cruza un borde,
+/// todo sale como sin tramos (se sortea y luego se sobrescribe). El juez son
+/// los tramos que publica `scenario.json` y la salida sin `[roh]`: en cada
+/// registro (SNP de la matriz o microsatélite, cuyo registro es su locus) y
+/// cada individuo, si el registro cae entero en un tramo suyo, la copia 1 es
+/// la de sin tramos y la 2 igual a ella; si no, las dos son las de sin
+/// tramos. La semilla da heterocigotos sobrescritos y microsatélites a
+/// medias de un borde. Muere si el tramo cambia el flujo de genotipos, si no
+/// copia, si copia lo que cruza el borde o si los tramos publicados no son
+/// los usados.
+#[test]
+fn runs_copy_inherited_alleles_and_change_nothing_outside() {
+    let dir = workdir("roh_oracle");
+    let base = records(&run_named(&dir, "base", &shared_scenario(""), 2));
+    let out = run_named(
+        &dir,
+        "roh",
+        &shared_scenario("[roh]\nmean = 6\nmin_length = 1500\nmax_length = 6000\n"),
+        2,
+    );
+    let with_runs = by_position(&records(&out));
+    let runs = published_runs(&scenario_json(&out));
+    let base = by_position(&base);
+    // Un registro puede desaparecer (lo llevaba solo una copia 2 igualada a
+    // su copia 1 de referencia), pero no aparecer.
+    assert!(with_runs.keys().all(|key| base.contains_key(key)));
+    let (mut overwritten, mut crossing, mut inside) = (0, 0, 0);
+    for ((contig, start), (reference, info, old_alleles)) in &base {
+        let new_alleles = with_runs.get(&(contig.clone(), *start)).map_or_else(
+            || vec![vec![reference.clone(); 2]; old_alleles.len()],
+            |(new_reference, _, alleles)| {
+                assert_eq!(new_reference, reference);
+                alleles.clone()
+            },
+        );
+        let end = start + reference.len() - 1;
+        for (column, (old, new)) in old_alleles.iter().zip(new_alleles).enumerate() {
+            let within = runs[column]
+                .iter()
+                .any(|(seq, s, e)| seq == contig && s <= start && end <= *e);
+            let touching = runs[column]
+                .iter()
+                .any(|(seq, s, e)| seq == contig && *s <= end && start <= e);
+            if within {
+                inside += 1;
+                assert_eq!(new[0], old[0], "{contig}:{start}");
+                assert_eq!(new[1], new[0], "{contig}:{start}");
+                overwritten += usize::from(old[1] != old[0]);
+            } else {
+                assert_eq!(&new, old, "{contig}:{start}");
+                crossing += usize::from(touching && info.contains("RUS="));
+            }
+        }
+    }
+    assert!(inside > 200, "{inside}");
+    assert!(overwritten > 20, "{overwritten}");
+    assert!(crossing > 0, "{crossing}");
+}
+
+/// **Caso límite 81 y lo que no se toca dentro de un tramo**: con un tramo
+/// que cubre la secuencia entera, lo suministrado (cambios por copia), las
+/// privadas, los estructurales y los microsatélites sin deslizamiento salen
+/// como sin tramo: la verdad y los haplotipos, idénticos byte a byte. Muere
+/// si el tramo copia lo fijado o lo de portadores.
+#[test]
+fn inside_a_run_supplied_private_and_structural_variants_are_untouched() {
+    let dir = workdir("roh_untouched");
+    write_structural_cases(&dir);
+    let config = fs::read_to_string(dir.join("config.toml"))
+        .unwrap()
+        .replace(
+            "[output]",
+            "[private]\nsnp_mean = 20\nindel_mean = 5\n[output]",
+        );
+    let without = run_named(&dir, "without", &config, 1);
+    let with = run_named(
+        &dir,
+        "with",
+        &config.replace(
+            "[output]",
+            "[roh]\nmean = 2\nmin_length = 4000\nmax_length = 4000\n[output]",
+        ),
+        1,
+    );
+    let runs = published_runs(&scenario_json(&with));
+    assert!(
+        runs.iter().all(|r| r == &[("chr1".to_owned(), 1, 4000)]),
+        "{runs:?}"
+    );
+    for path in ["truth.vcf.gz", "haplotypes/I1.fa", "haplotypes/I2.fa"] {
+        assert!(
+            fs::read(without.join(path)).unwrap() == fs::read(with.join(path)).unwrap(),
+            "{path}"
+        );
+    }
+    // Hay heterocigotos de lo suministrado y de las privadas que el tramo
+    // habría igualado.
+    let heterozygous = records(&with)
+        .iter()
+        .filter(|r| alleles(r).iter().any(|copies| copies[0] != copies[1]))
+        .count();
+    assert!(heterozygous > 20, "{heterozygous}");
+}
+
+/// **Caso límite 77**: una F por individuo de 0 (`min = max = 0`) da los
+/// mismos bytes que sin ella en todo salvo `scenario.json`, que la anota.
+/// Muere si la F fija se sortea como uniforme (que nunca devuelve 0 y
+/// gastaría una palabra por locus).
+#[test]
+fn an_individual_inbreeding_of_zero_changes_nothing() {
+    let dir = workdir("inbreeding_zero");
+    let base = run_named(&dir, "base", &shared_scenario(""), 2);
+    let zero = run_named(
+        &dir,
+        "zero",
+        &shared_scenario("").replace(
+            "size = 6\n",
+            "size = 6\n        individual_inbreeding = { model = \"uniform\", min = 0.0, max = 0.0 }\n",
+        ),
+        2,
+    );
+    let (before, after) = (tree(&base), tree(&zero));
+    assert_eq!(before.len(), after.len());
+    for (path, bytes) in &before {
+        if path != Path::new("scenario.json") {
+            assert!(bytes == &after[path], "{}", path.display());
+        }
+    }
+    let scenario = scenario_json(&zero);
+    assert_eq!(scenario["individuals"][0]["inbreeding"], 0.0);
+    // La población B, sin F propia, anota la suya.
+    assert_eq!(scenario["individuals"][6]["inbreeding"], 0.3);
+}
+
+/// **Caso límite 77, F = 1**: todos los loci sorteados de los individuos de
+/// la población con F propia 1 son homocigotos, también los
+/// microsatélites; la otra población, sin ella, tiene heterocigotos. Muere
+/// si los microsatélites (o la matriz) siguen usando la F de la población.
+#[test]
+fn an_individual_inbreeding_of_one_makes_every_locus_homozygous() {
+    let dir = workdir("inbreeding_one");
+    let out = run_named(
+        &dir,
+        "one",
+        &shared_scenario("").replace(
+            "size = 6\n",
+            "size = 6\n        individual_inbreeding = { model = \"uniform\", min = 1.0, max = 1.0 }\n",
+        ),
+        2,
+    );
+    let written = records(&out);
+    let repeats = written.iter().filter(|r| r.contains("RUS=")).count();
+    assert!(repeats > 10, "{repeats}");
+    let mut heterozygous_b = 0;
+    for record in &written {
+        for (column, copies) in alleles(record).iter().enumerate() {
+            if column < 6 {
+                assert_eq!(copies[0], copies[1], "{record}");
+            } else {
+                heterozygous_b += usize::from(copies[0] != copies[1]);
+            }
+        }
+    }
+    assert!(heterozygous_b > 50, "{heterozygous_b}");
+}
+
+/// **Caso límite 78 y F realizada frente a la pedida**: con todos los sitios
+/// a frecuencia 0,5, la heterocigosis esperada de un individuo con F es
+/// `0,5 (1 − F)`; la F estimada de cada uno, `1 − het / (0,5 × sitios)`,
+/// cae a menos de cuatro desviaciones de la que publica `scenario.json` (con
+/// 6000 sitios, la desviación es como mucho 0,013), y las F sorteadas
+/// difieren entre individuos. Muere si la verdad usa otra F que la
+/// publicada o la de la población.
+#[test]
+fn each_individual_follows_its_published_inbreeding() {
+    let dir = workdir("inbreeding_realized");
+    let out = run_named(
+        &dir,
+        "run",
+        &format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            sequences = [{{ id = "c", length = 300000 }}]
+            [snvs]
+            snps = 6000
+            [[populations]]
+            id = "P"
+            size = 24
+            inbreeding = 0.5
+            individual_inbreeding = {{ model = "uniform", min = 0.0, max = 0.8 }}
+            frequencies = {{ model = "spectrum", components = [{{ fixed = 0.5, weight = 1 }}] }}
+            "#
+        ),
+        3,
+    );
+    let scenario = scenario_json(&out);
+    let sites = scenario["counts"]["sites"].as_u64().unwrap() as f64;
+    assert_eq!(sites, 6000.0);
+    let mut heterozygous = [0_u64; 24];
+    for record in records(&out) {
+        for (column, copies) in alleles(&record).iter().enumerate() {
+            heterozygous[column] += u64::from(copies[0] != copies[1]);
+        }
+    }
+    let published: Vec<f64> = scenario["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["inbreeding"].as_f64().unwrap())
+        .collect();
+    for (column, f) in published.iter().enumerate() {
+        let estimate = 1.0 - heterozygous[column] as f64 / (0.5 * sites);
+        assert!(
+            (estimate - f).abs() < 4.0 / sites.sqrt(),
+            "{column}: {estimate} vs {f}"
+        );
+    }
+    let spread = published.iter().fold(0.0_f64, |m, f| m.max(*f))
+        - published.iter().fold(1.0_f64, |m, f| m.min(*f));
+    assert!(spread > 0.4, "{published:?}");
+}
+
+/// **Reproducibilidad con lo nuevo**: con privadas, portadores extra, F por
+/// individuo y tramos sobre el escenario sorteado de la entrega 6b, 1 y 8
+/// hilos dan los mismos bytes en todas las salidas.
+#[test]
+fn the_new_options_give_identical_bytes_with_one_and_eight_threads() {
+    let dir = workdir("private_reproducibility");
+    let config = format!("seed = \"{SEED}\"\n{ENTREGA_6B_SCENARIO}")
+        .replace(
+            "size = 7\n",
+            "size = 7\nindividual_inbreeding = { model = \"uniform\", min = 0.0, max = 0.6 }\n",
+        )
+        .replace(
+            "[output]",
+            "[private]\nsnp_mean = 20\nindel_per_mb = 400\nmax_extra_carriers = 3\n\
+             [roh]\nmean = 2\nmin_length = 1000\nmax_length = 6000\n[output]",
+        );
+    let one = tree(&run_named(&dir, "one", &config, 1));
+    let eight = tree(&run_named(&dir, "eight", &config, 8));
+    assert_eq!(one.len(), 4 + 11 + 22);
+    assert_eq!(
+        one.keys().collect::<Vec<_>>(),
+        eight.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &one {
+        assert!(bytes == &eight[path], "{}", path.display());
+    }
+    let scenario: serde_json::Value =
+        serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
+    assert!(
+        scenario["counts"]["private"]["extra_carriers"]
+            .as_u64()
+            .unwrap()
+            > 100
+    );
+    assert!(
+        scenario["counts"]["roh"]["runs_after_merging"]
+            .as_u64()
+            .unwrap()
+            > 5
+    );
+}
+
+/// **Los portadores extra son de la población del de origen y nunca el
+/// propio de origen** (F1-PRIV-02; hallazgos medios de la revisión de la
+/// entrega 7). Tres poblaciones (6, 3 y 1 individuos), 2 Mb y hasta 4
+/// portadores extra, en diploides y triploides: en cada registro, todas las
+/// copias que llevan un mismo alelo son de individuos de una sola población
+/// y de individuos distintos (ninguna privada queda homocigota), y las de la
+/// población de un solo individuo no tienen portadores extra. A estas
+/// semillas, ninguna privada de origen coincide por azar con otra. Muere si
+/// los candidatos se toman de todos los individuos o si el de origen puede
+/// ser candidato.
+#[test]
+fn extra_carriers_are_other_individuals_of_the_origin_population() {
+    let dir = workdir("private_extra_population");
+    for ploidy in [2_usize, 3] {
+        let out = run_named(
+            &dir,
+            &format!("p{ploidy}"),
+            &format!(
+                r#"
+                seed = "{SEED}"
+                ploidy = {ploidy}
+                [reference]
+                sequences = [{{ id = "c1", length = 2000000 }}, {{ id = "c2", length = 500 }}]
+                [[populations]]
+                id = "A"
+                size = 6
+                [[populations]]
+                id = "B"
+                size = 3
+                [[populations]]
+                id = "C"
+                size = 1
+                [private]
+                snp_mean = 30
+                indel_mean = 30
+                max_extra_carriers = 4
+                "#
+            ),
+            4,
+        );
+        let scenario = scenario_json(&out);
+        let population: Vec<String> = scenario["individuals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["population"].as_str().unwrap().to_owned())
+            .collect();
+        let extra = scenario["counts"]["private"]["extra_carriers"]
+            .as_u64()
+            .unwrap();
+        assert!(extra > 500, "{extra}");
+        let mut shared_with_c = 0;
+        for record in records(&out) {
+            let mut carriers: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (column, copies) in alleles(&record).iter().enumerate() {
+                assert_eq!(copies.len(), ploidy);
+                for allele in copies {
+                    if allele != "0" {
+                        carriers.entry(allele.clone()).or_default().push(column);
+                    }
+                }
+            }
+            for (allele, columns) in carriers {
+                let populations: BTreeSet<&String> =
+                    columns.iter().map(|c| &population[*c]).collect();
+                assert_eq!(populations.len(), 1, "{allele}: {record}");
+                let individuals: BTreeSet<&usize> = columns.iter().collect();
+                assert_eq!(individuals.len(), columns.len(), "homocigota: {record}");
+                if populations.contains(&"C".to_owned()) {
+                    shared_with_c += usize::from(columns.len() > 1);
+                }
+            }
+        }
+        assert_eq!(shared_with_c, 0);
+    }
+}

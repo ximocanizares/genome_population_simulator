@@ -8,12 +8,16 @@
 //!    generado, que rellena el resto sin pisarlo; sus loci compuestos. Los
 //!    que caben en un microsatélite se absorben y lo que no cabe lo retira.
 //!    Abanico de alelos de cada microsatélite (o sus alelos fijados).
-//!    Después, los estructurales: los de la lista y los sorteados por copia,
-//!    y lo que cada uno anula en su copia ([`crate::structural`]).
+//!    Después, las variantes privadas, loci de portadores que no pisan nada
+//!    de lo anterior ([`crate::private`]); la F de cada individuo y sus
+//!    tramos de homocigosis ([`crate::inbreeding`]); y los estructurales: los
+//!    de la lista y los sorteados por copia, y lo que cada uno anula en su
+//!    copia ([`crate::structural`]), también en las privadas.
 //! 3. **Verdad por loci**: en lotes de loci (de la matriz y microsatélites,
 //!    en orden de posición), cada individuo (en paralelo) sortea sus alelos
-//!    y el escritor del VCF los recibe locus a locus, ya sin lo que anula un
-//!    estructural de su copia; los registros estructurales van intercalados
+//!    con su F, iguala dentro de sus tramos de homocigosis la copia 2 a la 1
+//!    en lo sorteado, y el escritor del VCF los recibe locus a locus, ya sin
+//!    lo que anula un estructural de su copia; los registros estructurales van intercalados
 //!    en orden. Los de la matriz salen de un flujo por individuo; los de
 //!    cada microsatélite, de un flujo por individuo y locus. En memoria solo
 //!    hay un lote de loci × copias.
@@ -36,6 +40,7 @@ use serde_json::{Value, json};
 
 use crate::config::{FrequencyFile, ReferenceSource, Scenario};
 use crate::detection::{Tract, detect};
+use crate::inbreeding::{Runs, individual_inbreeding};
 use crate::individual::{
     Edit, GenotypeSampler, PlacedRepeat, apply_edits, inbreeding_threshold, sites_per_copy,
 };
@@ -43,6 +48,7 @@ use crate::matrix::{self, Draw, GenerateConfig, Matrix, Region, SiteKind};
 use crate::microsatellite::{Classified, Microsatellite, RepeatReport, classify};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
+use crate::private::{self, PrivateReport};
 use crate::reads::{PairSampler, ReadStats, Template, pair_count};
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
@@ -377,9 +383,18 @@ struct Prepared {
     repeats: Vec<Microsatellite>,
     report: Option<RepeatReport>,
     structural: Option<(Plan, DrawReport)>,
+    /// Lo que colocaron las variantes privadas, si se piden.
+    private: Option<PrivateReport>,
+    /// La F de cada individuo y sus tramos de homocigosis (vacíos sin
+    /// `[roh]`), en el orden de las columnas.
+    inbreeding: Vec<f64>,
+    runs: Vec<Runs>,
 }
 
-/// Referencia, plantado, detección, matriz y clasificación.
+/// Referencia, plantado, detección, matriz y clasificación; después, las
+/// variantes privadas, que no pisan nada de lo anterior y entran en la
+/// matriz antes de los estructurales para que estos las vean; la F de cada
+/// individuo y sus tramos de homocigosis.
 fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
     let mut reference = load_reference(scenario, seed)?;
     let microsatellites = scenario.microsatellites.as_ref();
@@ -414,6 +429,41 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
             )?;
             (matrix, repeats, Some(report))
         }
+    };
+    let individuals = scenario.individuals();
+    let ploidy = usize::from(scenario.ploidy);
+    let (matrix, private) = match &scenario.private {
+        None => (matrix, None),
+        Some(config) => {
+            let (owned, report) = private::generate(
+                config,
+                &reference,
+                &matrix,
+                &repeats,
+                &individuals,
+                ploidy,
+                seed,
+            )?;
+            let matrix = Matrix::merge(
+                vec![
+                    (matrix, "la matriz".to_owned()),
+                    (owned, "las variantes privadas".to_owned()),
+                ],
+                &reference,
+            )?;
+            (matrix, Some(report))
+        }
+    };
+    let inbreeding: Vec<f64> = individuals
+        .iter()
+        .map(|(id, population)| individual_inbreeding(seed, id, &scenario.populations[*population]))
+        .collect();
+    let runs = match &scenario.roh {
+        None => Vec::new(),
+        Some(config) => individuals
+            .iter()
+            .map(|(id, _)| Runs::draw(config, &reference, seed, id))
+            .collect::<Result<_, _>>()?,
     };
     let structural = match &scenario.structural {
         None => None,
@@ -450,6 +500,9 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         repeats,
         report,
         structural,
+        private,
+        inbreeding,
+        runs,
     })
 }
 
@@ -477,6 +530,8 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         repeats: &prepared.repeats,
         reference,
         structural: prepared.structural.as_ref().map(|(plan, _)| plan),
+        inbreeding: &prepared.inbreeding,
+        runs: &prepared.runs,
     };
 
     let (truth, alternate_sites, structural_counts) = write_truth(&truth_input, &samples, dir)?;
@@ -544,6 +599,17 @@ struct TruthInput<'a> {
     repeats: &'a [Microsatellite],
     reference: &'a Reference,
     structural: Option<&'a Plan>,
+    /// La F de cada individuo (F1-IND-06).
+    inbreeding: &'a [f64],
+    /// Los tramos de homocigosis de cada individuo; vacío sin `[roh]`.
+    runs: &'a [Runs],
+}
+
+impl TruthInput<'_> {
+    /// Los tramos de homocigosis del individuo de la columna `column`.
+    fn runs_of(&self, column: usize) -> Option<&Runs> {
+        self.runs.get(column)
+    }
 }
 
 /// Un locus de la verdad: de la matriz o un microsatélite.
@@ -622,7 +688,7 @@ fn write_truth(
         .iter()
         .enumerate()
         .map(|(column, (id, population))| {
-            let inbreeding = scenario.populations[*population].inbreeding;
+            let inbreeding = input.inbreeding[column];
             TruthSampler {
                 id,
                 column,
@@ -645,20 +711,26 @@ fn write_truth(
     let copies = samples.len() * ploidy;
     let mut alternate_sites = vec![0_u64; copies];
     let mut column = vec![0_u8; copies];
+    let mut first_locus = 0;
     for batch in order.chunks(LOCI_PER_BATCH) {
         let matrix_count = batch
             .iter()
             .filter(|item| matches!(item, Item::Locus(_)))
             .count();
         samplers.par_iter_mut().for_each(|state| {
+            let runs = input.runs_of(state.column);
             state.matrix_alleles.clear();
             state
                 .matrix
                 .sample_next(input.matrix, matrix_count, &mut state.matrix_alleles);
+            if let Some(runs) = runs {
+                runs.copy_matrix(input.matrix, first_locus, &mut state.matrix_alleles);
+            }
             state.repeat_alleles.clear();
             for item in batch {
                 if let Item::Repeat(index) = item {
-                    input.repeats[*index].sample(
+                    let repeat = &input.repeats[*index];
+                    repeat.sample(
                         input.seed,
                         state.id,
                         state.column,
@@ -667,9 +739,14 @@ fn write_truth(
                         ploidy,
                         &mut state.repeat_alleles,
                     );
+                    if let Some(runs) = runs {
+                        let start = state.repeat_alleles.len() - ploidy;
+                        runs.copy_repeat(repeat, &mut state.repeat_alleles[start..]);
+                    }
                 }
             }
         });
+        first_locus += matrix_count;
         let (mut matrix_offset, mut repeat_offset) = (0, 0);
         for item in batch {
             let is_repeat = matches!(item, Item::Repeat(_));
@@ -740,7 +817,8 @@ fn sample_individual(
     let scenario = input.scenario;
     let matrix = input.matrix;
     let ploidy = usize::from(scenario.ploidy);
-    let inbreeding = scenario.populations[population].inbreeding;
+    let inbreeding = input.inbreeding[column];
+    let runs = input.runs_of(column);
     let mut alleles = Vec::with_capacity(matrix.loci.len() * ploidy);
     GenotypeSampler::new(
         input.seed,
@@ -751,12 +829,19 @@ fn sample_individual(
         scenario.ploidy,
     )
     .sample_next(matrix, matrix.loci.len(), &mut alleles);
+    if let Some(runs) = runs {
+        runs.copy_matrix(matrix, 0, &mut alleles);
+    }
     let threshold = inbreeding_threshold(inbreeding, scenario.ploidy);
     let mut drawn = Vec::with_capacity(input.repeats.len() * ploidy);
     for repeat in input.repeats {
         repeat.sample(
             input.seed, id, column, population, threshold, ploidy, &mut drawn,
         );
+        if let Some(runs) = runs {
+            let start = drawn.len() - ploidy;
+            runs.copy_repeat(repeat, &mut drawn[start..]);
+        }
     }
     let mut repeat_alleles: Vec<Option<u8>> = drawn.into_iter().map(Some).collect();
     if let Some(plan) = input.structural {
@@ -1232,7 +1317,19 @@ fn scenario_document(
 ) -> Value {
     let scenario = input.scenario;
     let matrix = input.matrix;
-    let kinds = |kind: SiteKind| matrix.sites.iter().filter(|s| s.kind() == kind).count();
+    // Los recuentos de la matriz son de lo compartido: las variantes
+    // privadas se cuentan aparte.
+    let shared: Vec<&matrix::Locus> = matrix
+        .loci
+        .iter()
+        .filter(|locus| !matches!(locus.draw, Draw::Owned(_)))
+        .collect();
+    let shared_sites = || {
+        shared
+            .iter()
+            .flat_map(|locus| &matrix.sites[locus.first..locus.last])
+    };
+    let kinds = |kind: SiteKind| shared_sites().filter(|s| s.kind() == kind).count();
     let total_alternates: u64 = counts.iter().flat_map(|c| &c.alternate_sites).sum();
     let copies = (individuals.len() * usize::from(scenario.ploidy)) as f64;
     let read_pairs: u64 = counts.iter().map(|c| c.reads.pairs).sum();
@@ -1282,7 +1379,7 @@ fn scenario_document(
         }
         value
     });
-    json!({
+    let mut document = json!({
         "program": "gps",
         "version": crate::VERSION,
         "seed": input.seed.to_hex(),
@@ -1291,14 +1388,14 @@ fn scenario_document(
         "counts": {
             "generated": prepared.generation,
             "supplied": prepared.supplied,
-            "sites": matrix.sites.len(),
+            "sites": shared_sites().count(),
             "snps": kinds(SiteKind::Snp),
             "insertions": kinds(SiteKind::Insertion),
             "deletions": kinds(SiteKind::Deletion),
             "complex": kinds(SiteKind::Complex),
             "sites_dropped_all_zero": matrix.dropped_all_zero,
-            "composite_loci": matrix.loci.len(),
-            "composite_loci_with_several_sites": matrix.loci.iter().filter(|l| l.last - l.first > 1).count(),
+            "composite_loci": shared.len(),
+            "composite_loci_with_several_sites": shared.iter().filter(|l| l.last - l.first > 1).count(),
             "microsatellites": microsatellites,
             "vcf_records": truth.records,
             "vcf_multiallelic_records": truth.multiallelic_records,
@@ -1334,5 +1431,71 @@ fn scenario_document(
             "pcr_duplicates": c.reads.pcr.duplicates,
             "stutter_events": c.reads.stutter.applied,
         })).collect::<Vec<_>>(),
-    })
+    });
+    // Lo de la entrega 7, solo si se pide: sin ello, el documento es el de
+    // antes byte a byte.
+    let ploidy = usize::from(scenario.ploidy);
+    let individual_f = scenario
+        .populations
+        .iter()
+        .any(|p| p.individual_inbreeding.is_some());
+    let genome: u64 = input
+        .reference
+        .sequences
+        .iter()
+        .map(|s| s.bases.len() as u64)
+        .sum();
+    if let Some(report) = &prepared.private {
+        let total = |values: &[u64]| values.iter().sum::<u64>();
+        document["counts"]["private"] = json!({
+            "placed": total(&report.placed),
+            "snps": report.snps,
+            "insertions": report.insertions,
+            "deletions": report.deletions,
+            "not_placed": total(&report.not_placed),
+            "extra_carriers": total(&report.extra_carried),
+            "extra_carriers_removed": report.extra_carriers_removed,
+            "loci": report.loci,
+            "net_null_copies": report.net_null_copies,
+            "placed_per_copy_mean": if report.placed.is_empty() { 0.0 } else { total(&report.placed) as f64 / report.placed.len() as f64 },
+        });
+    }
+    if scenario.roh.is_some() {
+        let runs = &prepared.runs;
+        document["counts"]["roh"] = json!({
+            "drawn": runs.iter().map(|r| r.drawn).sum::<u64>(),
+            "not_placed": runs.iter().map(|r| r.not_placed).sum::<u64>(),
+            "runs_after_merging": runs.iter().map(|r| r.spans().len()).sum::<usize>(),
+            "genome_fraction_mean": if runs.is_empty() || genome == 0 { 0.0 } else {
+                runs.iter().map(|r| r.bases() as f64 / genome as f64).sum::<f64>() / runs.len() as f64
+            },
+        });
+    }
+    if let Some(entries) = document["individuals"].as_array_mut() {
+        for (column, entry) in entries.iter_mut().enumerate() {
+            if individual_f {
+                entry["inbreeding"] = json!(prepared.inbreeding[column]);
+            }
+            if let Some(report) = &prepared.private {
+                let copies = column * ploidy..(column + 1) * ploidy;
+                entry["private"] = json!({
+                    "placed_per_copy": report.placed[copies.clone()],
+                    "not_placed": report.not_placed[copies.clone()].iter().sum::<u64>(),
+                    "extra_carried_per_copy": report.extra_carried[copies],
+                });
+            }
+            if let Some(runs) = prepared.runs.get(column) {
+                entry["roh"] = json!({
+                    "runs": runs.spans().iter().map(|(seq, start, end)| json!({
+                        "sequence": input.reference.sequences[*seq].id,
+                        "start": start + 1,
+                        "end": end,
+                    })).collect::<Vec<_>>(),
+                    "bases": runs.bases(),
+                    "genome_fraction": if genome == 0 { 0.0 } else { runs.bases() as f64 / genome as f64 },
+                });
+            }
+        }
+    }
+    document
 }

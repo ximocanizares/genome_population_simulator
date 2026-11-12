@@ -116,6 +116,34 @@
 | 64 | Inserción pequeña de la copia anclada justo antes del origen de una dispersa invertida: no se copia (si se copiara, lo insertado podría acabar en una base igual al ancla; hallado al revisar la entrega 6b) |
 | 65 | `*` o 0 en el registro de un estructural según la deleción pequeña de otra copia: se decide con el registro escrito (fundido, recortado o desde un sitio sin normalizar de la forma 2), no con el sitio de la matriz; en una tirada, solo cuenta lo que se borra con seguridad (hallazgo grave de la revisión de la entrega 6b; venía de la entrega 6) |
 
+## Variantes privadas y endogamia por individuo (pruebas en la entrega 7; del planteamiento)
+
+Numerados en la sección 5 de `design/planteamiento-entrega-7-0.1.md`. El 48c
+está arriba, con los del programa viejo. Los del ruido técnico (85 a 95) son
+de las entregas 7b y 7c.
+
+| # | Caso |
+|---|---|
+| 66 | Una privada lleva exactamente una copia: en el VCF, su registro tiene un solo alelo alterno en una sola columna (sin portadores extra) |
+| 67 | Una privada bajo una deleción estructural de **su** copia se anula y se cuenta; bajo la de **otra** copia, su registro sale y la copia que perdió la base lleva `*` |
+| 68 | Una privada dentro del cuerpo de una duplicación de su copia se copia con él; en la última base del cuerpo (o la primera, si es invertida), se anula |
+| 69 | Dos privadas de copias distintas que comparten bases: un solo registro multialélico con la fase de cada copia |
+| 70 | Dos privadas de la misma copia nunca comparten bases, de modo que el efecto neto nulo (caso 19) no puede darse con privadas; en una referencia diminuta, las que no caben se cuentan |
+| 71 | Una inserción privada anclada justo antes del ancla de un sitio compartido de la misma copia sale fundida con él (caso 18). Vale también en la dirección contraria: una inserción compartida anclada justo antes de una privada de su copia sale fundida con ella (hallazgo menor de la revisión de la entrega 7); el registro compartido cambia de forma, no de contenido |
+| 72 | Las reglas de los *indels* generados valen para las privadas: la última base de una secuencia y una N nunca son ancla, una deleción nunca borra una N ni alcanza un tracto, y sin longitud posible el *indel* es inserción |
+| 73 | Un locus de privadas con más de 255 alelos alternativos se rechaza con un mensaje, antes de escribir nada |
+| 74 | Añadir un individuo no cambia ninguna privada de los demás ni ningún alelo compartido; activar las privadas no cambia ningún alelo compartido ni estructural. Salvo la forma del registro cuando una privada se funde con uno compartido por la regla del caso 18 (caso 71), que no cambia ningún alelo. Una privada pegada al ancla de un estructural no le quita a su copia el SNP del ancla (hallazgo medio de la revisión de la entrega 7: el envoltorio unía todo lo adyacente; ya ocurría en la entrega 6 con lo suministrado) |
+| 75 | Ploidía 1 y 3: las privadas valen en cualquier ploidía; F por individuo y tramos de homocigosis se rechazan fuera de ploidía 2 |
+| 76 | Escenario sin ninguna privada colocable: termina, con 0 colocadas |
+| 77 | F por individuo igual a 0 y ausente dan los mismos bytes; F = 1, todos los loci sorteados homocigotos |
+| 78 | F sorteada de un rango: cada individuo usa la suya y su heterocigosis sigue la de Hardy-Weinberg con esa F |
+| 79 | Tramos de un individuo que se solapan se funden; la fracción se calcula sobre la unión y no pasa de 1 |
+| 80 | Un tramo sobre un locus o un microsatélite a medias: ese locus queda como salió del sorteo; los que quedan enteros dentro tienen la copia 2 igual a la 1 |
+| 81 | Un tramo sobre lo fijado por la persona no lo toca |
+| 82 | Un tramo con un estructural de la copia 2 dentro: verdad y haplotipo coinciden, y los alelos anulados se cuentan |
+| 83 | Tramo en el borde de una secuencia o secuencia más corta que `min_length`: no falla; lo que no cabe se cuenta |
+| 84 | Activar los tramos no cambia los loci de fuera (se sortea y luego se sobrescribe) |
+
 ## Dónde está la prueba de cada caso de la entrega 2
 
 Añadido por el implementador de la entrega 2 (9 de noviembre de 2026). Las
@@ -315,3 +343,50 @@ configuración, `config::tests::the_divergence_and_orientation_keys_are_validate
 la dispersa como inserción con su origen,
 `structural::a_dispersed_duplication_is_an_insertion_with_its_origin`;
 reproducibilidad con 1 y 8 hilos, `tests/reproducibility.rs`.
+
+## Dónde está la prueba de cada caso de la entrega 7
+
+Añadido por el implementador de la entrega 7 (12 de noviembre de 2026,
+variantes privadas, F por individuo y tramos de homocigosis, F1-PRIV-01 a 03
+y F1-IND-04 a 07). Las pruebas de punta a punta están en `tests/private.rs`
+y, las que pasan la puerta externa, en `tests/external_gate.rs`.
+
+| # | Prueba |
+|---|---|
+| 48c | `private::tests::private_variants_never_touch_matrix_sites_or_microsatellites` (sitios de la matriz cada 7 bases y en cada base de tres cuartos de la referencia, microsatélites densos: el juez recorre base a base cada locus de privadas frente a lo prohibido escrito aparte; las que no caben se cuentan); de punta a punta, `tests/external_gate.rs::private_variants_and_inbreeding_pass_the_external_gate` |
+| 66 | `tests/private.rs::a_private_variant_is_carried_by_exactly_one_copy` (cada registro, un solo alelo alterno en una sola copia; lo que lleva cada copia en la verdad es lo que publica `scenario.json`) |
+| 67 | `tests/external_gate.rs::private_variants_under_structurals_follow_the_entrega_6_rules` (en dos pasos: dónde caen las privadas, y estructurales en lista sobre ellas; deleción de su copia: anulada y contada; de otra: `*`) |
+| 68 | La misma prueba (dentro del cuerpo de una duplicación: sigue en su registro y lo insertado lleva su alelo; en la última base: anulada); en la primera base de una invertida no hay prueba propia con privadas: vale la regla de la entrega 6b, que no distingue de dónde viene el locus, y la puerta con duplicaciones invertidas y privadas densas |
+| 69 | `tests/external_gate.rs::private_variants_of_different_copies_sharing_bases_make_one_record` (300 pb y 24 copias: registros multialélicos, uno por posición, y `consensus` reconstruye cada copia) |
+| 70 | `private::tests::private_variants_of_one_copy_never_share_bases_and_are_normalized` (huellas de una copia disjuntas; en 20 pb, las que no caben se cuentan) |
+| 71 | `tests/external_gate.rs::a_private_insertion_before_a_shared_site_is_fused_with_it` (sitios suministrados con frecuencia 1 en las posiciones pares: todo *indel* privado es una inserción pegada al sitio siguiente; tantos registros fundidos como cuenta `scenario.json`) |
+| 72 | `private::tests::indels_respect_the_anchor_and_n_rules` (`NNNNA`: ningún *indel*; `AN` repetido: todos inserciones) y `private::tests::private_variants_of_one_copy_never_share_bases_and_are_normalized` (cada privada pasa el juez de las filas suministradas); la deleción que no alcanza un tracto, el caso 48c |
+| 73 | `tests/private.rs::a_locus_of_privates_with_more_than_255_alternates_is_rejected` (2 pb y 400 haploides: mensaje y ninguna salida) |
+| 74 | El SNP del ancla junto a una privada o a un SNP suministrado de otra copia, `tests/external_gate.rs::a_private_next_to_a_structural_anchor_keeps_the_anchor_snp` y `tests/external_gate.rs::an_adjacent_snp_of_another_copy_keeps_the_anchor_snp`; lo que sí se une, `tests/external_gate.rs::an_insertion_joined_with_the_anchor_site_is_cancelled` y `structural::tests::adjacent_loci_join_only_if_some_copy_can_carry_both`; `tests/private.rs::activating_private_variants_changes_no_shared_genotype` (con y sin portadores extra, cada registro compartido, de microsatélite y de deleción estructural sale igual) y `tests/private.rs::adding_an_individual_changes_nothing_of_the_others` (haplotipos de los demás idénticos byte a byte, con privadas, F por individuo, tramos y deleciones) |
+| 75 | `config::tests::the_entrega_7_sections_are_validated`; privadas en triploides frente a `bcftools`, `private_variants_and_inbreeding_pass_the_external_gate`; en haploides, `a_reference_without_room_places_no_private_variant` y la del caso 73 |
+| 76 | `tests/private.rs::a_reference_without_room_places_no_private_variant` |
+| 77 | `tests/private.rs::an_individual_inbreeding_of_zero_changes_nothing`, `tests/private.rs::an_individual_inbreeding_of_one_makes_every_locus_homozygous` (también los microsatélites) e `inbreeding::tests::an_individual_takes_its_own_inbreeding_or_its_population_one` |
+| 78 | `tests/private.rs::each_individual_follows_its_published_inbreeding` (6000 SNP a frecuencia 0,5: la F estimada de cada individuo, a menos de cuatro desviaciones de la publicada) |
+| 79 | `inbreeding::tests::touching_and_overlapping_runs_merge` (los que solo se tocan también) e `inbreeding::tests::overlapping_runs_merge_and_the_fraction_stays_below_one` (50 tramos en 100 pb: la unión no pasa de la secuencia) |
+| 80 | `tests/private.rs::runs_copy_inherited_alleles_and_change_nothing_outside` (el juez son los tramos publicados y la salida sin `[roh]`; hay microsatélites a medias de un borde), `inbreeding::tests::a_span_is_covered_only_if_it_lies_whole_inside_a_run` e `inbreeding::tests::a_record_is_covered_with_its_anchor_base` (el registro se mide con su base de anclaje) |
+| 81 | `tests/private.rs::inside_a_run_supplied_private_and_structural_variants_are_untouched` (un tramo que cubre la secuencia: la verdad y los haplotipos, idénticos a los de sin tramo) |
+| 82 | `tests/external_gate.rs::hand_written_structural_cases_with_privates_and_a_run_pass_the_external_gate` y `private_variants_and_inbreeding_pass_the_external_gate` (alelos anulados contados) |
+| 83 | `inbreeding::tests::a_run_longer_than_every_sequence_is_counted_not_placed` |
+| 84 | `tests/private.rs::runs_copy_inherited_alleles_and_change_nothing_outside` |
+
+Requisitos propios de la entrega 7: identidad byte a byte con la entrega 6b
+sin lo nuevo, `scenario.json` incluido,
+`tests/private.rs::without_the_new_options_the_output_is_that_of_entrega_6b`
+(huellas tomadas con el programa de la entrega 6b); recuento realizado
+frente a la media pedida, `private::tests::realized_counts_follow_the_requested_means`
+(privadas, fracción de inserciones y portadores extra, con la primera
+semilla congelada) e `inbreeding::tests::realized_runs_follow_the_requested_mean`;
+el choque de un portador extra con una privada suya,
+`private::tests::an_extra_carrier_that_clashes_tries_its_other_copy`;
+memoria, `private::tests::a_locus_of_carriers_stores_only_its_carriers`;
+portadores extra de la población del de origen y nunca el propio de origen,
+`tests/private.rs::extra_carriers_are_other_individuals_of_the_origin_population`;
+lo prohibido desde donde la verdad escribe lo suministrado sin normalizar,
+`private::tests::private_variants_avoid_the_normalized_span_of_an_unnormalized_site`;
+reproducibilidad con 1 y 8 hilos,
+`tests/private.rs::the_new_options_give_identical_bytes_with_one_and_eight_threads`.

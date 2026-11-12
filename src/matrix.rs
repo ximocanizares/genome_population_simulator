@@ -169,14 +169,18 @@ impl Categorical {
 }
 
 /// Cómo sale el alelo de cada copia en un locus: sorteado con las
-/// frecuencias de su población, o **fijado** por lo suministrado con
+/// frecuencias de su población, **fijado** por lo suministrado con
 /// genotipos por copia (formas 2 y 3, F1-SNV-07 y F1-SNV-08): un byte por
 /// copia de todo el escenario, individuo a individuo y copia a copia, sin
-/// gastar azar.
+/// gastar azar; o **de sus portadores**, las variantes privadas
+/// (F1-PRIV-02): solo las copias que lo llevan, `(copia del escenario,
+/// alelo)` en orden de copia, y la referencia todas las demás, sin gastar
+/// azar ni guardar nada por cada copia del escenario (F1-RAP-01).
 #[derive(Clone, Debug)]
 pub enum Draw {
     Sampled(Vec<Categorical>),
     Fixed(Vec<u8>),
+    Owned(Vec<(u32, u8)>),
 }
 
 /// Un locus compuesto: los sitios `first..last` de la matriz y el sorteo
@@ -616,7 +620,7 @@ fn resolve_count(
     usize::try_from(requested).map_err(|_| format!("demasiados {what}: {requested}"))
 }
 
-fn substitution_weights(
+pub(crate) fn substitution_weights(
     profile: SubstitutionProfile,
     reference: u8,
     alternatives: &[u8],
@@ -665,7 +669,7 @@ pub(crate) fn truncated_geometric_weights(p: f64, max_length: usize) -> Vec<f64>
 /// inserción toma su longitud de la geométrica entera, bases A/C/G/T
 /// uniformes y la última entre las tres distintas del ancla, que es lo que la
 /// deja alineada.
-fn indel_alleles(
+pub(crate) fn indel_alleles(
     bases: &[u8],
     anchor: usize,
     next_tract: usize,
