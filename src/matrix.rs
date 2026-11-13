@@ -1185,8 +1185,13 @@ pub fn build_named(
         };
         let alternates = last - first;
         if alternates > LOCUS_ALTERNATE_LIMIT {
+            let advice = if generated {
+                "; baje el número, la media o la densidad de SNP e indels de [snvs]"
+            } else {
+                ""
+            };
             return Err(format!(
-                "el {} tiene {alternates} alelos alternativos (máximo {LOCUS_ALTERNATE_LIMIT})",
+                "el {} tiene {alternates} alelos alternativos (máximo {LOCUS_ALTERNATE_LIMIT}){advice}",
                 &describe(&sites)[4..]
             ));
         }
@@ -1759,6 +1764,15 @@ pub(crate) mod tests {
             site(14, "T", "C", 0.1),
         ];
         assert_eq!(composite_ranges(&chain), [(0, 3)]);
+        // El fin del locus es el **máximo** de los de sus sitios, no el del
+        // último: el `C>G` de la 15 solo toca a la deleción larga, no al SNP
+        // de la 11 que va entre los dos.
+        let nested = vec![
+            site(10, "ACGTACG", "A", 0.1), // 10-16
+            site(11, "C", "T", 0.1),       // dentro
+            site(15, "C", "G", 0.1),       // solo toca la deleción
+        ];
+        assert_eq!(composite_ranges(&nested), [(0, 3)]);
     }
 
     /// Caso límite 8: en la matriz generada, un locus cuyas frecuencias
@@ -1803,6 +1817,16 @@ pub(crate) mod tests {
         let error = build(sites[..256].to_vec(), &reference, false).unwrap_err();
         assert!(
             error.starts_with("el locus compuesto que empieza en chr1:1 tiene 256 alelos"),
+            "{error}"
+        );
+        assert!(!error.contains("[snvs]"), "{error}");
+        // En la matriz generada, el mensaje dice qué bajar.
+        let error = build(sites[..256].to_vec(), &reference, true).unwrap_err();
+        assert!(
+            error.starts_with("el locus compuesto que empieza en chr1:1 tiene 256 alelos")
+                && error.ends_with(
+                    "(máximo 255); baje el número, la media o la densidad de SNP e indels de [snvs]"
+                ),
             "{error}"
         );
         // 255 alternativos caben: ya no hay tope de genotipos, que con

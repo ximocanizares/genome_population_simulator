@@ -154,7 +154,12 @@ fn with_and_without_pcr_the_truth_is_byte_identical() {
         }
         for individual in document["individuals"].as_array_mut().unwrap() {
             let individual = individual.as_object_mut().unwrap();
-            for key in ["pcr_duplicates", "sequencing_errors", "stutter_events"] {
+            for key in [
+                "clonal_net_steps_written",
+                "pcr_duplicates",
+                "sequencing_errors",
+                "stutter_events",
+            ] {
                 individual.remove(key);
             }
         }
@@ -317,5 +322,32 @@ frequencies = { model = "uniform", min = 0.05, max = 0.5 }
     assert_eq!(reads.len(), 4);
     for path in reads {
         assert!(with[path] == without[path], "{}", path.display());
+    }
+}
+
+/// **El tartamudeo clonal de cada individuo** (decisión del responsable del
+/// 13/11/2026): con PCR, `individuals[i].clonal_net_steps_written` suma
+/// `counts.pcr.clonal_net_steps_written`, y lo tiene más de un individuo;
+/// sin PCR, la clave no está. Muere si la clave publica otro recuento (el
+/// tartamudeo sin PCR, por ejemplo) o si sale sin PCR.
+#[test]
+fn the_clonal_stutter_of_each_individual_adds_up_to_the_total() {
+    let dir = workdir("pcr_clonal_per_individual");
+    let document = json(&scenario(&dir, "with", &[BASE, STUTTER, PCR]));
+    let total = document["counts"]["pcr"]["clonal_net_steps_written"]
+        .as_u64()
+        .unwrap();
+    let each: Vec<u64> = document["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["clonal_net_steps_written"].as_u64().unwrap())
+        .collect();
+    assert!(total > 0, "{total}");
+    assert_eq!(each.iter().sum::<u64>(), total, "{each:?}");
+    assert!(each.iter().filter(|n| **n > 0).count() >= 2, "{each:?}");
+    let without = json(&scenario(&dir, "without", &[BASE, STUTTER]));
+    for individual in without["individuals"].as_array().unwrap() {
+        assert!(individual.get("clonal_net_steps_written").is_none());
     }
 }

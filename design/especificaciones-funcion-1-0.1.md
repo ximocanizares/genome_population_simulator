@@ -31,7 +31,19 @@
 
 - **F1-REF-01 (E1).** La referencia es **simulada** (por composición de bases,
   una o varias secuencias de longitud dada) o **suministrada** (un FASTA).
-  *Origen:* REQ-REF-01 a 04.
+  *Origen:* REQ-REF-01 a 04. *Corrección de la revisión de cierre
+  (13/11/2026):* las secuencias simuladas suman como mucho **10^8 bases**
+  (cien veces el genoma de la función 1); más es un error de configuración.
+  Antes, una longitud desmesurada abortaba al reservar la memoria.
+  *Decisión del responsable (13/11/2026):* si la referencia, simulada o
+  suministrada, suma **más de 10 Mb** (10 000 000 bases), `gps run` escribe
+  un aviso en `stderr` con la longitud y el umbral, y simula igual; el aviso
+  no cambia ningún byte de la salida ni de `scenario.json`, y exactamente
+  en el umbral no hay aviso. No hay clave para cambiar el umbral. Motivo:
+  el tiempo y el disco crecen en proporción a la longitud; medido con 8
+  hilos y lecturas a 30× sobre R1 (1 Mb, 100 individuos: 24 s y 2,2 GB),
+  10 Mb tardan 3 min 54 s y ocupan 22 GB, mientras la memoria apenas crece
+  (de 33 a 213 MB).
 - **F1-REF-02 (E1).** El FASTA admite A, C, G, T y N en mayúscula o
   minúscula; se lee en mayúsculas y la N se conserva, nunca se sustituye. Otro
   carácter se rechaza diciendo secuencia y posición. *Origen:* REQ-REF-14;
@@ -151,7 +163,19 @@
 - **F1-IND-01 (E1).** N individuos en una o varias poblaciones, cada una con sus
   frecuencias en la matriz. Una sola ploidía para todo el escenario: 2 por
   omisión, configurable de 1 a 10. *Origen:* REQ-DIR-01/02;
-  REQ-IND-01/04/07/08.
+  REQ-IND-01/04/07/08. *Corrección de la revisión de cierre (13/11/2026):*
+  como mucho **100 000 individuos** por escenario (cien veces R2), sumadas
+  las poblaciones; más es un error de configuración. Antes, un `size`
+  desmesurado abortaba o daba un pánico al construir los nombres.
+  *Decisión del responsable (13/11/2026):* con **más de 1000 individuos**,
+  sumadas las poblaciones, `gps run` escribe un aviso en `stderr` con el
+  número y el umbral, y simula igual; el aviso no cambia ningún byte de la
+  salida ni de `scenario.json`, y exactamente en el umbral (R2) no hay
+  aviso. No hay clave para cambiar el umbral. Motivo: el tiempo y el disco
+  crecen en proporción a los individuos; medido con 8 hilos y lecturas a
+  30× sobre R1, 1000 individuos tardan 3 min 55 s y ocupan 22 GB, y 10 000,
+  unos 70 minutos y unos 220 GB (extrapolado de una medida a 3×), con
+  72 MB de memoria.
 - **F1-IND-02 (E1).** Genotipos por locus en equilibrio de Hardy-Weinberg
   (multinomial) o, solo en diploides, con un coeficiente de endogamia F por
   población, cada locus independiente. *Origen:* DTC-028.
@@ -233,6 +257,17 @@
   335 loci de `pvc` salían partidos).
 - **F1-SSR-02 (E2).** Un tracto necesita una base A, C, G o T a cada lado
   (nunca una N ni el borde de la secuencia). *Origen:* DTC-103.
+  **Una N corta la repetición** (decidido por el responsable el 13/11/2026,
+  tras la revisión de cierre): un tracto nunca lleva una N dentro. La
+  detección se hace por separado en cada tramo de la secuencia sin N, y lo
+  que queda a cada lado de la N se juzga como un tracto por su cuenta, con
+  las reglas de siempre: puede ser microsatélite o no (si llega hasta la N,
+  le falta el flanco). Antes, como en `pvc`, una N valía como un fallo
+  más (−7) y podía quedar dentro si lo de alrededor la compensaba; el
+  registro salía con la N en `REF` y en cada `ALT`, y esa verdad no se podía
+  releer como genotipos (F1-SNV-07 exige `REF` de A/C/G/T, que no cambia).
+  Solo cambia la salida con referencias que tengan una N dentro de una
+  repetición o pegada a ella; la simulada no lleva N.
 - **F1-SSR-03 (E2).** Los alelos de cada locus salen por **deslizamiento
   escalonado**: un linaje por copia con un número de pasos de Poisson, cada
   paso de una unidad, con sesgo de expansión; en el borde (una unidad o el
@@ -642,6 +677,22 @@
   omisión, inserto normal 350 ± 20 pb truncado a [250, 450], a una cobertura
   media pedida; `reads/<individuo>_R1.fastq.gz` y `_R2`. *Origen:*
   REQ-WGS-01/05; perfil `resources/f4/gps-hiseqx-pcrfree-pe150-v1.json`.
+  El número de parejas de cada individuo es `cobertura × L / (2 ×
+  longitud de lectura)`, redondeado, con `L` la suma de las longitudes **en
+  la referencia** de las secuencias que alcanzan el inserto mínimo; las
+  parejas se sortean después sobre cada haplotipo. `insert_max` no pasa de
+  1000 pb, el límite de la tecnología que simula el perfil (*corrección de
+  la revisión de cierre; tope fijado por el responsable el 13/11/2026*: el
+  muestreador guarda una tabla por longitud de inserto y un máximo
+  desmesurado agotaba la memoria). **Cobertura cero** (caso límite 40;
+  *corrección de la revisión de cierre, 13/11/2026*):
+  `counts.zero_coverage_sequences` de `scenario.json` lista las secuencias
+  de las que no salió ninguna pareja sorteada en ningún individuo. Se
+  decide por lo realizado y no por la longitud de la referencia, porque los
+  *indels* y los estructurales alargan o acortan cada copia: una secuencia
+  algo más corta que el inserto mínimo puede dar lecturas si alguna copia
+  lo alcanza, y una algo más larga puede no darlas (con muy poca
+  cobertura, también por azar).
 - **F1-LEC-02 (E1).** Errores de secuenciación y calidades con la curva del
   perfil anterior; se pueden desactivar. Una N de la plantilla sale como `N` con
   calidad 0. *Origen:* REQ-DAT-72/73.
@@ -664,8 +715,13 @@
      ciclo, como ART; más realistas, pero más complejas y sin datos propios
      con que calibrarlas.
   2. **Parámetros.** `quality_read_sd` y `quality_base_sd` en `[reads]`,
-     desviaciones típicas en Phred, cada una en `[0, 10]`; por omisión
-     **1,5 y 2,5**. *Alternativa descartada:* valores mayores, más cercanos
+     desviaciones típicas en Phred, cada una **0 exacto o en `[0,01,
+     10]`**; por omisión **1,5 y 2,5**. *Corrección de la revisión de
+     cierre (13/11/2026):* una desviación positiva menor que 0,01 se
+     rechaza, porque un desplazamiento sin anchura deja el error esperado a
+     escalones y la corrección del punto 3 no cumple su tolerancia (con
+     10^−12, hasta un 13 % más de errores que la curva); con 0,01 la cumple
+     (medido: 1·10^−9 como mucho). *Alternativa descartada:* valores mayores, más cercanos
      a la dispersión de un HiSeq X real.
   3. **El error medio de cada ciclo es el de la curva** (*decidido por el
      responsable*). Sin corrección, la dispersión subía el error medio un
@@ -730,6 +786,34 @@
      corrección del punto 3 se calcula con esos mismos umbrales. Con la
      curva fija, el error sigue sorteándose como antes (53 bits, una
      palabra por base).
+  9. **La base sustituta sale de la misma palabra** (*decidido por el
+     responsable el 13/11/2026*, opción (b) del hallazgo C-3 de la revisión
+     de cierre). Con las calidades variables, si los 32 bits altos `h`
+     deciden un error (`h < T`, con `T` el umbral del nivel), la base
+     sustituta es la `h mod 3`-ésima de las otras tres, sin gastar otra
+     palabra. Así `errors = false` gasta el mismo azar que con errores, y
+     el mismo escenario con y sin errores da las mismas parejas, nombres,
+     calidades, tartamudeo, familias de PCR, quimeras, salto y
+     contaminación: solo cambian las bases erradas. Es lo que permite ver
+     qué lecturas tartamudean repitiendo el escenario sin errores. La
+     decisión de errar no cambia, así que la calibración del punto 3 queda
+     igual; la elección entre las tres bases se desvía de 1/3 como mucho en
+     `1/T` (menos de 3·10^−6 en el nivel 41), porque condicionado al error
+     `h` es uniforme en `[0, T)` e independiente del nivel. Hasta entonces
+     la sustitución gastaba una palabra más, y sin errores se sorteaban
+     otras moléculas desde el primer error. Cambian los FASTQ con errores y
+     calidades variables; la curva fija (las dos desviaciones en 0) sigue
+     gastando aparte, como antes de E8b, y en ella `errors = false` sigue
+     dando otras parejas. *Alternativa descartada:* un flujo de azar propio
+     para los errores, que valdría también con la curva fija, pero rompería
+     la identidad del punto 6.
+  10. **El tartamudeo clonal por individuo** (*decidido por el responsable
+     el 13/11/2026*, opción (d) del mismo hallazgo): con PCR,
+     `individuals[i].clonal_net_steps_written` de `scenario.json` da los
+     pasos clonales netos escritos de cada individuo (por pareja y tracto,
+     de las parejas que sorteó), y su suma es
+     `counts.pcr.clonal_net_steps_written`. Publicar qué lectura tartamudeó
+     (opción (c)) queda aplazado por el responsable (`TO_DO.md`).
 - **F1-LEC-03 (E1).** El nombre de cada lectura dice su **origen verdadero**:
   individuo, copia, secuencia, posición de inicio y hebra (decisión D9).
 - **F1-LEC-04 (E1).** Sin errores, cada lectura es un trozo exacto del
@@ -926,6 +1010,15 @@
 - **F1-LOT-01 (E1).** `gps run <config.toml> --output <dir>` ejecuta un
   escenario. Un error sale en `stderr` con un mensaje claro y código de salida
   distinto de cero; un escenario a medias no queda como terminado.
+  *Corrección de la revisión de cierre (13/11/2026):* el temporal de cada
+  ejecución tiene un nombre único (`<dir>.<proceso>-<instante>.gps-partial`)
+  y, al terminar, si `<dir>` ya existe (otro `gps run` sobre la misma
+  salida, o el usuario), no se renombra encima: la ejecución falla con
+  mensaje y borra su temporal. Antes el temporal tenía un nombre fijo, el
+  segundo `gps run` borraba el del primero y escribía en él, y el primero
+  dejaba como terminado un escenario con ficheros de los dos. Un `gps run`
+  que falla borra también los directorios padres de `<dir>` que creó, si
+  siguen vacíos, y comprueba los hilos antes de crear nada.
 - **F1-LOT-02 (E1).** `gps batch` mínimo: un escenario por semilla de una lista.
   *Sustituido en E5 por F1-LOT-03:* `--seeds` desaparece y la reproducibilidad
   entre `gps run` y `gps batch` se comprueba en `tests/batch.rs` (propuesto

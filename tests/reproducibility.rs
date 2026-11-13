@@ -38,7 +38,9 @@ motif = "AG"
 per_mb = 600
 mean_extra_copies = 4.0
 [reads]
-coverage = 4
+# 8× y no 4×: desde que la base de un error sale de la misma palabra
+# (13/11/2026), con 4× no quedaba ningún resbalón clonal heredado.
+coverage = 8
 [reads.stutter]
 step_weights = [0.05, 0.15, 0.6, 0.2]
 rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]

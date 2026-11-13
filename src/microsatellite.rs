@@ -1198,4 +1198,64 @@ mod tests {
             assert_eq!(first, second, "{individual}");
         }
     }
+
+    /// F1-SSR-04, la otra mitad del caso límite 38: el azar del abanico
+    /// **depende de la identidad del locus**. Dos tractos iguales (mismo
+    /// motivo, misma tirada, mismo contexto) en sitios distintos sacan cada
+    /// uno su abanico. Si el flujo del deslizamiento dejara de llevar la
+    /// identidad, los dos recibirían las mismas palabras de azar y saldrían
+    /// con los mismos alelos y los mismos pesos; la prueba de añadir uno
+    /// antes no lo nota, porque sin identidad tampoco hay orden.
+    #[test]
+    fn two_identical_tracts_draw_their_own_fan() {
+        let slippage = Slippage {
+            mean_steps: 2.0,
+            expansion_bias: 0.5,
+        };
+        let mut bases = ca12();
+        bases.extend_from_slice(b"ACGGTCATGCTGGCTTCGTC");
+        bases.extend_from_slice(&ca12());
+        let out = classify_sites(&bases, Vec::new(), slippage, 400);
+        assert_eq!(out.repeats.len(), 2);
+        let (first, second) = (&out.repeats[0], &out.repeats[1]);
+        let tract_bases =
+            |repeat: &Microsatellite| bases[repeat.tract.start..repeat.tract.end].to_vec();
+        assert_eq!(tract_bases(first), tract_bases(second));
+        assert_ne!(first.id, second.id);
+        assert_ne!(
+            (&first.alleles, format!("{:?}", weights(first))),
+            (&second.alleles, format!("{:?}", weights(second))),
+        );
+    }
+
+    /// F1-SSR-04 en el genotipo: el alelo de cada copia sale de un flujo
+    /// **del individuo y del locus**. Dos microsatélites con los mismos
+    /// alelos y los mismos pesos, que solo difieren en su identidad, no dan
+    /// el mismo vector de genotipos en 200 individuos: coinciden en una copia
+    /// con la probabilidad de que dos sorteos independientes den el mismo
+    /// alelo (la suma de los cuadrados de los pesos, unos 0,2 con 3 pasos de
+    /// media), no siempre. Si el flujo perdiera la identidad del locus,
+    /// todos los microsatélites de un individuo con los mismos pesos
+    /// llevarían el mismo alelo en cada copia.
+    #[test]
+    fn two_microsatellites_with_the_same_weights_draw_independent_genotypes() {
+        let slippage = Slippage {
+            mean_steps: 3.0,
+            expansion_bias: 0.5,
+        };
+        let out = classify_sites(&ca12(), Vec::new(), slippage, 400);
+        let first = &out.repeats[0];
+        let mut second = first.clone();
+        second.id = format!("{}-other", first.id);
+        let seed = RootSeed::from_bytes([9; 32]);
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for individual in 0..200 {
+            let individual = individual.to_string();
+            first.sample(seed, &individual, 0, 0, None, 2, &mut left);
+            second.sample(seed, &individual, 0, 0, None, 2, &mut right);
+        }
+        let agreeing = left.iter().zip(&right).filter(|(l, r)| l == r).count();
+        let agreement = agreeing as f64 / left.len() as f64;
+        assert!(agreement < 0.8, "{agreement}");
+    }
 }

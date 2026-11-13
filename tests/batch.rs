@@ -925,24 +925,144 @@ fn a_different_executable_redoes_the_batch() {
     }
 }
 
-/// Cambiar un fichero de entrada (aquí, la referencia) rehace los
-/// escenarios que lo usan, aunque la plantilla y la tabla no cambien.
+/// Plantilla con las cinco clases de fichero de entrada: referencia,
+/// sitios con frecuencia (TSV o VCF, según la fila), genotipos, cambios y
+/// lista de estructurales.
+const INPUTS_TEMPLATE: &str = r#"[reference]
+fasta = "ref.fa"
+[snvs]
+{{frequencies}}
+genotypes = "gt.vcf"
+changes = "changes.tsv"
+[[populations]]
+id = "P1"
+size = 2
+[structural]
+list = "sv.tsv"
+"#;
+
+/// Escribe en `dir` el fichero de entrada `name` en su versión `version`:
+/// las dos versiones son válidas y solo cambian un valor (la referencia,
+/// una secuencia más, para que los demás ficheros sigan cuadrando).
+fn write_input(dir: &Path, name: &str, version: u32) {
+    let reference = fasta(1);
+    let bases: Vec<u8> = reference
+        .lines()
+        .skip(1)
+        .flat_map(|line| line.bytes())
+        .collect();
+    let at = |pos: usize| char::from(bases[pos - 1]);
+    let other = |pos: usize| match bases[pos - 1] {
+        b'A' => 'C',
+        _ => 'A',
+    };
+    let v = version;
+    let text = match name {
+        "ref.fa" if v == 0 => reference,
+        "ref.fa" => format!("{reference}>chr2\nACGTACGTAC\n"),
+        "f.tsv" => format!(
+            "contig\tposition\tref\talt\tpopulation_id\talt_af\n\
+             chr1\t100\t{}\t{}\tP1\t0.{}\n",
+            at(100),
+            other(100),
+            5 + v
+        ),
+        "f.vcf" => format!(
+            "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n\
+             chr1\t200\t.\t{}\t{}\t.\t.\tAF=0.{}\n",
+            at(200),
+            other(200),
+            5 + v
+        ),
+        "gt.vcf" => format!(
+            "##fileformat=VCFv4.2\n\
+             #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tP1_1\tP1_2\n\
+             chr1\t300\t.\t{}\t{}\t.\tPASS\t.\tGT\t{}\t1|1\n",
+            at(300),
+            other(300),
+            ["0|1", "1|0"][v as usize]
+        ),
+        "changes.tsv" => format!(
+            "individual\tcopy\tcontig\tposition\tref\talt\n\
+             P1_2\t{}\tchr1\t400\t{}\t{}\n",
+            1 + v,
+            at(400),
+            other(400)
+        ),
+        "sv.tsv" => {
+            // Alineada a la izquierda: el ancla y la última base borrada,
+            // distintas.
+            let length = 100 + 20 * v as usize;
+            let pos = (1500..).find(|p| at(*p) != at(p + length)).unwrap();
+            format!(
+                "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\n\
+                 P1_1\t1\tchr1\t{pos}\tDEL\t{length}\t.\n"
+            )
+        }
+        _ => unreachable!("{name}"),
+    };
+    fs::write(dir.join(name), text).unwrap();
+}
+
+/// **Cambiar un fichero de entrada rehace los escenarios que lo usan**, y
+/// solo esos, aunque la plantilla y la tabla no cambien (F1-LOT-03, D1). Las
+/// cinco clases de entrada, una tras otra: la referencia, los sitios con
+/// frecuencia en TSV (solo la fila `t`) y en VCF (solo la `v`), los
+/// genotipos, los cambios y la lista de estructurales. Rehacer se ve en la
+/// huella de reanudación y en la fecha de `truth.vcf.gz`; el que no la usa
+/// conserva las dos. Muere si una de ellas no entra en la huella (C-13 de la
+/// revisión de cierre: solo se probaba la referencia).
 #[test]
 fn a_changed_input_file_redoes_its_scenarios() {
     let dir = workdir("batch_input");
     let template = dir.join("template.toml");
     let table_path = dir.join("table.tsv");
-    fs::write(&template, FASTA_TEMPLATE).unwrap();
-    fs::write(dir.join("ref.fa"), fasta(1)).unwrap();
-    fs::write(&table_path, fasta_table(&[("x", "ref.fa", "2.0")])).unwrap();
+    fs::write(&template, INPUTS_TEMPLATE).unwrap();
+    fs::write(
+        &table_path,
+        "scenario_id\tfrequencies\nt\ttsv = \"f.tsv\"\nv\tvcf = \"f.vcf\"\n",
+    )
+    .unwrap();
+    let names = [
+        "ref.fa",
+        "f.tsv",
+        "f.vcf",
+        "gt.vcf",
+        "changes.tsv",
+        "sv.tsv",
+    ];
+    for name in names {
+        write_input(&dir, name, 0);
+    }
     let out = dir.join("lote");
     batch_ok(&template, &table_path, &out, &[]);
-    let first = fs::read_to_string(out.join("x").join("reference.fa")).unwrap();
-    assert_eq!(first, fasta(1));
-    fs::write(dir.join("ref.fa"), fasta(2)).unwrap();
-    batch_ok(&template, &table_path, &out, &[]);
-    let second = fs::read_to_string(out.join("x").join("reference.fa")).unwrap();
-    assert_eq!(second, fasta(2));
+    let truth = |id: &str| mtime(&out.join(id).join("truth.vcf.gz"));
+    for (name, users) in [
+        ("ref.fa", ["t", "v"].as_slice()),
+        ("f.tsv", &["t"]),
+        ("f.vcf", &["v"]),
+        ("gt.vcf", &["t", "v"]),
+        ("changes.tsv", &["t", "v"]),
+        ("sv.tsv", &["t", "v"]),
+    ] {
+        let before = summary(&out);
+        let times = [truth("t"), truth("v")];
+        write_input(&dir, name, 1);
+        batch_ok(&template, &table_path, &out, &[]);
+        let after = summary(&out);
+        for (id, time) in ["t", "v"].into_iter().zip(times) {
+            assert_eq!(after[id]["status"], "complete", "{name} {id}");
+            let redone = users.contains(&id);
+            assert_eq!(
+                after[id]["config_hash"] != before[id]["config_hash"],
+                redone,
+                "{name} {id}"
+            );
+            assert_eq!(truth(id) != time, redone, "{name} {id}");
+        }
+    }
+    let reference = fs::read_to_string(out.join("t").join("reference.fa")).unwrap();
+    assert!(reference.contains(">chr2"));
 }
 
 /// Las rutas relativas de la plantilla se resuelven contra el directorio de

@@ -8,6 +8,7 @@
 //!
 //! Las rutas relativas se resuelven desde el directorio del TOML.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -260,7 +261,7 @@ struct RawPcr {
     cycles: u32,
     efficiency: f64,
     early_cycles: Option<u32>,
-    gc_curve: Option<Vec<(f64, f64)>>,
+    gc_curve: Option<Vec<Vec<f64>>>,
     homopolymer_pcr_fold: Option<f64>,
 }
 
@@ -446,7 +447,7 @@ impl Scenario {
             return error("hace falta al menos una población en [[populations]]");
         }
         let mut populations = Vec::with_capacity(raw.populations.len());
-        let mut all_ids: Vec<String> = Vec::new();
+        let mut all_ids: HashSet<String> = HashSet::new();
         for population in raw.populations {
             let population = parse_population(population, ploidy, generated)?;
             if populations
@@ -455,11 +456,15 @@ impl Scenario {
             {
                 return error(format!("la población «{}» está repetida", population.id));
             }
+            if all_ids.len() + population.individuals.len() > MAX_INDIVIDUALS {
+                return error(format!(
+                    "el escenario no puede tener más de {MAX_INDIVIDUALS} individuos"
+                ));
+            }
             for id in &population.individuals {
-                if all_ids.contains(id) {
+                if !all_ids.insert(id.clone()) {
                     return error(format!("el individuo «{id}» está repetido"));
                 }
-                all_ids.push(id.clone());
             }
             populations.push(population);
         }
@@ -951,6 +956,7 @@ fn parse_reference(raw: RawReference, base: &Path) -> Result<ReferenceSource, St
                 return error("[reference] necesita al menos una secuencia");
             }
             let mut resolved: Vec<(String, usize)> = Vec::new();
+            let mut total: u64 = 0;
             for sequence in sequences {
                 check_identifier("el identificador de secuencia", &sequence.id)?;
                 if resolved.iter().any(|(id, _)| *id == sequence.id) {
@@ -958,6 +964,13 @@ fn parse_reference(raw: RawReference, base: &Path) -> Result<ReferenceSource, St
                 }
                 if sequence.length == 0 {
                     return error(format!("la secuencia «{}» tiene longitud 0", sequence.id));
+                }
+                total = total.saturating_add(sequence.length);
+                if total > MAX_REFERENCE_LENGTH {
+                    return error(format!(
+                        "[reference] las secuencias simuladas suman más de \
+                         {MAX_REFERENCE_LENGTH} bases"
+                    ));
                 }
                 let length = usize::try_from(sequence.length)
                     .map_err(|_| format!("la secuencia «{}» es demasiado larga", sequence.id))?;
@@ -1120,6 +1133,12 @@ fn parse_population(raw: RawPopulation, ploidy: u8, generated: bool) -> Result<P
         (Some(size), None) => {
             if size == 0 {
                 return error(format!("la población «{}» no tiene individuos", raw.id));
+            }
+            if size > MAX_INDIVIDUALS {
+                return error(format!(
+                    "la población «{}»: size no puede pasar de {MAX_INDIVIDUALS}",
+                    raw.id
+                ));
             }
             let width = size.to_string().len();
             (1..=size)
@@ -1374,6 +1393,28 @@ fn parse_stutter(raw: RawStutter) -> Result<StutterModel, String> {
     })
 }
 
+/// La longitud total más larga de la referencia simulada: cien veces el
+/// genoma de la función 1 (1 Mb). La referencia y cada copia en curso
+/// ocupan su longitud en bytes, así que una longitud desmesurada agotaba la
+/// memoria y abortaba en vez de dar un error de configuración (corrección de
+/// la revisión de cierre, 13/11/2026).
+pub const MAX_REFERENCE_LENGTH: u64 = 100_000_000;
+
+/// Los individuos que admite un escenario, sumadas todas las poblaciones:
+/// cien veces los de R2 (1000). Sus nombres se construyen al leer la
+/// configuración y la verdad guarda un lote de loci por copia, así que un
+/// `size` desmesurado agotaba la memoria o daba un pánico (corrección de la
+/// revisión de cierre, 13/11/2026).
+pub const MAX_INDIVIDUALS: usize = 100_000;
+
+/// El inserto más largo que admite `[reads]`: 1 kb, el límite de la
+/// tecnología que simula el perfil (lecturas cortas pareadas de Illumina;
+/// decisión del responsable, 13/11/2026). El muestreador guarda, por
+/// individuo, una tabla por longitud de inserto y plantilla, así que un
+/// máximo desmesurado agotaba la memoria en vez de dar un error de
+/// configuración.
+pub const MAX_INSERT: usize = 1_000;
+
 fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
     if !raw.coverage.is_finite() || raw.coverage < 0.0 {
         return error("[reads] coverage debe ser finita y no negativa");
@@ -1398,6 +1439,12 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
     if insert.min < read_length || insert.min > insert.max {
         return error("[reads] hace falta read_length ≤ insert_min ≤ insert_max");
     }
+    if insert.max > MAX_INSERT {
+        return error(format!(
+            "[reads] insert_max no puede pasar de {MAX_INSERT} pb (el perfil es de \
+             lecturas cortas pareadas; el muestreador guarda una tabla por longitud)"
+        ));
+    }
     let quality_spread = QualitySpread {
         read_sd: raw
             .quality_read_sd
@@ -1406,14 +1453,20 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
             .quality_base_sd
             .unwrap_or(QualitySpread::DEFAULT.base_sd),
     };
-    if ![quality_spread.read_sd, quality_spread.base_sd]
-        .iter()
-        .all(|sd| (0.0..=QualitySpread::MAX_SD).contains(sd))
-    {
-        return error(format!(
-            "[reads] quality_read_sd y quality_base_sd deben estar entre 0 y {}",
-            QualitySpread::MAX_SD
-        ));
+    for (key, sd) in [
+        ("quality_read_sd", quality_spread.read_sd),
+        ("quality_base_sd", quality_spread.base_sd),
+    ] {
+        // Una desviación positiva diminuta no tiene anchura: la corrección
+        // del error medio (F1-LEC-02, punto 3) deja de cumplir su
+        // tolerancia. Por eso, 0 exacto o al menos MIN_SD.
+        if !(sd == 0.0 || (QualitySpread::MIN_SD..=QualitySpread::MAX_SD).contains(&sd)) {
+            return error(format!(
+                "[reads] {key} debe ser 0 (la curva fija) o estar entre {} y {}",
+                QualitySpread::MIN_SD,
+                QualitySpread::MAX_SD
+            ));
+        }
     }
     let pcr = raw.pcr.map(parse_pcr).transpose()?;
     if pcr.as_ref().is_some_and(|p| p.homopolymer_fold.is_some()) && raw.stutter.is_none() {
@@ -1493,7 +1546,22 @@ fn check_exchange(reads: &ReadsConfig, populations: &[Population]) -> Result<(),
 fn parse_pcr(raw: RawPcr) -> Result<PcrModel, String> {
     let gc_curve = match raw.gc_curve {
         None => GcCurve::default(),
-        Some(knots) => GcCurve::new(knots)?,
+        Some(knots) => {
+            // Cada nudo, exactamente dos valores: leído como par, un tercero
+            // se ignoraba (C-11 de la revisión de cierre).
+            let pairs = knots
+                .iter()
+                .map(|knot| match knot[..] {
+                    [gc, efficiency] => Ok((gc, efficiency)),
+                    _ => error(format!(
+                        "[reads.pcr] cada nudo de gc_curve es [GC, eficiencia], dos valores; \
+                         hay uno con {}",
+                        knot.len()
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            GcCurve::new(pairs)?
+        }
     };
     PcrModel::new(
         raw.duplicate_fraction,
@@ -1521,6 +1589,60 @@ mod tests {
         size = 3
         frequencies = { model = "uniform", min = 0.05, max = 0.5 }
     "#;
+
+    /// **Topes de `length` y `size`** (C-2 de la revisión de cierre): una
+    /// longitud o un tamaño desmesurados son un error de configuración, antes
+    /// de reservar nada, y no un aborto por memoria o un pánico. El tope de
+    /// la referencia es de la suma de sus secuencias; el de individuos, por
+    /// población (antes de construir sus nombres) y del escenario entero.
+    #[test]
+    fn huge_lengths_and_sizes_are_rejected_before_allocating() {
+        let parse = |text: String| Scenario::parse(&text, Path::new("/x"));
+        let sequences = |a: u64, b: u64| {
+            MINIMAL.replace(
+                "sequences = [{ id = \"chr1\", length = 1000 }]",
+                &format!(
+                    "sequences = [{{ id = \"chr1\", length = {a} }}, \
+                     {{ id = \"chr2\", length = {b} }}]"
+                ),
+            )
+        };
+        assert!(parse(sequences(60_000_000, 40_000_000)).is_ok());
+        for (a, b) in [
+            (60_000_000, 40_000_001),
+            (100_000_001, 1),
+            (1_000_000_000_000, 1),
+            (i64::MAX as u64, i64::MAX as u64),
+        ] {
+            let error = parse(sequences(a, b)).unwrap_err();
+            assert!(
+                error.contains("suman más de 100000000 bases"),
+                "{a} {b}: {error}"
+            );
+        }
+        let size = |n: &str| MINIMAL.replace("size = 3", &format!("size = {n}"));
+        assert!(parse(size("100000")).is_ok());
+        for n in ["100001", "4294967296", "9223372036854775807"] {
+            let error = parse(size(n)).unwrap_err();
+            assert!(
+                error.contains("size no puede pasar de 100000"),
+                "{n}: {error}"
+            );
+        }
+        let two = |a: usize, b: usize| {
+            MINIMAL.replace("size = 3", &format!("size = {a}"))
+                + &format!(
+                    "[[populations]]\nid = \"P2\"\nsize = {b}\n\
+                     frequencies = {{ model = \"uniform\", min = 0.05, max = 0.5 }}\n"
+                )
+        };
+        assert!(parse(two(60_000, 40_000)).is_ok());
+        let error = parse(two(60_000, 40_001)).unwrap_err();
+        assert!(
+            error.contains("no puede tener más de 100000 individuos"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_minimal_configuration_gets_its_defaults() {
@@ -1605,7 +1727,8 @@ mod tests {
     }
 
     /// `quality_read_sd` y `quality_base_sd` (F1-LEC-02 desde E8b): por
-    /// omisión 1,5 y 2,5; cada una en `[0, 10]`; `scenario.json` las publica,
+    /// omisión 1,5 y 2,5; cada una 0 exacto o en `[0,01, 10]` (una positiva
+    /// más pequeña rompe la corrección del error medio); `scenario.json` las publica,
     /// con los niveles, salvo con las dos en 0 (la curva fija de antes, sin
     /// claves nuevas).
     #[test]
@@ -1640,9 +1763,17 @@ mod tests {
             })
         );
         for key in ["quality_read_sd", "quality_base_sd"] {
-            for bad in ["-0.5", "10.5", "nan", "inf"] {
+            for bad in ["-0.5", "10.5", "nan", "inf", "1e-12", "0.0099"] {
                 let detail = spread(&format!("{key} = {bad}\n")).unwrap_err();
                 assert!(detail.contains(key), "{key} = {bad}: {detail}");
+                assert!(detail.contains("0.01"), "{key} = {bad}: {detail}");
+            }
+            // Los dos bordes del rango positivo y el 0 exacto valen.
+            for good in ["0", "0.01", "10"] {
+                assert!(
+                    spread(&format!("{key} = {good}\n")).is_ok(),
+                    "{key} = {good}"
+                );
             }
         }
         let json = parse("").unwrap().effective_json();
@@ -1661,6 +1792,106 @@ mod tests {
             .unwrap()
             .effective_json();
         assert!(json["reads"].get("quality").is_none());
+    }
+
+    /// `[reads]`: cada validación con un valor que solo ella rechaza (los
+    /// demás, en su valor por omisión), y los bordes que valen. Muere si
+    /// cualquiera de las comprobaciones de cobertura, longitud de lectura,
+    /// inserto (media, desviación, orden y tope) desaparece.
+    #[test]
+    fn the_reads_section_is_validated() {
+        let parse =
+            |extra: &str| Scenario::parse(&format!("{MINIMAL}[reads]\n{extra}"), Path::new("/x"));
+        for (extra, expected) in [
+            ("coverage = -1\n", "coverage"),
+            ("coverage = nan\n", "coverage"),
+            ("coverage = inf\n", "coverage"),
+            ("coverage = 5\nread_length = 0\n", "read_length"),
+            ("coverage = 5\nread_length = 151\n", "read_length"),
+            ("coverage = 5\ninsert_mean = nan\n", "insert_mean"),
+            ("coverage = 5\ninsert_mean = inf\n", "insert_mean"),
+            ("coverage = 5\ninsert_sd = 0\n", "insert_sd"),
+            ("coverage = 5\ninsert_sd = -1\n", "insert_sd"),
+            ("coverage = 5\ninsert_sd = inf\n", "insert_sd"),
+            ("coverage = 5\ninsert_min = 149\n", "insert_min"),
+            ("coverage = 5\ninsert_min = 451\n", "insert_min"),
+            (
+                "coverage = 5\ninsert_max = 1001\n",
+                "insert_max no puede pasar de 1000",
+            ),
+        ] {
+            let detail = parse(extra).unwrap_err();
+            assert!(detail.contains(expected), "{extra:?}: {detail}");
+        }
+        for good in [
+            "coverage = 0\n",
+            "coverage = 5\nread_length = 1\n",
+            "coverage = 5\nread_length = 150\ninsert_min = 150\n",
+            "coverage = 5\ninsert_min = 300\ninsert_max = 300\n",
+            "coverage = 5\ninsert_max = 1000\n",
+        ] {
+            assert!(parse(good).is_ok(), "{good:?}: {:?}", parse(good).err());
+        }
+    }
+
+    /// `[reads.stutter]`: cuatro pesos finitos, no negativos y no todos 0;
+    /// seis tasas, cada una en [0, 1]. Cada caso rechaza por una sola razón.
+    /// Muere si desaparece la comprobación del dominio de los pesos o la de
+    /// las tasas.
+    #[test]
+    fn the_stutter_section_is_validated() {
+        let parse = |stutter: &str| {
+            Scenario::parse(
+                &format!(
+                    "{MINIMAL}[microsatellites]\nmean_steps = 1.0\n\
+                     [reads]\ncoverage = 5\n[reads.stutter]\n{stutter}"
+                ),
+                Path::new("/x"),
+            )
+        };
+        let weights = "step_weights = [0.05, 0.15, 0.6, 0.2]\n";
+        for (stutter, expected) in [
+            (
+                "step_weights = [0.15, 0.6, 0.2]\n".to_owned(),
+                "cuatro pesos",
+            ),
+            (
+                "step_weights = [-0.05, 0.15, 0.6, 0.2]\n".to_owned(),
+                "pesos",
+            ),
+            ("step_weights = [nan, 0.15, 0.6, 0.2]\n".to_owned(), "pesos"),
+            ("step_weights = [inf, 0.15, 0.6, 0.2]\n".to_owned(), "pesos"),
+            ("step_weights = [0, 0, 0, 0]\n".to_owned(), "pesos"),
+            (
+                format!("{weights}rates = [0.1, 0.1, 0.1, 0.1, 0.1]\n"),
+                "seis tasas",
+            ),
+            (
+                format!("{weights}rates = [0.1, 0.1, 0.1, 0.1, 0.1, 1.5]\n"),
+                "tasa",
+            ),
+            (
+                format!("{weights}rates = [-0.1, 0.1, 0.1, 0.1, 0.1, 0.1]\n"),
+                "tasa",
+            ),
+            (
+                format!("{weights}rates = [0.1, 0.1, nan, 0.1, 0.1, 0.1]\n"),
+                "tasa",
+            ),
+        ] {
+            let detail = parse(&stutter).unwrap_err();
+            assert!(
+                detail.contains("[reads.stutter]") && detail.contains(expected),
+                "{stutter:?}: {detail}"
+            );
+        }
+        for good in [
+            weights.to_owned(),
+            "step_weights = [0, 0, 0, 1]\n".to_owned(),
+            format!("{weights}rates = [0, 0, 0, 0, 0, 1]\n"),
+        ] {
+            assert!(parse(&good).is_ok(), "{good:?}: {:?}", parse(&good).err());
+        }
     }
 
     /// `[reads.chimeras]`: `rate` obligatoria en [0, 1]; con 0 no se activa
@@ -1823,6 +2054,11 @@ mod tests {
         for (extra, expected) in [
             ("early_cycles = 7\n", "early_cycles"),
             ("gc_curve = [[0.5, 1.0]]\n", "gc_curve"),
+            (
+                "gc_curve = [[0.0, 1.0, 0.5], [1.0, 1.0]]\n",
+                "dos valores; hay uno con 3",
+            ),
+            ("gc_curve = [[0.0], [1.0, 1.0]]\n", "hay uno con 1"),
             ("max_family_size = 3\n", "max_family_size"),
         ] {
             let error = parse(&format!("{reads}{extra}")).unwrap_err();

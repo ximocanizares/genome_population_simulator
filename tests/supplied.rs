@@ -691,3 +691,157 @@ fn generated_sites_stay_out_of_a_tract_touched_by_supplied_genotypes() {
     assert_eq!(microsatellites["retired"], 0, "{microsatellites}");
     assert_eq!(scenario["counts"]["generated"]["snps"], 2000);
 }
+
+/// **F1-SNV-09 con un genotipo sin normalizar** (hallazgo M2 de la revisión
+/// de cierre): lo generado evita el tramo de lo suministrado **desde donde
+/// lo empieza la verdad**, no solo las bases tal como viene escrito. Un
+/// `TT>T` faseado al final de una tira de diez `T` (en 1509) la verdad lo
+/// escribe alineado a la izquierda, `GT>G` en 1500, sobre la `G` que precede
+/// a la tira. Con 2000 SNP y 200 *indels* generados en 3000 bases, si lo
+/// generado solo evitase 1509-1510 caería casi seguro entre 1500 y 1508, y
+/// el registro del usuario saldría fundido con lo generado. Debe salir solo
+/// y con sus genotipos.
+#[test]
+fn generated_sites_stay_out_of_the_normalized_span_of_unnormalized_genotypes() {
+    let dir = workdir("supplied_unnormalized_span");
+    let mut bases = random_bases(3000, 777);
+    bases[1498] = b'A';
+    bases[1499] = b'G';
+    bases[1500..1510].copy_from_slice(b"TTTTTTTTTT");
+    bases[1510] = b'C';
+    write_fasta(&dir.join("ref.fa"), &[("chr1", &bases)]);
+    fs::write(
+        dir.join("genotypes.vcf"),
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n\
+         chr1\t1509\t.\tTT\tT\t.\t.\t.\tGT\t1|0\t0|1\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            genotypes = "genotypes.vcf"
+            snps = 2000
+            indels = 200
+            [[populations]]
+            id = "P"
+            individual_ids = ["A", "B"]
+            frequencies = {{ model = "uniform", min = 0.1, max = 0.5 }}
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let truth = parsed(&read_gz(&out.join("truth.vcf.gz")));
+    let touching: Vec<_> = truth
+        .iter()
+        .filter(|(pos, reference, _, _)| *pos <= 1510 && pos + reference.len() > 1500)
+        .collect();
+    assert_eq!(
+        touching,
+        [&(
+            1500,
+            "GT".to_owned(),
+            "G".to_owned(),
+            vec!["1|0".to_owned(), "0|1".to_owned()]
+        )]
+    );
+}
+
+/// **Una N dentro de una repetición** (hallazgo M1 de la revisión de
+/// cierre; decisión del responsable del 13/11/2026: la N corta la
+/// repetición). La reproducción del revisor: un `(CA)×n` con una N en
+/// medio, en un FASTA propio, con deslizamiento. Antes salía como un solo
+/// microsatélite con la N en `REF` y en cada `ALT`, y esa verdad, releída
+/// como genotipos faseados, se rechazaba (`REF` debe ser A/C/G/T). Ahora
+/// ningún registro lleva una N, el lado izquierdo (que tiene flanco) sigue
+/// siendo microsatélite y la ida y vuelta da los mismos haplotipos byte a
+/// byte. Una segunda secuencia lleva tres microsatélites **después** de una
+/// N (sola, doble, y con N en la primera y en la última base): sus
+/// registros salen en su posición, escrita a mano, con el ancla y el tracto
+/// de la referencia; un desplazamiento mal llevado de un tramo sin N al
+/// siguiente los movería.
+#[test]
+fn an_n_inside_a_repeat_keeps_the_truth_readable_as_genotypes() {
+    let dir = workdir("supplied_n_inside_a_repeat");
+    let mut after_n = b"NT".to_vec();
+    after_n.extend_from_slice(&b"CA".repeat(8));
+    after_n.extend_from_slice(b"GNG");
+    after_n.extend_from_slice(&b"AT".repeat(7));
+    after_n.extend_from_slice(b"CNNC");
+    after_n.extend_from_slice(&b"A".repeat(10));
+    after_n.extend_from_slice(b"GN");
+    write_fasta(
+        &dir.join("ref.fa"),
+        &[
+            (
+                "c1",
+                b"GATTACAGATCGTCACACACACACACACACACNCACACACACACACACACATGGATCCATGCAGT",
+            ),
+            ("c2", &after_n),
+        ],
+    );
+    let population = "[[populations]]\nid = \"P1\"\nsize = 4\n[output]\nhaplotypes = true\n";
+    fs::write(
+        dir.join("first.toml"),
+        format!(
+            "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n\
+             [microsatellites]\nmean_steps = 2.0\n{population}"
+        ),
+    )
+    .unwrap();
+    let first = dir.join("first");
+    run_ok(&dir.join("first.toml"), &first, 2);
+    let truth = parsed(&read_gz(&first.join("truth.vcf.gz")));
+    assert!(
+        truth.iter().all(
+            |(_, reference, alternate, _)| !reference.contains('N') && !alternate.contains('N')
+        ),
+        "{truth:?}"
+    );
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(first.join("scenario.json")).unwrap()).unwrap();
+    assert_eq!(scenario["counts"]["microsatellites"]["detected"], 4);
+    assert_eq!(scenario["counts"]["microsatellites"]["vcf_records"], 4);
+    // Los de `c2`: posición del ancla (base 1), `REF` y motivo.
+    let after: Vec<(String, String, String)> = vcf_records(&read_gz(&first.join("truth.vcf.gz")))
+        .iter()
+        .filter(|record| record.starts_with("c2\t") && record.contains("RUS="))
+        .map(|record| {
+            let fields: Vec<&str> = record.split('\t').collect();
+            let motif = fields[7].split("RUS=").nth(1).unwrap();
+            (
+                fields[1].to_owned(),
+                fields[3].to_owned(),
+                motif.split([',', ';']).next().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("2", format!("T{}", "CA".repeat(8)), "CA"),
+        ("21", format!("G{}", "AT".repeat(7)), "AT"),
+        ("39", format!("C{}", "A".repeat(10)), "A"),
+    ]
+    .map(|(pos, reference, motif)| (pos.to_owned(), reference, motif.to_owned()));
+    assert_eq!(after, expected);
+    fs::write(
+        dir.join("second.toml"),
+        format!(
+            "seed = \"{SEED}\"\n[reference]\nfasta = \"first/reference.fa\"\n\
+             [snvs]\ngenotypes = \"first/truth.vcf.gz\"\n\
+             [microsatellites]\nmean_steps = 0.0\n{population}"
+        ),
+    )
+    .unwrap();
+    let second = dir.join("second");
+    run_ok(&dir.join("second.toml"), &second, 2);
+    assert_eq!(
+        tree(&first.join("haplotypes")),
+        tree(&second.join("haplotypes"))
+    );
+}

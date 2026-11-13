@@ -126,6 +126,12 @@ impl QualitySpread {
     };
     /// Desviación máxima que admite la configuración.
     pub const MAX_SD: f64 = 10.0;
+    /// Desviación positiva mínima que admite la configuración: por debajo,
+    /// el desplazamiento de la base no tiene anchura, el error esperado va a
+    /// escalones y la corrección del error medio no cumple su tolerancia
+    /// (10^−7). 0 exacto sí vale: es la curva fija, o la mezcla de dos
+    /// valores en la base.
+    pub const MIN_SD: f64 = 0.01;
 
     /// Si alguna desviación es positiva.
     #[must_use]
@@ -242,7 +248,7 @@ pub fn phred_at(curve: &[QualitySegment], cycle: usize) -> Option<u8> {
 }
 
 /// Lo que se publica de las lecturas de un individuo.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadStats {
     pub pairs: u64,
     pub bases: u64,
@@ -250,6 +256,11 @@ pub struct ReadStats {
     pub stutter: StutterStats,
     pub pcr: PcrStats,
     pub chimera: ChimeraStats,
+    /// Parejas sorteadas de cada plantilla, en el orden de las plantillas
+    /// (la del nombre de la pareja; en una quimera, la del primer trozo).
+    /// Vacío si no se sorteó ninguna. De aquí sale la lista de secuencias
+    /// de cobertura cero de `scenario.json` (caso límite 40).
+    pub pairs_by_template: Vec<u64>,
 }
 
 /// Recuentos de las quimeras de un individuo (solo con quimeras activas).
@@ -648,6 +659,7 @@ impl<'a> PairSampler<'a> {
         let mut discarded = [Vec::with_capacity(length), Vec::with_capacity(length)];
         let mut header = String::with_capacity(128);
         let mut family: Option<Family> = None;
+        stats.pairs_by_template = vec![0; self.templates.len()];
         for pair in 1..=pairs {
             let (index, start, insert, member, chimera) = match self.pcr {
                 None => {
@@ -784,6 +796,7 @@ impl<'a> PairSampler<'a> {
             }
             sink.pair(&records[0], &records[1])?;
             stats.pairs += 1;
+            stats.pairs_by_template[index] += 1;
             stats.bases += 2 * length as u64;
         }
         Ok(stats)
@@ -871,9 +884,12 @@ impl<'a> PairSampler<'a> {
     /// cambia con probabilidad `10^(−Q/10)` de **su** calidad, a una de las
     /// otras tres al azar. Una `N` sale con calidad 0 sin gastar azar. Con
     /// calidades variables, una palabra por compañera (el desplazamiento de
-    /// la lectura) y una por base (nivel y error, [`VariableQuality`]),
-    /// gaste o no errores; con la curva fija, una por base solo si hay
-    /// errores. La sustitución gasta aparte, en el mismo flujo.
+    /// la lectura) y una por base (nivel, error y base sustituta,
+    /// [`VariableQuality`]), haya o no errores: con `errors = false` se gasta
+    /// lo mismo, y las lecturas solo difieren en las bases cambiadas
+    /// (decisión del responsable del 13/11/2026). Con la curva fija, una por
+    /// base solo si hay errores, y la sustitución gasta aparte, en el mismo
+    /// flujo (la de antes de E8b, byte a byte).
     fn observe(
         &self,
         rng: &mut impl WordSource,
@@ -894,13 +910,20 @@ impl<'a> PairSampler<'a> {
                 continue;
             }
             // Una palabra por base: los 32 bits bajos dan el nivel y los
-            // altos, el error.
+            // altos, el error y, si lo hay, la base sustituta.
             let word = rng.next_word();
             let row = &rows[*curve];
             let level = row.iter().filter(|t| **t <= word & 0xffff_ffff).count();
             quality.push(QUALITY_LEVELS[level]);
-            if self.errors && word >> 32 < variable.error_thresholds[level] {
-                substitute(rng, base);
+            let high = word >> 32;
+            if self.errors && high < variable.error_thresholds[level] {
+                // Con error, `high` es uniforme en [0, T), T el umbral del
+                // nivel, e independiente del nivel (sale de otros bits): su
+                // resto entre 3 elige la base. La decisión de errar no
+                // cambia, así que la calibración del error por nivel queda
+                // igual; la elección se desvía de 1/3 como mucho en 1/T
+                // (T ≈ 339 000 en el nivel 41: menos de 3 en un millón).
+                replace(base, (high % 3) as usize);
                 errors += 1;
             }
         }
@@ -937,13 +960,18 @@ impl<'a> PairSampler<'a> {
 
 /// Cambia una base por una de las otras tres, al azar.
 fn substitute(rng: &mut impl WordSource, base: &mut u8) {
+    replace(base, uniform_below(rng, 3) as usize);
+}
+
+/// Cambia una base por la `choice`-ésima (0, 1 o 2) de las otras tres.
+fn replace(base: &mut u8, choice: usize) {
     let others: [u8; 3] = match *base {
         b'A' => *b"CGT",
         b'C' => *b"AGT",
         b'G' => *b"ACT",
         _ => *b"ACG",
     };
-    *base = others[uniform_below(rng, 3) as usize];
+    *base = others[choice];
 }
 
 /// Probabilidad de error de una calidad: `10^(−Q/10)`.
@@ -969,7 +997,8 @@ const TWO_POW_32: f64 = 4_294_967_296.0;
 /// probabilidad la parte fraccionaria). Cada base gasta **una palabra**:
 /// sus 32 bits bajos eligen el nivel en la fila y los 32 altos deciden el
 /// error, con umbral `round(10^(−Q/10) · 2^32)` (para Q = 41, unos 339 000:
-/// la probabilidad se desvía menos de 2·10^−6 en relativo).
+/// la probabilidad se desvía menos de 2·10^−6 en relativo); si yerra, su
+/// resto entre 3 elige la base sustituta, sin gastar otra palabra.
 ///
 /// La **corrección** `δ_c` hace que el error esperado de una base con
 /// curva `c`, calculado sobre esas mismas filas y umbrales, sea
@@ -1451,10 +1480,82 @@ mod tests {
         assert!(inserts.iter().all(|i| (250..=450).contains(i)));
     }
 
+    /// **La base que sustituye un error se reparte por igual entre las otras
+    /// tres**, por los dos caminos: el de las calidades variables (la de
+    /// posición `h mod 3`, con `h` los 32 bits altos de la palabra que
+    /// decide el error) y el de la curva fija (`substitute`, con su propia
+    /// palabra). Con una curva de calidad 3 (la mitad de las bases yerran),
+    /// cada base original (A, C, G y T, en lecturas de 150 iguales) acumula
+    /// unos 40 000 errores. Cada sustituta sigue una binomial con p = 1/3:
+    /// su desviación típica es `√(n · 2/9)`, unos 94, y se exige estar a
+    /// menos de 5 (con la semilla fija, el resultado no cambia de una
+    /// ejecución a otra). El sesgo de `h mod 3`, como mucho `1/T` con T el
+    /// umbral del nivel (más de 10^9 en el nivel 2), queda muy por debajo.
+    /// Muere si el error pone siempre la misma base, si solo usa dos o si
+    /// alguna sale con otra frecuencia.
+    #[test]
+    fn a_substituted_base_is_uniform_among_the_other_three() {
+        let bases = [b'A'; 400];
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        for spread in [QualitySpread::DEFAULT, QualitySpread::NONE] {
+            let mut profile = ReadProfile::pe150();
+            profile.quality_spread = spread;
+            for segment in profile.r1.iter_mut().chain(profile.r2.iter_mut()) {
+                segment.first_phred = 3;
+                segment.last_phred = 3;
+            }
+            let sampler = PairSampler::new(&profile, true, None, &templates);
+            let mut rng = RootSeed::from_bytes([7; 32]).stream("substitution", &[]);
+            let mut quality = Vec::new();
+            for original in *b"ACGT" {
+                let mut counts: BTreeMap<u8, u64> = BTreeMap::new();
+                for _ in 0..1100 {
+                    let mut read = [original; 150];
+                    sampler.observe(&mut rng, 0, &mut read, &mut quality);
+                    for base in read.iter().filter(|b| **b != original) {
+                        *counts.entry(*base).or_default() += 1;
+                    }
+                }
+                let errors: u64 = counts.values().sum();
+                assert!(errors > 30_000, "{spread:?} {errors}");
+                let others: Vec<u8> = b"ACGT".iter().copied().filter(|b| *b != original).collect();
+                assert_eq!(
+                    counts.keys().copied().collect::<Vec<_>>(),
+                    others,
+                    "{spread:?} {}",
+                    char::from(original)
+                );
+                let n = errors as f64;
+                let sd = (n * 2.0 / 9.0).sqrt();
+                for (base, count) in &counts {
+                    assert!(
+                        (*count as f64 - n / 3.0).abs() < 5.0 * sd,
+                        "{spread:?} {}→{}: {count} de {errors}",
+                        char::from(original),
+                        char::from(*base)
+                    );
+                }
+            }
+        }
+    }
+
     /// Caso límite 41: una N de la plantilla sale como `N` con calidad 0 y el
-    /// modelo de error no crea N.
+    /// modelo de error no crea N. Por los dos caminos de las calidades: el de
+    /// las calidades variables (por omisión) y el de la curva fija (las dos
+    /// desviaciones en 0), que tiene su propio tratamiento de la N.
     #[test]
     fn template_n_is_emitted_with_quality_zero_and_errors_never_create_n() {
+        for spread in [QualitySpread::DEFAULT, QualitySpread::NONE] {
+            template_n_with_spread(spread);
+        }
+    }
+
+    fn template_n_with_spread(spread: QualitySpread) {
         let bases = [b'N'; 400]
             .iter()
             .chain([b'A'; 400].iter())
@@ -1467,6 +1568,7 @@ mod tests {
             tracts: &[],
         }];
         let mut profile = ReadProfile::pe150();
+        profile.quality_spread = spread;
         // Una curva de calidad 3 da un error por cada dos bases: muchos.
         for segment in profile.r1.iter_mut().chain(profile.r2.iter_mut()) {
             segment.first_phred = 3;
@@ -1486,7 +1588,7 @@ mod tests {
                 &mut r2,
             )
             .unwrap();
-        assert!(stats.errors > 10_000, "{stats:?}");
+        assert!(stats.errors > 10_000, "{spread:?} {stats:?}");
         // Cada base de cada lectura se compara con la de la plantilla en la
         // posición que dice el nombre: N si y solo si la plantilla tiene N, y
         // entonces con calidad 0 (`!`). Muere si el modelo de error toca una
@@ -1506,8 +1608,13 @@ mod tests {
                     reverse_complement(slice)
                 };
                 for ((base, phred), expected) in sequence.iter().zip(quality).zip(&template) {
-                    assert_eq!(*base == b'N', *expected == b'N', "{}", record[0]);
-                    assert_eq!(*phred == b'!', *expected == b'N', "{}", record[0]);
+                    assert_eq!(*base == b'N', *expected == b'N', "{spread:?} {}", record[0]);
+                    assert_eq!(
+                        *phred == b'!',
+                        *expected == b'N',
+                        "{spread:?} {}",
+                        record[0]
+                    );
                     n_seen += usize::from(*base == b'N');
                 }
             }
@@ -2884,7 +2991,8 @@ mod tests {
     /// filas que se sortean.** Para cada valor de las curvas del perfil, de
     /// los fixtures de estas pruebas (3, 8 a 22, 15, 40) y con varias
     /// dispersiones (las de omisión, solo la de la lectura, solo la de la
-    /// base, 2 y 4, 10 y 10), el error esperado se recalcula aquí desde las
+    /// base, 2 y 4, 10 y 10, y las mínimas que admite la configuración,
+    /// 0,01, solas y juntas), el error esperado se recalcula aquí desde las
     /// filas guardadas, las masas de la tabla de la lectura y los umbrales
     /// de error, y coincide con `10^(−c/10)` a menos de 10^−7 en relativo
     /// (lo medido no pasa de 4·10^−9: la cuantización a 2^−32 apenas deja
@@ -2919,6 +3027,22 @@ mod tests {
             QualitySpread {
                 read_sd: 10.0,
                 base_sd: 10.0,
+            },
+            QualitySpread {
+                read_sd: 0.0,
+                base_sd: QualitySpread::MIN_SD,
+            },
+            QualitySpread {
+                read_sd: QualitySpread::MIN_SD,
+                base_sd: 0.0,
+            },
+            QualitySpread {
+                read_sd: QualitySpread::MIN_SD,
+                base_sd: QualitySpread::MIN_SD,
+            },
+            QualitySpread {
+                read_sd: 1.5,
+                base_sd: QualitySpread::MIN_SD,
             },
         ];
         for spread in spreads {
@@ -3298,6 +3422,56 @@ mod tests {
             "{seen:?}"
         );
         assert!(seen.values().all(|count| *count > 500), "{seen:?}");
+    }
+
+    /// **Punto 7: R1 y R2 sortean cada una su desplazamiento.** Con la
+    /// misma curva plana en las dos compañeras, desviación 5 por lectura y
+    /// ninguna por base, la calidad media de una lectura la decide casi
+    /// entera su desplazamiento. En 4000 parejas, la correlación entre la
+    /// de R1 y la de R2 de la misma pareja queda cerca de 0: 0,041 con esta
+    /// semilla, frente a un error típico de 0,016 y un umbral de 0,08 (con
+    /// 40 000 parejas y otra semilla, −0,002). Si R2 reutilizara el
+    /// desplazamiento de R1, sería 0,9997.
+    #[test]
+    fn the_two_mates_draw_independent_read_offsets() {
+        let bases = random_bases(171, 3000);
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let mut profile = ReadProfile::pe150();
+        for segment in profile.r1.iter_mut().chain(profile.r2.iter_mut()) {
+            segment.first_phred = 27;
+            segment.last_phred = 27;
+        }
+        profile.quality_spread = QualitySpread {
+            read_sd: 5.0,
+            base_sd: 0.0,
+        };
+        let sampler = PairSampler::new(&profile, false, None, &templates);
+        let observed = observed_mates(&sampler, &templates, 172, 4000);
+        let means = observed.map(|reads| {
+            reads
+                .iter()
+                .map(|read| {
+                    read.phred.iter().map(|q| f64::from(*q)).sum::<f64>() / read.phred.len() as f64
+                })
+                .collect::<Vec<f64>>()
+        });
+        let (m1, s1) = mean_sd(&means[0]);
+        let (m2, s2) = mean_sd(&means[1]);
+        // El fixture no es degenerado: la calidad media varía entre lecturas.
+        assert!(s1 > 3.0 && s2 > 3.0, "{s1} {s2}");
+        let covariance = means[0]
+            .iter()
+            .zip(&means[1])
+            .map(|(a, b)| (a - m1) * (b - m2))
+            .sum::<f64>()
+            / means[0].len() as f64;
+        let correlation = covariance / (s1 * s2);
+        assert!(correlation.abs() < 0.08, "{correlation}");
     }
 
     /// **La tabla del desplazamiento de la lectura es el normal

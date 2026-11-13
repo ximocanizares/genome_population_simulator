@@ -1771,6 +1771,88 @@ fn unnormalized_supplied_genotypes_next_to_structurals_pass_the_gate() {
     );
 }
 
+/// **Lo suministrado sin normalizar que obliga a fundir varias veces hacia
+/// atrás** (caso límite 16; hallazgo medio de la revisión de cierre, área de
+/// estructurales y verdad). Tres secuencias, cada una con su cadena de
+/// registros de la forma 2 en copias distintas:
+///
+/// - `chr1`, la reproducción del revisor: `4 T>C`, `5 T>G` y la deleción sin
+///   alinear `9 TT>T` en una tira de T (dos fusiones);
+/// - `chr2`, cinco registros en una repetición de `CAG` (`3 C>CA`, `4 A>AG`,
+///   `5 G>GCA`, `6 C>A` y `7 AGCA>A`, cuatro fusiones);
+/// - `chr3`, el escenario de su juez adversario reducido a 60 bases (las
+///   1001..1060 de su `chr1`, con sus tres registros de las 1017..1019,
+///   el último con una deleción de `GAA` sin alinear).
+///
+/// Antes cada una abortaba `gps run` con «defecto interno: un registro
+/// normalizado … pisa uno ya escrito» (comprobado con el binario de 534c9e8,
+/// también cada secuencia por separado). Ahora sale un registro por
+/// secuencia y pasa la puerta externa: `norm` no cambia nada y `consensus`
+/// de cada copia da su haplotipo.
+#[test]
+fn unnormalized_supplied_chains_merge_backwards_and_pass_the_gate() {
+    check_versions();
+    let dir = workdir("gate_unnormalized_chain");
+    fs::write(
+        dir.join("ref.fa"),
+        ">chr1\nGATTTTTTTTCGATCGGATCCATGCAAGCTTGACCA\n\
+         >chr2\nGCCAGCAGCAGCAGCG\n\
+         >chr3\nACTAAGTAATGATAAGGATGAAGAAGAAGAAGAAGAAGAAGAAGAAGAAGAAGCCAAACT\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("gt.vcf"),
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=36>\n\
+         ##contig=<ID=chr2,length=16>\n##contig=<ID=chr3,length=60>\n\
+         ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n\
+         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tI1\tI2\tI3\tI4\tI5\n\
+         chr1\t4\t.\tT\tC\t.\t.\t.\tGT\t1|0\t0|0\t0|0\t0|0\t0|0\n\
+         chr1\t5\t.\tT\tG\t.\t.\t.\tGT\t0|1\t0|0\t0|0\t0|0\t0|0\n\
+         chr1\t9\t.\tTT\tT\t.\t.\t.\tGT\t0|0\t1|0\t0|0\t0|0\t0|0\n\
+         chr2\t3\t.\tC\tCA\t.\t.\t.\tGT\t1|0\t0|0\t0|0\t0|0\t0|0\n\
+         chr2\t4\t.\tA\tAG\t.\t.\t.\tGT\t0|1\t0|0\t0|0\t0|0\t0|0\n\
+         chr2\t5\t.\tG\tGCA\t.\t.\t.\tGT\t0|0\t1|0\t0|0\t0|0\t0|0\n\
+         chr2\t6\t.\tC\tA\t.\t.\t.\tGT\t0|0\t0|1\t0|0\t0|0\t0|0\n\
+         chr2\t7\t.\tAGCA\tA\t.\t.\t.\tGT\t0|0\t0|0\t1|0\t0|0\t0|0\n\
+         chr3\t17\t.\tG\tA\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t0|0\t1|0\n\
+         chr3\t18\t.\tA\tC\t.\t.\t.\tGT\t1|0\t0|0\t1|0\t0|0\t0|0\n\
+         chr3\t19\t.\tTGAAGAAGAAGAAGAAGAAGAAGAAGAAGAAGAA\t\
+         AGAAGAAGAAGAAGAAGAAGAAGAAGAA,AGAGGAAGAAGAAGAAGAAGAAGAAGAAGAAGAA,\
+         TGAGGAAGAAGAAGAAGAAGAAGAAGAAGAAGAA\t.\t.\t.\tGT\t2|2\t2|3\t2|2\t2|2\t1|2\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            genotypes = "gt.vcf"
+            [[populations]]
+            id = "P"
+            individual_ids = ["I1", "I2", "I3", "I4", "I5"]
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { records, .. } = gate(&out, 2);
+    assert_eq!(records, 3);
+    assert_eq!(
+        vcf_records(&read_gz(&out.join("truth.vcf.gz"))),
+        [
+            "chr1\t4\t.\tTT\tCT,T,TG\t.\tPASS\t.\tGT\t1|3\t2|0\t0|0\t0|0\t0|0",
+            "chr2\t3\t.\tCAGC\tC,CAAGC,CAGA,CAGCAC,CAGGC\t.\tPASS\t.\tGT\t2|5\t4|3\t1|0\t0|0\t0|0",
+            "chr3\t17\t.\tGATGAAG\tA,GAAGAGG,GATGAGG,GCAGAGG\t.\tPASS\t.\tGT\t4|2\t2|3\t4|2\t2|2\t1|2",
+        ]
+    );
+}
+
 /// **La guarda de la reconstrucción propia** que admite dos cambios
 /// aplicados en la misma posición: solo un cambio anclado (o simbólico)
 /// justo detrás de un cambio de una base aplicado en esa posición. Un SNP
@@ -2091,6 +2173,83 @@ fn an_insertion_before_an_inverted_origin_is_not_copied() {
     let alternate = disp.split('\t').nth(4).unwrap();
     assert_eq!(alternate.len(), 81, "{disp}");
     assert!(alternate.ends_with('T'), "{disp}");
+}
+
+/// **Una inserción anclada en la última base del cuerpo no se copia**
+/// (F1-EST-08, la otra mitad de la regla del caso límite 64; hallazgo menor
+/// de la revisión de cierre, área de estructurales y verdad). La copia 1 de
+/// I1 lleva una duplicación en tándem invertida de 80 pb anclada en la 1000
+/// (cuerpo 1001..1080) y la inserción `1080 G>GTA`, anclada en la última
+/// base del cuerpo: queda solo en su sitio, y lo añadido por la duplicación
+/// es el complementario inverso del cuerpo de la referencia, sin `TA`. Muere
+/// si el cuerpo copia también lo anclado en su última base (el `ALT` mediría
+/// 83 bases, empezando por `TTA`); la puerta externa no lo ve, porque el VCF
+/// y el haplotipo del mutante siguen siendo coherentes entre sí.
+#[test]
+fn an_insertion_on_the_last_body_base_is_not_copied() {
+    check_versions();
+    let dir = workdir("gate_duplication_last_base_insertion");
+    let mut bases = random_bases(3000, 57);
+    bases[999] = b'T';
+    bases[1000] = b'C';
+    bases[1079] = b'G';
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">chr1\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("changes.tsv"),
+        "individual\tcopy\tcontig\tposition\tref\talt\nI1\t1\tchr1\t1080\tG\tGTA\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\tsource_contig\t\
+         source_position\torientation\n\
+         I1\t1\tchr1\t1000\tDUP\t80\t2\t.\t.\t-\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            changes = "changes.tsv"
+            [[populations]]
+            id = "P"
+            individual_ids = ["I1", "I2"]
+            [structural]
+            list = "sv.tsv"
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { records, .. } = gate(&out, 2);
+    assert_eq!(records, 2);
+    let truth = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    let duplication = truth
+        .iter()
+        .find(|r| r.contains("SVTYPE=DUP"))
+        .unwrap_or_else(|| panic!("{truth:#?}"));
+    let mut expected = b"T".to_vec();
+    expected.extend(reverse_complement(&bases[1000..1080]));
+    assert_eq!(
+        duplication.split('\t').nth(4).unwrap(),
+        String::from_utf8_lossy(&expected),
+        "{duplication}"
+    );
+    assert!(
+        truth.contains(&"chr1\t1080\t.\tG\tGTA\t.\tPASS\t.\tGT\t1|0\t0|0".to_owned()),
+        "{truth:#?}"
+    );
 }
 
 /// **Un `*` solo donde la copia perdió la base según el registro escrito**

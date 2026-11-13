@@ -126,7 +126,7 @@ const ENTREGA_7B_DIGESTS: &[(&str, u64)] = &[
     ("reads/B_3_R1.fastq.gz", 0xdba9_6191_b352_6761),
     ("reads/B_3_R2.fastq.gz", 0x0ef4_c918_c2c6_c12c),
     ("reference.fa", 0x8628_a8f6_5db5_7941),
-    ("scenario.json", 0x3d62_a7b3_e445_a2c2),
+    ("scenario.json", 0xc169_e1c5_e56c_5175),
     ("truth.vcf.gz", 0xc8a0_1d5b_fd1c_41b3),
     ("truth.vcf.gz.tbi", 0xbf9b_151c_3bcb_d8b0),
 ];
@@ -255,6 +255,12 @@ fn digests(out: &Path) -> Vec<(String, u64)> {
 /// las calidades por omisión, que cambian los FASTQ a propósito, las tasas 0
 /// deben dar los mismos bytes que sin las secciones, y todo lo que no son
 /// lecturas ni `scenario.json` sigue teniendo la huella de la entrega 7b.
+///
+/// **Renovada al cerrar la función 1** (13/11/2026): con PCR,
+/// `scenario.json` gana `individuals[i].clonal_net_steps_written` (decisión
+/// del responsable); su huella es la nueva, comprobado que solo cambia esa
+/// clave frente al binario de `534c9e8`. Lo demás sigue siendo la huella de
+/// antes.
 #[test]
 fn without_hopping_or_contamination_or_at_zero_the_output_is_that_of_entrega_7b() {
     let dir = workdir("exchange_identity");

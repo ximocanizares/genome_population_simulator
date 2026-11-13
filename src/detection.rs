@@ -8,7 +8,12 @@
 //! agrupamiento de vecinos a menos de 15 pb, el tope de 200 unidades del
 //! simulador en vez del de 100 pb y los flancos de F1-SSR-02.
 //!
-//! **El algoritmo**, por periodo `p` de 1 a 6:
+//! **Corte en la N** (decisión del responsable del 13/11/2026): la secuencia
+//! se parte en sus tramos sin N y cada uno se busca por su cuenta, así que
+//! un tracto nunca lleva una N dentro (`pvc` la puntúa como un fallo y
+//! puede dejarla dentro si lo que la rodea la compensa).
+//!
+//! **El algoritmo**, en cada tramo y por periodo `p` de 1 a 6:
 //!
 //! 1. **Puntuación**: cada posición `j ≥ p` suma +2 si `b[j]` y `b[j − p]` son
 //!    la misma base A/C/G/T y resta 7 si no (una N no concuerda con nada).
@@ -157,16 +162,37 @@ pub fn detect(reference: &Reference, criteria: &Criteria) -> Vec<Tract> {
         .iter()
         .enumerate()
         .flat_map(|(seq, sequence)| {
-            detect_sequence(&sequence.bases, criteria).into_iter().map(
-                move |(start, end, period)| Tract {
+            detect_split_at_n(&sequence.bases, criteria)
+                .into_iter()
+                .map(move |(start, end, period)| Tract {
                     seq,
                     start,
                     end,
                     motif: sequence.bases[start..start + period].to_vec(),
-                },
-            )
+                })
         })
         .collect()
+}
+
+/// **Una N corta la repetición** (decisión del responsable del 13/11/2026,
+/// hallazgo M1 de la revisión de cierre): cada tramo de la secuencia sin
+/// bases que no sean A/C/G/T se busca por su cuenta, con las reglas de
+/// siempre, así que un tracto nunca lleva una N dentro. Lo que queda a cada
+/// lado de la N puede ser microsatélite o no; si llega hasta la N, le falta
+/// el flanco A/C/G/T de F1-SSR-02 y no lo es. Sin N, es la secuencia
+/// entera.
+fn detect_split_at_n(bases: &[u8], criteria: &Criteria) -> Vec<(usize, usize, usize)> {
+    let mut tracts = Vec::new();
+    let mut offset = 0;
+    for stretch in bases.split(|base| !is_acgt(*base)) {
+        tracts.extend(
+            detect_sequence(stretch, criteria)
+                .into_iter()
+                .map(|(start, end, period)| (offset + start, offset + end, period)),
+        );
+        offset += stretch.len() + 1;
+    }
+    tracts
 }
 
 /// Un tramo del buscador: `[start, end)`, periodo y puntuación del segmento.
@@ -252,9 +278,8 @@ fn trimmed_purity(
 /// primitivo ya lo exige el buscador para los tramos que salen de él, y en
 /// un tramo recortado en los solapes no se ha encontrado ningún caso
 /// alcanzable (el revisor lo dio por inalcanzable); que sea A/C/G/T no puede
-/// fallar en la práctica, porque una N nunca concuerda y un segmento no
-/// empieza con un motivo que la contenga repetido dos veces. Se conservan
-/// para que un motivo así nunca llegue al VCF.
+/// fallar, porque la búsqueda va por tramos sin N ([`detect_split_at_n`]).
+/// Se conservan para que un motivo así nunca llegue al VCF.
 fn judge(
     bases: &[u8],
     start: usize,
@@ -279,6 +304,10 @@ fn judge(
     })
 }
 
+/// F1-SSR-02: una base a cada lado. Que sea A/C/G/T ya lo implica la
+/// búsqueda por tramos sin N ([`detect_split_at_n`]): lo pegado a una N
+/// queda en el borde de su tramo. Las dos comprobaciones de la base son
+/// defensivas y ninguna prueba puede hacerlas fallar.
 fn flanked(bases: &[u8], start: usize, end: usize) -> bool {
     start > 0 && is_acgt(bases[start - 1]) && end < bases.len() && is_acgt(bases[end])
 }
@@ -863,6 +892,61 @@ mod tests {
         assert!(found(format!("G{core}").as_bytes()).is_empty());
         // Una N nunca concuerda: una tira de N no es homopolímero.
         assert!(found(format!("G{}G", "N".repeat(20)).as_bytes()).is_empty());
+    }
+
+    /// **Una N corta la repetición** (decisión del responsable del
+    /// 13/11/2026, hallazgo M1 de la revisión de cierre). El `(CA)×n` con una
+    /// N en medio de la reproducción del revisor salía como un solo tracto
+    /// con la N dentro (`pvc` la puntúa como un fallo que lo de alrededor
+    /// compensa), y la verdad no se podía releer. Ahora ningún tracto lleva
+    /// una N, y cada lado se juzga por su cuenta: lo que se detecta es
+    /// exactamente lo que se detecta en el tramo de cada lado solo, con sus
+    /// coordenadas desplazadas.
+    #[test]
+    fn an_n_inside_a_repeat_cuts_it_and_each_side_is_judged_alone() {
+        let bases = b"GATTACAGATCGTCACACACACACACACACACNCACACACACACACACACATGGATCCATGCAGT";
+        let n = bases.iter().position(|base| *base == b'N').unwrap();
+        let tracts = found(bases);
+        assert!(
+            tracts.iter().all(|(start, end, _)| *end <= n || *start > n),
+            "{tracts:?}"
+        );
+        let mut expected = found(&bases[..n]);
+        expected.extend(
+            found(&bases[n + 1..])
+                .into_iter()
+                .map(|(start, end, motif)| (start + n + 1, end + n + 1, motif)),
+        );
+        assert_eq!(tracts, expected);
+        // A la izquierda queda un `(CA)×9` con la `C` final de flanco; a la
+        // derecha, lo pegado a la N no tiene flanco.
+        assert_eq!(tracts, [(13, 31, "CA".to_owned())]);
+    }
+
+    /// Los tractos que quedan **después** de una N salen en su posición de la
+    /// secuencia, no en la de su tramo: tras una N sola, tras dos N seguidas
+    /// (que dejan un tramo vacío entre ellas) y con una N en la primera y
+    /// en la última base. Las posiciones van escritas a mano (base 0,
+    /// semiabiertas), así que un desplazamiento mal llevado de un tramo al
+    /// siguiente, por una base de menos o de más por cada N, cambia los tres
+    /// tractos (y su motivo, que se lee de la secuencia).
+    #[test]
+    fn tracts_after_an_n_keep_their_position_in_the_sequence() {
+        let mut bases = b"NT".to_vec(); // 0-1
+        bases.extend_from_slice(&b"CA".repeat(8)); // 2-17
+        bases.extend_from_slice(b"GNG"); // 18-20
+        bases.extend_from_slice(&b"AT".repeat(7)); // 21-34
+        bases.extend_from_slice(b"CNNC"); // 35-38
+        bases.extend_from_slice(&b"A".repeat(10)); // 39-48
+        bases.extend_from_slice(b"GN"); // 49-50
+        assert_eq!(
+            found(&bases),
+            [
+                (2, 18, "CA".to_owned()),
+                (21, 35, "AT".to_owned()),
+                (39, 49, "A".to_owned()),
+            ]
+        );
     }
 
     /// Solo el periodo primitivo: `(CA)×10` no sale también como `CACA`, ni

@@ -37,3 +37,10 @@ función 1 por publicable.
 - **Un campo que marque la orientación de una duplicación simbólica**
   (F1-EST-08): hoy solo la recoge el FASTA de haplotipos.
 - **Translocaciones** (F1-EST-07; especificación, sección 14).
+- **Publicar el tartamudeo lectura a lectura** (F1-LEC-02, punto 10; opción
+  (c) del hallazgo C-3 de la revisión de cierre): un campo más en el nombre
+  de lectura o un TSV por individuo con la pareja, el locus y los pasos, para
+  saber qué lecturas tartamudean también en un escenario con errores. Hoy
+  hay que repetirlo con `errors = false` (vale con las calidades variables)
+  o alinear cada lectura con su haplotipo. Aplazado por el responsable el
+  13 de noviembre de 2026.

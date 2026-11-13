@@ -2174,6 +2174,53 @@ mod tests {
         assert_eq!(summary, [(1200, vec![0]), (1300, vec![1, 2])]);
     }
 
+    /// **Dos duplicaciones simbólicas iguales salvo en el número de copias**
+    /// (F1-EST-06; hallazgo menor de la revisión de cierre, área de
+    /// estructurales y verdad): la misma `<DUP:TANDEM>` de 1100 pb en la
+    /// misma ancla, con 2 copias en la copia 0 y con 3 en las copias 1 y 2,
+    /// tiene el mismo `ALT`, `SVLEN` y `END`, pero no es el mismo
+    /// estructural: dos registros, uno con `CN=2` y otro con `CN=3`, y las
+    /// dos de `CN=3` sí se funden. Muere si la clave de fusión no lleva `CN`
+    /// (un solo registro con `CN=2` para las tres copias: una verdad falsa).
+    #[test]
+    fn symbolic_duplications_of_different_copy_number_are_not_fused() {
+        let bases: Vec<u8> = (0..3000).map(|i| b"ACGTTGCAAC"[i % 10]).collect();
+        let reference = reference_of(&bases);
+        let empty = Matrix {
+            sites: Vec::new(),
+            loci: Vec::new(),
+            dropped_all_zero: 0,
+        };
+        let mut svs = Vec::new();
+        for (copy, copies) in [(0, 2), (1, 3), (2, 3)] {
+            let mut duplication = sv(Class::TandemDuplication, 4, 1100, copy);
+            duplication.copies = copies;
+            svs.push(duplication);
+        }
+        let plan = Plan::new(svs, &empty, &[], &reference);
+        let records = plan.records(&reference, &vec![Inserted::FromReference; 3]);
+        type Summary<'a> = (&'a [u8], usize, Option<usize>, Option<u8>, Vec<u32>);
+        let summary: Vec<Summary<'_>> = records
+            .iter()
+            .map(|r| {
+                (
+                    r.alternate.as_slice(),
+                    r.svlen,
+                    r.end,
+                    r.copy_number,
+                    r.carriers.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (&b"<DUP:TANDEM>"[..], 1100, Some(1105), Some(2), vec![0]),
+                (&b"<DUP:TANDEM>"[..], 1100, Some(1105), Some(3), vec![1, 2]),
+            ]
+        );
+    }
+
     /// El contenido de una inserción sigue la composición de la referencia:
     /// con una referencia de 90 % A y 10 % C, ninguna G ni T y cerca de un
     /// 90 % de A. Muere con bases uniformes.

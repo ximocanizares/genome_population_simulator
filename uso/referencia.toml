@@ -37,8 +37,10 @@ ploidy = 2
 # sumando 1. Por omisión, 0,25 cada una.
 composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
 # Secuencias de la referencia simulada: identificador (letras y cifras ASCII
-# y «_ . | + -», sin empezar por «.», sin repetir) y longitud (al menos 1).
-# Obligatoria sin fasta.
+# y «_ . | + -», sin empezar por «.», sin repetir) y longitud (al menos 1;
+# todas juntas, como mucho 10^8 bases). Obligatoria sin fasta. Por encima
+# de 10 Mb (también con fasta), gps run avisa y simula igual: el tiempo y el
+# disco crecen en proporción a la longitud.
 sequences = [{ id = "chr1", length = 30000 }, { id = "chr2", length = 20000 }]
 
 # ---------------------------------------------------------------------------
@@ -58,13 +60,19 @@ sequences = [{ id = "chr1", length = 30000 }, { id = "chr2", length = 20000 }]
 #changes = "cambios.tsv"
 # Número de SNP generados, exacto. Por omisión, 0. Se escribe de una sola de
 # tres formas: snps, snp_mean (media de Poisson) o snp_density (media de
-# Poisson por base de la referencia).
+# Poisson por base elegible, no por base de la referencia). Es elegible una
+# base A, C, G o T con peso positivo (sin regiones, todas; con regiones, el
+# peso de la suya o, fuera de ellas, outside_weight) y fuera de lo
+# suministrado (desde donde lo empieza la verdad, y el microsatélite entero
+# si lo tocan genotipos por copia).
 snps = 100
 #snp_mean = 100.0
 #snp_density = 0.002
 # Número de indels generados (1 a max_indel_length pb), de una de tres
 # formas: indels (exacto), indel_mean o indel_density, como los SNP. Sin
-# ninguna, no se generan indels.
+# ninguna, no se generan indels. Para indel_density, la base elegible es el
+# ancla: como en los SNP y, además, ni la última base de su secuencia, ni
+# una base de un microsatélite detectado, ni la anterior a uno.
 indels = 10
 #indel_mean = 10.0
 #indel_density = 0.0002
@@ -97,8 +105,11 @@ weight = 3.0
 [[populations]]
 # Identificador de la población, con las reglas de los de secuencia. Único.
 id = "P1"
-# Número de individuos, al menos 1; se llaman <id>_1, <id>_2… (con ceros a la
-# izquierda si hacen falta). Hace falta size o individual_ids.
+# Número de individuos, de 1 a 100 000 (y no más de 100 000 en todo el
+# escenario); se llaman <id>_1, <id>_2… (con ceros a la izquierda si hacen
+# falta). Hace falta size o individual_ids. Por encima de 1000 individuos
+# en el escenario, gps run avisa y simula igual: el tiempo y el disco crecen
+# en proporción a los individuos.
 size = 3
 # Coeficiente de endogamia F de la población, en [0, 1]; distinto de 0 solo
 # en diploides. Por omisión, 0.
@@ -155,7 +166,12 @@ max_units = 200
 # bases A, C, G o T, sin repetir otro salvo rotación o complemento inverso;
 # densidad en tractos por Mb, mayor que 0; y media de copias extra sobre el
 # mínimo de detección, no negativa. Una densidad que no cabe en una
-# secuencia es error.
+# secuencia es error. El número de tractos se redondea secuencia a
+# secuencia, con la suma de per_mb de todos los motivos: ⌊D × L / 10⁶ + ½⌋
+# en una secuencia de L bases. Con muchas secuencias cortas, lo plantado se
+# aleja de lo pedido (100 secuencias de 1 kb con 400 por Mb no plantan
+# ninguno; con 600, plantan 100); el recuento realizado sale en
+# counts.microsatellites.planted.
 [[microsatellites.planted]]
 motif = "A"
 per_mb = 300
@@ -178,21 +194,25 @@ read_length = 150
 # finitas, con insert_sd > 0. Por omisión, 350 y 20.
 insert_mean = 350.0
 insert_sd = 20.0
-# Inserto mínimo y máximo, con read_length ≤ insert_min ≤ insert_max. Por
-# omisión, 250 y 450.
+# Inserto mínimo y máximo, con read_length ≤ insert_min ≤ insert_max ≤
+# 1000 (el límite de la tecnología que simula el perfil). Por omisión, 250
+# y 450.
 insert_min = 250
 insert_max = 450
 # Errores de secuenciación: cada base yerra con la probabilidad 10^(-Q/10)
 # de su propia calidad. Por omisión, true; con false, las lecturas son copias
-# exactas del haplotipo (las calidades siguen variando igual).
+# exactas del haplotipo (las calidades siguen variando igual) y, con las
+# calidades variables, son las mismas parejas que con errores, con el mismo
+# tartamudeo, salvo las bases erradas (con la curva fija, otras parejas).
 errors = true
 # Calidades: la curva del perfil por ciclo más un desplazamiento por lectura
 # y otro por base, normales redondeados, llevadas al nivel más cercano de
 # 2, 12, 22, 27, 32, 37 y 41 (los que escribe un HiSeq X). El desplazamiento
 # de la base se corrige para que el error medio de cada ciclo sea el de la
-# curva. Estas son sus desviaciones típicas, en Phred, cada una entre 0 y
-# 10. Por omisión, 1.5 y 2.5. Con las dos en 0, todas las lecturas llevan la
-# curva fija, sin niveles.
+# curva. Estas son sus desviaciones típicas, en Phred: cada una 0 exacto o
+# entre 0.01 y 10 (una positiva menor no deja corregir el error medio). Por
+# omisión, 1.5 y 2.5. Con las dos en 0, todas las lecturas llevan la curva
+# fija, sin niveles.
 quality_read_sd = 1.5
 quality_base_sd = 2.5
 
@@ -329,6 +349,8 @@ indel_mean = 0.5
 #indel_per_mb = 2.0
 # Cada privada la llevan además entre 0 y este número de individuos de la
 # misma población (uniforme). Por omisión, 0.
+# Ojo: la memoria crece con la media por el número de copias; con medias
+# muy altas y muchos individuos se agota (ver la sección 7 de la guía).
 max_extra_carriers = 0
 
 # ---------------------------------------------------------------------------

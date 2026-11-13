@@ -32,12 +32,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::Scenario;
 use crate::rng::{RootSeed, WordSource};
+// Sufijo del directorio temporal de `gps run`; un `scenario_id` que lo
+// llevara se confundiría con el de otro escenario.
+use crate::run::PARTIAL_SUFFIX;
 
 /// Cabecera de `batch.tsv`.
 const HEADER: &str = "scenario_id\tseed\tstatus\tseconds\tbytes\tvcf_blake3\tconfig_hash\terror";
-/// Sufijo del directorio temporal de `gps run`; un `scenario_id` que lo
-/// llevara se confundiría con el de otro escenario.
-const PARTIAL_SUFFIX: &str = ".gps-partial";
 const ID_COLUMN: &str = "scenario_id";
 const SUMMARY: &str = "batch.tsv";
 const SUMMARY_TEMPORARY: &str = "batch.tsv.tmp";
@@ -496,6 +496,20 @@ fn one_line(text: &str) -> String {
     joined.chars().take(500).collect()
 }
 
+/// Lo que dice qué pasó en el error estándar de un `gps run` fallido: la
+/// línea de `gps: error` o, si murió de otro modo (un pánico, un aborto por
+/// memoria), todo lo que escribió salvo la nota de `RUST_BACKTRACE`.
+fn error_line(stderr: &str) -> String {
+    if let Some(line) = stderr.lines().find(|l| l.starts_with("gps: error")) {
+        return line.to_owned();
+    }
+    stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with `RUST_BACKTRACE"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Lo que comparten todos los escenarios de una ejecución del lote.
 struct Context<'a> {
     options: &'a BatchOptions,
@@ -551,10 +565,26 @@ fn execute(planned: &Planned, context: &Context) -> (Record, Option<PathBuf>) {
         let output = command
             .output()
             .map_err(|e| format!("no se puede lanzar {}: {e}", context.executable.display()))?;
+        // Los avisos del escenario (los de tamaño grande, por ejemplo) salen
+        // por el `stderr` del lote con su id, una vez por intento: una fila
+        // ya terminada que se salta al reanudar no se ejecuta ni avisa.
+        for warning in String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter_map(|line| line.strip_prefix("gps: aviso: "))
+        {
+            let _ = writeln!(
+                std::io::stderr(),
+                "gps: aviso en el escenario {}: {warning}",
+                planned.id
+            );
+        }
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let last = stderr.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
-            return Err(format!("gps run salió con {}: {last}", output.status));
+            return Err(format!(
+                "gps run salió con {}: {}",
+                output.status,
+                error_line(&stderr)
+            ));
         }
         let vcf_path = work.join("truth.vcf.gz");
         let vcf = fs::read(&vcf_path)
@@ -581,16 +611,33 @@ fn execute(planned: &Planned, context: &Context) -> (Record, Option<PathBuf>) {
         record.bytes = directory_bytes(&work).map_or_else(|_| String::new(), |b| b.to_string());
     } else {
         // Un `gps run` muerto de golpe (por memoria, por ejemplo) deja su
-        // directorio a medias; el siguiente lote también lo limpiaría.
-        let mut partial = work.clone().into_os_string();
-        partial.push(PARTIAL_SUFFIX);
-        let _ = fs::remove_dir_all(PathBuf::from(partial));
+        // directorio a medias, `<work>.<marca>.gps-partial`; el siguiente
+        // lote también lo limpiaría.
+        remove_partials(&work);
     }
     match outcome {
         Ok(()) => record.status = "complete".to_owned(),
         Err(error) => record.error = one_line(&error),
     }
     (record, produced.then_some(work))
+}
+
+/// Borra los temporales que `gps run --output work` dejó junto a `work`.
+fn remove_partials(work: &Path) {
+    let (Some(parent), Some(name)) = (work.parent(), work.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let prefix = format!("{name}.");
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let entry_name = entry.file_name();
+        if entry_name
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(PARTIAL_SUFFIX))
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Lleva el directorio de trabajo de un escenario a su sitio.
@@ -791,6 +838,29 @@ pub fn batch(options: &BatchOptions) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La columna `error` dice qué pasó (C-12 de la revisión de cierre):
+    /// la línea `gps: error`, o la primera de un pánico o un aborto, nunca
+    /// la nota final de `RUST_BACKTRACE`.
+    #[test]
+    fn the_error_column_keeps_the_line_that_says_what_happened() {
+        let note = "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace";
+        assert_eq!(
+            error_line("gps: aviso: algo\ngps: error: falta la semilla\n"),
+            "gps: error: falta la semilla"
+        );
+        assert_eq!(
+            error_line(&format!(
+                "\nthread 'main' panicked at src/x.rs:1:1:\ncapacity overflow\n{note}\n"
+            )),
+            "thread 'main' panicked at src/x.rs:1:1: capacity overflow"
+        );
+        assert_eq!(
+            error_line("memory allocation of 1000 bytes failed\n"),
+            "memory allocation of 1000 bytes failed"
+        );
+        assert_eq!(error_line(""), "");
+    }
 
     #[test]
     fn template_holes_are_found_with_optional_spaces() {

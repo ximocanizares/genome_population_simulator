@@ -20,10 +20,18 @@
 //! mientras todos los alelos acaban en la misma base se quita esa base, y si
 //! alguno se vacía se antepone a todos la base anterior de la referencia;
 //! después se quita el prefijo común mientras todos conserven dos bases. Si
-//! un registro normalizado pisara al anterior se funden y se reconstruyen.
-//! Con sitios normalizados eso no ocurre (el sitio realizado que llega al
-//! final del registro deja en su copia una última base distinta de la de
-//! `REF`), pero la regla se conserva por si la premisa fallara.
+//! un registro normalizado pisa al anterior se funden y se reconstruyen, y
+//! se repite hacia atrás hasta que ninguno pise a otro (caso límite 16). Con
+//! sitios normalizados eso no ocurre (el sitio realizado que llega al final
+//! del registro deja en su copia una última base distinta de la de `REF`);
+//! sí con los genotipos por copia sin normalizar (forma 2), donde un *indel*
+//! escrito a la derecha de una tira puede alinearse sobre varios registros
+//! de otras copias. Por eso un registro no se escribe hasta que ninguno de
+//! los que faltan puede llegar a él: el registro de un locus que falta
+//! empieza, como muy a la izquierda, donde se alinea su sitio más a la
+//! izquierda ([`crate::structural::locus_spans`]), y el de un microsatélite,
+//! en su ancla. Si aun así un registro pisara uno ya escrito, la escritura
+//! se detiene con un defecto interno, sin escribir nada falso.
 //!
 //! **Microsatélites (F1-SSR-06 y excepción de F1-VER-02).** El registro de un
 //! microsatélite cubre su base de anclaje (la anterior de la referencia) y el
@@ -57,7 +65,7 @@
 //! `ORIGIN=contig:inicio-fin` (base 1, inclusivo), declarado en la cabecera
 //! solo si hay alguna.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 
 use crate::matrix::Matrix;
@@ -134,8 +142,16 @@ pub struct TruthWriter<'a, W: Write> {
     ploidy: usize,
     copies: usize,
     open: Option<Group>,
-    pending: Option<Built>,
+    /// Registros normalizados sin escribir, en orden y sin pisarse.
+    pending: VecDeque<Built>,
     last_written: Option<(usize, usize)>,
+    /// Por locus, `(secuencia, inicio)` más a la izquierda al que puede
+    /// llegar un registro de ese locus o de uno posterior; uno más al final.
+    floors: Vec<(usize, usize)>,
+    /// Lo más a la izquierda que puede empezar un registro aún no cerrado.
+    floor: (usize, usize),
+    /// El locus siguiente al último añadido.
+    next_locus: usize,
     line: Vec<u8>,
     genotypes: Vec<u32>,
     stats: TruthStats,
@@ -243,6 +259,11 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         header.push('\n');
         out.write_all(header.as_bytes())?;
         let ploidy = usize::from(ploidy);
+        let spans = crate::structural::locus_spans(matrix, reference);
+        let mut floors = vec![(usize::MAX, usize::MAX); spans.len() + 1];
+        for (index, (seq, start, _)) in spans.into_iter().enumerate().rev() {
+            floors[index] = floors[index + 1].min((seq, start));
+        }
         Ok(Self {
             out,
             matrix,
@@ -251,8 +272,11 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             ploidy,
             copies: samples.len() * ploidy,
             open: None,
-            pending: None,
+            pending: VecDeque::new(),
             last_written: None,
+            floors,
+            floor: (0, 0),
+            next_locus: 0,
             line: Vec::new(),
             genotypes: Vec::new(),
             stats: TruthStats::default(),
@@ -267,6 +291,8 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     /// es la referencia e `i` su sitio `i`), en el orden de las muestras.
     pub fn push_locus(&mut self, locus: usize, column: &[u8]) -> Result<(), String> {
         debug_assert_eq!(column.len(), self.copies);
+        self.floor = self.floors[locus];
+        self.next_locus = locus + 1;
         let locus = &self.matrix.loci[locus];
         let mut carriers: Vec<(u32, u32)> = column
             .iter()
@@ -324,6 +350,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             return Ok(());
         }
         let tract = &self.repeats[repeat].tract;
+        self.floor = self.floors[self.next_locus].min((tract.seq, tract.start - 1));
         self.push_group(Group {
             seq: tract.seq,
             start: tract.start - 1,
@@ -397,45 +424,58 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         })
     }
 
+    /// Normaliza el registro de `group` y lo funde con los pendientes que
+    /// pisa, hacia atrás, hasta que no pise ninguno (caso límite 16); después
+    /// escribe los pendientes a los que ya no puede llegar ningún registro.
     fn finalize(&mut self, group: Group) -> Result<(), String> {
-        let Some(mut built) = self.build(group)? else {
-            return Ok(());
-        };
-        if let Some(pending) = self.pending.take() {
-            if pending.group.seq == built.group.seq && built.pos < pending.end() {
-                let mut carriers = pending.group.carriers;
+        if let Some(mut built) = self.build(group)? {
+            while let Some(last) = self.pending.back()
+                && last.group.seq == built.group.seq
+                && built.pos < last.end()
+            {
+                let last = self.pending.pop_back().expect("checked above");
+                let mut carriers = last.group.carriers;
                 carriers.extend(built.group.carriers);
                 carriers.sort_unstable();
-                let mut repeats = pending.group.repeats;
+                let mut repeats = last.group.repeats;
                 repeats.extend(built.group.repeats);
                 repeats.sort_unstable();
                 repeats.dedup();
                 let merged = Group {
-                    seq: pending.group.seq,
-                    start: pending.group.start.min(built.group.start),
-                    end: pending.group.end.max(built.group.end),
+                    seq: last.group.seq,
+                    start: last.group.start.min(built.group.start),
+                    end: last.group.end.max(built.group.end),
                     carriers,
                     repeats,
                 };
                 let Some(rebuilt) = self.build(merged)? else {
-                    return Ok(());
+                    return self.flush();
                 };
                 built = rebuilt;
-            } else {
-                self.write(&pending)?;
             }
+            if let Some((seq, end)) = self.last_written
+                && seq == built.group.seq
+                && built.pos < end
+            {
+                return Err(format!(
+                    "defecto interno: un registro normalizado en {}:{} pisa uno ya escrito",
+                    self.reference.sequences[seq].id,
+                    built.pos + 1
+                ));
+            }
+            self.pending.push_back(built);
         }
-        if let Some((seq, end)) = self.last_written
-            && seq == built.group.seq
-            && built.pos < end
+        self.flush()
+    }
+
+    /// Escribe los registros pendientes que acaban antes de [`Self::floor`].
+    fn flush(&mut self) -> Result<(), String> {
+        while let Some(first) = self.pending.front()
+            && (first.group.seq, first.end()) <= self.floor
         {
-            return Err(format!(
-                "defecto interno: un registro normalizado en {}:{} pisa uno ya escrito",
-                self.reference.sequences[seq].id,
-                built.pos + 1
-            ));
+            let first = self.pending.pop_front().expect("checked above");
+            self.write(&first)?;
         }
-        self.pending = Some(built);
         Ok(())
     }
 
@@ -687,12 +727,11 @@ impl<'a, W: Write> TruthWriter<'a, W> {
 
     /// Cierra el último grupo y el último registro y devuelve el destino.
     pub fn finish(mut self) -> Result<(W, TruthStats), String> {
+        self.floor = (usize::MAX, usize::MAX);
         if let Some(open) = self.open.take() {
             self.finalize(open)?;
         }
-        if let Some(pending) = self.pending.take() {
-            self.write(&pending)?;
-        }
+        self.flush()?;
         self.flush_structural_before(usize::MAX, usize::MAX)?;
         Ok((self.out, self.stats))
     }
@@ -1006,6 +1045,63 @@ pub(crate) mod tests {
                 "AT".into(),
                 "A,CT".into(),
                 vec!["2".into(), "1".into(), "0".into()]
+            )]
+        );
+    }
+
+    /// Caso límite 16 con la fusión repetida (hallazgo medio de la revisión
+    /// de cierre, área de estructurales y verdad): la deleción sin alinear
+    /// `9 TT>T` de la copia 2 se alinea en el ancla `A` de la tira, pisa el
+    /// SNP `5 T>G` de la copia 1; fundidos, el registro empieza en la 4 y
+    /// pisa el SNP `4 T>C` de la copia 0, con el que se funde otra vez. Antes
+    /// se fundía una sola vez y `gps run` abortaba con «defecto interno».
+    #[test]
+    fn a_record_merged_onto_its_neighbour_merges_again_with_the_one_before() {
+        let bases = b"GATTTTTTTTCGATCG";
+        let sites = vec![
+            site(4, "T", "C", 0.3),
+            site(5, "T", "G", 0.3),
+            site(9, "TT", "T", 0.3),
+        ];
+        let out = records(bases, sites, 2, &[&[0], &[1], &[2], &[]]);
+        assert_eq!(
+            out,
+            [(
+                4,
+                "TT".into(),
+                "CT,T,TG".into(),
+                vec!["1|3".into(), "2|0".into()]
+            )]
+        );
+    }
+
+    /// Caso límite 16 con una cadena de cinco registros: en una repetición
+    /// de `CAG`, cinco copias llevan cada una un *indel* o un SNP sin alinear
+    /// (`3 C>CA`, `4 A>AG`, `5 G>GCA`, `6 C>A` y `7 AGCA>A`), que salen en
+    /// cinco loci sin bases compartidas. La deleción de la 7 se alinea sobre
+    /// el registro de la 6, y cada fusión se normaliza sobre el anterior: la
+    /// fusión se repite cuatro veces, hacia atrás, hasta la 3, y sale un solo
+    /// registro (comprobado a mano copia a copia). Muere si se funde una sola
+    /// vez, o menos de cuatro, y si un registro se escribe antes de saber que
+    /// ninguno de los que faltan puede llegar a él.
+    #[test]
+    fn a_chain_of_records_merges_backwards_until_none_overlaps() {
+        let bases = b"GCCAGCAGCAGCAGCG";
+        let sites = vec![
+            site(3, "C", "CA", 0.3),
+            site(4, "A", "AG", 0.3),
+            site(5, "G", "GCA", 0.3),
+            site(6, "C", "A", 0.3),
+            site(7, "AGCA", "A", 0.3),
+        ];
+        let out = records(bases, sites, 1, &[&[0], &[1], &[2], &[3], &[4], &[]]);
+        assert_eq!(
+            out,
+            [(
+                3,
+                "CAGC".into(),
+                "C,CAAGC,CAGA,CAGCAC,CAGGC".into(),
+                ["2", "5", "4", "3", "1", "0"].map(String::from).to_vec()
             )]
         );
     }

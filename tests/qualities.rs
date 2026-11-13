@@ -218,3 +218,170 @@ fn zero_spreads_give_the_fixed_curve_and_errors_off_keeps_the_variation() {
         );
     }
 }
+
+/// Todo lo que gasta azar en las lecturas: microsatélites con tartamudeo,
+/// PCR, quimeras, salto de índice y (si `contamination`) contaminación, con
+/// las calidades por omisión; `errors` se añade al final de `[reads]`.
+fn everything(contamination: bool, errors: bool) -> String {
+    let contamination = if contamination {
+        "[reads.contamination]\nmin = 0.02\nmax = 0.1\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"seed = "{SEED}"
+[reference]
+sequences = [{{ id = "chr1", length = 20000 }}, {{ id = "chr2", length = 4000 }}]
+[snvs]
+snps = 60
+indels = 10
+[[populations]]
+id = "P"
+size = 3
+frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
+[microsatellites]
+mean_steps = 2.0
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 1500
+mean_extra_copies = 4.0
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 1000
+mean_extra_copies = 3.0
+[reads]
+coverage = 12
+errors = {errors}
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+[reads.pcr]
+duplicate_fraction = 0.3
+cycles = 10
+efficiency = 0.9
+[reads.chimeras]
+rate = 0.05
+[reads.index_hopping]
+rate = 0.05
+{contamination}"#
+    )
+}
+
+/// `scenario.json` sin lo que depende de `errors`.
+fn without_errors(mut document: serde_json::Value) -> serde_json::Value {
+    document["parameters"]["reads"]
+        .as_object_mut()
+        .unwrap()
+        .remove("errors");
+    document["counts"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sequencing_errors");
+    for individual in document["individuals"].as_array_mut().unwrap() {
+        individual
+            .as_object_mut()
+            .unwrap()
+            .remove("sequencing_errors");
+    }
+    document
+}
+
+/// Compara las lecturas de dos salidas, fichero a fichero y registro a
+/// registro: mismos ficheros, nombres, longitudes y calidades, y bases
+/// distintas solo por sustitución (dos bases A, C, G o T distintas).
+/// Devuelve cuántas bases difieren.
+fn substitutions_between(with: &Path, without: &Path) -> u64 {
+    let files = |out: &Path| -> Vec<PathBuf> {
+        let mut names: Vec<PathBuf> = fs::read_dir(out.join("reads"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        names.sort();
+        names
+    };
+    let (a, b) = (files(with), files(without));
+    assert_eq!(
+        a.iter().map(|p| p.file_name()).collect::<Vec<_>>(),
+        b.iter().map(|p| p.file_name()).collect::<Vec<_>>()
+    );
+    let mut differences = 0;
+    for (a, b) in a.iter().zip(&b) {
+        let (a, b) = (read_gz(a), read_gz(b));
+        let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.chunks(4).zip(b.chunks(4)) {
+            assert_eq!(x[0], y[0], "nombre");
+            assert_eq!(x[3], y[3], "calidades de {}", x[0]);
+            assert_eq!(x[1].len(), y[1].len(), "longitud de {}", x[0]);
+            for (p, q) in x[1].bytes().zip(y[1].bytes()) {
+                if p != q {
+                    assert!(
+                        b"ACGT".contains(&p) && b"ACGT".contains(&q),
+                        "{} {p} {q}",
+                        x[0]
+                    );
+                    differences += 1;
+                }
+            }
+        }
+    }
+    differences
+}
+
+/// **Con y sin errores, las mismas lecturas salvo las bases cambiadas**
+/// (C-3 de la revisión de cierre; decisión del responsable del 13/11/2026):
+/// con las calidades por omisión, la base que sustituye un error sale de la
+/// misma palabra que decide el error, así que `errors = false` no mueve el
+/// sorteo. Con tartamudeo, PCR, quimeras, salto de índice y contaminación:
+/// mismos ficheros, nombres, longitudes y calidades; `scenario.json` igual
+/// salvo los errores (tartamudeo, duplicados, clonal, quimeras, salto y
+/// contaminación incluidos); y las secuencias difieren solo por
+/// sustitución. Sin contaminación (que deja una pareja en dos ficheros o en
+/// ninguno), las bases que difieren son exactamente `sequencing_errors`.
+/// Con la sustitución gastando otra palabra, como antes, las lecturas se
+/// separan desde el primer error y la prueba muere en el primer nombre.
+#[test]
+fn errors_off_gives_the_same_reads_but_the_changed_bases() {
+    let dir = workdir("qualities_errors_off_same_reads");
+    let run = |name: &str, contamination: bool, errors: bool| {
+        let path = dir.join(format!("{name}.toml"));
+        fs::write(&path, everything(contamination, errors)).unwrap();
+        let out = dir.join(name);
+        run_ok(&path, &out, 2);
+        out
+    };
+    for contamination in [true, false] {
+        let with = run(&format!("with_{contamination}"), contamination, true);
+        let without = run(&format!("without_{contamination}"), contamination, false);
+        let document = scenario_json(&with);
+        let counts = &document["counts"];
+        for key in [
+            "/stutter_events",
+            "/pcr_duplicates",
+            "/pcr/clonal_net_steps_written",
+            "/chimeras/chimeric_pairs",
+            "/index_hopping/hopped_pairs",
+            "/contamination/replaced_pairs",
+        ] {
+            if key.starts_with("/contamination") && !contamination {
+                assert!(counts.get("contamination").is_none());
+                continue;
+            }
+            assert!(
+                counts.pointer(key).and_then(serde_json::Value::as_u64) > Some(0),
+                "{key}: {counts}"
+            );
+        }
+        let errors = counts["sequencing_errors"].as_u64().unwrap();
+        assert!(errors > 300, "{errors}");
+        assert_eq!(
+            without_errors(document.clone()),
+            without_errors(scenario_json(&without))
+        );
+        let differences = substitutions_between(&with, &without);
+        if contamination {
+            assert!(differences > 300, "{differences}");
+        } else {
+            assert_eq!(differences, errors);
+        }
+    }
+}

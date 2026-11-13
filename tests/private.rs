@@ -148,7 +148,7 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     ("drawn", "reads/B_4_R1.fastq.gz", 0xf58f4dd42a944fd2),
     ("drawn", "reads/B_4_R2.fastq.gz", 0x2404de637ae2bfe4),
     ("drawn", "reference.fa", 0x4fb5ccffcd0ea6e7),
-    ("drawn", "scenario.json", 0x3d6c82cc724d7c69),
+    ("drawn", "scenario.json", 0x288f54ce80e53be2),
     ("drawn", "truth.vcf.gz", 0xf1c3540b25456958),
     ("drawn", "truth.vcf.gz.tbi", 0x9fcb3af4d6597469),
     ("duplications", "haplotypes/I1.fa", 0xf465586bb42650f2),
@@ -172,6 +172,12 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
 /// (las dos desviaciones en 0), que reproduce la salida de antes byte a
 /// byte, `scenario.json` incluido; las huellas congeladas siguen siendo las
 /// de la entrega 6b.
+///
+/// **Renovada al cerrar la función 1** (13/11/2026): con PCR,
+/// `scenario.json` gana `individuals[i].clonal_net_steps_written` (decisión
+/// del responsable); su huella es la nueva, comprobado que solo cambia esa
+/// clave frente al binario de `534c9e8`. Lo demás sigue siendo la huella de
+/// antes.
 #[test]
 fn without_the_new_options_the_output_is_that_of_entrega_6b() {
     let dir = workdir("entrega_6b_identity");

@@ -36,6 +36,7 @@
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use noodles_bgzf as bgzf;
 use rayon::prelude::*;
@@ -122,18 +123,49 @@ pub fn run(config: &Path, options: &RunOptions) -> Result<RunSummary, String> {
     run_scenario(&scenario, seed, options)
 }
 
-/// El directorio temporal de una salida: hermano del final y con un nombre
-/// que no puede confundirse con un escenario terminado.
+/// Sufijo del directorio temporal de `gps run`.
+pub const PARTIAL_SUFFIX: &str = ".gps-partial";
+
+/// El directorio temporal de una salida: hermano del final, con un nombre
+/// que no puede confundirse con un escenario terminado y **único por
+/// ejecución** (`<salida>.<proceso>-<instante>.gps-partial`). Dos `gps run`
+/// sobre la misma salida escriben cada uno en el suyo y ninguno toca el del
+/// otro (corrección de la revisión de cierre, 13/11/2026: con un nombre fijo,
+/// el segundo borraba el temporal del primero y escribía en él, y el primero
+/// dejaba como terminado un escenario con ficheros de los dos).
 fn partial_dir(output: &Path) -> Result<PathBuf, String> {
     let name = output
         .file_name()
         .ok_or_else(|| format!("la salida {} no tiene nombre", output.display()))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let mut partial = name.to_os_string();
-    partial.push(".gps-partial");
+    partial.push(format!(".{}-{nanos}{PARTIAL_SUFFIX}", std::process::id()));
     Ok(output.with_file_name(partial))
 }
 
+/// Los directorios antecesores de `output` que no existen, del más hondo al
+/// más alto: los que crea `gps run` y borra si falla.
+fn missing_parents(output: &Path) -> Vec<PathBuf> {
+    output
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| !dir.as_os_str().is_empty() && fs::symlink_metadata(dir).is_err())
+        .map(Path::to_path_buf)
+        .collect()
+}
+
 /// Ejecuta un escenario ya leído con una semilla dada.
+///
+/// Escribe en un temporal propio y solo al terminar lo renombra a la salida.
+/// Si la salida apareció mientras tanto (otro `gps run`, o el usuario), no
+/// la toca y falla: un escenario a medias o mezclado nunca queda con el
+/// nombre de uno terminado (F1-LOT-01). Entre la comprobación y el renombrado
+/// queda una ventana mínima en la que solo un directorio **vacío** podría ser
+/// sustituido (en Linux, renombrar sobre uno que no está vacío falla), así
+/// que nada se mezcla. Si falla, borra el temporal y los directorios padres
+/// que creó, si siguen vacíos.
 pub fn run_scenario(
     scenario: &Scenario,
     seed: RootSeed,
@@ -145,27 +177,48 @@ pub fn run_scenario(
             options.output.display()
         ));
     }
-    let partial = partial_dir(&options.output)?;
-    if partial.exists() {
-        fs::remove_dir_all(&partial).map_err(io_error("no se puede borrar", &partial))?;
-    }
-    fs::create_dir_all(&partial).map_err(io_error("no se puede crear", &partial))?;
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(options.threads.max(1))
         .build()
         .map_err(|e| format!("no se pueden crear los hilos: {e}"))?;
-    let result = pool.install(|| produce(scenario, seed, &partial));
-    match result {
-        Ok(summary) => {
-            fs::rename(&partial, &options.output)
-                .map_err(io_error("no se puede renombrar a", &options.output))?;
-            Ok(summary)
+    let partial = partial_dir(&options.output)?;
+    let parents = missing_parents(&partial);
+    let clean = || {
+        let _ = fs::remove_dir_all(&partial);
+        for dir in &parents {
+            let _ = fs::remove_dir(dir);
         }
-        Err(error) => {
-            let _ = fs::remove_dir_all(&partial);
-            Err(error)
+    };
+    let result = (|| {
+        if let Some(parent) = parents.first() {
+            fs::create_dir_all(parent).map_err(io_error("no se puede crear", parent))?;
         }
+        fs::create_dir(&partial).map_err(io_error("no se puede crear", &partial))?;
+        let summary = pool.install(|| produce(scenario, seed, &partial))?;
+        let appeared = || fs::symlink_metadata(&options.output).is_ok();
+        let refuse = || {
+            format!(
+                "la salida {} apareció mientras se trabajaba (¿otro gps run con la misma \
+                 --output?); no se sobrescribe y este escenario se descarta",
+                options.output.display()
+            )
+        };
+        if appeared() {
+            return Err(refuse());
+        }
+        fs::rename(&partial, &options.output).map_err(|e| {
+            if appeared() {
+                refuse()
+            } else {
+                format!("no se puede renombrar a {}: {e}", options.output.display())
+            }
+        })?;
+        Ok(summary)
+    })();
+    if result.is_err() {
+        clean();
     }
+    result
 }
 
 fn load_reference(scenario: &Scenario, seed: RootSeed) -> Result<Reference, String> {
@@ -309,7 +362,7 @@ fn load_matrix(
                 .map(|p| (p.id.clone(), p.spectrum.clone().expect("checked by config")))
                 .collect(),
             tracts: tracts.iter().map(|t| (t.seq, t.start, t.end)).collect(),
-            occupied: occupied_spans(&supplied_matrix, tracts),
+            occupied: occupied_spans(&supplied_matrix, tracts, reference),
         };
         let (sites, report) = matrix::generate(&config, reference, seed)?;
         generation = json!({
@@ -345,9 +398,16 @@ fn file_label(path: &Path) -> String {
 /// suministrado y, si lo fijado por copia (formas 2 y 3) llega a un
 /// microsatélite o a la base de cada lado, el tracto con esas dos bases, para
 /// que tome sus alelos solo de las copias (si le cayera además un sitio
-/// sorteado, se retiraría).
-fn occupied_spans(supplied: &Matrix, tracts: &[Tract]) -> Vec<(usize, usize, usize)> {
-    let spans = supplied.spans();
+/// sorteado, se retiraría). Cada tramo suministrado empieza donde lo empieza
+/// la verdad ([`structural::locus_spans`]): un genotipo sin normalizar se
+/// escribe alineado a la izquierda, y lo generado que cayera en ese hueco
+/// saldría fundido con él en un registro, o pisaría el ya escrito.
+fn occupied_spans(
+    supplied: &Matrix,
+    tracts: &[Tract],
+    reference: &Reference,
+) -> Vec<(usize, usize, usize)> {
+    let spans = structural::locus_spans(supplied, reference);
     let fixed: Vec<(usize, usize, usize)> = spans
         .iter()
         .zip(&supplied.loci)
@@ -410,12 +470,53 @@ struct Prepared {
     runs: Vec<Runs>,
 }
 
+/// Por encima de esta longitud total de la referencia (10 Mb), `gps run`
+/// avisa y simula igual (decisión del responsable, 13/11/2026; F1-REF-01).
+const WARN_REFERENCE_LENGTH: u64 = 10_000_000;
+/// Por encima de estos individuos, sumadas las poblaciones, `gps run` avisa
+/// y simula igual (decisión del responsable, 13/11/2026; F1-IND-01).
+const WARN_INDIVIDUALS: usize = 1_000;
+
+/// Los avisos de tamaño grande: el tiempo y el disco crecen en proporción a
+/// la longitud y a los individuos. Las cifras son las medidas el 13/11/2026
+/// con 8 hilos y lecturas a 30×. No cambian ningún byte de la salida.
+fn size_warnings(reference_length: u64, individuals: usize) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if reference_length > WARN_REFERENCE_LENGTH {
+        warnings.push(format!(
+            "la referencia suma {reference_length} bases, más que el umbral de \
+             {WARN_REFERENCE_LENGTH} (10 Mb); se simula igual, pero el tiempo y el disco \
+             crecen en proporción a la longitud (con 8 hilos, lecturas a 30× y 100 \
+             individuos: 1 Mb, 24 s y 2,2 GB; 10 Mb, 3 min 54 s y 22 GB; la memoria \
+             apenas crece)"
+        ));
+    }
+    if individuals > WARN_INDIVIDUALS {
+        warnings.push(format!(
+            "el escenario tiene {individuals} individuos, más que el umbral de \
+             {WARN_INDIVIDUALS}; se simula igual, pero el tiempo y el disco crecen en \
+             proporción a los individuos (con 8 hilos, lecturas a 30× y 1 Mb: 100, 24 s \
+             y 2,2 GB; 1000, 3 min 55 s y 22 GB; 10 000, unos 70 min y 220 GB; la \
+             memoria apenas crece)"
+        ));
+    }
+    warnings
+}
+
 /// Referencia, plantado, detección, matriz y clasificación; después, las
 /// variantes privadas, que no pisan nada de lo anterior y entran en la
 /// matriz antes de los estructurales para que estos las vean; la F de cada
 /// individuo y sus tramos de homocigosis.
 fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
     let mut reference = load_reference(scenario, seed)?;
+    let length = reference
+        .sequences
+        .iter()
+        .map(|sequence| sequence.bases.len() as u64)
+        .sum();
+    for warning in size_warnings(length, scenario.individuals().len()) {
+        eprintln!("gps: aviso: {warning}");
+    }
     let microsatellites = scenario.microsatellites.as_ref();
     let planted = match microsatellites {
         Some(config) if !config.planted.is_empty() => {
@@ -570,14 +671,6 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         if scenario.haplotypes {
             fs::create_dir(dir.join("haplotypes")).map_err(io_error("no se puede crear", dir))?;
         }
-        if let Some(reads) = &scenario.reads {
-            zero_coverage = reference
-                .sequences
-                .iter()
-                .filter(|sequence| sequence.bases.len() < reads.profile.insert.min)
-                .map(|sequence| sequence.id.clone())
-                .collect();
-        }
         let exchange = scenario.reads.as_ref().and_then(|reads| {
             Exchange::new(
                 seed,
@@ -604,6 +697,9 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
                 )
             })
             .collect::<Result<_, _>>()?;
+        if scenario.reads.is_some() {
+            zero_coverage = zero_coverage_sequences(reference, ploidy, &outputs);
+        }
         let mut outboxes = Vec::new();
         for (count, (stats, sent)) in counts.iter_mut().zip(outputs) {
             count.reads = stats;
@@ -646,6 +742,38 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         records: truth.records,
         read_pairs,
     })
+}
+
+/// **Las secuencias de cobertura cero** (caso límite 40): aquellas de las
+/// que no salió ninguna pareja sorteada en ningún individuo. Se decide por
+/// lo realizado y no por la longitud de la referencia, porque las lecturas
+/// se sortean sobre cada haplotipo, que los *indels* y los estructurales
+/// alargan o acortan: una copia puede alcanzar el inserto mínimo aunque la
+/// referencia no llegue, y al revés. Las plantillas de un individuo van por
+/// copia y, dentro, por secuencia (como en [`individual_outputs`]).
+fn zero_coverage_sequences<T>(
+    reference: &Reference,
+    ploidy: usize,
+    outputs: &[(ReadStats, T)],
+) -> Vec<String> {
+    let sequences = reference.sequences.len();
+    let mut read = vec![false; sequences];
+    for (stats, _) in outputs {
+        debug_assert!(
+            stats.pairs_by_template.is_empty()
+                || stats.pairs_by_template.len() == ploidy * sequences
+        );
+        for (template, pairs) in stats.pairs_by_template.iter().enumerate() {
+            read[template % sequences] |= *pairs > 0;
+        }
+    }
+    reference
+        .sequences
+        .iter()
+        .zip(read)
+        .filter(|(_, read)| !read)
+        .map(|(sequence, _)| sequence.id.clone())
+        .collect()
 }
 
 /// Lo que comparten la verdad y las salidas por individuo.
@@ -1317,6 +1445,10 @@ fn individual_outputs(
             )
         })
         .collect();
+    // El número de parejas sale de la longitud de la **referencia** de las
+    // secuencias que alcanzan el inserto mínimo, no de la de cada copia: es
+    // el mismo para todos los individuos. Lo que se publica como cobertura
+    // cero se decide aparte, por lo realizado (`zero_coverage_sequences`).
     let haploid_length: u64 = reference
         .sequences
         .iter()
@@ -1538,6 +1670,17 @@ fn scenario_document(
             "stutter_events": c.reads.stutter.applied,
         })).collect::<Vec<_>>(),
     });
+    // El tartamudeo clonal de cada individuo, solo con PCR; la suma es
+    // `counts.pcr.clonal_net_steps_written` (decisión del responsable del
+    // 13/11/2026).
+    if scenario.reads.as_ref().is_some_and(|r| r.pcr.is_some()) {
+        let entries = document["individuals"]
+            .as_array_mut()
+            .expect("individuals is an array");
+        for (entry, c) in entries.iter_mut().zip(counts) {
+            entry["clonal_net_steps_written"] = json!(c.reads.stutter.inherited_applied);
+        }
+    }
     // Lo de la entrega 7, solo si se pide: sin ello, el documento es el de
     // antes byte a byte.
     let ploidy = usize::from(scenario.ploidy);

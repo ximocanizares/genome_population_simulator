@@ -10,7 +10,7 @@
 # Cada escenario queda en lote/<scenario_id>, con su semilla derivada de
 # --seed y de su scenario_id (la seed de una plantilla no cuenta), y el
 # resumen en lote/batch.tsv. Con lecturas, cada escenario de este ejemplo
-# ocupa de 23 MB (10×) a 64 MB (30×); --no-reads las omite y --after permite
+# ocupa de 38 MB (10×) a 108 MB (30×); --no-reads las omite y --after permite
 # comprimir o borrar al terminar cada uno.
 #
 # El escenario: el R0 del banco de medidas (100 kb, 50 individuos,

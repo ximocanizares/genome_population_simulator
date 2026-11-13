@@ -116,7 +116,7 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     ("reads/B_3_R1.fastq.gz", 0xb749_1271_fa02_df72),
     ("reads/B_3_R2.fastq.gz", 0x4763_39c1_10fd_1ee0),
     ("reference.fa", 0x8336_4202_ce1b_f36d),
-    ("scenario.json", 0x10bd_2a42_bbeb_25d5),
+    ("scenario.json", 0xf821_781e_cd62_fbc3),
     ("truth.vcf.gz", 0x4e01_10be_d169_c24c),
     ("truth.vcf.gz.tbi", 0x5bfc_f9fe_f57d_00fa),
 ];
@@ -152,6 +152,12 @@ fn digests(out: &Path) -> Vec<(String, u64)> {
 /// las calidades por omisión, que cambian los FASTQ a propósito, la tasa 0
 /// debe dar los mismos bytes que sin la sección, y todo lo que no son
 /// lecturas ni `scenario.json` sigue teniendo la huella de la entrega 7.
+///
+/// **Renovada al cerrar la función 1** (13/11/2026): con PCR,
+/// `scenario.json` gana `individuals[i].clonal_net_steps_written` (decisión
+/// del responsable); su huella es la nueva, comprobado que solo cambia esa
+/// clave frente al binario de `534c9e8`. Lo demás sigue siendo la huella de
+/// antes.
 #[test]
 fn without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7() {
     let dir = workdir("chimeras_identity");

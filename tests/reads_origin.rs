@@ -145,3 +145,92 @@ fn reads_are_exact_haplotype_slices_and_cross_deletions_and_insertions() {
     );
     assert_eq!(scenario["counts"]["sequencing_errors"], 0);
 }
+
+/// **Caso límite 40, por lo realizado.** `zero_coverage_sequences` lista las
+/// secuencias de las que no salió ninguna pareja, y no las que miden menos
+/// que el inserto mínimo en la referencia: las lecturas se sortean sobre
+/// cada haplotipo, y los *indels* lo alargan o lo acortan. Dos escenarios,
+/// los del revisor de cierre, con una secuencia `corta` a pocas bases del
+/// inserto mínimo (250): con 249 pb e inserciones, alguna copia lo alcanza y
+/// da lecturas; con 251 pb y deleciones, ninguna copia llega y no da
+/// ninguna. La prueba exige las dos condiciones de partida (que la
+/// referencia y las copias queden a lados distintos del mínimo, y que haya o
+/// no lecturas de `corta`), así que muere si la lista vuelve a decidirse
+/// con la longitud de la referencia: en el primero diría `["corta"]` y en el
+/// segundo `[]`.
+#[test]
+fn zero_coverage_follows_the_pairs_that_came_out_and_not_the_reference_length() {
+    let dir = workdir("zero_coverage_realized");
+    for (case, length, insertions, seed, expect_reads) in [
+        ("grows", 249, "1.0", "b003", true),
+        ("shrinks", 251, "0.0", "b004", false),
+    ] {
+        let config = dir.join(format!("{case}.toml"));
+        fs::write(
+            &config,
+            format!(
+                r#"
+                seed = "5eed00000000000000000000000000000000000000000000000000000000{seed}"
+                ploidy = 2
+                [reference]
+                sequences = [{{ id = "chr1", length = 20000 }}, {{ id = "corta", length = {length} }}]
+                [snvs]
+                indels = 600
+                insertion_fraction = {insertions}
+                [[populations]]
+                id = "P1"
+                size = 4
+                frequencies = {{ model = "uniform", min = 0.3, max = 0.9 }}
+                [reads]
+                coverage = 200
+                errors = false
+                insert_mean = 250.0
+                [output]
+                haplotypes = true
+                "#
+            ),
+        )
+        .unwrap();
+        let out = dir.join(case);
+        run_ok(&config, &out, 4);
+        let reference = fasta_records(&fs::read_to_string(out.join("reference.fa")).unwrap());
+        assert_eq!(reference["corta"].concat().len(), length, "{case}");
+        let mut copy_lengths = Vec::new();
+        let mut named = std::collections::BTreeSet::new();
+        for individual in ["P1_1", "P1_2", "P1_3", "P1_4"] {
+            let haplotypes = fasta_records(
+                &fs::read_to_string(out.join("haplotypes").join(format!("{individual}.fa")))
+                    .unwrap(),
+            );
+            for copy in 1..=2 {
+                copy_lengths.push(
+                    haplotypes[&format!("{individual}#{copy}#corta")]
+                        .concat()
+                        .len(),
+                );
+            }
+            let text = read_gz(&out.join("reads").join(format!("{individual}_R1.fastq.gz")));
+            for header in text.lines().step_by(4) {
+                named.insert(header.split(':').nth(2).unwrap().to_owned());
+            }
+        }
+        let reached = copy_lengths.iter().any(|l| *l >= 250);
+        assert_eq!(
+            reached, expect_reads,
+            "{case}: copies of corta {copy_lengths:?}"
+        );
+        assert_eq!(named.contains("corta"), expect_reads, "{case}");
+        assert!(named.contains("chr1"), "{case}");
+        let expected: Vec<&str> = ["chr1", "corta"]
+            .into_iter()
+            .filter(|id| !named.contains(*id))
+            .collect();
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        assert_eq!(
+            scenario["counts"]["zero_coverage_sequences"],
+            serde_json::json!(expected),
+            "{case}"
+        );
+    }
+}

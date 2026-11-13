@@ -71,7 +71,8 @@ Salida de un escenario:
                                de anclaje y el tracto entero, sin recortar, y
                                RN, RUS, RUL, RUC y RB por alelo; con
                                [structural], cada estructural en su registro
-                               (SVTYPE, SVLEN; CN en las duplicaciones), con
+                               (SVTYPE, SVLEN; CN en las duplicaciones; ORIGIN,
+                               la región copiada, en las dispersas), con
                                la secuencia hasta 1000 pb y simbólico (<DEL>,
                                <INS>, <DUP:TANDEM>, <INV>, con END) por encima,
                                y el alelo * en la copia cuya deleción borró la
@@ -97,8 +98,8 @@ Tartamudeo: sin [reads.stutter] no hay tartamudeo de ninguna clase, tampoco
 con [reads.pcr]; con los dos, el de base y el clonal heredado en la familia.
 En scenario.json, counts.pcr.clonal_lineage_slips cuenta los resbalones de la
 genealogía (por copia, ciclo y tracto, se escriban o no) y
-clonal_net_steps_written los pasos netos escritos (por pareja y tracto): no
-son comparables.
+clonal_net_steps_written los pasos netos escritos (por pareja y tracto; el de
+cada individuo, en individuals): no son comparables.
 
 Guía de uso, con la referencia de todas las claves de la configuración:
 uso/GUIA.md en el repositorio.

@@ -54,6 +54,7 @@
 | # | Caso | Fuente |
 |---|---|---|
 | 22 | Tracto pegado a una N o al principio de la secuencia: sin base de anclaje; `bcftools norm` ancla en la N sin quejarse, así que la puerta externa no lo ve | M:527 (DP-SSR-08); M:3980 |
+| 22b | **N dentro de una repetición** (`(CA)×9 C N (CA)×9`, en un FASTA propio): salía un solo microsatélite con la N en `REF` y en cada `ALT`, y la verdad no se podía releer como genotipos. Desde el 13/11/2026 la N corta la repetición y cada lado se juzga por su cuenta (decisión del responsable) | Revisión de cierre, hallazgo M1 |
 | 23 | **Indel que toca un microsatélite**: alinear a la izquierda saca el *indel* del tracto (`G(CA)12T`: quitar una `CA` da `11 GCA>G`); «tocar» se define por bases, no por posición | I:836 (DP-IND-15); E:2601 (REQ-IND-70) |
 | 24 | Deleción anclada en la última base de un tracto: no lo toca, pero se rechazaba el escenario entero | I:1551 |
 | 25 | Deleción que borra el tracto entero: abortaba con un tracto vacío; ahora «no cabe» | I:1774; T:3254 |
@@ -177,6 +178,14 @@ Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`.
 | 96 | Una curva cuyo error queda fuera del alcance de los niveles (calidad 2 o menos, 41 o más): la corrección del error medio se queda en un extremo, sin pánico ni bucle | E8b | F1-LEC-02 |
 | 97 | Con las dos desviaciones en 0, la salida es la de antes de E8b byte a byte: sin niveles, sin corrección, sin azar y sin claves nuevas | E8b | F1-LEC-02 |
 | 98 | Con `quality_base_sd = 0` y `quality_read_sd > 0`, el desplazamiento de la base es de dos valores y el error medio sigue siendo el de la curva | E8b | F1-LEC-02 |
+| 99 | La base que sustituye un error sale por igual entre las otras tres, con las calidades variables (de la misma palabra que decide el error) y con la curva fija (*añadido en la revisión de cierre, 13/11/2026*) | Cierre | F1-LEC-02, punto 9 |
+
+## Tamaño del escenario (pruebas en la revisión de cierre; decisiones del responsable del 13/11/2026)
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 100 | Una referencia de más de 10 Mb (sumadas sus secuencias) o más de 1000 individuos (sumadas las poblaciones) avisan en `stderr` con el valor y el umbral y se simula igual, sin cambiar ningún fichero; exactamente en el umbral (R2) no hay aviso; en el lote, el aviso sale por el `stderr` del lote con el id del escenario, una vez, sin hacer fallar la fila ni repetirse al reanudar | Cierre | F1-REF-01; F1-IND-01 |
+| 101 | El inserto máximo de las lecturas es 1000 pb, el límite de la tecnología que simula el perfil: 1000 se acepta y 1001 se rechaza con un error de configuración | Cierre | F1-LEC-01 |
 
 ## Dónde está la prueba de cada caso de la entrega 2
 
@@ -188,6 +197,7 @@ la variante defectuosa en una copia aislada (informe de la entrega).
 | # | Prueba |
 |---|---|
 | 22 | `detection::a_tract_without_an_acgt_base_on_each_side_is_not_detected`; de punta a punta, `tests/external_gate.rs::hand_written_microsatellite_cases_pass_the_external_gate` (el `A×12` tras la N no es locus) |
+| 22b | `detection::an_n_inside_a_repeat_cuts_it_and_each_side_is_judged_alone` y, para la posición de los tractos que quedan detrás de una N, `detection::tracts_after_an_n_keep_their_position_in_the_sequence`; de punta a punta, la ida y vuelta, `tests/supplied.rs::an_n_inside_a_repeat_keeps_the_truth_readable_as_genotypes` (revisión de cierre) |
 | 23 | `microsatellite::a_deletion_anchored_before_the_tract_touches_it_by_its_bases` |
 | 24 | `microsatellite::a_deletion_anchored_on_the_last_tract_base_does_not_touch_it`; de punta a punta, `hand_written_microsatellite_cases_pass_the_external_gate` (sale fundida con el tracto) |
 | 25 | `microsatellite::deleting_the_whole_tract_or_crossing_a_border_retires_it` (borde derecho); `microsatellite::a_composite_locus_with_a_site_outside_or_a_deletion_crossing_the_left_border_retires` (borde izquierdo y locus con un sitio fuera) |
@@ -203,7 +213,7 @@ la variante defectuosa en una copia aislada (informe de la entrega).
 | 35 | `microsatellite::a_lineage_stops_at_the_border_and_does_not_bounce`; con interrupciones (entrega 2b), `microsatellite::the_slippage_border_is_the_run_below_and_the_tract_above` (el suelo es la tirada pura más larga con una unidad; el tope, el tracto) |
 | 36 | `microsatellite::inbreeding_lowers_microsatellite_heterozygosity`; de punta a punta, por población, `tests/microsatellites.rs::microsatellite_parameters_reach_the_alleles_by_population` |
 | 37 | `rng::ptrs_negative_candidate_is_rejected_and_retried_instead_of_failing` (de la entrega 1; el deslizamiento usa ese mismo Poisson) |
-| 38 | `microsatellite::adding_a_microsatellite_before_does_not_change_the_others`; de punta a punta, `tests/microsatellites.rs::adding_a_microsatellite_before_does_not_change_the_others`; el plantado, `planting::planting_randomness_is_per_window` |
+| 38 | `microsatellite::adding_a_microsatellite_before_does_not_change_the_others`; de punta a punta, `tests/microsatellites.rs::adding_a_microsatellite_before_does_not_change_the_others`; el plantado, `planting::planting_randomness_is_per_window`. La otra mitad, que el azar dependa de la identidad del locus (revisión de cierre): `microsatellite::two_identical_tracts_draw_their_own_fan` (abanico) y `microsatellite::two_microsatellites_with_the_same_weights_draw_independent_genotypes` (genotipos) |
 | 38b | `tests/external_gate.rs`: en `gate`, la comprobación sustituta y la de cada registro de microsatélite (`check_repeat_records`: ancla y tracto entero, `RB` y `RUC`); `the_gate_rejects_trimmed_microsatellite_records` comprueba que la puerta rechaza una verdad recortada; `planted_microsatellites_pass_the_external_gate` y `hand_written_microsatellite_cases_pass_the_external_gate` exigen que `norm` recorte de verdad |
 | 43 | `reads::both_mates_show_the_same_stuttered_units`; `stutter::a_molecule_with_part_of_a_tract_stutters_on_the_part_it_holds`; `stutter::unviable_steps_are_excluded_without_spending_randomness`; `stutter::unviable_steps_are_excluded_inside_a_molecule` |
 | 44 | `stutter::the_rate_uses_the_longest_run_and_does_not_extrapolate`; `stutter::the_molecule_stutters_with_its_longest_run` |
@@ -361,7 +371,7 @@ divergencia y dos simbólicas, en `tests/common/mod.rs::with_divergence`.
 | 61 | `tests/structural.rs::an_inverted_duplication_tract_stutters_with_the_complemented_motif`; el tracto copiado por una dispersa también tartamudea, `tests/structural.rs::a_dispersed_duplication_tract_stutters_in_the_reads` |
 | 62 | `structural::dispersed_and_inverted_duplications_fit_only_where_they_can` y `structural::the_list_reads_the_origin_and_the_orientation`; con el fichero y la línea, `tests/structural.rs::new_list_column_errors_name_the_file_and_line_and_leave_no_output` |
 | 63 | `structural::dispersed_and_inverted_duplications_fit_only_where_they_can`; de punta a punta, `symbolic_dispersed_inverted_and_diverged_duplications_pass_the_own_check` (lo encontró) |
-| 64 | `tests/external_gate.rs::an_insertion_before_an_inverted_origin_is_not_copied` |
+| 64 | `tests/external_gate.rs::an_insertion_before_an_inverted_origin_is_not_copied`; la otra mitad de la regla (una inserción anclada en la última base del cuerpo tampoco se copia), `tests/external_gate.rs::an_insertion_on_the_last_body_base_is_not_copied` (revisión de cierre) |
 | 65 | `vcf::tests::a_fused_record_trimmed_past_a_structural_anchor_gives_no_star`, `vcf::tests::a_star_where_the_written_record_deletes_the_position` y `vcf::tests::surely_lost_bases_are_those_every_placement_deletes`; un microsatélite contraído sigue sin dar `*`, `vcf::tests::a_contracted_microsatellite_gives_no_star`; de punta a punta, la reproducción de la revisión, `tests/external_gate.rs::a_star_follows_the_written_record_not_the_supplied_site`; la regla en la comprobación propia, `tests/external_gate.rs::the_own_check_judges_stars_against_small_deletions` |
 
 Requisitos propios de la entrega 6b: identidad byte a byte con la entrega 6
@@ -512,3 +522,51 @@ lector de las pruebas dan lo mismo), la prueba del caso 94.
 | 96 | `reads::a_curve_beyond_the_reach_of_the_levels_stays_at_the_end_of_the_correction` (curvas 0 y 45: corrección en −60 y 60, solo nivel 2 y solo nivel 41) |
 | 97 | Las cuatro pruebas de identidad con huellas de entregas anteriores, ejecutadas con las dos desviaciones en 0: `tests/chimeras.rs::without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7`, `tests/hopping_contamination.rs::without_hopping_or_contamination_or_at_zero_the_output_is_that_of_entrega_7b`, `tests/private.rs::without_the_new_options_the_output_is_that_of_entrega_6b` y `tests/structural.rs::without_the_new_duplications_the_output_is_that_of_entrega_6`; y `tests/qualities.rs::zero_spreads_give_the_fixed_curve_and_errors_off_keeps_the_variation` (una sola cadena por compañera, la curva, y sin clave en `scenario.json`) |
 | 98 | `reads::the_expected_error_of_each_curve_value_is_that_of_the_curve` (dispersión 2 por lectura y 0 por base, entre otras) |
+| 99 | `reads::a_substituted_base_is_uniform_among_the_other_three` (curva de calidad 3, unos 40 000 errores por base original en cada camino; cada sustituta a menos de 5 desviaciones de 1/3). Mata que el error ponga siempre la misma base (en los dos caminos), que use solo dos (`h mod 2`) y que reparta 1/4, 1/4 y 1/2 |
+
+## Dónde está la prueba de cada caso del tamaño del escenario
+
+| # | Prueba |
+|---|---|
+| 100 | `tests/cli.rs::a_reference_over_ten_megabases_warns_and_runs_anyway` (6 Mb y 4 Mb más una base), `tests/cli.rs::more_than_a_thousand_individuals_warn_and_run_anyway` (600 y 401), `tests/cli.rs::exactly_at_both_thresholds_there_is_no_warning` (10 Mb y 1000 individuos exactos, `stderr` vacío) y `tests/cli.rs::a_size_warning_does_not_fail_a_batch_row` (filas de 1001 y 3 individuos; relanzado, sin aviso). Matan: sin aviso, ≥ en vez de > en cada umbral, umbral de la referencia en 10^6, 10^8 o 10^7 + 1, de individuos en 100 o 10 000, contar solo la primera secuencia o población, el aviso como error, por `stdout` o en un fichero, y en el lote sin reenvío, sin id, duplicado o con aviso de la fila pequeña |
+| 101 | `config::tests::the_reads_section_is_validated` (`insert_max = 1001` rechazado, `insert_max = 1000` aceptado). Mata el tope en 999, 1001 y 10 000 |
+
+## Revisión de cierre: estructurales y verdad
+
+Correcciones tras la revisión de cierre de la función 1 (13 de noviembre de
+2026), área de estructurales y verdad:
+
+- **Caso 16, fusión repetida**: un registro que al normalizarse pisa al
+  anterior se funde con él, y se repite hacia atrás hasta que ninguno pise a
+  otro; un registro no se escribe hasta que ninguno de los que faltan puede
+  llegar a él. `vcf::tests::a_record_merged_onto_its_neighbour_merges_again_with_the_one_before`
+  (la reproducción de la revisión, dos fusiones),
+  `vcf::tests::a_chain_of_records_merges_backwards_until_none_overlaps`
+  (cinco registros, cuatro fusiones) y, frente a `bcftools`, con las dos y
+  el escenario del juez adversario reducido,
+  `tests/external_gate.rs::unnormalized_supplied_chains_merge_backwards_and_pass_the_gate`.
+- **F1-EST-06, `CN` en la clave de fusión**: dos duplicaciones simbólicas
+  iguales salvo en el número de copias no se funden,
+  `structural::symbolic_duplications_of_different_copy_number_are_not_fused`.
+
+## Revisión de cierre: variantes pequeñas y microsatélites
+
+Correcciones tras la revisión de cierre de la función 1 (13 de noviembre de
+2026), área de variantes pequeñas y microsatélites:
+
+- **Caso 22b, N dentro de una repetición** (decisión del responsable del
+  13/11/2026): ver su fila en la tabla de la entrega 2.
+- **F1-SNV-09 con genotipos sin normalizar**: lo generado evita el tramo de
+  un genotipo suministrado desde donde lo empieza la verdad (alineado a la
+  izquierda), no solo sus bases tal como vienen escritas; si no, el registro
+  del usuario salía fundido con lo generado.
+  `tests/supplied.rs::generated_sites_stay_out_of_the_normalized_span_of_unnormalized_genotypes`.
+- **Caso 38, la identidad del locus**: ver su fila en la tabla de la
+  entrega 2.
+- **Caso 7, transitividad**: el fin del locus compuesto es el máximo de los
+  de sus sitios; `matrix::composite_loci_are_transitive_and_adjacency_does_not_join`
+  lleva ahora el trío `ACGTACG>A`, `C>T` dentro y `C>G` que solo toca al
+  primero.
+- **Caso 9, el mensaje**: en la matriz generada, el rechazo por más de 255
+  alelos alternativos dice qué bajar;
+  `matrix::composite_locus_bounds_are_enforced`.
