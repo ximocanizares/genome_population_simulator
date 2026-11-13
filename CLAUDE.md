@@ -39,7 +39,9 @@ doble que Opus 5** —10 $/50 $ por millón de tokens frente a 5 $/25 $—, así
 no es una mejora gratuita: se justifica por un fracaso concreto de Opus, no por
 precaución. Particularidades: el pensamiento está siempre activo y la
 profundidad se controla con el esfuerzo; el uso forzado de herramientas
-(`tool_choice` `any`/`tool`) devuelve error.
+(`tool_choice` `any`/`tool`) devuelve error. **Excepción decidida por el
+responsable el 13/11/2026:** los revisores de la revisión de cierre de la
+función 1 (entrega 8) son Fable en esfuerzo alto.
 
 `xhigh`, `max` o equivalentes solo si el usuario lo pide o si una evaluación
 reproducible demuestra que hacen falta. No se eleva por precaución genérica.

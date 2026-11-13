@@ -966,8 +966,14 @@ microsatélites, los que detectó sobre el FASTA de la medida.
   reescritura se para y se reconsidera (decisión D15).
 - **F1-RAP-05 (E1).** Desde la 1, cada entrega añade las filas de R0, R1 y R2
   a `benchmarks/funcion-1/resultados.tsv`.
-- **F1-RAP-06 (E8).** Una prueba de integración continua sobre un R0 reducido
-  falla si el tiempo pasa del doble del objetivo escalado.
+- **F1-RAP-06 (E8).** Una prueba de integración continua sobre **R0 y R2
+  enteros**, con 1 hilo, falla si el **tiempo de CPU** pasa del doble del
+  objetivo de 1 núcleo (R0, 20 s; R2, 120 s) o si la **memoria máxima** pasa
+  del objetivo (R0, 100 MB; R2, 1 GB). *Enmendado por el responsable el
+  13/11/2026* (planteamiento de la entrega 8, E8-4): antes decía «un R0
+  reducido, el doble del objetivo escalado»; el R0 reducido tarda 0,12 s,
+  lo dominan el arranque y el disco, no ejercita el coste por variantes y
+  «escalado» no estaba definido.
 
 ## 12. Decisiones técnicas que se conservan
 

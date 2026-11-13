@@ -749,7 +749,7 @@ Todas cerradas. Donde el responsable se aparta de la recomendación, se dice.
 | D8. Lote | (a) Orden `batch` en el binario, con plantilla y tabla. |
 | D9. Lecturas | (b) Origen verdadero en el nombre desde la entrega 1; (c) BAM colocado sin mapeador como primera ampliación tras la función 1. |
 | D10. Marimo | (a) Fuera de la función 1, congelada. |
-| D11. Dónde vive el código | **Distinta de la recomendada**: sin convivencia. El código viejo queda congelado en la etiqueta `v0.2.0-alfa-f5`; el nuevo ocupa su sitio en la rama `funcion-1`, que se fusiona con `desarrollo` si la entrega 1 cumple el criterio de parada. Lo trasplantado se recupera desde la etiqueta. |
+| D11. Dónde vive el código | **Distinta de la recomendada**: sin convivencia. El código viejo queda congelado en la etiqueta `v0.2.0-alfa-f5`; el nuevo ocupa su sitio en la rama `funcion-1`, que se fusiona con `desarrollo` si la entrega 1 cumple el criterio de parada. Lo trasplantado se recupera desde la etiqueta. *Enmienda del responsable del 13/11/2026:* el criterio se cumplió en la entrega 1, pero `desarrollo` queda congelada con el código viejo; al cerrar la función 1 se **avanza `main`** hasta `funcion-1`, sin commit de fusión (planteamiento de la entrega 8, E8-10). |
 | D12. Semillas | (a) Semilla raíz y subsemillas por ámbito, sin catálogos congelados. |
 | D13. Especificación | (a) Especificación nueva y corta; la actual, las decisiones técnicas y el registro de deudas pasan a archivo. |
 | D14. Trabajo parado | (b) Hecho: commit `1dd3eaf`, parcial y no conectado, antes de la etiqueta. El plantado **no tiene pruebas propias**, al contrario de lo que decía esta propuesta. |
