@@ -42,7 +42,10 @@ if [[ $program == viejo ]]; then
   commit=$(git -C "$here" rev-parse --short 'v0.2.0-alfa-f5^{commit}' 2>/dev/null || echo desconocido)
 else
   commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo desconocido)
-  if [[ $commit != desconocido && -n $(git -C "$here" status --porcelain 2>/dev/null) ]]; then
+  # «+cambios» solo por ficheros con seguimiento que no sean este registro:
+  # anotar una fila no ensucia la siguiente, y una carpeta sin seguimiento
+  # (la del editor, por ejemplo) no cambia el binario.
+  if [[ $commit != desconocido && -n $(git -C "$here" status --porcelain --untracked-files=no -- "$(git -C "$here" rev-parse --show-toplevel)" ":(exclude,top)benchmarks/funcion-1/resultados.tsv" 2>/dev/null) ]]; then
     commit="$commit+cambios"
   fi
 fi
