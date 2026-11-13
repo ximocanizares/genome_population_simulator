@@ -17,6 +17,31 @@ están en `design/especificaciones-funcion-1-0.1.md`.
   guía de uso y no se corrige en la función 1** (responsable, 13/11/2026,
   planteamiento de la entrega 8, E8-8).
 
+## Deuda menor anotada en la revisión de cierre
+
+Hallazgos menores de la revisión de cierre (13/11/2026) que no se
+corrigieron; ninguno escribe nada falso. Reunidos aquí por el responsable el
+14 de noviembre de 2026.
+
+- **Nombres de lectura de más de 254 caracteres** (hallazgo B-6). Con
+  identificadores de individuo o de secuencia muy largos, el nombre de
+  lectura pasa del límite de SAM y `samtools` lo rechaza. La guía lo avisa
+  (sección 5.3), pero `gps` no da un error previo: acotarlo exactamente
+  exige conocer antes de simular las cifras de posición y de número de
+  pareja, que crecen con los estructurales. La parte segura sería rechazar
+  cuando los identificadores, por sí solos, ya superan el límite.
+- **`coverage` y `--threads` sin tope.** No reservan memoria en proporción a
+  su valor; solo cuestan tiempo y disco.
+- **La puerta de rendimiento de la integración continua es muy holgada**
+  (observación C-15): R0 gasta unos 5 s de CPU de un umbral de 20 y 6 MB de
+  100; R2, unos 2 s de 120. Caza una regresión grosera, no una del 50 %.
+- **Un supuesto del escritor de la verdad sin demostración formal**
+  (corrección de la revisión de cierre, área de estructurales y VCF): que un
+  registro fundido nunca llega más a la izquierda que el sitio más alineado
+  de sus partes. Una búsqueda al azar de 200 000 matrices no encontró
+  contraejemplo. Si fallara, `gps` se detiene con «defecto interno» sin
+  escribir nada falso.
+
 ## Después de la función 1
 
 Ampliaciones que la especificación deja «para más adelante», reunidas aquí
