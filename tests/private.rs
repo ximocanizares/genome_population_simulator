@@ -166,6 +166,12 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
 /// invertidas, microsatélites, F por población, lecturas con tartamudeo y
 /// PCR) y las duplicaciones escritas a mano con divergencia y cambios
 /// suministrados por copia. Muere ante cualquier cambio de esas salidas.
+///
+/// **Renovada en E8b** (calidades variables, que cambian los FASTQ a
+/// propósito): el escenario sorteado se ejecuta con la curva fija de calidad
+/// (las dos desviaciones en 0), que reproduce la salida de antes byte a
+/// byte, `scenario.json` incluido; las huellas congeladas siguen siendo las
+/// de la entrega 6b.
 #[test]
 fn without_the_new_options_the_output_is_that_of_entrega_6b() {
     let dir = workdir("entrega_6b_identity");
@@ -173,7 +179,10 @@ fn without_the_new_options_the_output_is_that_of_entrega_6b() {
     fs::create_dir(&drawn).unwrap();
     fs::write(
         drawn.join("config.toml"),
-        format!("seed = \"{SEED}\"\n{ENTREGA_6B_SCENARIO}"),
+        format!("seed = \"{SEED}\"\n{ENTREGA_6B_SCENARIO}").replace(
+            "[reads]\n",
+            "[reads]\nquality_read_sd = 0\nquality_base_sd = 0\n",
+        ),
     )
     .unwrap();
     let duplications = dir.join("duplications");

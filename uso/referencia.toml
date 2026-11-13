@@ -1,0 +1,349 @@
+# Configuración de referencia de `gps run`: TODAS las claves que acepta el
+# programa, cada una con una línea que dice qué es, su valor por omisión y
+# sus límites. Es a la vez un escenario válido y pequeño (50 kb, 7
+# individuos, 5×) que `gps run` ejecuta en unos segundos:
+#
+#   gps run uso/referencia.toml --output salida
+#
+# Convenciones:
+# - Una línea que empieza por «# » (almohadilla y espacio) es explicación.
+# - Una línea que empieza por «#» pegado a la clave (por ejemplo
+#   «#snp_mean = 3.0») es una clave desactivada porque excluye a otra que
+#   está activa, o porque necesita un fichero que este ejemplo no trae. Para
+#   usarla, quita la «#» y desactiva la otra.
+# - «Obligatoria» quiere decir que, si la sección está, la clave también.
+# - Las rutas relativas se resuelven desde el directorio de este fichero
+#   (o desde --config-base).
+# - Una clave mal escrita o que no existe es un error: el programa no ignora
+#   nada.
+# - Las secciones opcionales que no se escriben no tienen ningún efecto (ni
+#   gastan azar): quitar una sección da el escenario sin esa capacidad.
+
+# Semilla raíz: 64 cifras hexadecimales. Sin ella hay que dar --seed, que
+# además manda sobre esta. En `gps batch` no cuenta: cada escenario recibe la
+# suya, derivada de --seed y de su scenario_id.
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+# Copias por individuo, de 1 a 10. Por omisión, 2. La endogamia y [roh]
+# exigen 2.
+ploidy = 2
+
+# ---------------------------------------------------------------------------
+# Referencia: simulada (composition + sequences) o suministrada (fasta).
+[reference]
+# FASTA suministrado (A, C, G, T y N, en mayúsculas o minúsculas); excluye
+# composition y sequences.
+#fasta = "referencia.fa"
+# Frecuencias de A, C, G y T de la referencia simulada, cada una en [0, 1] y
+# sumando 1. Por omisión, 0,25 cada una.
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+# Secuencias de la referencia simulada: identificador (letras y cifras ASCII
+# y «_ . | + -», sin empezar por «.», sin repetir) y longitud (al menos 1).
+# Obligatoria sin fasta.
+sequences = [{ id = "chr1", length = 30000 }, { id = "chr2", length = 20000 }]
+
+# ---------------------------------------------------------------------------
+# SNV compartidos (SNP e indels pequeños de la población). Sin la sección, no
+# hay ninguno. Lo generado y lo suministrado se pueden mezclar: lo
+# suministrado fija sus sitios y lo generado rellena el resto.
+[snvs]
+# Forma 1: TSV de sitios con frecuencia por población (contig, position, ref,
+# alt, population_id, alt_af; base 1). Excluye vcf.
+#tsv = "sitios.tsv"
+# Forma 1 bis: los mismos sitios en un VCF, con INFO/AF o AF_<población>.
+# Excluye tsv.
+#vcf = "sitios.vcf.gz"
+# Forma 2: VCF con genotipos faseados por individuo.
+#genotypes = "fases.vcf"
+# Forma 3: TSV de cambios por individuo y copia.
+#changes = "cambios.tsv"
+# Número de SNP generados, exacto. Por omisión, 0. Se escribe de una sola de
+# tres formas: snps, snp_mean (media de Poisson) o snp_density (media de
+# Poisson por base de la referencia).
+snps = 100
+#snp_mean = 100.0
+#snp_density = 0.002
+# Número de indels generados (1 a max_indel_length pb), de una de tres
+# formas: indels (exacto), indel_mean o indel_density, como los SNP. Sin
+# ninguna, no se generan indels.
+indels = 10
+#indel_mean = 10.0
+#indel_density = 0.0002
+# Fracción de inserciones entre los indels, en [0, 1]. Por omisión, 0,34.
+insertion_fraction = 0.34
+# Parámetro p de la geométrica de la longitud de los indels, en (0, 1]. Por
+# omisión, 0,30. Lo usan también las privadas y la divergencia de las
+# duplicaciones.
+length_geometric_p = 0.3
+# Longitud máxima de un indel, de 1 a 49. Por omisión, 49.
+max_indel_length = 49
+# Perfil de sustituciones: "uniform" o "human_harris2017_approx". Por
+# omisión, "uniform".
+substitution_profile = "uniform"
+# Peso de cada posición fuera de las regiones de [[snvs.regions]], finito y no
+# negativo (0: ningún sitio fuera). Por omisión, 1. Sin regiones no se usa.
+outside_weight = 1.0
+
+# Regiones con peso propio para colocar los sitios generados (opcional,
+# repetible): secuencia, inicio y fin en base 1 e incluidos (1 ≤ start ≤ end
+# ≤ longitud), y peso por posición, finito y no negativo. No se solapan.
+[[snvs.regions]]
+sequence = "chr1"
+start = 1001
+end = 5000
+weight = 3.0
+
+# ---------------------------------------------------------------------------
+# Poblaciones: al menos una. Cada tabla [[populations]] es una.
+[[populations]]
+# Identificador de la población, con las reglas de los de secuencia. Único.
+id = "P1"
+# Número de individuos, al menos 1; se llaman <id>_1, <id>_2… (con ceros a la
+# izquierda si hacen falta). Hace falta size o individual_ids.
+size = 3
+# Coeficiente de endogamia F de la población, en [0, 1]; distinto de 0 solo
+# en diploides. Por omisión, 0.
+inbreeding = 0.0
+# Espectro de frecuencias de los sitios generados: obligatorio si hay
+# generados y prohibido si no. Modelo "uniform": frecuencia uniforme entre
+# min y max (0 ≤ min < max ≤ 1), sin más claves.
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+
+[[populations]]
+id = "P2"
+# Nombres de los individuos (con las reglas de los identificadores; únicos en
+# todo el escenario). Si se escribe también size, debe coincidir.
+individual_ids = ["madre", "hija"]
+# F propia de cada individuo, uniforme entre min y max (con min = max, fija),
+# que sustituye a inbreeding. Solo el modelo "uniform"; 0 ≤ min ≤ max ≤ 1;
+# solo en diploides. Sin ella, cada individuo tiene la F de su población.
+individual_inbreeding = { model = "uniform", min = 0.0, max = 0.2 }
+# Modelo "human_1000g_approx": el espectro humano aproximado de 1000
+# Genomes; no lleva más claves.
+frequencies = { model = "human_1000g_approx" }
+
+[[populations]]
+id = "P3"
+size = 2
+# Modelo "spectrum": mezcla de componentes con peso (finito, no negativo; la
+# suma, mayor que 0). Cada componente es un valor fijo (fixed, en [0, 1]) o
+# un intervalo uniforme (min y max, 0 ≤ min < max ≤ 1), en escala lineal o
+# logarítmica (log, por omisión false; con true, min > 0). exact: con true,
+# cada componente recibe su parte exacta de los sitios; por omisión, false
+# (cada sitio sortea su componente).
+frequencies = { model = "spectrum", exact = true, components = [
+  { weight = 1.0, fixed = 0.5 },
+  { weight = 3.0, min = 0.01, max = 0.2, log = true },
+] }
+
+# ---------------------------------------------------------------------------
+# Microsatélites (opcional): detección en la referencia y deslizamiento por
+# linaje. Sin la sección, no se buscan ni se mutan.
+[microsatellites]
+# Media de pasos de deslizamiento por linaje, en [0, 1000]. Obligatoria.
+mean_steps = 1.0
+# Probabilidad de que un paso sea expansión, en [0, 1]. Por omisión, 0,5.
+expansion_bias = 0.5
+# Copias mínimas para detectar un tracto, para motivos de 1 a 6 pb; seis
+# valores, cada uno al menos 2. Por omisión, [8, 6, 6, 6, 5, 4].
+min_copies = [8, 6, 6, 6, 5, 4]
+# Tope de unidades de un tracto (por encima, se descarta), al menos 2. Por
+# omisión, 200.
+max_units = 200
+
+# Motivos que se plantan al azar en la referencia simulada (opcional,
+# repetible; solo con la referencia simulada): motivo primitivo de 1 a 6
+# bases A, C, G o T, sin repetir otro salvo rotación o complemento inverso;
+# densidad en tractos por Mb, mayor que 0; y media de copias extra sobre el
+# mínimo de detección, no negativa. Una densidad que no cabe en una
+# secuencia es error.
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 300
+mean_extra_copies = 2.0
+
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 200
+mean_extra_copies = 5.0
+
+# ---------------------------------------------------------------------------
+# Lecturas pareadas (opcional): sin la sección, o con --no-reads, no hay
+# lecturas. El perfil es Illumina PE150 sin PCR (calidades y errores).
+[reads]
+# Cobertura media por individuo, finita y no negativa. Obligatoria.
+coverage = 5
+# Longitud de cada lectura, de 1 a 150. Por omisión, 150.
+read_length = 150
+# Media y desviación típica de la longitud del inserto (normal truncada),
+# finitas, con insert_sd > 0. Por omisión, 350 y 20.
+insert_mean = 350.0
+insert_sd = 20.0
+# Inserto mínimo y máximo, con read_length ≤ insert_min ≤ insert_max. Por
+# omisión, 250 y 450.
+insert_min = 250
+insert_max = 450
+# Errores de secuenciación: cada base yerra con la probabilidad 10^(-Q/10)
+# de su propia calidad. Por omisión, true; con false, las lecturas son copias
+# exactas del haplotipo (las calidades siguen variando igual).
+errors = true
+# Calidades: la curva del perfil por ciclo más un desplazamiento por lectura
+# y otro por base, normales redondeados, llevadas al nivel más cercano de
+# 2, 12, 22, 27, 32, 37 y 41 (los que escribe un HiSeq X). El desplazamiento
+# de la base se corrige para que el error medio de cada ciclo sea el de la
+# curva. Estas son sus desviaciones típicas, en Phred, cada una entre 0 y
+# 10. Por omisión, 1.5 y 2.5. Con las dos en 0, todas las lecturas llevan la
+# curva fija, sin niveles.
+quality_read_sd = 1.5
+quality_base_sd = 2.5
+
+# Tartamudeo de los microsatélites en las lecturas (opcional; exige
+# [microsatellites]). Sin esta sección no hay tartamudeo de ninguna clase,
+# tampoco con [reads.pcr].
+[reads.stutter]
+# Pesos de los pasos de −3, −2, −1 y +1 unidades: cuatro valores finitos, no
+# negativos y no todos 0. Obligatoria.
+step_weights = [0.05, 0.15, 0.6, 0.2]
+# Fracción de moléculas con tartamudeo por longitud de motivo (1 a 6 pb), sin
+# PCR; seis valores en [0, 1]. Por omisión, la columna sin PCR de Gymrek
+# (2016): [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010].
+rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]
+
+# PCR (opcional): familias de duplicados y, con [reads.stutter], tartamudeo
+# clonal heredado dentro de la familia. El nombre de lectura gana un campo,
+# la familia.
+[reads.pcr]
+# Fracción de duplicados pedida, en [0, 0,984] (el máximo con 64 parejas por
+# molécula). Obligatoria.
+duplicate_fraction = 0.1
+# Ciclos de PCR, de 1 a 30. Obligatoria.
+cycles = 10
+# Eficiencia por ciclo, en (0, 1]. Obligatoria.
+efficiency = 0.9
+# Ciclos tempranos, de 0 a 6 y no más que cycles. Por omisión, 3 (o cycles,
+# si son menos).
+early_cycles = 3
+# Curva de eficiencia relativa según el GC de la molécula: al menos dos
+# nudos [GC, eficiencia], con GC en [0, 1] creciente y eficiencia en (0, 1];
+# interpolación lineal. Por omisión, neutra: [[0.0, 1.0], [1.0, 1.0]].
+gc_curve = [[0.0, 1.0], [1.0, 1.0]]
+# Multiplicador de la PCR en los homopolímeros, de 1 a 37; exige
+# [reads.stutter]. Sin la clave, la fracción con PCR de los homopolímeros es
+# la de Gymrek, 0,17 (unas 6,3 veces la de sin PCR).
+homopolymer_pcr_fold = 6.3
+
+# Quimeras (opcional): con probabilidad rate, un fragmento conserva su
+# principio y le pega un segundo trozo de otra parte del mismo individuo. El
+# nombre de lectura gana un último campo: «-» o «copia,secuencia,inicio,unión».
+[reads.chimeras]
+# Probabilidad por fragmento, en [0, 1]. Obligatoria. Con 0, como sin la
+# sección.
+rate = 0.01
+
+# Salto de índice (opcional): una pareja acaba en los ficheros de otro
+# individuo, con el nombre del suyo. Exige dos individuos o más.
+[reads.index_hopping]
+# Probabilidad por pareja, en [0, 1]. Obligatoria. Con 0, como sin la
+# sección.
+rate = 0.002
+
+# Contaminación entre individuos (opcional): una fracción de las parejas de
+# cada individuo se sustituye por parejas de otro de su población. Exige
+# poblaciones de dos individuos o más.
+[reads.contamination]
+# La fracción de cada individuo es uniforme entre min y max, con
+# 0 ≤ min ≤ max ≤ 1. Las dos, obligatorias. Con max = 0, como sin la
+# sección.
+min = 0.0
+max = 0.05
+
+# ---------------------------------------------------------------------------
+# Cambios estructurales por individuo y copia (opcional): una lista explícita,
+# clases sorteadas, o las dos. Hace falta al menos una de las dos.
+[structural]
+# TSV con estructurales concretos por individuo y copia.
+#list = "estructurales.tsv"
+
+# Cada clase sorteada lleva:
+# - mean: media de Poisson por copia, en [0, 10^6]. Obligatoria.
+# - min_length y max_length: longitudes en pb, con 50 ≤ min_length ≤
+#   max_length ≤ 1 000 000. Por omisión, 50 y 2000 (o min_length, si es
+#   mayor). Hasta 1000 pb van explícitos en el VCF; por encima, simbólicos.
+[structural.deletions]
+mean = 0.3
+min_length = 50
+max_length = 2000
+
+[structural.insertions]
+mean = 0.3
+min_length = 50
+max_length = 2000
+
+# Duplicaciones en tándem. Además de las tres claves comunes:
+# - copies: copias del tramo tras duplicar, de 2 a 10. Por omisión, 2. Solo
+#   en esta clase.
+# - divergence: cambios por base de cada repetición añadida, en [0, 1]. Por
+#   omisión, 0. Vale también para las de la lista.
+# - divergence_indel_fraction: fracción de esos cambios que son indels, en
+#   [0, 1]. Por omisión, 0,1.
+# - inverted_fraction: fracción de duplicaciones con la repetición invertida,
+#   en [0, 1]. Por omisión, 0.
+# Las tres últimas, solo en las dos clases de duplicaciones.
+[structural.tandem_duplications]
+mean = 0.2
+min_length = 50
+max_length = 2000
+copies = 2
+divergence = 0.0
+divergence_indel_fraction = 0.1
+inverted_fraction = 0.0
+
+[structural.inversions]
+mean = 0.1
+min_length = 50
+max_length = 2000
+
+# Duplicaciones dispersas: copia de otra región insertada en otro sitio. Con
+# divergence, divergence_indel_fraction e inverted_fraction, como las de
+# tándem.
+[structural.dispersed_duplications]
+mean = 0.1
+min_length = 50
+max_length = 2000
+divergence = 0.0
+divergence_indel_fraction = 0.1
+inverted_fraction = 0.0
+
+# ---------------------------------------------------------------------------
+# Variantes privadas (opcional): SNP e indels pequeños de un individuo (y de
+# sus portadores extra), por copia. Hace falta al menos una cantidad; la que
+# falte vale 0. La forma de los indels y el perfil de sustituciones son los
+# de [snvs].
+[private]
+# SNP privados por copia: snp_mean (media de Poisson) o snp_per_mb (media
+# por Mb de la copia), no los dos; en [0, 10^6].
+snp_mean = 2.0
+#snp_per_mb = 20.0
+# Indels privados por copia: indel_mean o indel_per_mb, no los dos; en
+# [0, 10^6].
+indel_mean = 0.5
+#indel_per_mb = 2.0
+# Cada privada la llevan además entre 0 y este número de individuos de la
+# misma población (uniforme). Por omisión, 0.
+max_extra_carriers = 0
+
+# ---------------------------------------------------------------------------
+# Tramos de homocigosis (opcional; solo diploides): dentro de un tramo, la
+# segunda copia repite lo heredado de la primera.
+[roh]
+# Media de Poisson de tramos por individuo, en [0, 10^6]. Obligatoria.
+mean = 1.0
+# Longitud de cada tramo, uniforme entre las dos, con
+# 1 ≤ min_length ≤ max_length ≤ 10^9. Las dos, obligatorias.
+min_length = 2000
+max_length = 8000
+
+# ---------------------------------------------------------------------------
+[output]
+# Escribir haplotypes/<individuo>.fa con la secuencia de cada copia. Por
+# omisión, false.
+haplotypes = false

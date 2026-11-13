@@ -3,16 +3,37 @@
 Asuntos decididos como aplazados por el responsable. Las decisiones vigentes
 están en `design/especificaciones-funcion-1-0.1.md`.
 
+## Deuda publicada de la función 1
+
 - **Recuentos de `scenario.json` con cambios que se anulan en registros
   distintos** (entrega 4). Con la forma 2 sin normalizar, una inserción y una
   deleción de una copia en loci distintos que juntas dan la referencia (por
   ejemplo `11 A>ATG` y `13 GTG>G`) dejan la verdad bien (`0|0`), pero
   `net_null_copies` no cuenta esa copia y `alternate_alleles_per_copy` le
   cuenta dos alelos. Arreglarlo exige contar sobre los registros escritos y no
-  sobre los loci, lo que cambia el recuento en todos los escenarios. Anotado
-  el 9 de noviembre de 2026.
+  sobre los loci, lo que cambia el recuento en todos los escenarios y las
+  huellas congeladas de las pruebas de identidad de las entregas 6b, 7, 7b y
+  7c. Anotado el 9 de noviembre de 2026. **Se publica como limitación en la
+  guía de uso y no se corrige en la función 1** (responsable, 13/11/2026,
+  planteamiento de la entrega 8, E8-8).
+
+## Después de la función 1
+
+Ampliaciones que la especificación deja «para más adelante», reunidas aquí
+al cerrar la función 1 (responsable, 13/11/2026, E8-8). Ninguna impide dar la
+función 1 por publicable.
+
 - **Contaminación con un donante indicado por receptor** (entrega 7c,
   F1-LEC-09). Hoy cada receptor recibe parejas de todos los demás individuos
   de su población; un donante fijo con una fracción conocida es el caso que
   prueba las herramientas de identidad entre muestras. Aplazado por el
   responsable el 12 de noviembre de 2026.
+- **BAM colocado sin mapeador**, la primera ampliación tras la función 1
+  (decisión D9; especificación, sección 14).
+- **Releer como entrada una verdad con estructurales** (F1-EST-06): hoy la
+  lectura de genotipos suministrados rechaza el alelo `*` y los alelos
+  simbólicos.
+- **Lista explícita de tramos de homocigosis** (F1-IND-06).
+- **Un campo que marque la orientación de una duplicación simbólica**
+  (F1-EST-08): hoy solo la recoge el FASTA de haplotipos.
+- **Translocaciones** (F1-EST-07; especificación, sección 14).

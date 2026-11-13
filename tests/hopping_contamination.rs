@@ -224,12 +224,37 @@ fn check_layout(id: &str, file: &[Pair], plain: &[Pair]) -> usize {
     kept
 }
 
+/// Las claves que devuelven la curva fija de calidad de antes de E8b.
+const FIXED_QUALITY: &str = "quality_read_sd = 0\nquality_base_sd = 0\n";
+
+/// Una configuración con la curva fija de calidad.
+fn fixed_quality(config: &str) -> String {
+    let fixed = config.replace("[reads]\n", &format!("[reads]\n{FIXED_QUALITY}"));
+    assert_ne!(fixed, config);
+    fixed
+}
+
+/// Las huellas de una salida.
+fn digests(out: &Path) -> Vec<(String, u64)> {
+    tree(out)
+        .into_iter()
+        .map(|(path, bytes)| (path.to_string_lossy().into_owned(), fnv1a(&bytes)))
+        .collect()
+}
+
 /// **Requisito de identidad.** Sin las dos secciones, con tasa de salto 0 y
 /// con `max = 0` en la contaminación, la salida es la de la entrega 7b byte
 /// a byte, `scenario.json` incluido (sin claves nuevas ni azar gastado),
 /// con PCR, tartamudeo y quimeras. Muere si la tasa 0 o la fracción 0
 /// activan algo, o si cambia cualquier cosa de lo anterior (por ejemplo, el
 /// orden de escritura de las compañeras).
+///
+/// **Renovada en E8b** (calidades variables): las huellas congeladas de la
+/// entrega 7b se comparan ahora con la curva fija de calidad (las dos
+/// desviaciones en 0), que reproduce la salida de antes byte a byte; con
+/// las calidades por omisión, que cambian los FASTQ a propósito, las tasas 0
+/// deben dar los mismos bytes que sin las secciones, y todo lo que no son
+/// lecturas ni `scenario.json` sigue teniendo la huella de la entrega 7b.
 #[test]
 fn without_hopping_or_contamination_or_at_zero_the_output_is_that_of_entrega_7b() {
     let dir = workdir("exchange_identity");
@@ -240,19 +265,35 @@ fn without_hopping_or_contamination_or_at_zero_the_output_is_that_of_entrega_7b(
     let zero_hop = with("[reads.index_hopping]\nrate = 0\n");
     let zero_contamination = with("[reads.contamination]\nmin = 0\nmax = 0\n");
     let both = with("[reads.index_hopping]\nrate = 0\n[reads.contamination]\nmin = 0\nmax = 0\n");
-    for (name, config) in [
+    let configs = [
         ("absent", SCENARIO),
         ("zero_hop", zero_hop.as_str()),
         ("zero_contamination", zero_contamination.as_str()),
         ("zero_both", both.as_str()),
-    ] {
-        let out = run_named(&dir, name, config, 2);
-        let digests: Vec<(String, u64)> = tree(&out)
-            .into_iter()
-            .map(|(path, bytes)| (path.to_string_lossy().into_owned(), fnv1a(&bytes)))
-            .collect();
-        assert_eq!(digests, expected, "{name}");
+    ];
+    for (name, config) in configs {
+        let out = run_named(&dir, name, &fixed_quality(config), 2);
+        assert_eq!(digests(&out), expected, "{name}");
     }
+    let absent = digests(&run_named(&dir, "absent_varying", SCENARIO, 2));
+    for (name, config) in &configs[1..] {
+        let out = run_named(&dir, &format!("{name}_varying"), config, 2);
+        assert_eq!(digests(&out), absent, "{name}");
+    }
+    let unchanged: Vec<&(String, u64)> = absent
+        .iter()
+        .filter(|(path, _)| !path.starts_with("reads/") && path != "scenario.json")
+        .collect();
+    assert_eq!(unchanged.len(), 10);
+    for entry in unchanged {
+        assert!(expected.contains(entry), "{entry:?}");
+    }
+    assert!(
+        absent
+            .iter()
+            .filter(|(path, _)| path.starts_with("reads/"))
+            .all(|entry| !expected.contains(entry))
+    );
 }
 
 /// **Caso límite 94: bytes idénticos con 1 y con 8 hilos** con salto,

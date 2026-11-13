@@ -5,8 +5,9 @@
 #   run.sh viejo <escenario> <binario> <directorio-de-trabajo> [notas]
 #   run.sh nuevo <escenario> <binario> <directorio-de-trabajo> <hilos> [notas]
 #
-# <escenario> es el nombre de una configuración de viejo/ (r0, r1, r1-n20,
-# r2, r2-n5, r2-n10, r2-n20) o de nuevo/ (r0, r1, r2). <binario> es el
+# <escenario> es el nombre, sin .toml, de una configuración de viejo/ (r0,
+# r1, r1-n20, r2, r2-n5, r2-n10, r2-n20) o de nuevo/ (r0, r1 y r2, y sus
+# variantes r1-salto-contaminacion, r1-completo y r2-privadas). <binario> es el
 # ejecutable compilado en --release: el viejo, desde una copia de la etiqueta
 # v0.2.0-alfa-f5 (la columna commit anota el de la etiqueta); el nuevo, desde
 # el árbol de trabajo (la columna commit anota HEAD, con «+cambios» si el
@@ -23,7 +24,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 results="$here/resultados.tsv"
 
-usage() { sed -n '2,20p' "$0" >&2; exit 64; }
+usage() { sed -n '2,21p' "$0" >&2; exit 64; }
 (( $# >= 4 )) || usage
 program=$1 scenario=$2 binary=$3 work=$4
 case $program in

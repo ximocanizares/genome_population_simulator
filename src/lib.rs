@@ -33,19 +33,21 @@ gps: simulador de poblaciones genómicas para probar llamadores de variantes
 
 Uso:
   gps run <config.toml> --output <dir> [--threads N] [--seed <64 hex>]
-          [--no-reads]
+          [--no-reads] [--config-base <dir>]
       ejecuta un escenario; <dir> no debe existir
   gps batch <plantilla.toml> <tabla.tsv> --output <lote> --seed <64 hex>
           [--jobs N] [--threads N] [--no-reads] [--after <orden>]
       un escenario por fila de la tabla, en <lote>/<scenario_id>, y el
       resumen en <lote>/batch.tsv; se reanuda volviendo a lanzarlo
-  gps -h, --help       muestra esta ayuda
-  gps -V, --version    muestra la versión
+  gps [run | batch] -h, --help   muestra esta ayuda
+  gps -V, --version              muestra la versión
 
 --threads: hilos por escenario (en `run`, por omisión los núcleos
 disponibles; en `batch`, 1). El resultado es idéntico byte a byte con
 cualquier número de hilos. --jobs: escenarios a la vez, cada uno en su
 proceso (por omisión, los núcleos disponibles). --no-reads: ignora [reads].
+--config-base: directorio desde el que se resuelven las rutas del TOML (por
+omisión, el del propio TOML).
 
 Lote: la plantilla es un TOML con huecos {{nombre}} (sin escape: toda «{{»
 es un hueco); la tabla, un TSV con la columna scenario_id y una columna por
@@ -79,9 +81,17 @@ Salida de un escenario:
                                copia y secuencia, «individuo#copia#secuencia»
   reads/<individuo>_R1.fastq.gz, _R2.fastq.gz   con [reads]; cada nombre es
       individuo:copia:secuencia:inicio_R1:hebra_R1:inicio_R2:hebra_R2:pareja,
-      con los inicios en base 1 sobre el haplotipo: 8 campos sin PCR; con
-      [reads.pcr], 9: el noveno es la familia de duplicados (el número de su
-      primera pareja)
+      8 campos separados por «:», con los inicios en base 1 sobre el
+      haplotipo, y detrás, en este orden:
+      - con [reads.pcr], la familia de duplicados: el número de la primera
+        pareja de la familia (el de la propia pareja si no es un duplicado);
+      - con [reads.chimeras], el último campo: «-» si la pareja no es una
+        quimera, o «copia,secuencia,inicio,unión» del segundo trozo, con el
+        inicio en base 1 sobre su haplotipo y la unión, las bases del primer
+        trozo (separados por comas: es un solo campo).
+      Sin PCR ni quimeras, 8 campos; con una de las dos, 9; con las dos, 10.
+      Con salto de índice o contaminación, la pareja que llega a otro
+      individuo conserva el nombre del individuo del que salió.
 
 Tartamudeo: sin [reads.stutter] no hay tartamudeo de ninguna clase, tampoco
 con [reads.pcr]; con los dos, el de base y el clonal heredado en la familia.
@@ -89,4 +99,7 @@ En scenario.json, counts.pcr.clonal_lineage_slips cuenta los resbalones de la
 genealogía (por copia, ciclo y tracto, se escriban o no) y
 clonal_net_steps_written los pasos netos escritos (por pareja y tracto): no
 son comparables.
+
+Guía de uso, con la referencia de todas las claves de la configuración:
+uso/GUIA.md en el repositorio.
 ";

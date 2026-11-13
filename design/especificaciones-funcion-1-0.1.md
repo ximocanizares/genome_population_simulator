@@ -645,6 +645,91 @@
 - **F1-LEC-02 (E1).** Errores de secuenciación y calidades con la curva del
   perfil anterior; se pueden desactivar. Una N de la plantilla sale como `N` con
   calidad 0. *Origen:* REQ-DAT-72/73.
+  **Desde E8b** (*decidido por el responsable el 13/11/2026*, tras hallarlo
+  el redactor de la guía en la entrega 8): las calidades **varían por lectura
+  y por base** alrededor de esa curva, y la probabilidad de error de cada
+  base sale de **su** calidad. Hasta E8, todas las lecturas de un fichero
+  llevaban la misma cadena de calidades, y un llamador no podía distinguir
+  una base dudosa de una buena.
+  *Propuesto por el implementador de E8b y decidido por el responsable el
+  13/11/2026* (los puntos 3 y 4, los niveles y la corrección del error
+  medio, los decidió el responsable sobre la propuesta):
+  1. **Modelo.** La calidad de cada base parte de la de la curva en su
+     ciclo, más un desplazamiento **de la lectura** (uno por compañera) y
+     otro **de la base**, los dos normales redondeados al entero e
+     independientes, y se lleva a uno de los **niveles** del punto 4. Una
+     base que no es `N` yerra con probabilidad `10^(−Q/10)` del nivel que
+     se escribe. *Alternativa descartada:* fluctuación correlacionada a lo
+     largo de la lectura (tramos malos) o una distribución empírica por
+     ciclo, como ART; más realistas, pero más complejas y sin datos propios
+     con que calibrarlas.
+  2. **Parámetros.** `quality_read_sd` y `quality_base_sd` en `[reads]`,
+     desviaciones típicas en Phred, cada una en `[0, 10]`; por omisión
+     **1,5 y 2,5**. *Alternativa descartada:* valores mayores, más cercanos
+     a la dispersión de un HiSeq X real.
+  3. **El error medio de cada ciclo es el de la curva** (*decidido por el
+     responsable*). Sin corrección, la dispersión subía el error medio un
+     26 % por la convexidad de `10^(−Q/10)`, y los niveles lo movían más.
+     Por eso el desplazamiento de la base no tiene media 0: para cada valor
+     `c` de la curva, su centro `δ_c` hace que el **error esperado** de una
+     base de ese ciclo, calculado sobre las tablas que se sortean de verdad
+     (los dos desplazamientos con su redondeo y su cuantización, los
+     niveles y los umbrales de error), sea `10^(−c/10)`. Se busca por
+     bisección en `[−60, 60]` Phred, sin azar, una vez por valor distinto de
+     la curva, al crear el muestreador de cada individuo; con `base_sd = 0`,
+     el desplazamiento de la base es `⌊δ_c⌋` o `⌊δ_c⌋ + 1` con probabilidad
+     la parte fraccionaria. **Tolerancia:** el error esperado coincide con
+     el de la curva a menos de **10^−7 en relativo** (medido: 4·10^−9 como
+     mucho, con las dispersiones de omisión, de 2 y 4 y de 10 y 10); en una
+     simulación, el error observado de cada compañera queda a menos de un
+     1 % del de la curva en un fixture con un 0,6 % a un 16 % de errores.
+     Con los valores por omisión, `δ_c` va de 1,0 a 1,2 Phred, así que la
+     calidad media ya no sigue la curva: la curva fija el error medio, no
+     la calidad media. En R0, 121 954 errores frente a 121 174 con la curva
+     fija. Una curva cuyo error queda fuera del alcance de los niveles
+     (`c ≤ 2` o `c ≥ 41`) se queda en el extremo del intervalo.
+  4. **Niveles** (*decidido por el responsable*). Las calidades de las
+     bases que no son `N` se escriben en los niveles **2, 12, 22, 27, 32,
+     37 y 41** (`#`, `-`, `7`, `<`, `A`, `F` y `J`), los que se observan en
+     los FASTQ de un HiSeq X. Es una aproximación a los niveles observados,
+     no la tabla de Illumina, que no tenemos. **Regla:** el nivel más
+     cercano, con los empates hacia arriba; en tramos, hasta 6 → 2; de 7 a
+     16 → 12; de 17 a 24 → 22; de 25 a 29 → 27; de 30 a 34 → 32; de 35 a 38
+     → 37; desde 39 → 41. Una `N` de la plantilla sale con calidad 0 sin
+     gastar azar, como antes. Los niveles comprimen mejor que las calidades
+     sueltas (las lecturas de R0 ocupan 111 MB, frente a 159 MB sin niveles
+     y 67 MB con la curva fija).
+  5. **Sin errores** (`errors = false`), las calidades **siguen variando**
+     igual: `errors` quita los errores, no el modelo de calidad, y quien
+     quiera la curva fija pone las dos desviaciones en 0. *Alternativa
+     descartada:* curva fija sin errores, que mezcla dos controles en uno.
+  6. **Las dos desviaciones en 0** dan la salida de antes de E8b byte a
+     byte: la curva fija, sin niveles, sin corrección, sin gastar azar y sin
+     claves nuevas en `scenario.json`. Si alguna es positiva,
+     `scenario.json` publica `parameters.reads.quality` con las dos
+     desviaciones y los niveles. Las calidades salen del flujo de las
+     lecturas de cada individuo; con quimeras, la pareja descartada las
+     sortea igual, de modo que activar las quimeras, el salto de índice o la
+     contaminación sigue sin cambiar las parejas no afectadas. Como el flujo
+     de las lecturas también sortea las moléculas, las calidades variables
+     cambian a propósito todas las lecturas, también las familias de PCR y
+     los tartamudeos de cada molécula, pero no la verdad, la referencia ni
+     los haplotipos.
+  7. **R1 y R2 independientes**: cada compañera sortea su desplazamiento.
+     *Alternativa descartada:* una parte común a la pareja (el mismo grupo
+     en la celda), más realista y de coste igual.
+  8. **Sorteo** (decisión técnica de la raíz, por rendimiento). El
+     desplazamiento de la lectura se sortea con 53 bits, una vez por
+     compañera. Para cada valor de la curva y cada desplazamiento de la
+     lectura hay una fila precalculada con los umbrales acumulados, sobre
+     2^32, de los siete niveles. Cada base que no es `N` gasta **una sola
+     palabra** de 64 bits: los 32 bits bajos eligen el nivel en la fila y
+     los 32 altos deciden el error, con umbral `round(10^(−Q/10) · 2^32)`.
+     Para el nivel 41 (`10^−4,1 ≈ 7,9·10^−5`) el umbral es de unos 339 000,
+     y la probabilidad se desvía menos de 2·10^−6 en relativo. La
+     corrección del punto 3 se calcula con esos mismos umbrales. Con la
+     curva fija, el error sigue sorteándose como antes (53 bits, una
+     palabra por base).
 - **F1-LEC-03 (E1).** El nombre de cada lectura dice su **origen verdadero**:
   individuo, copia, secuencia, posición de inicio y hebra (decisión D9).
 - **F1-LEC-04 (E1).** Sin errores, cada lectura es un trozo exacto del
@@ -846,8 +931,8 @@
   entre `gps run` y `gps batch` se comprueba en `tests/batch.rs` (propuesto
   por el implementador de E5; quitar `--seeds`, aceptado por el responsable el
   10/11/2026, decisión D3 de E5).
-- **F1-LOT-03 (E5).** `gps batch plantilla.toml tabla.tsv --seed <raíz> --jobs
-  N`: cada fila rellena la plantilla; semilla derivada de la raíz y del
+- **F1-LOT-03 (E5).** `gps batch plantilla.toml tabla.tsv --output <lote>
+  --seed <raíz> --jobs N`: cada fila rellena la plantilla; semilla derivada de la raíz y del
   `scenario_id`; `batch.tsv` con identificador, semilla, estado, segundos,
   bytes y huella del VCF; reanudable; opciones `--no-reads` y `--after`.
   *Propuesto por el implementador de E5 y aceptado por el responsable el

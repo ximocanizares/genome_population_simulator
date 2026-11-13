@@ -170,6 +170,14 @@ Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`.
 | 94 | Bytes idénticos de salto y contaminación con 1 y con 8 hilos y entre `gps run` y `gps batch` |
 | 95 | Quimera y salto juntos: una pareja quimérica que salta lleva en el nombre sus dos orígenes |
 
+## Calidades variables (pruebas en la entrega 8b; deducidos)
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 96 | Una curva cuyo error queda fuera del alcance de los niveles (calidad 2 o menos, 41 o más): la corrección del error medio se queda en un extremo, sin pánico ni bucle | E8b | F1-LEC-02 |
+| 97 | Con las dos desviaciones en 0, la salida es la de antes de E8b byte a byte: sin niveles, sin corrección, sin azar y sin claves nuevas | E8b | F1-LEC-02 |
+| 98 | Con `quality_base_sd = 0` y `quality_read_sd > 0`, el desplazamiento de la base es de dos valores y el error medio sigue siendo el de la curva | E8b | F1-LEC-02 |
+
 ## Dónde está la prueba de cada caso de la entrega 2
 
 Añadido por el implementador de la entrega 2 (9 de noviembre de 2026). Las
@@ -235,8 +243,10 @@ duplicados honestos y nombre de lectura con la familia,
 `tests/pcr.rs::duplicates_are_exact_slices_of_their_haplotype_and_name_their_family`
 y `reads::duplicates_share_their_molecule_and_name_their_family`;
 reproducibilidad con PCR, `tests/reproducibility.rs` (1 y 8 hilos) y
-`tests/cli.rs::batch_runs_one_scenario_per_seed` (`gps batch` frente a
-`gps run`).
+`tests/batch.rs::a_batch_is_reproducible_and_matches_gps_run` (`gps batch`
+frente a `gps run`; hasta la entrega 5 era
+`tests/cli.rs::batch_runs_one_scenario_per_seed`, que desapareció con
+`--seeds`).
 
 ## Dónde está la prueba de cada caso de la entrega 4
 
@@ -494,3 +504,11 @@ activar la contaminación no cambia qué parejas saltan,
 `exchange::tests::activating_contamination_changes_no_hop_decision`;
 ficheros BGZF válidos (un solo bloque de final, el último; `gzip -dc` y el
 lector de las pruebas dan lo mismo), la prueba del caso 94.
+
+## Dónde está la prueba de cada caso de la entrega 8b
+
+| # | Prueba |
+|---|---|
+| 96 | `reads::a_curve_beyond_the_reach_of_the_levels_stays_at_the_end_of_the_correction` (curvas 0 y 45: corrección en −60 y 60, solo nivel 2 y solo nivel 41) |
+| 97 | Las cuatro pruebas de identidad con huellas de entregas anteriores, ejecutadas con las dos desviaciones en 0: `tests/chimeras.rs::without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7`, `tests/hopping_contamination.rs::without_hopping_or_contamination_or_at_zero_the_output_is_that_of_entrega_7b`, `tests/private.rs::without_the_new_options_the_output_is_that_of_entrega_6b` y `tests/structural.rs::without_the_new_duplications_the_output_is_that_of_entrega_6`; y `tests/qualities.rs::zero_spreads_give_the_fixed_curve_and_errors_off_keeps_the_variation` (una sola cadena por compañera, la curva, y sin clave en `scenario.json`) |
+| 98 | `reads::the_expected_error_of_each_curve_value_is_that_of_the_curve` (dispersión 2 por lectura y 0 por base, entre otras) |

@@ -1,0 +1,114 @@
+# Banco de medidas de la función 1, escenario r1 con TODO activado (entrega
+# 8): el r1 de siempre (1 Mb, 100 individuos, 5000 SNP y 500 indels, ~620
+# microsatélites plantados, 30×) más PCR con tartamudeo clonal, cambios
+# estructurales de las cinco clases (duplicaciones con divergencia e
+# invertidas), variantes privadas con portadores extra, F por individuo,
+# tramos de homocigosis, quimeras, salto de índice y contaminación, con
+# valores moderados. Sirve también de ejemplo completo.
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+ploidy = 2
+
+[reference]
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+sequences = [{ id = "chr1", length = 1000000 }]
+
+[snvs]
+snps = 5000
+indels = 500
+substitution_profile = "human_harris2017_approx"
+
+[[populations]]
+id = "P1"
+size = 100
+# F propia de cada individuo, uniforme entre 0 y 0,05.
+individual_inbreeding = { model = "uniform", min = 0.0, max = 0.05 }
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+
+[microsatellites]
+mean_steps = 1.0
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 330
+mean_extra_copies = 2.0
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 120
+mean_extra_copies = 5.0
+[[microsatellites.planted]]
+motif = "AG"
+per_mb = 60
+mean_extra_copies = 5.0
+[[microsatellites.planted]]
+motif = "AT"
+per_mb = 60
+mean_extra_copies = 5.0
+[[microsatellites.planted]]
+motif = "AAT"
+per_mb = 30
+mean_extra_copies = 3.0
+[[microsatellites.planted]]
+motif = "AAG"
+per_mb = 20
+mean_extra_copies = 3.0
+
+[reads]
+coverage = 30
+
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+
+[reads.pcr]
+duplicate_fraction = 0.1
+cycles = 10
+efficiency = 0.9
+# Las moléculas muy ricas o muy pobres en GC se amplifican peor.
+gc_curve = [[0.0, 0.7], [0.45, 1.0], [1.0, 0.7]]
+
+[reads.chimeras]
+rate = 0.01
+
+[reads.index_hopping]
+rate = 0.002
+
+[reads.contamination]
+min = 0.0
+max = 0.02
+
+# Unos 2,5 estructurales por copia en 1 Mb.
+[structural.deletions]
+mean = 1.0
+max_length = 5000
+
+[structural.insertions]
+mean = 0.5
+max_length = 2000
+
+[structural.tandem_duplications]
+mean = 0.4
+max_length = 3000
+copies = 3
+divergence = 0.01
+inverted_fraction = 0.1
+
+[structural.inversions]
+mean = 0.3
+max_length = 5000
+
+[structural.dispersed_duplications]
+mean = 0.3
+max_length = 3000
+divergence = 0.01
+inverted_fraction = 0.2
+
+# Unas 20 privadas por copia y Mb (18 SNP y 2 indels), cada una con hasta 2
+# portadores extra.
+[private]
+snp_per_mb = 18
+indel_per_mb = 2
+max_extra_carriers = 2
+
+# Un tramo de homocigosis de 20 a 100 kb por individuo, de media.
+[roh]
+mean = 1.0
+min_length = 20000
+max_length = 100000

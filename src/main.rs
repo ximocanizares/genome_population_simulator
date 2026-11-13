@@ -32,7 +32,13 @@ fn positive(name: &str, text: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("{name} necesita un entero positivo: {text}"))
 }
 
-fn parse(args: &[String]) -> Result<Parsed, String> {
+/// Lo que piden los argumentos de `run` o `batch`: la ayuda o una ejecución.
+enum Request {
+    Help,
+    Execute(Parsed),
+}
+
+fn parse(args: &[String]) -> Result<Request, String> {
     let mut parsed = Parsed {
         positional: Vec::new(),
         output: PathBuf::new(),
@@ -59,12 +65,15 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
             "--config-base" => parsed.config_base = Some(PathBuf::from(value("--config-base")?)),
             "--after" => parsed.after = Some(value("--after")?),
             "--no-reads" => parsed.no_reads = true,
+            // La ayuda, en cualquier posición; un argumento erróneo anterior
+            // se informa antes.
+            "--help" | "-h" => return Ok(Request::Help),
             other if other.starts_with('-') => return Err(format!("opción desconocida: {other}")),
             other => parsed.positional.push(PathBuf::from(other)),
         }
     }
     parsed.output = output.ok_or("falta --output")?;
-    Ok(parsed)
+    Ok(Request::Execute(parsed))
 }
 
 fn cores() -> usize {
@@ -87,7 +96,11 @@ fn main() -> ExitCode {
         }
         "run" | "batch" if args.len() > 1 => {
             let parsed = match parse(&args[1..]) {
-                Ok(parsed) => parsed,
+                Ok(Request::Execute(parsed)) => parsed,
+                Ok(Request::Help) => {
+                    print!("{USAGE}");
+                    return ExitCode::SUCCESS;
+                }
                 Err(error) => {
                     eprintln!("gps: {error}");
                     return usage_error();

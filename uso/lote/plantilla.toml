@@ -1,0 +1,55 @@
+# Ejemplo de lote: la plantilla de `gps batch`. Un hueco es un nombre de
+# columna entre dos llaves dobles, como el de `snps` más abajo. Cada fila de
+# tabla.tsv rellena los huecos con el valor de su columna, tal cual (una
+# cadena lleva sus comillas en la tabla). No hay escape: dos llaves de abrir
+# seguidas abren siempre un hueco, también en un comentario.
+#
+#   gps batch uso/lote/plantilla.toml uso/lote/tabla.tsv \
+#       --output lote --seed <64 cifras hexadecimales> --jobs 8
+#
+# Cada escenario queda en lote/<scenario_id>, con su semilla derivada de
+# --seed y de su scenario_id (la seed de una plantilla no cuenta), y el
+# resumen en lote/batch.tsv. Con lecturas, cada escenario de este ejemplo
+# ocupa de 23 MB (10×) a 64 MB (30×); --no-reads las omite y --after permite
+# comprimir o borrar al terminar cada uno.
+#
+# El escenario: el R0 del banco de medidas (100 kb, 50 individuos,
+# microsatélites con deslizamiento, tartamudeo y PCR) con el número de
+# variantes, la cobertura, la fracción de duplicados y el perfil de
+# sustituciones de cada fila.
+
+[reference]
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+sequences = [{ id = "chr1", length = 100000 }]
+
+[snvs]
+snps = {{snps}}
+indels = {{indels}}
+substitution_profile = {{perfil}}
+
+[[populations]]
+id = "P1"
+size = 50
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+
+[microsatellites]
+mean_steps = 1.0
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 330
+mean_extra_copies = 2.0
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 120
+mean_extra_copies = 5.0
+
+[reads]
+coverage = {{cobertura}}
+
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+
+[reads.pcr]
+duplicate_fraction = {{duplicados}}
+cycles = 10
+efficiency = 0.9

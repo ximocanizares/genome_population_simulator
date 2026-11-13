@@ -1,0 +1,5 @@
+scenario_id	snps	indels	perfil	cobertura	duplicados
+baja-uniforme	500	50	"uniform"	10	0.05
+baja-humano	500	50	"human_harris2017_approx"	10	0.05
+alta-uniforme	500	50	"uniform"	30	0.2
+densa-humano	2000	200	"human_harris2017_approx"	30	0.2

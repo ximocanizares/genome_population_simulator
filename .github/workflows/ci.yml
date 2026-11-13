@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends zlib1g-dev libbz2-dev liblzma-dev
+          sudo apt-get install --yes --no-install-recommends zlib1g-dev libbz2-dev liblzma-dev time
           cd "$RUNNER_TEMP"
           curl -sSLf -o htslib-1.24.tar.bz2 https://github.com/samtools/htslib/releases/download/1.24/htslib-1.24.tar.bz2
           curl -sSLf -o bcftools-1.24.tar.bz2 https://github.com/samtools/bcftools/releases/download/1.24/bcftools-1.24.tar.bz2
@@ -56,3 +56,8 @@ jobs:
         run: cargo test --doc --locked
       - name: Build portable release
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      # Puerta de rendimiento (F1-RAP-06): R0 y R2 enteros con 1 hilo, tiempo
+      # de CPU y memoria máxima frente a sus umbrales. Usa el binario recién
+      # compilado; `time` (GNU) se instala con el paso de bcftools.
+      - name: Performance gate
+        run: benchmarks/funcion-1/puerta-ci.sh target/x86_64-unknown-linux-gnu/release/gps

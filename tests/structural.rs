@@ -1214,6 +1214,11 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
 /// (que puede ganar claves nuevas), tiene la huella que daba el programa de
 /// la entrega 6. Muere ante cualquier cambio de esas salidas: si un cambio
 /// futuro las mueve a propósito, esta tabla se renueva con él.
+///
+/// **Renovada en E8b** (calidades variables, que cambian los FASTQ a
+/// propósito): los dos escenarios se ejecutan con la curva fija de calidad
+/// (las dos desviaciones en 0), que reproduce la salida de antes byte a
+/// byte; las huellas congeladas siguen siendo las de la entrega 6.
 #[test]
 fn without_the_new_duplications_the_output_is_that_of_entrega_6() {
     let dir = workdir("entrega_6_identity");
@@ -1225,7 +1230,8 @@ fn without_the_new_duplications_the_output_is_that_of_entrega_6() {
         cases.join("config.toml"),
         config.replace(
             "[output]",
-            "[reads]\ncoverage = 8\n[reads.stutter]\nstep_weights = [0.05, 0.15, 0.6, 0.2]\n\
+            "[reads]\ncoverage = 8\nquality_read_sd = 0\nquality_base_sd = 0\n\
+             [reads.stutter]\nstep_weights = [0.05, 0.15, 0.6, 0.2]\n\
              rates = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]\n[output]",
         ),
     )
@@ -1234,7 +1240,10 @@ fn without_the_new_duplications_the_output_is_that_of_entrega_6() {
     fs::create_dir(&drawn).unwrap();
     fs::write(
         drawn.join("config.toml"),
-        format!("seed = \"{SEED}\"\n{ENTREGA_6_SCENARIO}"),
+        format!("seed = \"{SEED}\"\n{ENTREGA_6_SCENARIO}").replace(
+            "[reads]\n",
+            "[reads]\nquality_read_sd = 0\nquality_base_sd = 0\n",
+        ),
     )
     .unwrap();
     let mut digests = Vec::new();

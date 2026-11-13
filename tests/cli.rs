@@ -33,6 +33,51 @@ fn help_prints_the_usage_on_stdout() {
     }
 }
 
+/// `gps run --help`, `gps batch -h` y sus combinaciones dan la misma ayuda
+/// que `gps --help`, con código 0, también detrás de otros argumentos, sin
+/// ejecutar nada (no crean la salida).
+#[test]
+fn run_and_batch_print_the_usage_with_help() {
+    let general = gps(&["--help"]);
+    assert!(general.status.success());
+    let dir = workdir("cli_help");
+    let out = dir.join("out");
+    let config = dir.join("config.toml");
+    for command in ["run", "batch"] {
+        for flag in ["--help", "-h"] {
+            let config_path = config.to_str().unwrap();
+            let out_path = out.to_str().unwrap();
+            for args in [
+                vec![command, flag],
+                vec![command, config_path, "--output", out_path, flag],
+            ] {
+                let output = gps(&args);
+                assert_eq!(output.status.code(), Some(0), "args: {args:?}");
+                assert_eq!(output.stdout, general.stdout, "args: {args:?}");
+                assert!(output.stderr.is_empty(), "args: {args:?}");
+                assert!(!out.exists(), "args: {args:?}");
+            }
+        }
+    }
+}
+
+/// La ayuda describe el campo de quimera del nombre de lectura, que es el
+/// último, y el de la familia de PCR, y remite a la guía de uso.
+#[test]
+fn help_describes_every_read_name_field_and_points_to_the_guide() {
+    let stdout = String::from_utf8(gps(&["--help"]).stdout).unwrap();
+    for expected in [
+        "individuo:copia:secuencia:inicio_R1:hebra_R1:inicio_R2:hebra_R2:pareja",
+        "con [reads.pcr], la familia de duplicados",
+        "con [reads.chimeras], el último campo",
+        "«copia,secuencia,inicio,unión»",
+        "con una de las dos, 9; con las dos, 10",
+        "uso/GUIA.md",
+    ] {
+        assert!(stdout.contains(expected), "missing: {expected}");
+    }
+}
+
 #[test]
 fn an_unknown_argument_fails_with_the_usage_on_stderr() {
     for args in [&[][..], &["run"], &["--version", "--help"]] {

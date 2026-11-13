@@ -1,103 +1,10 @@
 //! La configuración de un escenario: un TOML pequeño escrito por la persona.
 //!
-//! ```toml
-//! seed = "<64 cifras hexadecimales>"   # o `--seed` en la línea de órdenes
-//! ploidy = 2                           # de 1 a 10; 2 por omisión
-//!
-//! [reference]                          # simulada…
-//! composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
-//! sequences = [{ id = "chr1", length = 100000 }]
-//! # …o suministrada: fasta = "referencia.fa"
-//!
-//! [snvs]                               # generada…
-//! snps = 500                           # o snp_mean / snp_density
-//! indels = 50                          # o indel_mean / indel_density
-//! # …suministrada (F1-SNV-05 a 08), sola o junto a la generada, que
-//! # rellena el resto sin pisarla (F1-SNV-09):
-//! # tsv = "sitios.tsv"       # forma 1: sitios con frecuencia por población
-//! # vcf = "sitios.vcf.gz"    # forma 1 bis: INFO/AF (o AF_<población>)
-//! # genotypes = "fases.vcf"  # forma 2: genotipos faseados por individuo
-//! # changes = "cambios.tsv"  # forma 3: cambios por individuo y copia
-//!
-//! [[populations]]
-//! id = "P1"
-//! size = 50
-//! inbreeding = 0.0
-//! frequencies = { model = "uniform", min = 0.05, max = 0.5 }
-//!
-//! [microsatellites]                    # opcional: detección y deslizamiento
-//! mean_steps = 1.0                     # obligatorio: media de pasos por linaje
-//! expansion_bias = 0.5                 # por omisión
-//! min_copies = [8, 6, 6, 6, 5, 4]      # por omisión
-//! max_units = 200                      # por omisión
-//!
-//! [[microsatellites.planted]]          # solo con la referencia simulada
-//! motif = "A"
-//! per_mb = 400
-//! mean_extra_copies = 1.0
-//!
-//! [reads]                              # opcional
-//! coverage = 30
-//!
-//! [reads.stutter]                      # opcional; exige [microsatellites]
-//! step_weights = [0.05, 0.15, 0.6, 0.2]  # obligatorio: pasos −3, −2, −1 y +1
-//! # rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]  # por omisión
-//!
-//! [reads.pcr]                          # opcional: familias de duplicados
-//! duplicate_fraction = 0.1             # obligatorio: en [0, 1)
-//! cycles = 10                          # obligatorio: de 1 a 30
-//! efficiency = 0.9                     # obligatorio: en (0, 1]
-//! early_cycles = 3                     # por omisión (o cycles, si son menos)
-//! gc_curve = [[0.0, 1.0], [1.0, 1.0]]  # por omisión, neutra: [GC, eficiencia]
-//! # homopolymer_pcr_fold = 2.5         # de 1 a 37; exige [reads.stutter]
-//! #   (por omisión, la columna de Gymrek: 0,17 = 6,3 × 0,027)
-//! # Con [reads.stutter], el tartamudeo clonal se hereda dentro de la familia.
-//!
-//! [reads.chimeras]                     # opcional: quimeras (F1-LEC-08)
-//! rate = 0.01                          # en [0, 1]; con 0, como sin la sección
-//!
-//! [reads.index_hopping]                # opcional: salto de índice (F1-LEC-09)
-//! rate = 0.002                         # en [0, 1]; con 0, como sin la sección;
-//!                                      # exige dos individuos o más
-//!
-//! [reads.contamination]                # opcional: contaminación (F1-LEC-09)
-//! min = 0.0                            # fracción de cada receptor, uniforme
-//! max = 0.05                           # en [min, max]; con max = 0, como sin
-//!                                      # la sección; exige poblaciones de dos
-//!                                      # individuos o más
-//!
-//! [structural]                       # opcional: estructurales por copia
-//! list = "estructurales.tsv"           # opcional: lista explícita
-//! [structural.deletions]               # y insertions, tandem_duplications,
-//! mean = 1.0                           # inversions, dispersed_duplications;
-//!                                      # media de Poisson por copia
-//! min_length = 50                      # por omisión (al menos 50)
-//! max_length = 2000                    # por omisión
-//! # copies = 2                         # solo en tandem_duplications: de 2 a 10
-//! # Solo en tandem_duplications y dispersed_duplications (F1-EST-07):
-//! # divergence = 0.0                   # cambios por base de cada repetición
-//! #                                    # añadida; vale también para la lista
-//! # divergence_indel_fraction = 0.1    # fracción de ellos que son indels
-//! # inverted_fraction = 0.0            # fracción de duplicaciones invertidas
-//!
-//! [private]                          # opcional: variantes privadas (E7)
-//! snp_mean = 2.0                       # o snp_per_mb: por copia
-//! indel_mean = 0.5                     # o indel_per_mb: por copia
-//! max_extra_carriers = 0               # por omisión: portadores extra,
-//!                                      # uniforme entre 0 y este máximo
-//!
-//! [roh]                                # opcional: tramos de homocigosis
-//! mean = 2.0                           # tramos por individuo (Poisson)
-//! min_length = 10000                   # obligatorio
-//! max_length = 50000                   # obligatorio
-//!
-//! [output]
-//! haplotypes = false
-//! ```
-//!
-//! En `[[populations]]`, `individual_inbreeding = { model = "uniform", min =
-//! 0.0, max = 0.3 }` da a cada individuo su propia F (con `min = max`, fija),
-//! que sustituye a `inbreeding` (F1-IND-06).
+//! La referencia de todas las claves, con su valor por omisión y sus límites,
+//! es `uso/referencia.toml`, que es además un escenario válido;
+//! `tests/examples.rs` comprueba que nombra todos los campos de las
+//! estructuras `Raw…` de este módulo. Las configuraciones del banco de
+//! medidas (`benchmarks/funcion-1/nuevo/`) son los ejemplos R0, R1 y R2.
 //!
 //! Las rutas relativas se resuelven desde el directorio del TOML.
 
@@ -123,7 +30,7 @@ use crate::planting::{PLANTING_MARGIN, PlantedMotif, check_table, layout};
 use crate::private::{
     Amount, LIMITATIONS as PRIVATE_LIMITATIONS, MAX_ATTEMPTS as PRIVATE_MAX_ATTEMPTS, PrivateConfig,
 };
-use crate::reads::{InsertModel, ReadProfile};
+use crate::reads::{InsertModel, QUALITY_LEVELS, QualitySpread, ReadProfile};
 use crate::reference::{check_identifier, normalize_composition};
 use crate::rng::RootSeed;
 use crate::structural::{
@@ -318,6 +225,8 @@ struct RawReads {
     insert_min: Option<usize>,
     insert_max: Option<usize>,
     errors: Option<bool>,
+    quality_read_sd: Option<f64>,
+    quality_base_sd: Option<f64>,
     stutter: Option<RawStutter>,
     pcr: Option<RawPcr>,
     chimeras: Option<RawChimeras>,
@@ -686,6 +595,24 @@ impl Scenario {
             "structural": self.structural.as_ref().map(structural_json),
             "haplotypes": self.haplotypes,
         });
+        // Con las dos desviaciones en 0 (la curva fija de antes de E8b) no
+        // hay clave: la salida es la de antes byte a byte.
+        if let Some(spread) = self
+            .reads
+            .as_ref()
+            .map(|r| r.profile.quality_spread)
+            .filter(|spread| spread.varies())
+        {
+            parameters["reads"]["quality"] = json!({
+                "model": "curva + desplazamiento por lectura + desplazamiento por base \
+                          (normales redondeados, el de la base corregido para que el \
+                          error medio de cada ciclo sea el de la curva), llevada al \
+                          nivel más cercano; error con 10^(-Q/10) del nivel escrito",
+                "read_sd": spread.read_sd,
+                "base_sd": spread.base_sd,
+                "levels": QUALITY_LEVELS,
+            });
+        }
         if let Some(rate) = self.reads.as_ref().and_then(|r| r.chimera_rate) {
             parameters["reads"]["chimeras"] = json!({ "rate": rate });
         }
@@ -1471,6 +1398,23 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
     if insert.min < read_length || insert.min > insert.max {
         return error("[reads] hace falta read_length ≤ insert_min ≤ insert_max");
     }
+    let quality_spread = QualitySpread {
+        read_sd: raw
+            .quality_read_sd
+            .unwrap_or(QualitySpread::DEFAULT.read_sd),
+        base_sd: raw
+            .quality_base_sd
+            .unwrap_or(QualitySpread::DEFAULT.base_sd),
+    };
+    if ![quality_spread.read_sd, quality_spread.base_sd]
+        .iter()
+        .all(|sd| (0.0..=QualitySpread::MAX_SD).contains(sd))
+    {
+        return error(format!(
+            "[reads] quality_read_sd y quality_base_sd deben estar entre 0 y {}",
+            QualitySpread::MAX_SD
+        ));
+    }
     let pcr = raw.pcr.map(parse_pcr).transpose()?;
     if pcr.as_ref().is_some_and(|p| p.homopolymer_fold.is_some()) && raw.stutter.is_none() {
         return error("[reads.pcr] homopolymer_pcr_fold necesita la sección [reads.stutter]");
@@ -1505,6 +1449,7 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
         profile: ReadProfile {
             read_length,
             insert,
+            quality_spread,
             ..default
         },
         errors: raw.errors.unwrap_or(true),
@@ -1657,6 +1602,65 @@ mod tests {
                 ..SnvSource::default()
             }
         );
+    }
+
+    /// `quality_read_sd` y `quality_base_sd` (F1-LEC-02 desde E8b): por
+    /// omisión 1,5 y 2,5; cada una en `[0, 10]`; `scenario.json` las publica,
+    /// con los niveles, salvo con las dos en 0 (la curva fija de antes, sin
+    /// claves nuevas).
+    #[test]
+    fn the_quality_spread_is_validated() {
+        let parse = |extra: &str| {
+            Scenario::parse(
+                &format!("{MINIMAL}[reads]\ncoverage = 5\n{extra}"),
+                Path::new("/x"),
+            )
+        };
+        let spread = |extra: &str| parse(extra).map(|s| s.reads.unwrap().profile.quality_spread);
+        assert_eq!(spread(""), Ok(QualitySpread::DEFAULT));
+        assert_eq!(
+            QualitySpread::DEFAULT,
+            QualitySpread {
+                read_sd: 1.5,
+                base_sd: 2.5
+            }
+        );
+        assert_eq!(
+            spread("quality_read_sd = 0\nquality_base_sd = 10\n"),
+            Ok(QualitySpread {
+                read_sd: 0.0,
+                base_sd: 10.0
+            })
+        );
+        assert_eq!(
+            spread("quality_read_sd = 3\n"),
+            Ok(QualitySpread {
+                read_sd: 3.0,
+                base_sd: 2.5
+            })
+        );
+        for key in ["quality_read_sd", "quality_base_sd"] {
+            for bad in ["-0.5", "10.5", "nan", "inf"] {
+                let detail = spread(&format!("{key} = {bad}\n")).unwrap_err();
+                assert!(detail.contains(key), "{key} = {bad}: {detail}");
+            }
+        }
+        let json = parse("").unwrap().effective_json();
+        let quality = &json["reads"]["quality"];
+        assert_eq!(
+            (&quality["read_sd"], &quality["base_sd"], &quality["levels"]),
+            (
+                &json!(1.5),
+                &json!(2.5),
+                &json!([2, 12, 22, 27, 32, 37, 41])
+            )
+        );
+        let json = parse("quality_base_sd = 0\n").unwrap().effective_json();
+        assert_eq!(json["reads"]["quality"]["base_sd"], 0.0);
+        let json = parse("quality_read_sd = 0\nquality_base_sd = 0\n")
+            .unwrap()
+            .effective_json();
+        assert!(json["reads"].get("quality").is_none());
     }
 
     /// `[reads.chimeras]`: `rate` obligatoria en [0, 1]; con 0 no se activa

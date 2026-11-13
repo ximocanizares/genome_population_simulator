@@ -121,12 +121,37 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     ("truth.vcf.gz.tbi", 0x5bfc_f9fe_f57d_00fa),
 ];
 
+/// Las claves que devuelven la curva fija de calidad de antes de E8b.
+const FIXED_QUALITY: &str = "quality_read_sd = 0\nquality_base_sd = 0\n";
+
+/// [`SCENARIO`] con la curva fija de calidad.
+fn fixed_quality(config: &str) -> String {
+    let fixed = config.replace("[reads]\n", &format!("[reads]\n{FIXED_QUALITY}"));
+    assert_ne!(fixed, config);
+    fixed
+}
+
+/// Las huellas de una salida.
+fn digests(out: &Path) -> Vec<(String, u64)> {
+    tree(out)
+        .into_iter()
+        .map(|(path, bytes)| (path.to_string_lossy().into_owned(), fnv1a(&bytes)))
+        .collect()
+}
+
 /// **Requisito de identidad y caso límite 87 (tasa 0)**: sin
 /// `[reads.chimeras]`, y con `rate = 0`, la salida es la de la entrega 7
 /// byte a byte, `scenario.json` incluido (con tasa 0 no hay campo nuevo en
 /// el nombre, ni claves nuevas, ni azar gastado). Muere si la tasa 0 activa
 /// algo (el campo `-` en el nombre, la clave en los parámetros) o si
 /// cualquier cosa de lo anterior cambia.
+///
+/// **Renovada en E8b** (calidades variables): las huellas congeladas de la
+/// entrega 7 se comparan ahora con la curva fija de calidad (las dos
+/// desviaciones en 0), que reproduce la salida de antes byte a byte; con
+/// las calidades por omisión, que cambian los FASTQ a propósito, la tasa 0
+/// debe dar los mismos bytes que sin la sección, y todo lo que no son
+/// lecturas ni `scenario.json` sigue teniendo la huella de la entrega 7.
 #[test]
 fn without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7() {
     let dir = workdir("chimeras_identity");
@@ -137,13 +162,25 @@ fn without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7() {
     let zero = SCENARIO.replace("[output]", "[reads.chimeras]\nrate = 0\n[output]");
     assert_ne!(zero, SCENARIO);
     for (name, config) in [("absent", SCENARIO), ("zero", zero.as_str())] {
-        let out = run_named(&dir, name, config, 2);
-        let digests: Vec<(String, u64)> = tree(&out)
-            .into_iter()
-            .map(|(path, bytes)| (path.to_string_lossy().into_owned(), fnv1a(&bytes)))
-            .collect();
-        assert_eq!(digests, expected, "{name}");
+        let out = run_named(&dir, name, &fixed_quality(config), 2);
+        assert_eq!(digests(&out), expected, "{name}");
     }
+    let absent = digests(&run_named(&dir, "absent_varying", SCENARIO, 2));
+    assert_eq!(absent, digests(&run_named(&dir, "zero_varying", &zero, 2)));
+    let unchanged: Vec<&(String, u64)> = absent
+        .iter()
+        .filter(|(path, _)| !path.starts_with("reads/") && path != "scenario.json")
+        .collect();
+    assert_eq!(unchanged.len(), 10);
+    for entry in unchanged {
+        assert!(expected.contains(entry), "{entry:?}");
+    }
+    assert!(
+        absent
+            .iter()
+            .filter(|(path, _)| path.starts_with("reads/"))
+            .all(|entry| !expected.contains(entry))
+    );
 }
 
 /// Un registro FASTQ: nombre, bases y calidades.
@@ -273,6 +310,13 @@ fn activating_chimeras_changes_no_plain_pair() {
 /// **Requisito de reproducibilidad**: con quimeras, PCR y tartamudeo, la
 /// misma semilla da bytes idénticos con 1 y con 8 hilos en todas las
 /// salidas. Los recuentos de quimeras de esta semilla quedan congelados.
+///
+/// **Renovada en E8b**: los bytes se comparan con las calidades por omisión
+/// (variables), y los recuentos congelados, los de la entrega 7b, con la
+/// curva fija de calidad (las dos desviaciones en 0): las calidades
+/// variables gastan azar del flujo de las lecturas, del que salen las
+/// moléculas de las familias de PCR, y con él cambian el número de
+/// moléculas y de parejas quiméricas.
 #[test]
 fn chimeras_give_identical_bytes_with_one_and_eight_threads() {
     let dir = workdir("chimeras_threads");
@@ -288,7 +332,8 @@ fn chimeras_give_identical_bytes_with_one_and_eight_threads() {
     }
     // Regresión congelada con esta semilla: cambia si cambia el modelo, su
     // consumo de azar o el flujo del que sale (el ámbito `chimera`).
-    let counts = &scenario_json(&dir.join("one"))["counts"]["chimeras"];
+    let fixed = run_named(&dir, "fixed", &fixed_quality(&config), 2);
+    let counts = &scenario_json(&fixed)["counts"]["chimeras"];
     let value = |key: &str| counts[key].as_u64().unwrap();
     assert_eq!(
         (

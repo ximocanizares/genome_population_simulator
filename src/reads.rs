@@ -8,6 +8,19 @@
 //! error `10^(−Q/10)` por base, sustitución uniforme entre las otras tres y
 //! una N de la plantilla que sale como `N` con calidad 0 sin gastar azar.
 //!
+//! **Calidades variables** (F1-LEC-02 desde E8b): la calidad de cada base es
+//! la de la curva en su ciclo más un desplazamiento **de la lectura** y otro
+//! **de la base**, los dos normales redondeados al entero
+//! ([`QualitySpread`]), llevada al nivel más cercano de los siete que
+//! escribe un HiSeq X ([`QUALITY_LEVELS`]); el error de la base se sortea
+//! con **su** nivel. El desplazamiento de la base lleva una corrección por
+//! valor de la curva, calculada al construir el muestreador sin azar, para
+//! que el error medio esperado de cada ciclo sea el de la curva,
+//! `10^(−curva/10)` ([`VariableQuality`]). Con las dos desviaciones en 0 no
+//! se gasta azar, ni se agrupa ni se corrige: sale la curva fija de antes,
+//! byte a byte. Una `N` sigue saliendo con calidad 0 sin gastar azar, y las
+//! calidades varían también sin errores.
+//!
 //! El inserto se sortea **sin rechazo**: la distribución discreta del normal
 //! redondeado y truncado a `[mínimo, máximo]`, multiplicada por las posiciones
 //! en que cabe cada longitud, se recorre por inversión con un solo uniforme.
@@ -89,6 +102,62 @@ pub struct QualitySegment {
     pub last_phred: u8,
 }
 
+/// Desviaciones típicas, en unidades Phred, de los dos desplazamientos que
+/// se suman a la curva: uno por lectura y otro por base (F1-LEC-02 desde
+/// E8b). Con las dos en 0, la curva fija.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QualitySpread {
+    pub read_sd: f64,
+    pub base_sd: f64,
+}
+
+impl QualitySpread {
+    /// Por omisión: 1,5 por lectura y 2,5 por base (desviación total de
+    /// unos 2,9 Phred antes de llevar la calidad a su nivel; el error medio
+    /// de cada ciclo lo conserva la corrección de [`VariableQuality`]).
+    pub const DEFAULT: Self = Self {
+        read_sd: 1.5,
+        base_sd: 2.5,
+    };
+    /// La curva fija de antes de E8b.
+    pub const NONE: Self = Self {
+        read_sd: 0.0,
+        base_sd: 0.0,
+    };
+    /// Desviación máxima que admite la configuración.
+    pub const MAX_SD: f64 = 10.0;
+
+    /// Si alguna desviación es positiva.
+    #[must_use]
+    pub fn varies(self) -> bool {
+        self.read_sd > 0.0 || self.base_sd > 0.0
+    }
+}
+
+/// Los niveles de calidad que se escriben con calidades variables: los que
+/// se observan en los FASTQ de un HiSeq X (`#`, `-`, `7`, `<`, `A`, `F` y
+/// `J`). Es una aproximación a los niveles observados, no la tabla de
+/// Illumina. 0 queda para las `N`.
+pub const QUALITY_LEVELS: [u8; 7] = [2, 12, 22, 27, 32, 37, 41];
+
+/// **El nivel de una calidad entera**: el más cercano de
+/// [`QUALITY_LEVELS`], con los empates (7, 17 y 39) hacia el nivel de
+/// arriba; lo que queda por debajo de 2 o por encima de 41 va al nivel
+/// extremo. En tramos: hasta 6 → 2; 7 a 16 → 12; 17 a 24 → 22; 25 a 29 →
+/// 27; 30 a 34 → 32; 35 a 38 → 37; desde 39 → 41.
+#[must_use]
+pub fn quality_level(phred: i32) -> u8 {
+    match phred {
+        ..=6 => 2,
+        7..=16 => 12,
+        17..=24 => 22,
+        25..=29 => 27,
+        30..=34 => 32,
+        35..=38 => 37,
+        _ => 41,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadProfile {
     pub id: String,
@@ -96,6 +165,7 @@ pub struct ReadProfile {
     pub insert: InsertModel,
     pub r1: Vec<QualitySegment>,
     pub r2: Vec<QualitySegment>,
+    pub quality_spread: QualitySpread,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +212,7 @@ impl ReadProfile {
             },
             r1: file.quality.r1,
             r2: file.quality.r2,
+            quality_spread: QualitySpread::DEFAULT,
         }
     }
 
@@ -223,8 +294,13 @@ pub struct PairSampler<'a> {
     cumulative: Vec<f64>,
     /// Por longitud, posiciones de inicio acumuladas por plantilla.
     starts: Vec<Vec<u64>>,
+    /// Calidad de la curva en cada ciclo de cada compañera.
     qualities: [Vec<u8>; 2],
-    thresholds: [Vec<f64>; 2],
+    /// Umbral de error de cada calidad, de 0 a 255: `10^(−Q/10) × 2^53`.
+    thresholds: Vec<f64>,
+    /// Las calidades variables; `None` con las dos desviaciones en 0 (la
+    /// curva fija).
+    variable: Option<VariableQuality>,
     errors: bool,
     stutter: Option<&'a StutterModel>,
     pcr: Option<&'a PcrModel>,
@@ -305,25 +381,28 @@ impl<'a> PairSampler<'a> {
             cumulative.push(running);
             starts.push(prefix);
         }
-        let table = |curve: &[QualitySegment]| -> (Vec<u8>, Vec<f64>) {
+        let curve = |curve: &[QualitySegment]| -> Vec<u8> {
             (1..=profile.read_length)
-                .map(|cycle| {
-                    let phred = phred_at(curve, cycle).expect("the curve covers every cycle");
-                    let probability = libm::pow(10.0, -f64::from(phred) / 10.0);
-                    (phred, probability * TWO_POW_53)
-                })
-                .unzip()
+                .map(|cycle| phred_at(curve, cycle).expect("the curve covers every cycle"))
+                .collect()
         };
-        let (q1, t1) = table(&profile.r1);
-        let (q2, t2) = table(&profile.r2);
+        let thresholds = (0..=u8::MAX)
+            .map(|phred| libm::pow(10.0, -f64::from(phred) / 10.0) * TWO_POW_53)
+            .collect();
+        let qualities = [curve(&profile.r1), curve(&profile.r2)];
+        let variable = profile
+            .quality_spread
+            .varies()
+            .then(|| VariableQuality::new(profile.quality_spread, &qualities));
         Self {
             templates,
             read_length: profile.read_length,
             min_insert: insert.min,
             cumulative,
             starts,
-            qualities: [q1, q2],
-            thresholds: [t1, t2],
+            qualities,
+            thresholds,
+            variable,
             errors,
             stutter,
             pcr: None,
@@ -565,6 +644,7 @@ impl<'a> PairSampler<'a> {
             Vec::with_capacity(2 * length + 128),
         ];
         let mut mate = [Vec::with_capacity(length), Vec::with_capacity(length)];
+        let mut quality = Vec::with_capacity(length);
         let mut discarded = [Vec::with_capacity(length), Vec::with_capacity(length)];
         let mut header = String::with_capacity(128);
         let mut family: Option<Family> = None;
@@ -642,12 +722,13 @@ impl<'a> PairSampler<'a> {
                 )
             });
             let forward = uniform_below(rng, 2) == 0;
-            if chimeric.is_some() && self.errors {
-                // Los errores de la pareja descartada: mismo consumo del
-                // flujo de las lecturas que sin quimera.
+            if chimeric.is_some() {
+                // Las calidades y los errores de la pareja descartada: mismo
+                // consumo del flujo de las lecturas que sin quimera (ninguno
+                // sin errores y con la curva fija).
                 fill_mates(plain, length, forward, &mut discarded);
                 for (which, bases) in discarded.iter_mut().enumerate() {
-                    self.observe(rng, which, bases);
+                    self.observe(rng, which, bases, &mut quality);
                 }
             }
             let molecule: &[u8] = chimeric.as_deref().unwrap_or(plain);
@@ -692,15 +773,13 @@ impl<'a> PairSampler<'a> {
                 record.clear();
                 record.extend_from_slice(header.as_bytes());
                 stats.errors += if chimeric.is_some() {
-                    self.observe(chimera_rng, which, &mut mate[which])
+                    self.observe(chimera_rng, which, &mut mate[which], &mut quality)
                 } else {
-                    self.observe(rng, which, &mut mate[which])
+                    self.observe(rng, which, &mut mate[which], &mut quality)
                 };
                 record.extend_from_slice(&mate[which]);
                 record.extend_from_slice(b"\n+\n");
-                for (base, phred) in mate[which].iter().zip(&self.qualities[which]) {
-                    record.push(if *base == b'N' { 33 } else { phred + 33 });
-                }
+                record.extend(quality.iter().map(|phred| phred + 33));
                 record.push(b'\n');
             }
             sink.pair(&records[0], &records[1])?;
@@ -783,29 +862,364 @@ impl<'a> PairSampler<'a> {
         .unwrap_or(molecule)
     }
 
-    /// Aplica los errores de secuenciación a una compañera; devuelve cuántos.
-    fn observe(&self, rng: &mut impl WordSource, which: usize, bases: &mut [u8]) -> u64 {
-        if !self.errors {
-            return 0;
-        }
+    /// **Calidades y errores de una compañera**: deja en `quality` la
+    /// calidad de cada base y aplica los errores de secuenciación; devuelve
+    /// cuántos. Con la curva fija, la calidad es la de la curva; con
+    /// calidades variables, el nivel ([`quality_level`]) de la curva más el
+    /// desplazamiento de la lectura (uno por compañera, sorteado antes de
+    /// las bases) y el de la base, con su corrección. Una base que no es `N`
+    /// cambia con probabilidad `10^(−Q/10)` de **su** calidad, a una de las
+    /// otras tres al azar. Una `N` sale con calidad 0 sin gastar azar. Con
+    /// calidades variables, una palabra por compañera (el desplazamiento de
+    /// la lectura) y una por base (nivel y error, [`VariableQuality`]),
+    /// gaste o no errores; con la curva fija, una por base solo si hay
+    /// errores. La sustitución gasta aparte, en el mismo flujo.
+    fn observe(
+        &self,
+        rng: &mut impl WordSource,
+        which: usize,
+        bases: &mut [u8],
+        quality: &mut Vec<u8>,
+    ) -> u64 {
+        quality.clear();
+        let Some(variable) = &self.variable else {
+            return self.observe_fixed(rng, which, bases, quality);
+        };
+        let rows = variable.rows_for(variable.read.draw(rng));
+        let by_cycle = &variable.by_cycle[which];
         let mut errors = 0;
-        for (base, threshold) in bases.iter_mut().zip(&self.thresholds[which]) {
+        for (base, curve) in bases.iter_mut().zip(by_cycle) {
             if *base == b'N' {
+                quality.push(0);
                 continue;
             }
-            let numerator = (rng.next_word() >> 11) as f64;
-            if numerator < *threshold {
-                let others: [u8; 3] = match *base {
-                    b'A' => *b"CGT",
-                    b'C' => *b"AGT",
-                    b'G' => *b"ACT",
-                    _ => *b"ACG",
-                };
-                *base = others[uniform_below(rng, 3) as usize];
+            // Una palabra por base: los 32 bits bajos dan el nivel y los
+            // altos, el error.
+            let word = rng.next_word();
+            let row = &rows[*curve];
+            let level = row.iter().filter(|t| **t <= word & 0xffff_ffff).count();
+            quality.push(QUALITY_LEVELS[level]);
+            if self.errors && word >> 32 < variable.error_thresholds[level] {
+                substitute(rng, base);
                 errors += 1;
             }
         }
         errors
+    }
+
+    /// [`Self::observe`] con la curva fija: la de antes de E8b, byte a byte.
+    fn observe_fixed(
+        &self,
+        rng: &mut impl WordSource,
+        which: usize,
+        bases: &mut [u8],
+        quality: &mut Vec<u8>,
+    ) -> u64 {
+        let mut errors = 0;
+        for (base, curve) in bases.iter_mut().zip(&self.qualities[which]) {
+            if *base == b'N' {
+                quality.push(0);
+                continue;
+            }
+            quality.push(*curve);
+            if !self.errors {
+                continue;
+            }
+            let numerator = (rng.next_word() >> 11) as f64;
+            if numerator < self.thresholds[usize::from(*curve)] {
+                substitute(rng, base);
+                errors += 1;
+            }
+        }
+        errors
+    }
+}
+
+/// Cambia una base por una de las otras tres, al azar.
+fn substitute(rng: &mut impl WordSource, base: &mut u8) {
+    let others: [u8; 3] = match *base {
+        b'A' => *b"CGT",
+        b'C' => *b"AGT",
+        b'G' => *b"ACT",
+        _ => *b"ACG",
+    };
+    *base = others[uniform_below(rng, 3) as usize];
+}
+
+/// Probabilidad de error de una calidad: `10^(−Q/10)`.
+fn error_probability(phred: u8) -> f64 {
+    libm::pow(10.0, -f64::from(phred) / 10.0)
+}
+
+/// Lo más que se desplaza el centro del desplazamiento de la base al
+/// corregir el error medio, en Phred.
+const MAX_CORRECTION: f64 = 60.0;
+
+const TWO_POW_32: f64 = 4_294_967_296.0;
+
+/// **Las calidades variables** de un muestreador, en filas listas para
+/// sortear con 32 bits.
+///
+/// El desplazamiento de la lectura se sortea una vez por compañera, con su
+/// tabla de 53 bits. Para cada valor `c` de la curva y cada valor `r` de
+/// ese desplazamiento hay una **fila**: los umbrales acumulados, sobre
+/// 2^32, de los siete niveles de `nivel(c + r + b)`, con `b` el
+/// desplazamiento de la base (normal de desviación `base_sd` redondeado,
+/// de centro `δ_c`; con `base_sd = 0`, `⌊δ_c⌋` o `⌊δ_c⌋ + 1` con
+/// probabilidad la parte fraccionaria). Cada base gasta **una palabra**:
+/// sus 32 bits bajos eligen el nivel en la fila y los 32 altos deciden el
+/// error, con umbral `round(10^(−Q/10) · 2^32)` (para Q = 41, unos 339 000:
+/// la probabilidad se desvía menos de 2·10^−6 en relativo).
+///
+/// La **corrección** `δ_c` hace que el error esperado de una base con
+/// curva `c`, calculado sobre esas mismas filas y umbrales, sea
+/// `10^(−c/10)`. Ese error no sube al subir `δ_c`, así que se busca por
+/// bisección en `[−60, 60]` hasta que el intervalo mide menos de 10^−12
+/// Phred: sin azar, una vez por valor distinto de la curva. Las filas están
+/// cuantizadas a 2^−32, así que el error esperado va a saltos, pero tan
+/// pequeños que la coincidencia es mejor que 10^−7 en relativo (medido:
+/// 4·10^−9 como mucho). Una curva cuyo error queda
+/// fuera del alcance de los niveles (`c ≤ 2` o `c ≥ 41`) se queda en el
+/// extremo del intervalo.
+#[derive(Clone, Debug)]
+struct VariableQuality {
+    read: OffsetTable,
+    /// Primer valor del desplazamiento de la lectura y cuántos hay.
+    read_first: i32,
+    read_count: usize,
+    /// Por valor distinto de la curva, el valor y su corrección.
+    corrected: Vec<(u8, f64)>,
+    /// Filas: por desplazamiento de la lectura (bloque) y valor de la curva.
+    rows: Vec<[u64; 7]>,
+    /// Por compañera y ciclo, el índice del valor de su curva.
+    by_cycle: [Vec<usize>; 2],
+    /// Umbral de error de cada nivel, sobre 2^32.
+    error_thresholds: [u64; 7],
+}
+
+impl VariableQuality {
+    fn new(spread: QualitySpread, curves: &[Vec<u8>; 2]) -> Self {
+        let read = OffsetTable::shifted(spread.read_sd, 0.0);
+        let read_masses = read.masses();
+        let error_thresholds =
+            QUALITY_LEVELS.map(|level| (error_probability(level) * TWO_POW_32).round() as u64);
+        let mut values: Vec<u8> = Vec::new();
+        let by_cycle = curves.clone().map(|curve| {
+            curve
+                .iter()
+                .map(|value| {
+                    values.iter().position(|v| v == value).unwrap_or_else(|| {
+                        values.push(*value);
+                        values.len() - 1
+                    })
+                })
+                .collect()
+        });
+        let corrected: Vec<(u8, f64)> = values
+            .iter()
+            .map(|value| {
+                let shift = correction(*value, &read_masses, spread.base_sd, &error_thresholds);
+                (*value, shift)
+            })
+            .collect();
+        let mut rows = vec![[0; 7]; read_masses.len() * values.len()];
+        for (index, (value, shift)) in corrected.iter().enumerate() {
+            for (block, (r, _)) in read_masses.iter().enumerate() {
+                let (first, masses) = shifted_masses(spread.base_sd, *shift);
+                rows[block * values.len() + index] = level_row(*value, *r, (first, &masses));
+            }
+        }
+        Self {
+            read_first: read_masses[0].0,
+            read_count: read_masses.len(),
+            read,
+            corrected,
+            rows,
+            by_cycle,
+            error_thresholds,
+        }
+    }
+
+    /// Las filas de un desplazamiento de la lectura, por valor de la curva.
+    fn rows_for(&self, read_offset: i32) -> &[[u64; 7]] {
+        let width = self.corrected.len();
+        let block = (read_offset - self.read_first) as usize;
+        debug_assert!(block < self.read_count);
+        &self.rows[block * width..(block + 1) * width]
+    }
+}
+
+/// La fila de la curva `curve` con desplazamiento de la lectura `read`:
+/// umbrales acumulados sobre 2^32 de los siete niveles; el último es 2^32.
+fn level_row(curve: u8, read: i32, (first, masses): (i32, &[f64])) -> [u64; 7] {
+    let mut row = [0; 7];
+    let mut running = 0.0;
+    for (k, mass) in masses.iter().enumerate() {
+        running += mass;
+        let level = quality_level(i32::from(curve) + read + first + k as i32);
+        let index = QUALITY_LEVELS
+            .iter()
+            .position(|l| *l == level)
+            .expect("a level");
+        row[index] = (running * TWO_POW_32).round() as u64;
+    }
+    // Los niveles sin ningún valor heredan el umbral del anterior.
+    for index in 1..7 {
+        row[index] = row[index].max(row[index - 1]);
+    }
+    row[6] = 1 << 32;
+    row
+}
+
+/// Error esperado de una base con curva `curve` sobre las filas que se
+/// sortean: `Σ_r P(r) Σ_nivel P(nivel | r) · umbral/2^32`.
+fn row_error(curve: u8, read: &[(i32, f64)], base_sd: f64, shift: f64, errors: &[u64; 7]) -> f64 {
+    let (first, masses) = shifted_masses(base_sd, shift);
+    read.iter()
+        .map(|(r, p)| {
+            let row = level_row(curve, *r, (first, &masses));
+            let mut previous = 0;
+            let within: f64 = row
+                .iter()
+                .zip(errors)
+                .map(|(threshold, error)| {
+                    let mass = (threshold - previous) as f64 / TWO_POW_32;
+                    previous = *threshold;
+                    mass * *error as f64 / TWO_POW_32
+                })
+                .sum();
+            p * within
+        })
+        .sum()
+}
+
+/// La corrección `δ` del valor `curve` de la curva ([`VariableQuality`]).
+fn correction(curve: u8, read: &[(i32, f64)], base_sd: f64, errors: &[u64; 7]) -> f64 {
+    let target = error_probability(curve);
+    let expected = |shift: f64| row_error(curve, read, base_sd, shift, errors);
+    let (mut low, mut high) = (-MAX_CORRECTION, MAX_CORRECTION);
+    if expected(low) <= target {
+        return low;
+    }
+    if expected(high) >= target {
+        return high;
+    }
+    while high - low > 1e-12 {
+        let middle = 0.5 * (low + high);
+        if middle <= low || middle >= high {
+            break;
+        }
+        if expected(middle) > target {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    0.5 * (low + high)
+}
+
+/// Masas de un desplazamiento entero de centro `shift`: normal de
+/// desviación `sd` redondeado al entero, de `⌊shift⌋ − K` a
+/// `⌈shift⌉ + K` con `K = ⌈8·sd⌉` (lo que queda fuera no llega a 10^−15),
+/// normalizadas; con `sd = 0`, `⌊shift⌋` y `⌊shift⌋ + 1` con probabilidad
+/// la parte fraccionaria (uno solo si `shift` es entero). Devuelve el
+/// primer valor y las masas.
+fn shifted_masses(sd: f64, shift: f64) -> (i32, Vec<f64>) {
+    let floor = shift.floor();
+    if sd <= 0.0 {
+        let fraction = shift - floor;
+        let masses = if fraction == 0.0 {
+            vec![1.0]
+        } else {
+            vec![1.0 - fraction, fraction]
+        };
+        return (floor as i32, masses);
+    }
+    let bound = (8.0 * sd).ceil() as i32;
+    let (first, last) = (floor as i32 - bound, shift.ceil() as i32 + bound);
+    let scale = sd * std::f64::consts::SQRT_2;
+    // Masa de `[k − 0,5, k + 0,5)` alrededor de `shift`, por la cola más
+    // cercana.
+    let masses: Vec<f64> = (first..=last)
+        .map(|k| {
+            let low = (f64::from(k) - 0.5 - shift) / scale;
+            let high = (f64::from(k) + 0.5 - shift) / scale;
+            if low > 0.0 {
+                0.5 * (libm::erfc(low) - libm::erfc(high))
+            } else {
+                0.5 * (libm::erfc(-high) - libm::erfc(-low))
+            }
+        })
+        .collect();
+    let total: f64 = masses.iter().sum();
+    (first, masses.iter().map(|m| m / total).collect())
+}
+
+/// **Un desplazamiento entero de calidad** con las masas de
+/// [`shifted_masses`]. Se sortea por inversión con una palabra; con un solo
+/// valor posible no gasta azar. Una tabla guía de 256 casillas da, para los
+/// 8 bits altos del uniforme, el primer valor posible, y desde él se avanza:
+/// el mismo resultado que la búsqueda binaria, en uno o dos pasos (se
+/// sortea una vez por base).
+#[derive(Clone, Debug, PartialEq)]
+struct OffsetTable {
+    /// El desplazamiento del primer valor.
+    first: i32,
+    /// Umbrales acumulados sobre 2^53; el último es 2^53.
+    cumulative: Vec<u64>,
+    /// Por casilla `j`, el primer índice cuyo umbral pasa de `j × 2^45`.
+    guide: Vec<u16>,
+}
+
+impl OffsetTable {
+    fn shifted(sd: f64, shift: f64) -> Self {
+        let (first, masses) = shifted_masses(sd, shift);
+        let mut running = 0.0;
+        let mut cumulative: Vec<u64> = masses
+            .iter()
+            .map(|mass| {
+                running += mass;
+                (running * TWO_POW_53) as u64
+            })
+            .collect();
+        *cumulative.last_mut().expect("at least one value") = 1 << 53;
+        let guide = (0..256_u64)
+            .map(|bucket| {
+                let index = cumulative.partition_point(|c| *c <= bucket << 45);
+                u16::try_from(index).expect("far fewer than 65 536 values")
+            })
+            .collect();
+        Self {
+            first,
+            cumulative,
+            guide,
+        }
+    }
+
+    /// Cada valor con la masa con que se sortea de verdad.
+    fn masses(&self) -> Vec<(i32, f64)> {
+        let mut previous = 0;
+        self.cumulative
+            .iter()
+            .enumerate()
+            .map(|(index, threshold)| {
+                let mass = (threshold - previous) as f64 / TWO_POW_53;
+                previous = *threshold;
+                (self.first + index as i32, mass)
+            })
+            .collect()
+    }
+
+    fn draw(&self, rng: &mut impl WordSource) -> i32 {
+        if self.cumulative.len() == 1 {
+            return self.first;
+        }
+        let drawn = rng.next_word() >> 11;
+        let mut index = usize::from(self.guide[(drawn >> 45) as usize]);
+        while self.cumulative[index] <= drawn {
+            index += 1;
+        }
+        self.first + index as i32
     }
 }
 
@@ -923,7 +1337,7 @@ mod tests {
     use crate::rng::RootSeed;
     use crate::rng::tests::Scripted;
     use crate::stutter::{StutterModel, TractSpan};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn the_bundled_profile_matches_the_specification() {
@@ -1163,7 +1577,9 @@ mod tests {
     /// rechazo. Con media 250, desviación 1 y mínimo 300 un muestreador por
     /// rechazo necesitaría del orden de 10^500 intentos por pareja; aquí cada
     /// pareja consume un número fijo de palabras (inserto, posición, hebra:
-    /// tres con estos tamaños, sin errores).
+    /// tres con estos tamaños, sin errores). Con la curva fija de calidad
+    /// (desde E8b, con las desviaciones en 0), porque las calidades
+    /// variables gastan además una palabra por compañera y otra por base.
     #[test]
     fn a_truncated_insert_far_in_the_tail_is_sampled_without_rejection() {
         let bases = [b'C'; 1000];
@@ -1180,6 +1596,7 @@ mod tests {
             min: 300,
             max: 310,
         };
+        profile.quality_spread = QualitySpread::NONE;
         struct Counting<'a>(crate::rng::LocalRng, &'a mut u64);
         impl WordSource for Counting<'_> {
             fn next_word(&mut self) -> u64 {
@@ -1216,6 +1633,8 @@ mod tests {
         }
     }
 
+    /// Con la curva fija (las dos desviaciones en 0, el modelo de antes de
+    /// E8b), los errores son los de la curva, a menos de un 3 %.
     #[test]
     fn realized_error_rate_follows_the_quality_curve() {
         let bases = [b'G'; 5000];
@@ -1225,7 +1644,8 @@ mod tests {
             bases: &bases,
             tracts: &[],
         }];
-        let profile = ReadProfile::pe150();
+        let mut profile = ReadProfile::pe150();
+        profile.quality_spread = QualitySpread::NONE;
         let sampler = PairSampler::new(&profile, true, None, &templates);
         let stats = sampler
             .write_pairs(
@@ -2229,7 +2649,10 @@ mod tests {
     /// binomiales; con plantillas largas ninguna queda sin formar. Las parejas
     /// quiméricas contadas son las que lo dicen en el nombre (con PCR, los
     /// duplicados incluidos). Los recuentos con esta semilla se anotan
-    /// exactos: cambian si cambia el modelo o su consumo de azar.
+    /// exactos: cambian si cambia el modelo o su consumo de azar. Con la
+    /// curva fija de calidad (desde E8b): los recuentos anotados son los de
+    /// la entrega 7b, y las calidades variables mueven el flujo de las
+    /// lecturas (y con él las moléculas de las familias de PCR).
     #[test]
     fn realized_chimera_fraction_with_a_fixed_seed() {
         let copies = [random_bases(121, 20_000), random_bases(122, 20_000)];
@@ -2243,7 +2666,8 @@ mod tests {
                 tracts: &[],
             })
             .collect();
-        let profile = ReadProfile::pe150();
+        let mut profile = ReadProfile::pe150();
+        profile.quality_spread = QualitySpread::NONE;
         let model = pcr(0.3, 3);
         let mut realized = Vec::new();
         for with_pcr in [false, true] {
@@ -2353,5 +2777,559 @@ mod tests {
             (stats.molecules, stats.formed, stats.not_formed),
             (100, 0, 100)
         );
+    }
+
+    /// Una compañera leída: su plantilla esperada (el trozo del haplotipo que
+    /// dice el nombre, en su hebra), sus bases y sus calidades Phred.
+    struct Observed {
+        expected: Vec<u8>,
+        bases: Vec<u8>,
+        phred: Vec<u8>,
+    }
+
+    /// Escribe `pairs` parejas sin tartamudeo, PCR ni quimeras y devuelve,
+    /// por compañera (`[R1, R2]`), cada lectura con el trozo de **su**
+    /// plantilla que dice el nombre: el juez de los errores es el haplotipo,
+    /// no el programa.
+    fn observed_mates(
+        sampler: &PairSampler<'_>,
+        templates: &[Template<'_>],
+        seed: u8,
+        pairs: u64,
+    ) -> [Vec<Observed>; 2] {
+        let (mut r1, mut r2) = (Vec::new(), Vec::new());
+        sampler
+            .write_pairs(
+                &mut RootSeed::from_bytes([seed; 32]).stream("reads", &[]),
+                &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
+                &mut Scripted::new(&[]),
+                "I",
+                pairs,
+                &mut r1,
+                &mut r2,
+            )
+            .unwrap();
+        let mut observed = [Vec::new(), Vec::new()];
+        for (mate, text) in [r1, r2].into_iter().enumerate() {
+            let text = String::from_utf8(text).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for record in lines.chunks(4) {
+                let copy: usize = record[0].split(':').nth(1).unwrap().parse().unwrap();
+                let template = templates.iter().find(|t| t.copy == copy).unwrap();
+                let (_, s1, d1, s2, d2) = parse_name(record[0]);
+                let (start, strand) = if mate == 0 { (s1, d1) } else { (s2, d2) };
+                let bases = record[1].as_bytes().to_vec();
+                let slice = &template.bases[start - 1..start - 1 + bases.len()];
+                let expected = if strand == '+' {
+                    slice.to_vec()
+                } else {
+                    reverse_complement(slice)
+                };
+                observed[mate].push(Observed {
+                    expected,
+                    bases,
+                    phred: record[3].bytes().map(|q| q - 33).collect(),
+                });
+            }
+        }
+        observed
+    }
+
+    fn mean_sd(values: &[f64]) -> (f64, f64) {
+        let n = values.len() as f64;
+        let mean = values.iter().sum::<f64>() / n;
+        let variance = values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (n - 1.0);
+        (mean, variance.sqrt())
+    }
+
+    /// Los umbrales de una fila como masas de los siete niveles.
+    fn level_masses(row: &[u64; 7]) -> [f64; 7] {
+        let mut previous = 0;
+        row.map(|threshold| {
+            let mass = (threshold - previous) as f64 / TWO_POW_32;
+            previous = threshold;
+            mass
+        })
+    }
+
+    /// El nivel más cercano con los empates hacia arriba, calculado por
+    /// distancias: el juez de [`quality_level`].
+    fn nearest_level(phred: i32) -> u8 {
+        *QUALITY_LEVELS
+            .iter()
+            .rev()
+            .min_by_key(|level| (i32::from(**level) - phred).abs())
+            .unwrap()
+    }
+
+    /// **Regla de los niveles**: cada calidad entera de −20 a 60 va al
+    /// nivel más cercano de los siete, con los empates (7, 17, 39) hacia
+    /// arriba, comparado con un juez que mide distancias. Muere si un tramo
+    /// se corre uno o si los empates van hacia abajo.
+    #[test]
+    fn each_quality_goes_to_its_nearest_level_with_ties_upwards() {
+        assert_eq!(QUALITY_LEVELS, [2, 12, 22, 27, 32, 37, 41]);
+        for phred in -20..=60 {
+            assert_eq!(quality_level(phred), nearest_level(phred), "{phred}");
+        }
+        assert_eq!(
+            [7, 17, 39].map(quality_level),
+            [12, 22, 41],
+            "ties go upwards"
+        );
+    }
+
+    /// **El error medio esperado de cada ciclo es el de la curva, sobre las
+    /// filas que se sortean.** Para cada valor de las curvas del perfil, de
+    /// los fixtures de estas pruebas (3, 8 a 22, 15, 40) y con varias
+    /// dispersiones (las de omisión, solo la de la lectura, solo la de la
+    /// base, 2 y 4, 10 y 10), el error esperado se recalcula aquí desde las
+    /// filas guardadas, las masas de la tabla de la lectura y los umbrales
+    /// de error, y coincide con `10^(−c/10)` a menos de 10^−7 en relativo
+    /// (lo medido no pasa de 4·10^−9: la cuantización a 2^−32 apenas deja
+    /// saltos). Los umbrales
+    /// de error son `round(10^(−Q/10) · 2^32)`. Muere sin la corrección o
+    /// con la corrección calculada sobre otra tabla que la que se sortea.
+    #[test]
+    fn the_expected_error_of_each_curve_value_is_that_of_the_curve() {
+        let profile = ReadProfile::pe150();
+        let curve = |segments: &[QualitySegment]| -> Vec<u8> {
+            (1..=150).map(|c| phred_at(segments, c).unwrap()).collect()
+        };
+        let fixtures: Vec<[Vec<u8>; 2]> = vec![
+            [curve(&profile.r1), curve(&profile.r2)],
+            [vec![3; 150], vec![40; 150]],
+            [(8..=22).cycle().take(150).collect(), vec![15; 150]],
+        ];
+        let spreads = [
+            QualitySpread::DEFAULT,
+            QualitySpread {
+                read_sd: 2.0,
+                base_sd: 0.0,
+            },
+            QualitySpread {
+                read_sd: 0.0,
+                base_sd: 2.5,
+            },
+            QualitySpread {
+                read_sd: 2.0,
+                base_sd: 4.0,
+            },
+            QualitySpread {
+                read_sd: 10.0,
+                base_sd: 10.0,
+            },
+        ];
+        for spread in spreads {
+            for curves in &fixtures {
+                let variable = VariableQuality::new(spread, curves);
+                assert_eq!(
+                    variable.error_thresholds,
+                    QUALITY_LEVELS
+                        .map(|q| (10_f64.powf(-f64::from(q) / 10.0) * TWO_POW_32).round() as u64)
+                );
+                let read = variable.read.masses();
+                for (index, (value, shift)) in variable.corrected.iter().enumerate() {
+                    let expected: f64 = read
+                        .iter()
+                        .map(|(r, p)| {
+                            let row = &variable.rows_for(*r)[index];
+                            assert_eq!(row[6], 1 << 32);
+                            let errors: f64 = level_masses(row)
+                                .iter()
+                                .zip(variable.error_thresholds)
+                                .map(|(mass, threshold)| mass * threshold as f64 / TWO_POW_32)
+                                .sum();
+                            p * errors
+                        })
+                        .sum();
+                    let target = 10_f64.powf(-f64::from(*value) / 10.0);
+                    let relative = (expected / target - 1.0).abs();
+                    assert!(
+                        relative < 1e-7,
+                        "{spread:?} curve {value}: shift {shift}, {expected} vs {target}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// **Caso límite 96: una curva fuera del alcance de los niveles.** Con
+    /// curva 0 (error 1, más que el 0,63 del nivel 2) y curva 45 (error
+    /// 3·10^−5, menos que el del nivel 41), la corrección se queda en el
+    /// extremo del intervalo, −60 y 60, sin pánico, y las filas dan solo el
+    /// nivel 2 y solo el 41. Las salidas tempranas de la bisección son un
+    /// atajo: sin ellas, la bisección acaba en el mismo extremo, y esta
+    /// prueba vigila el resultado, no el atajo.
+    #[test]
+    fn a_curve_beyond_the_reach_of_the_levels_stays_at_the_end_of_the_correction() {
+        let variable = VariableQuality::new(QualitySpread::DEFAULT, &[vec![0; 150], vec![45; 150]]);
+        assert_eq!(
+            variable.corrected,
+            [(0, -MAX_CORRECTION), (45, MAX_CORRECTION)]
+        );
+        for (r, _) in variable.read.masses() {
+            let rows = variable.rows_for(r);
+            assert_eq!(level_masses(&rows[0])[0], 1.0, "{r}");
+            assert_eq!(level_masses(&rows[1])[6], 1.0, "{r}");
+        }
+    }
+
+    /// **Las filas son el normal redondeado alrededor de la corrección.**
+    /// Con las desviaciones por omisión y la curva del perfil, la masa de
+    /// cada nivel de cada fila es la de los desplazamientos de la base `b`
+    /// que lo dan, `Φ((b + 0,5 − δ)/σ) − Φ((b − 0,5 − δ)/σ)`, calculada aquí
+    /// con la función de error, a menos de 10^−6. Muere si la escala del
+    /// normal no es la de la desviación, si los valores se corren uno o si
+    /// un nivel se lleva la masa de otro.
+    #[test]
+    fn the_rows_are_the_rounded_normal_around_the_correction() {
+        let profile = ReadProfile::pe150();
+        let curves = [&profile.r1, &profile.r2]
+            .map(|segments| (1..=150).map(|c| phred_at(segments, c).unwrap()).collect());
+        let variable = VariableQuality::new(QualitySpread::DEFAULT, &curves);
+        let sigma = QualitySpread::DEFAULT.base_sd;
+        let phi = |x: f64| 0.5 * (1.0 + libm::erf(x / (sigma * std::f64::consts::SQRT_2)));
+        let mut checked = 0;
+        for (r, _) in variable.read.masses() {
+            for (index, (value, shift)) in variable.corrected.iter().enumerate() {
+                let mut expected = [0.0; 7];
+                for b in -60..=60 {
+                    let level = nearest_level(i32::from(*value) + r + b);
+                    let slot = QUALITY_LEVELS.iter().position(|l| *l == level).unwrap();
+                    expected[slot] +=
+                        phi(f64::from(b) + 0.5 - shift) - phi(f64::from(b) - 0.5 - shift);
+                }
+                let seen = level_masses(&variable.rows_for(r)[index]);
+                for (a, b) in seen.iter().zip(expected) {
+                    assert!(
+                        (a - b).abs() < 1e-6,
+                        "{value} {r}: {seen:?} vs {expected:?}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 200, "{checked}");
+    }
+
+    /// **F1-LEC-02 desde E8b, punto 1: las calidades varían por lectura y
+    /// por base, y solo en los siete niveles.** Con el perfil por omisión
+    /// y 4000 parejas: casi todas las cadenas de calidad son distintas y
+    /// solo llevan niveles; cada ciclo tiene al menos tres niveles; la
+    /// calidad media de cada lectura varía entre lecturas con desviación
+    /// entre 1,3 y 2,0 (la del desplazamiento de la lectura, 1,5, más el
+    /// ruido de los niveles), y dentro de cada lectura las calidades se
+    /// alejan de esa media con desviación entre 2,5 y 4,0 (la de la base,
+    /// 2,5, ensanchada por los niveles); y la caída del final se mantiene.
+    /// Muere sin el desplazamiento de la lectura, con el de la base sorteado
+    /// una vez por lectura o con las dos desviaciones cambiadas entre sí.
+    #[test]
+    fn qualities_vary_between_reads_and_along_each_read_in_the_seven_levels() {
+        let bases = random_bases(131, 20_000);
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let profile = ReadProfile::pe150();
+        assert_eq!(profile.quality_spread, QualitySpread::DEFAULT);
+        let sampler = PairSampler::new(&profile, true, None, &templates);
+        let observed = observed_mates(&sampler, &templates, 132, 4000);
+        for (mate, reads) in observed.iter().enumerate() {
+            let distinct: BTreeSet<&[u8]> = reads.iter().map(|r| r.phred.as_slice()).collect();
+            assert!(distinct.len() >= 3990, "{}", distinct.len());
+            let mut means = Vec::new();
+            for cycle in 0..150 {
+                let column: BTreeSet<u8> = reads.iter().map(|r| r.phred[cycle]).collect();
+                assert!(column.is_subset(&QUALITY_LEVELS.into()), "{column:?}");
+                assert!(column.len() >= 3, "{mate} {cycle} {column:?}");
+                let values: Vec<f64> = reads.iter().map(|r| f64::from(r.phred[cycle])).collect();
+                means.push(mean_sd(&values).0);
+            }
+            let head = means[..10].iter().sum::<f64>() / 10.0;
+            let tail = means[140..].iter().sum::<f64>() / 10.0;
+            assert!(head - tail > 5.0, "{head} {tail}");
+            let mut read_means = Vec::new();
+            let mut within = Vec::new();
+            for read in reads {
+                let deviations: Vec<f64> = read
+                    .phred
+                    .iter()
+                    .zip(&means)
+                    .map(|(q, m)| f64::from(*q) - m)
+                    .collect();
+                let (mean, sd) = mean_sd(&deviations);
+                read_means.push(mean);
+                within.push(sd);
+            }
+            let (_, between) = mean_sd(&read_means);
+            let (within, _) = mean_sd(&within);
+            assert!((1.3..2.0).contains(&between), "{mate}: between {between}");
+            assert!((2.5..4.0).contains(&within), "{mate}: within {within}");
+        }
+    }
+
+    /// **F1-LEC-02 desde E8b, punto 2: cada base yerra con la probabilidad
+    /// del nivel que se escribe.** Curva constante 15 en las dos compañeras
+    /// con desviaciones 2 y 4 y 30 000 parejas sobre dos copias al azar:
+    /// agrupando las bases por la calidad escrita, los errores (bases
+    /// distintas del haplotipo en la posición que dice el nombre) son
+    /// `n · 10^(−Q/10)` a menos de cuatro desviaciones binomiales, en cada
+    /// grupo con al menos 300 errores esperados, que son los de los niveles
+    /// 2, 12, 22 y 27. Muere si el error se sortea con el umbral del nivel
+    /// de al lado o con los mismos bits que eligen el nivel.
+    #[test]
+    fn the_observed_error_rate_of_each_level_is_ten_to_minus_q_over_ten() {
+        let copies = [random_bases(141, 20_000), random_bases(142, 20_000)];
+        let templates: Vec<Template<'_>> = copies
+            .iter()
+            .enumerate()
+            .map(|(copy, bases)| Template {
+                copy: copy + 1,
+                sequence: "s",
+                bases,
+                tracts: &[],
+            })
+            .collect();
+        let mut profile = ReadProfile::pe150();
+        for segment in profile.r1.iter_mut().chain(profile.r2.iter_mut()) {
+            segment.first_phred = 15;
+            segment.last_phred = 15;
+        }
+        profile.quality_spread = QualitySpread {
+            read_sd: 2.0,
+            base_sd: 4.0,
+        };
+        let sampler = PairSampler::new(&profile, true, None, &templates);
+        let mut by_quality: BTreeMap<u8, (u64, u64)> = BTreeMap::new();
+        for reads in observed_mates(&sampler, &templates, 143, 30_000) {
+            for read in reads {
+                for ((base, expected), phred) in
+                    read.bases.iter().zip(&read.expected).zip(&read.phred)
+                {
+                    let entry = by_quality.entry(*phred).or_default();
+                    entry.0 += 1;
+                    entry.1 += u64::from(base != expected);
+                }
+            }
+        }
+        let mut checked = Vec::new();
+        for (phred, (n, errors)) in &by_quality {
+            assert!(QUALITY_LEVELS.contains(phred), "{phred}");
+            let p = 10_f64.powf(-f64::from(*phred) / 10.0);
+            let expected = *n as f64 * p;
+            if expected < 300.0 {
+                continue;
+            }
+            let sigma = (expected * (1.0 - p)).sqrt();
+            assert!(
+                (*errors as f64 - expected).abs() < 4.0 * sigma,
+                "Q{phred}: {errors} errors in {n} bases, expected {expected:.0}"
+            );
+            checked.push(*phred);
+        }
+        assert_eq!(checked, [2, 12, 22, 27]);
+    }
+
+    /// Los errores observados por compañera y por tramos de `block` ciclos,
+    /// frente a los que da la curva, `Σ 10^(−curva/10)` por lectura.
+    fn errors_against_the_curve(
+        profile: &ReadProfile,
+        observed: &[Vec<Observed>; 2],
+        block: usize,
+    ) -> Vec<(usize, usize, f64, f64)> {
+        let mut rows = Vec::new();
+        for (mate, reads) in observed.iter().enumerate() {
+            let curve = [&profile.r1, &profile.r2][mate];
+            for first in (0..150).step_by(block) {
+                let cycles = first..first + block;
+                let errors: usize = reads
+                    .iter()
+                    .map(|read| {
+                        cycles
+                            .clone()
+                            .filter(|&cycle| read.bases[cycle] != read.expected[cycle])
+                            .count()
+                    })
+                    .sum();
+                let curve_errors: f64 = cycles
+                    .clone()
+                    .map(|cycle| {
+                        10_f64.powf(-f64::from(phred_at(curve, cycle + 1).unwrap()) / 10.0)
+                    })
+                    .sum::<f64>()
+                    * reads.len() as f64;
+                rows.push((mate, first, errors as f64, curve_errors));
+            }
+        }
+        rows
+    }
+
+    /// **F1-LEC-02 desde E8b, punto 3: el error medio de cada ciclo es el de
+    /// la curva**, con un fixture que lo discrimina: R1 con la curva de 8 a
+    /// 22 y R2 de 22 a 12 (errores del 0,6 % al 16 %), las desviaciones por
+    /// omisión y 40 000 parejas. En cada compañera, los errores observados
+    /// (frente al haplotipo) caen a menos de un 1 % de los de la curva (el
+    /// error típico es del 0,2 %); en cada tramo de 15 ciclos, a menos de un
+    /// 7 % (el tramo con menos errores esperados, unos 3800, tiene un error
+    /// típico del 1,6 %). Sin la corrección, los niveles y la dispersión
+    /// mueven el error mucho más que eso. Muere sin la corrección, con la
+    /// corrección de otro valor de la curva, con la corrección calculada sin
+    /// el desplazamiento de la lectura o con el umbral del nivel de al lado.
+    #[test]
+    fn the_mean_error_rate_of_each_cycle_is_that_of_the_curve() {
+        let copies = [random_bases(151, 20_000), random_bases(152, 20_000)];
+        let templates: Vec<Template<'_>> = copies
+            .iter()
+            .enumerate()
+            .map(|(copy, bases)| Template {
+                copy: copy + 1,
+                sequence: "s",
+                bases,
+                tracts: &[],
+            })
+            .collect();
+        let mut profile = ReadProfile::pe150();
+        profile.r1 = vec![QualitySegment {
+            first_cycle: 1,
+            last_cycle: 150,
+            first_phred: 8,
+            last_phred: 22,
+        }];
+        profile.r2 = vec![QualitySegment {
+            first_cycle: 1,
+            last_cycle: 150,
+            first_phred: 22,
+            last_phred: 12,
+        }];
+        let sampler = PairSampler::new(&profile, true, None, &templates);
+        let observed = observed_mates(&sampler, &templates, 153, 40_000);
+        let rows = errors_against_the_curve(&profile, &observed, 15);
+        for (mate, first, errors, curve) in &rows {
+            let ratio = errors / curve;
+            assert!((ratio - 1.0).abs() < 0.07, "{mate} {first}: {ratio}");
+        }
+        for mate in 0..2 {
+            let (errors, curve) = rows
+                .iter()
+                .filter(|row| row.0 == mate)
+                .fold((0.0, 0.0), |(e, c), row| (e + row.2, c + row.3));
+            let ratio = errors / curve;
+            assert!((ratio - 1.0).abs() < 0.01, "{mate}: {ratio}");
+        }
+    }
+
+    /// **Lo mismo con el perfil por omisión**, cuyos errores son pocos
+    /// (del 0,03 % al 0,3 %): con 40 000 parejas sobre una plantilla de G, los
+    /// errores observados frente a los de la curva quedan a menos de un 3 %
+    /// en total (error típico del 0,9 %) y entre 0,8 y 1,2 en cada tramo de
+    /// 30 ciclos (error típico de hasta el 5,5 %). Antes de la corrección el
+    /// cociente era 1,26.
+    #[test]
+    fn the_mean_error_rate_of_the_bundled_profile_is_that_of_its_curve() {
+        let bases = [b'G'; 5000];
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let profile = ReadProfile::pe150();
+        let sampler = PairSampler::new(&profile, true, None, &templates);
+        let observed = observed_mates(&sampler, &templates, 151, 40_000);
+        let rows = errors_against_the_curve(&profile, &observed, 30);
+        for (mate, first, errors, curve) in &rows {
+            let ratio = errors / curve;
+            assert!((0.8..1.2).contains(&ratio), "{mate} {first}: {ratio}");
+        }
+        let (errors, curve) = rows
+            .iter()
+            .fold((0.0, 0.0), |(e, c), row| (e + row.2, c + row.3));
+        assert!((errors / curve - 1.0).abs() < 0.03, "{}", errors / curve);
+    }
+
+    /// **Punto 4, con un fixture saturado: solo salen los siete niveles, y
+    /// todos.** R1 con curva 3 y R2 con curva 40, desviación 10 por base y
+    /// sin errores: las calidades sin agrupar irían de −30 a 70, y solo
+    /// aparecen los siete niveles, cada uno cientos de veces. Sin errores,
+    /// las calidades varían igual y las bases son el haplotipo. Muere sin
+    /// los niveles o con un nivel cambiado.
+    #[test]
+    fn only_the_seven_levels_appear_and_vary_without_errors() {
+        let bases = random_bases(161, 5000);
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let mut profile = ReadProfile::pe150();
+        for (curve, phred) in [(&mut profile.r1, 3), (&mut profile.r2, 40)] {
+            for segment in curve.iter_mut() {
+                segment.first_phred = phred;
+                segment.last_phred = phred;
+            }
+        }
+        profile.quality_spread = QualitySpread {
+            read_sd: 0.0,
+            base_sd: 10.0,
+        };
+        let sampler = PairSampler::new(&profile, false, None, &templates);
+        let observed = observed_mates(&sampler, &templates, 162, 2000);
+        let mut seen: BTreeMap<u8, usize> = BTreeMap::new();
+        for reads in &observed {
+            let distinct: BTreeSet<&[u8]> = reads.iter().map(|r| r.phred.as_slice()).collect();
+            // Con curva 3, la corrección baja casi todo al nivel 2 y unas
+            // pocas cadenas se repiten.
+            assert!(distinct.len() > 1900, "{}", distinct.len());
+            for read in reads {
+                assert_eq!(read.bases, read.expected);
+                for phred in &read.phred {
+                    *seen.entry(*phred).or_default() += 1;
+                }
+            }
+        }
+        assert_eq!(
+            seen.keys().copied().collect::<Vec<_>>(),
+            QUALITY_LEVELS,
+            "{seen:?}"
+        );
+        assert!(seen.values().all(|count| *count > 500), "{seen:?}");
+    }
+
+    /// **La tabla del desplazamiento de la lectura es el normal
+    /// redondeado.** Con desviación 2,5, la frecuencia de cada valor de −6
+    /// a 6 en 400 000 sorteos cae a menos de cuatro desviaciones binomiales
+    /// de su masa `Φ((k + 0,5)/σ) − Φ((k − 0,5)/σ)`, calculada aquí por otra
+    /// vía; con desviación 0 vale siempre 0 sin gastar azar; y con
+    /// desviación 0 y centro 2,25, las masas son 0,75 para 2 y 0,25 para 3.
+    /// Muere si la tabla guía se desplaza una casilla, si los valores se
+    /// corren uno o si la escala no es la de la desviación.
+    #[test]
+    fn the_offset_table_draws_the_rounded_normal() {
+        let mut rng = RootSeed::from_bytes([171; 32]).stream("offsets", &[]);
+        let table = OffsetTable::shifted(2.5, 0.0);
+        let draws = 400_000;
+        let mut counts: BTreeMap<i32, u64> = BTreeMap::new();
+        for _ in 0..draws {
+            *counts.entry(table.draw(&mut rng)).or_default() += 1;
+        }
+        let phi = |x: f64| 0.5 * (1.0 + libm::erf(x / (2.5 * std::f64::consts::SQRT_2)));
+        for k in -6..=6 {
+            let p = phi(f64::from(k) + 0.5) - phi(f64::from(k) - 0.5);
+            let expected = draws as f64 * p;
+            let sigma = (expected * (1.0 - p)).sqrt();
+            let seen = counts.get(&k).copied().unwrap_or(0) as f64;
+            assert!(
+                (seen - expected).abs() < 4.0 * sigma,
+                "{k}: {seen} vs {expected}"
+            );
+        }
+        let zero = OffsetTable::shifted(0.0, 0.0);
+        assert_eq!(zero.draw(&mut Scripted::new(&[])), 0);
+        assert_eq!(shifted_masses(0.0, 2.25), (2, vec![0.75, 0.25]));
     }
 }
