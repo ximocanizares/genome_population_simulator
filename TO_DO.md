@@ -50,15 +50,9 @@ Ampliaciones que la especificación deja «para más adelante», reunidas aquí
 al cerrar la función 1 (responsable, 13/11/2026, E8-8). Ninguna impide dar la
 función 1 por publicable.
 
-- **Contaminación con un donante indicado por receptor** (entrega 7c,
-  F1-LEC-09). Hoy cada receptor recibe parejas de todos los demás individuos
-  de su población; un donante fijo con una fracción conocida es el caso que
-  prueba las herramientas de identidad entre muestras. Aplazado por el
-  responsable el 12 de noviembre de 2026.
 - **Releer como entrada una verdad con estructurales** (F1-EST-06): hoy la
   lectura de genotipos suministrados rechaza el alelo `*` y los alelos
   simbólicos.
-- **Lista explícita de tramos de homocigosis** (F1-IND-06).
 - **Translocaciones** (F1-EST-07; especificación, sección 14).
 - **`SVTYPE` y `END`, obsoletos en VCF 4.5.** La verdad los escribe en los
   estructurales; el estándar los declara obsoletos. No impide nada hoy.
@@ -80,3 +74,19 @@ escribe nada falso.
 - **Tractos impuros copiados invertidos por una duplicación dispersa.** En
   11 de 275 000 parejas, el juez propio del revisor no pudo deducir dónde
   acaba el tracto; no se reprodujo como defecto.
+
+## Deuda menor de la entrega 11
+
+Anotada por el agente raíz al cerrar la entrega 11 (15/11/2026). Ninguna
+escribe nada falso.
+
+- **Que el reparto al azar siga contando al receptor indicado solo lo
+  vigila una prueba unitaria.** De punta a punta, con las parejas de las
+  pruebas de integración, contar o no contarlo queda dentro del ruido; el
+  revisor lo comprobó a mano con 3000 parejas por individuo y está bien.
+- **Con contaminación al azar se siguen exigiendo dos individuos por
+  población** aunque todos los de una población tengan donante indicado.
+  Es la regla menor aprobada; más estricta de lo necesario en ese caso.
+- **Quitar el retorno de carro en la lista de tramos es redundante**: la
+  lectura por líneas ya lo quita. Quitarlo no cambia nada (mutación
+  equivalente de la raíz).

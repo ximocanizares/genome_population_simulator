@@ -43,10 +43,10 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use crate::chain;
-use crate::config::{FrequencyFile, ReferenceSource, Scenario};
+use crate::config::{FrequencyFile, ReadsConfig, ReferenceSource, Scenario};
 use crate::detection::{Tract, detect};
 use crate::exchange::{self, Exchange, Outbox, Received, Routed, Sent};
-use crate::inbreeding::{Runs, individual_inbreeding};
+use crate::inbreeding::{self, Runs, individual_inbreeding};
 use crate::individual::{
     Edit, GenotypeSampler, PlacedRepeat, apply_edits, inbreeding_threshold, sites_per_copy,
 };
@@ -638,10 +638,30 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         .collect();
     let runs = match &scenario.roh {
         None => Vec::new(),
-        Some(config) => individuals
-            .iter()
-            .map(|(id, _)| Runs::draw(config, &reference, seed, id))
-            .collect::<Result<_, _>>()?,
+        Some(config) => {
+            // La lista explícita (F1-IND-07) se suma a lo sorteado de cada
+            // individuo y se funde con ello; leerla no gasta azar.
+            let mut listed = match &config.list {
+                None => vec![Vec::new(); individuals.len()],
+                Some(path) => {
+                    let ids: Vec<String> = individuals.iter().map(|(id, _)| id.clone()).collect();
+                    let text = supplied::read_text(path)?;
+                    inbreeding::parse_list(&text, &reference, &ids)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                }
+            };
+            individuals
+                .iter()
+                .zip(&mut listed)
+                .map(|((id, _), listed)| {
+                    let runs = match &config.draw {
+                        None => Runs::default(),
+                        Some(draw) => Runs::draw(draw, &reference, seed, id)?,
+                    };
+                    Ok(runs.with_listed(std::mem::take(listed)))
+                })
+                .collect::<Result<_, String>>()?
+        }
     };
     let structural = match &scenario.structural {
         None => None,
@@ -731,11 +751,13 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         if scenario.haplotypes || scenario.chain {
             fs::create_dir(dir.join("haplotypes")).map_err(io_error("no se puede crear", dir))?;
         }
+        let designated = scenario.designated_donors();
         let exchange = scenario.reads.as_ref().and_then(|reads| {
             Exchange::new(
                 seed,
                 reads.index_hopping_rate,
                 reads.contamination,
+                &designated,
                 &individuals,
             )
         });
@@ -1991,7 +2013,7 @@ fn scenario_document(
             "placed_per_copy_mean": if report.placed.is_empty() { 0.0 } else { total(&report.placed) as f64 / report.placed.len() as f64 },
         });
     }
-    if scenario.roh.is_some() {
+    if let Some(config) = &scenario.roh {
         let runs = &prepared.runs;
         document["counts"]["roh"] = json!({
             "drawn": runs.iter().map(|r| r.drawn).sum::<u64>(),
@@ -2001,6 +2023,10 @@ fn scenario_document(
                 runs.iter().map(|r| r.bases() as f64 / genome as f64).sum::<f64>() / runs.len() as f64
             },
         });
+        // Las filas de la lista, aparte y solo con ella (F1-IND-07).
+        if config.list.is_some() {
+            document["counts"]["roh"]["listed"] = json!(runs.iter().map(|r| r.listed).sum::<u64>());
+        }
     }
     // Lo de la entrega 7b, solo con quimeras activas.
     let chimera_rate = scenario.reads.as_ref().and_then(|r| r.chimera_rate);
@@ -2025,12 +2051,10 @@ fn scenario_document(
     let reads = scenario.reads.as_ref();
     let hop_rate = reads.and_then(|r| r.index_hopping_rate);
     let contamination = reads.and_then(|r| r.contamination);
-    let fractions: Vec<f64> = contamination.map_or_else(Vec::new, |(min, max)| {
-        individuals
-            .iter()
-            .map(|(id, _)| exchange::contamination_fraction(input.seed, id, min, max))
-            .collect()
-    });
+    let contaminates = reads.is_some_and(ReadsConfig::contaminates);
+    let designated = scenario.designated_donors();
+    let fractions = exchange::fractions(input.seed, individuals, contamination, &designated);
+    let is_designated = |column: usize| designated.get(column).copied().flatten();
     let exchanged: Vec<(Sent, Received)> = counts.iter().filter_map(|c| c.exchange).collect();
     let in_file =
         |(sent, received): &(Sent, Received)| sent.kept + received.hopped + received.contaminant;
@@ -2063,17 +2087,28 @@ fn scenario_document(
             "hopped_fraction_realized": fraction(hopped, candidates),
         });
     }
-    if let Some((min, max)) = contamination {
+    if contaminates {
         let replaced: u64 = exchanged.iter().map(|(sent, _)| sent.replaced).sum();
         let received: u64 = exchanged.iter().map(|(_, r)| r.contaminant).sum();
         let libraries: u64 = counts
             .iter()
             .filter_map(|c| c.exchange.as_ref().map(|e| library(c, e)))
             .sum();
+        // La media de las fracciones sorteadas: las de los receptores sin
+        // donante indicado; `null` sin ninguna (F1-LEC-10). Sin donantes
+        // indicados, la de todos, como antes.
+        let drawn: Vec<f64> = fractions
+            .iter()
+            .enumerate()
+            .filter(|(column, _)| is_designated(*column).is_none())
+            .map(|(_, fraction)| *fraction)
+            .collect();
+        let drawn_mean = (contamination.is_some() && !drawn.is_empty())
+            .then(|| drawn.iter().sum::<f64>() / drawn.len() as f64);
         document["counts"]["contamination"] = json!({
-            "fraction_min": min,
-            "fraction_max": max,
-            "fraction_drawn_mean": if fractions.is_empty() { 0.0 } else { fractions.iter().sum::<f64>() / fractions.len() as f64 },
+            "fraction_min": contamination.map(|(min, _)| min),
+            "fraction_max": contamination.map(|(_, max)| max),
+            "fraction_drawn_mean": drawn_mean,
             "replaced_pairs": replaced,
             "contaminant_pairs": received,
             "contaminant_fraction_realized": fraction(received, libraries),
@@ -2090,7 +2125,7 @@ fn scenario_document(
                         "received": received.hopped,
                     });
                 }
-                if contamination.is_some() {
+                if contaminates {
                     entry["contamination"] = json!({
                         "fraction": fractions[column],
                         "replaced": sent.replaced,
@@ -2098,6 +2133,10 @@ fn scenario_document(
                         "received": received.contaminant,
                         "fraction_realized": fraction(received.contaminant, library(&counts[column], exchanged)),
                     });
+                    // El donante indicado, solo en su receptor (F1-LEC-10).
+                    if let Some((donor, _)) = is_designated(column) {
+                        entry["contamination"]["donor"] = json!(individuals[donor].0);
+                    }
                 }
             }
             if chimera_rate.is_some() {

@@ -1141,6 +1141,21 @@ público o prioridades.
 - **Decidido por el responsable (14/11/2026): (b),** con lista en el TOML,
   exclusiva por receptor, donante de cualquier población, fracción fija y
   sin exigir `min`/`max`; y las reglas técnicas de 2.6.
+- **Formato de `scenario.json` y regla de la suma** (decidido por el
+  responsable el 14/11/2026, todo en la opción recomendada por el
+  implementador de la entrega 11):
+  1. Contaminación solo con donantes: `model`, `min`, `max`,
+     `fraction_min` y `fraction_max` valen `null`; `donors` aparece solo si
+     no está vacía; `limitations` siempre.
+  2. `individuals[].contamination.donor` solo en los receptores con donante
+     indicado; `fraction` siempre, 0 si no recibe nada.
+  3. `fraction_drawn_mean` es la media de los receptores sorteados, `null`
+     si no hay ninguno.
+  4. Con contaminación sorteada activa, la suma de fracciones que da un
+     donante a sus receptores (no mayor que 1) se comprueba en el peor caso,
+     `max × m / k`,
+     como error de configuración antes de simular, sin depender de la
+     semilla.
 
 ### PP-8. Lista explícita de tramos de homocigosis (2.9)
 
@@ -1150,6 +1165,9 @@ público o prioridades.
 - **Coste:** unas 150 líneas de código y 200 de pruebas [estimación].
 - **Decidido por el responsable (14/11/2026): (b),** con los tramos de la
   lista contados aparte (`listed`).
+- **Formato de `parameters.roh`** (decidido por el responsable el
+  14/11/2026, en la opción recomendada): `list` aparece solo cuando hay
+  lista; las tres claves del sorteo valen `null` si no hay sorteo.
 
 ### PP-9. Orientación de una duplicación simbólica (2.10)
 

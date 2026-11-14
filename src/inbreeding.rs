@@ -21,6 +21,13 @@
 //! activar los tramos no cambia nada fuera. Lo suministrado, las variantes
 //! privadas y los estructurales no se tocan (mutaciones posteriores al
 //! antepasado común): se anulan después, como sin tramos.
+//!
+//! **Lista explícita** (F1-IND-07, entrega 11): un TSV con tramos concretos
+//! por individuo ([`parse_list`]), en base 1 y cerrados, que se suman a los
+//! sorteados y se funden con ellos ([`Runs::with_listed`]). Leerla no gasta
+//! azar: los sorteados son los mismos con lista que sin ella.
+
+use std::path::PathBuf;
 
 use crate::config::Population;
 use crate::matrix::{Draw, Matrix, Site};
@@ -39,30 +46,117 @@ pub fn individual_inbreeding(seed: RootSeed, id: &str, population: &Population) 
     }
 }
 
-/// `[roh]`: media de Poisson de tramos por individuo y longitudes, en pb.
+/// `[roh]`: lo sorteado, la lista explícita o las dos (F1-IND-07).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RohConfig {
+    /// Lo sorteado; `None` si solo hay lista (y entonces no se sortea nada
+    /// ni se usa el flujo `roh`).
+    pub draw: Option<RohDraw>,
+    /// La lista explícita de tramos, ya resuelta contra la base.
+    pub list: Option<PathBuf>,
+}
+
+/// Media de Poisson de tramos por individuo y longitudes, en pb.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RohDraw {
     pub mean: f64,
     pub min_length: usize,
     pub max_length: usize,
 }
 
+/// Cabecera de la lista explícita de tramos.
+pub const LIST_HEADER: &str = "individual\tsequence\tstart\tend";
+
+/// Un tramo: `(secuencia, inicio, fin)`, base 0 y semiabierto.
+pub type Span = (usize, usize, usize);
+
 /// Los tramos de homocigosis de un individuo: `(secuencia, inicio, fin)`,
 /// base 0 y semiabiertos, en orden y sin solaparse ni tocarse.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Runs {
-    spans: Vec<(usize, usize, usize)>,
+    spans: Vec<Span>,
     /// Tramos sorteados y, de ellos, los que no cupieron en ninguna
     /// secuencia.
     pub drawn: u64,
     pub not_placed: u64,
+    /// Filas de la lista explícita de este individuo, antes de fundir.
+    pub listed: u64,
+}
+
+/// **Lee la lista explícita de tramos** (F1-IND-07): un TSV con
+/// [`LIST_HEADER`] y una fila por tramo, con el inicio y el fin en base 1 y
+/// cerrado. Devuelve los tramos de cada individuo (en el orden de
+/// `individuals`), en base 0 y semiabiertos: `[start − 1, end)`. Los
+/// errores llevan el número de línea; la ruta la pone el llamador.
+pub fn parse_list(
+    text: &str,
+    reference: &Reference,
+    individuals: &[String],
+) -> Result<Vec<Vec<Span>>, String> {
+    let mut lines = text.lines().enumerate();
+    if lines
+        .next()
+        .map(|(_, header)| header.trim_end_matches('\r'))
+        != Some(LIST_HEADER)
+    {
+        return Err(format!(
+            "la primera línea de la lista de tramos debe ser «{}»",
+            LIST_HEADER.replace('\t', "<tab>")
+        ));
+    }
+    let mut listed = vec![Vec::new(); individuals.len()];
+    for (index, raw) in lines {
+        let line = raw.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let number = index + 1;
+        let at = |detail: String| format!("línea {number} de la lista de tramos: {detail}");
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 4 {
+            return Err(at("se esperan 4 columnas".to_owned()));
+        }
+        let column = individuals
+            .iter()
+            .position(|id| id == fields[0])
+            .ok_or_else(|| {
+                at(format!(
+                    "el individuo «{}» no está en la configuración",
+                    fields[0]
+                ))
+            })?;
+        let seq = reference.index_of(fields[1]).ok_or_else(|| {
+            at(format!(
+                "la secuencia «{}» no está en la referencia",
+                fields[1]
+            ))
+        })?;
+        let number_of = |text: &str, what: &str| {
+            text.parse::<usize>()
+                .map_err(|_| at(format!("{what} «{text}» no es un número")))
+        };
+        let start = number_of(fields[2], "start")?;
+        let end = number_of(fields[3], "end")?;
+        let length = reference.sequences[seq].bases.len();
+        if start == 0 || start > end || end > length {
+            return Err(at(format!(
+                "el tramo {start}-{end} está fuera de la secuencia «{}» (hace falta \
+                 1 ≤ start ≤ end ≤ {length})",
+                fields[1]
+            )));
+        }
+        // Base 1 cerrado → base 0 semiabierto: el inicio baja una base y el
+        // fin se queda donde está.
+        listed[column].push((seq, start - 1, end));
+    }
+    Ok(listed)
 }
 
 /// Los tramos en orden, con los que se solapan **o se tocan** fundidos en
 /// uno.
-fn merged(mut spans: Vec<(usize, usize, usize)>) -> Vec<(usize, usize, usize)> {
+fn merged(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort_unstable();
-    let mut merged: Vec<(usize, usize, usize)> = Vec::with_capacity(spans.len());
+    let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
     for (seq, start, end) in spans {
         match merged.last_mut() {
             Some(last) if last.0 == seq && start <= last.2 => last.2 = last.2.max(end),
@@ -75,7 +169,7 @@ fn merged(mut spans: Vec<(usize, usize, usize)>) -> Vec<(usize, usize, usize)> {
 impl Runs {
     /// Sortea los tramos del individuo `id`.
     pub fn draw(
-        config: &RohConfig,
+        config: &RohDraw,
         reference: &Reference,
         seed: RootSeed,
         id: &str,
@@ -112,12 +206,26 @@ impl Runs {
             spans: merged(spans),
             drawn,
             not_placed,
+            listed: 0,
         })
+    }
+
+    /// Suma los tramos de la lista del individuo (`listed`, base 0 y
+    /// semiabiertos) a los suyos y los funde con ellos (F1-IND-07).
+    #[must_use]
+    pub fn with_listed(mut self, listed: Vec<Span>) -> Self {
+        self.listed = listed.len() as u64;
+        if !listed.is_empty() {
+            let mut all = std::mem::take(&mut self.spans);
+            all.extend(listed);
+            self.spans = merged(all);
+        }
+        self
     }
 
     /// Los tramos, ya fundidos.
     #[must_use]
-    pub fn spans(&self) -> &[(usize, usize, usize)] {
+    pub fn spans(&self) -> &[Span] {
         &self.spans
     }
 
@@ -195,7 +303,7 @@ mod tests {
     /// (habría tramos que se pisan y más bases que la secuencia).
     #[test]
     fn overlapping_runs_merge_and_the_fraction_stays_below_one() {
-        let config = RohConfig {
+        let config = RohDraw {
             mean: 50.0,
             min_length: 30,
             max_length: 60,
@@ -216,7 +324,7 @@ mod tests {
     /// si se coloca uno que no cabe o si se deja fuera la última posición.
     #[test]
     fn a_run_longer_than_every_sequence_is_counted_not_placed() {
-        let config = RohConfig {
+        let config = RohDraw {
             mean: 20.0,
             min_length: 50,
             max_length: 50,
@@ -251,7 +359,7 @@ mod tests {
     /// individuo o si la longitud no es uniforme entre las cotas.
     #[test]
     fn realized_runs_follow_the_requested_mean() {
-        let config = RohConfig {
+        let config = RohDraw {
             mean: 2.0,
             min_length: 1000,
             max_length: 3000,
@@ -350,7 +458,7 @@ mod tests {
             let runs = Runs {
                 spans: vec![(0, start, 20)],
                 drawn: 1,
-                not_placed: 0,
+                ..Runs::default()
             };
             let mut pair = [1, 2];
             runs.copy_repeat(&repeat, &mut pair);
@@ -358,7 +466,7 @@ mod tests {
             let runs = Runs {
                 spans: vec![(0, start + 21, 40)],
                 drawn: 1,
-                not_placed: 0,
+                ..Runs::default()
             };
             let mut pair = [1, 0];
             runs.copy_matrix(&matrix, 0, &mut pair);
@@ -372,7 +480,7 @@ mod tests {
         let runs = Runs {
             spans: vec![(0, 10, 20), (1, 5, 8)],
             drawn: 2,
-            not_placed: 0,
+            ..Runs::default()
         };
         assert!(runs.covers(0, 10, 20));
         assert!(runs.covers(0, 12, 13));
@@ -382,5 +490,91 @@ mod tests {
         assert!(runs.covers(1, 5, 8));
         assert!(!runs.covers(1, 10, 20));
         assert!(!runs.covers(2, 0, 1));
+    }
+
+    fn ids() -> Vec<String> {
+        vec!["a".to_owned(), "b".to_owned()]
+    }
+
+    /// **Caso límite 110, el paso de coordenadas**: el tramo `[start, end]`
+    /// en base 1 cerrado es `[start − 1, end)` en base 0; uno que acaba en la
+    /// última base de la secuencia vale y uno de una sola base también. Las
+    /// líneas vacías y el retorno de carro se saltan, y cada tramo va a su
+    /// individuo. Muere si el fin pierde o gana una base o si el inicio no
+    /// baja una.
+    #[test]
+    fn a_listed_run_goes_from_base_one_closed_to_base_zero_half_open() {
+        let text = "individual\tsequence\tstart\tend\r\n\
+                    b\ts1\t1\t20\r\n\
+                    \n\
+                    a\ts0\t5\t5\n\
+                    a\ts0\t31\t40\n";
+        let listed = parse_list(text, &reference(&[40, 20]), &ids()).unwrap();
+        assert_eq!(listed, [vec![(0, 4, 5), (0, 30, 40)], vec![(1, 0, 20)]]);
+        let runs = Runs::default().with_listed(listed[0].clone());
+        assert_eq!(runs.listed, 2);
+        assert!(runs.covers(0, 4, 5) && runs.covers(0, 39, 40));
+        assert!(!runs.covers(0, 3, 4) && !runs.covers(0, 5, 6) && !runs.covers(0, 29, 30));
+    }
+
+    /// **Caso límite 110, los errores**: cada uno con su número de línea (la
+    /// ruta la pone el llamador). Muere si se acepta un fin mayor que la
+    /// longitud, un inicio 0 o un inicio mayor que el fin.
+    #[test]
+    fn a_wrong_listed_run_is_an_error_with_its_line() {
+        let reference = reference(&[40, 20]);
+        let header = "individual\tsequence\tstart\tend\n";
+        for (row, expected) in [
+            ("a\ts0\t1\t41", "fuera de la secuencia «s0»"),
+            ("a\ts1\t1\t21", "1 ≤ start ≤ end ≤ 20"),
+            ("a\ts0\t0\t10", "fuera de la secuencia"),
+            ("a\ts0\t11\t10", "fuera de la secuencia"),
+            ("c\ts0\t1\t10", "el individuo «c» no está"),
+            ("a\ts9\t1\t10", "la secuencia «s9» no está"),
+            ("a\ts0\t1", "4 columnas"),
+            ("a\ts0\tx\t10", "start «x» no es un número"),
+            ("a\ts0\t1\t-3", "end «-3» no es un número"),
+        ] {
+            let text = format!("{header}a\ts0\t1\t40\n{row}\n");
+            let error = parse_list(&text, &reference, &ids()).unwrap_err();
+            assert!(
+                error.starts_with("línea 3 de la lista de tramos"),
+                "{error}"
+            );
+            assert!(error.contains(expected), "{row}: {error}");
+        }
+        for text in ["", "individual\tsequence\tstart\n", "a\ts0\t1\t40\n"] {
+            let error = parse_list(text, &reference, &ids()).unwrap_err();
+            assert!(error.contains("primera línea"), "{error}");
+        }
+    }
+
+    /// **Caso límite 109**: los tramos de la lista se suman a los sorteados
+    /// y se funden con ellos (los que se solapan o se tocan); los sorteados
+    /// y sus recuentos no cambian. Muere si la lista sustituye a lo sorteado
+    /// o si no se funde.
+    #[test]
+    fn listed_runs_merge_with_the_drawn_ones() {
+        let drawn = Runs {
+            spans: vec![(0, 100, 110), (0, 200, 210), (0, 500, 510)],
+            drawn: 4,
+            not_placed: 1,
+            listed: 0,
+        };
+        // Uno que pisa el primero, otro que toca el segundo por delante y
+        // otro suelto.
+        let both = drawn.with_listed(vec![(0, 105, 113), (0, 190, 200), (0, 0, 1)]);
+        assert_eq!((both.drawn, both.not_placed, both.listed), (4, 1, 3));
+        assert_eq!(
+            both.spans(),
+            [(0, 0, 1), (0, 100, 113), (0, 190, 210), (0, 500, 510)]
+        );
+        // `listed` cuenta las filas antes de fundir, también las repetidas y
+        // las que se tocan entre sí (hallazgo medio de la revisión de la
+        // entrega 11: ningún fixture tenía filas que se fundieran entre
+        // ellas, y contar los tramos ya fundidos sobrevivía).
+        let alone = Runs::default().with_listed(vec![(0, 105, 113), (0, 105, 113), (0, 113, 120)]);
+        assert_eq!(alone.listed, 3);
+        assert_eq!(alone.spans(), [(0, 105, 120)]);
     }
 }

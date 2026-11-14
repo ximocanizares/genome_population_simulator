@@ -913,3 +913,272 @@ fn extra_carriers_are_other_individuals_of_the_origin_population() {
         assert_eq!(shared_with_c, 0);
     }
 }
+
+/// Tramos `(secuencia, inicio, fin)` en base 1 y cerrados, fundidos los que
+/// se solapan o se tocan: el juez independiente de la fusión.
+fn merge_closed(mut runs: Vec<(String, usize, usize)>) -> Vec<(String, usize, usize)> {
+    runs.sort();
+    let mut merged: Vec<(String, usize, usize)> = Vec::new();
+    for (seq, start, end) in runs {
+        match merged.last_mut() {
+            Some(last) if last.0 == seq && start <= last.2 + 1 => last.2 = last.2.max(end),
+            _ => merged.push((seq, start, end)),
+        }
+    }
+    merged
+}
+
+/// Escribe la lista de tramos `dir/tramos.tsv`: `(individuo, secuencia,
+/// inicio, fin)`.
+fn write_roh_list(dir: &Path, rows: &[(String, String, usize, usize)]) {
+    let mut text = String::from("individual\tsequence\tstart\tend\n");
+    for (id, seq, start, end) in rows {
+        text.push_str(&format!("{id}\t{seq}\t{start}\t{end}\n"));
+    }
+    fs::write(dir.join("tramos.tsv"), text).unwrap();
+}
+
+/// **Caso límite 110, los bordes, y lo que copia un tramo de la lista**
+/// (F1-IND-07): sin sorteo, cuatro tramos de la lista del primer individuo
+/// tienen en su borde un SNP en el que es heterocigoto sin tramos: uno acaba
+/// justo en él y otro empieza justo en él (los dos lo cubren y lo copian), y
+/// otro acaba justo antes y otro empieza justo después (no lo cubren y sigue
+/// heterocigoto); y un tramo de otro individuo acaba en la última base de su
+/// secuencia. El juez son los tramos **escritos en la lista**, no los
+/// publicados: en cada registro y cada individuo, dentro de un tramo la
+/// copia 2 es la 1 de sin tramos, y fuera todo es como sin tramos. Los
+/// publicados son los de la lista, y `scenario.json` cuenta las filas en
+/// `listed` (todas, también las repetidas o contiguas, que se publican
+/// fundidas), sin sorteo y con los parámetros a `null`. Muere si el fin pierde
+/// o gana una base al pasar a base 0 (el fin en base 1 cerrado es el
+/// semiabierto, sin restar uno), si el inicio no baja una base o baja dos.
+#[test]
+fn listed_runs_copy_inherited_alleles_exactly_within_their_borders() {
+    let dir = workdir("roh_list_borders");
+    let base_out = run_named(&dir, "base", &shared_scenario(""), 2);
+    let base = by_position(&records(&base_out));
+    let ids: Vec<String> = scenario_json(&base_out)["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    // SNP de c1 (REF de una base, fuera de los microsatélites) en los que el
+    // primer individuo es heterocigoto, separados por 3000 bases o más.
+    let mut snps: Vec<usize> = Vec::new();
+    for ((contig, position), (reference, info, alleles)) in &base {
+        if contig == "c1"
+            && reference.len() == 1
+            && !info.contains("RUS=")
+            && alleles[0][0] != alleles[0][1]
+            && *position > 500
+            && snps.last().is_none_or(|last| position - last >= 3000)
+        {
+            snps.push(*position);
+        }
+    }
+    assert!(snps.len() >= 4, "{snps:?}");
+    let (p1, p2, q1, q2) = (snps[0], snps[1], snps[2], snps[3]);
+    let first = ids[0].clone();
+    let last = ids[ids.len() - 1].clone();
+    let row =
+        |id: &str, seq: &str, start: usize, end: usize| (id.to_owned(), seq.to_owned(), start, end);
+    let rows = vec![
+        row(&first, "c1", p1 - 300, p1),
+        row(&first, "c1", p2 - 300, p2 - 1),
+        row(&first, "c1", q1, q1 + 300),
+        row(&first, "c1", q2 + 1, q2 + 300),
+        row(&last, "c2", 4001, 5000),
+        // Filas de la lista que se repiten o se tocan entre sí: se cuentan
+        // todas en `listed` y se publican fundidas en un tramo (hallazgo
+        // medio de la revisión de la entrega 11).
+        row(&last, "c2", 4001, 5000),
+        row(&last, "c2", 3901, 4000),
+    ];
+    write_roh_list(&dir, &rows);
+    let out = run_named(
+        &dir,
+        "listed",
+        &shared_scenario("[roh]\nlist = \"tramos.tsv\"\n"),
+        2,
+    );
+    let document = scenario_json(&out);
+    let with_runs = by_position(&records(&out));
+    let listed: Vec<Vec<(String, usize, usize)>> = ids
+        .iter()
+        .map(|id| {
+            merge_closed(
+                rows.iter()
+                    .filter(|r| &r.0 == id)
+                    .map(|r| (r.1.clone(), r.2, r.3))
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(published_runs(&document), listed);
+    let counts = &document["counts"]["roh"];
+    assert_eq!(
+        (&counts["listed"], &counts["drawn"]),
+        (&7.into(), &0.into())
+    );
+    assert_eq!(
+        published_runs(&document)[ids.len() - 1],
+        [("c2".to_owned(), 3901, 5000)]
+    );
+    let parameters = &document["parameters"]["roh"];
+    assert_eq!(parameters["list"], "tramos.tsv");
+    assert!(parameters["poisson_mean_per_individual"].is_null());
+
+    let (mut inside, mut overwritten) = (0, 0);
+    for ((contig, start), (reference, _, old_alleles)) in &base {
+        let new_alleles = with_runs.get(&(contig.clone(), *start)).map_or_else(
+            || vec![vec![reference.clone(); 2]; old_alleles.len()],
+            |(_, _, alleles)| alleles.clone(),
+        );
+        let end = start + reference.len() - 1;
+        for (column, (old, new)) in old_alleles.iter().zip(new_alleles).enumerate() {
+            let within = listed[column]
+                .iter()
+                .any(|(seq, s, e)| seq == contig && s <= start && end <= *e);
+            if within {
+                inside += 1;
+                assert_eq!(new[0], old[0], "{contig}:{start}");
+                assert_eq!(new[1], new[0], "{contig}:{start} {column}");
+                overwritten += usize::from(old[1] != old[0]);
+            } else {
+                assert_eq!(&new, old, "{contig}:{start} {column}");
+            }
+        }
+    }
+    assert!(inside > 15 && overwritten >= 2, "{inside} {overwritten}");
+    // Los cuatro SNP de los bordes, explícitamente.
+    let first_copies = |position: usize| {
+        with_runs
+            .get(&("c1".to_owned(), position))
+            .map(|(_, _, alleles)| alleles[0].clone())
+    };
+    for position in [p1, q1] {
+        if let Some(copies) = first_copies(position) {
+            assert_eq!(copies[0], copies[1], "{position} debe estar cubierto");
+        }
+    }
+    for position in [p2, q2] {
+        let copies = first_copies(position).unwrap();
+        assert_ne!(copies[0], copies[1], "{position} no debe estar cubierto");
+    }
+}
+
+/// **Caso límite 109**: con sorteo y lista, los tramos sorteados son los de
+/// sin lista (el flujo `roh` no se toca) y los de la lista se funden con
+/// ellos: uno pisa un tramo sorteado de un individuo y otro toca por delante
+/// (acaba justo en la base anterior) uno de otro individuo. Los publicados
+/// son la unión fundida, calculada aquí aparte; `drawn` y `not_placed` no
+/// cambian y `listed` cuenta las filas. Muere si la lista sustituye a lo
+/// sorteado, si no se funde (o solo se funde lo que se solapa) y si leer la
+/// lista gasta azar del flujo de los tramos.
+#[test]
+fn listed_runs_merge_with_the_drawn_ones_and_leave_the_draw_alone() {
+    let dir = workdir("roh_list_merge");
+    let draw = "[roh]\nmean = 3\nmin_length = 1500\nmax_length = 3000\n";
+    let drawn_out = run_named(&dir, "drawn", &shared_scenario(draw), 2);
+    let drawn_document = scenario_json(&drawn_out);
+    let drawn = published_runs(&drawn_document);
+    let ids: Vec<String> = drawn_document["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    let length = |seq: &str| if seq == "c1" { 40_000 } else { 5000 };
+    // Un tramo que pisa el primer sorteado del primer individuo con
+    // alguno, y otro que toca por delante el primero que empiece después de
+    // la base 300 de otro individuo.
+    let (overlapped, (seq, start, end)) = drawn
+        .iter()
+        .enumerate()
+        .find_map(|(column, runs)| runs.first().map(|run| (column, run.clone())))
+        .unwrap();
+    let mut rows = vec![(
+        ids[overlapped].clone(),
+        seq.clone(),
+        start + 100,
+        (end + 500).min(length(&seq)),
+    )];
+    let (touched, (seq, start, _)) = drawn
+        .iter()
+        .enumerate()
+        .filter(|(column, _)| *column != overlapped)
+        .find_map(|(column, runs)| {
+            runs.iter()
+                .find(|run| run.1 > 300)
+                .map(|run| (column, run.clone()))
+        })
+        .unwrap();
+    rows.push((ids[touched].clone(), seq, start - 200, start - 1));
+    write_roh_list(&dir, &rows);
+    let out = run_named(
+        &dir,
+        "both",
+        &shared_scenario(&format!("{draw}list = \"tramos.tsv\"\n")),
+        2,
+    );
+    let document = scenario_json(&out);
+    let expected: Vec<Vec<(String, usize, usize)>> = ids
+        .iter()
+        .zip(&drawn)
+        .map(|(id, runs)| {
+            let mut all = runs.clone();
+            all.extend(
+                rows.iter()
+                    .filter(|r| &r.0 == id)
+                    .map(|r| (r.1.clone(), r.2, r.3)),
+            );
+            merge_closed(all)
+        })
+        .collect();
+    let published = published_runs(&document);
+    assert_eq!(published, expected);
+    // Los dos tramos de la lista se fundieron: ninguno queda suelto.
+    assert_eq!(published[overlapped].len(), drawn[overlapped].len());
+    assert_eq!(published[touched].len(), drawn[touched].len());
+    let (before, after) = (&drawn_document["counts"]["roh"], &document["counts"]["roh"]);
+    assert_eq!(before["drawn"], after["drawn"]);
+    assert_eq!(before["not_placed"], after["not_placed"]);
+    assert!(before.get("listed").is_none());
+    assert_eq!(after["listed"], 2);
+    assert!(drawn_document["parameters"]["roh"].get("list").is_none());
+    assert_eq!(
+        document["parameters"]["roh"]["poisson_mean_per_individual"],
+        3.0
+    );
+}
+
+/// **Caso límite 110, de punta a punta**: un individuo que no existe en la
+/// lista es un error con la ruta del fichero y la línea, sin salida.
+#[test]
+fn a_wrong_listed_run_stops_the_run_with_file_and_line() {
+    let dir = workdir("roh_list_error");
+    write_roh_list(
+        &dir,
+        &[
+            ("A_1".to_owned(), "c1".to_owned(), 1, 100),
+            ("Z_9".to_owned(), "c1".to_owned(), 1, 100),
+        ],
+    );
+    let config = dir.join("bad.toml");
+    fs::write(&config, shared_scenario("[roh]\nlist = \"tramos.tsv\"\n")).unwrap();
+    let target = dir.join("bad");
+    let result = gps(&[
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        target.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("tramos.tsv") && stderr.contains("línea 3") && stderr.contains("«Z_9»"),
+        "{stderr}"
+    );
+    assert!(!target.exists());
+}

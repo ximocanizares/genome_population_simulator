@@ -726,7 +726,7 @@ fn every_pair_lands_where_its_donor_decides() {
         .map(|(id, population)| ((*id).to_owned(), usize::from(*population == "B")))
         .collect();
     let seed = RootSeed::parse(SEED).unwrap();
-    let exchange = Exchange::new(seed, Some(0.2), Some((0.1, 0.3)), &individuals).unwrap();
+    let exchange = Exchange::new(seed, Some(0.2), Some((0.1, 0.3)), &[], &individuals).unwrap();
     let (mut hops, mut copies, mut replaced) = (0, 0, 0);
     for (column, (donor, _)) in INDIVIDUALS.iter().enumerate() {
         let mut router = exchange.router(seed, column, donor);
@@ -755,4 +755,236 @@ fn every_pair_lands_where_its_donor_decides() {
     }
     assert!(found.is_empty(), "{found:?}");
     assert!(hops > 100 && copies > 100 && replaced > 100);
+}
+
+/// Una entrada de `[[reads.contamination.donors]]` (F1-LEC-10).
+fn donor(receptor: &str, donor: &str, fraction: &str) -> String {
+    format!(
+        "[[reads.contamination.donors]]\nreceptor = \"{receptor}\"\ndonor = \"{donor}\"\nfraction = {fraction}\n"
+    )
+}
+
+/// Contaminación al azar en las dos poblaciones y tres donantes indicados:
+/// `A_2` recibe solo de `B_1`, de la otra población, con fracción 1, y
+/// `B_2` y `B_3` tienen donante indicado con fracción 0 (así `B_1` no tiene
+/// receptores al azar y su suma no pasa de 1).
+fn designated_config() -> String {
+    with(&format!(
+        "{CONTAMINATION}{}{}{}",
+        donor("A_2", "B_1", "1"),
+        donor("B_2", "A_1", "0"),
+        donor("B_3", "A_1", "0")
+    ))
+}
+
+/// **Caso límite 106, con fracción 1**: el fichero del receptor con
+/// donante indicado es exactamente el del donante sin contaminación (sus
+/// 300 parejas, en orden, con el nombre del donante y llegadas terminadas):
+/// ni una propia, ni una de los otros tres individuos de su población, que
+/// tienen contaminación al azar. Los receptores indicados con fracción 0 no
+/// pierden ni reciben nada (su fichero es el de sin contaminación), aunque
+/// su población tenga contaminación al azar. Los demás siguen recibiendo
+/// solo de su población. `scenario.json` publica la lista, el donante y la
+/// fracción en el receptor (no en los demás) y la media de las fracciones
+/// sorteadas, sin las indicadas. Muere si el receptor indicado sigue entre
+/// los receptores al azar de su población (llegan parejas de `A_1`, `A_3` y
+/// `A_4`), si su fracción se sortea, si el donante le copia con `c / k` o
+/// si la media cuenta las indicadas.
+#[test]
+fn a_designated_donor_with_fraction_one_fills_the_whole_receptor_file() {
+    let dir = workdir("exchange_designated_one");
+    let plain = all_pairs(&run_named(&dir, "plain", SCENARIO, 2));
+    let out = run_named(&dir, "designated", &designated_config(), 2);
+    let files = all_pairs(&out);
+    let document = scenario_json(&out);
+    assert_eq!(files["A_2"], plain["B_1"]);
+    assert_eq!(files["A_2"].len(), 300);
+    for id in ["B_2", "B_3"] {
+        assert_eq!(files[id], plain[id], "{id}");
+    }
+    let mut from_mates = 0;
+    for id in ["A_1", "A_3", "A_4", "B_1"] {
+        let file = &files[id];
+        let kept = check_layout(id, file, &plain[id]);
+        for pair in &file[kept..] {
+            assert_eq!(population(pair.individual()), population(id), "{id}");
+            assert!(plain[pair.individual()].contains(pair));
+        }
+        from_mates += file.len() - kept;
+    }
+    assert!(from_mates > 100, "{from_mates}");
+
+    let parameters = &document["parameters"]["reads"]["contamination"];
+    assert_eq!(parameters["model"], "uniform");
+    let donors = parameters["donors"].as_array().unwrap();
+    assert_eq!(donors.len(), 3);
+    assert_eq!(
+        (
+            &donors[0]["receptor"],
+            &donors[0]["donor"],
+            &donors[0]["fraction"]
+        ),
+        (&"A_2".into(), &"B_1".into(), &1.0.into())
+    );
+    let entry = |id: &str| &document["individuals"][column(id)]["contamination"];
+    assert_eq!(entry("A_2")["donor"], "B_1");
+    assert_eq!(entry("A_2")["fraction"], 1.0);
+    assert_eq!(entry("A_2")["replaced"], 300);
+    assert_eq!(entry("A_2")["received"], 300);
+    assert_eq!(entry("A_2")["fraction_realized"], 1.0);
+    assert_eq!(entry("B_2")["donor"], "A_1");
+    assert_eq!(entry("B_2")["fraction"], 0.0);
+    assert_eq!(entry("B_2")["received"], 0);
+    assert_eq!(entry("B_1")["sent"], 300);
+    let drawn: Vec<f64> = ["A_1", "A_3", "A_4", "B_1"]
+        .iter()
+        .map(|id| {
+            assert!(entry(id).get("donor").is_none(), "{id}");
+            let fraction = entry(id)["fraction"].as_f64().unwrap();
+            assert!((0.1..0.3).contains(&fraction), "{id}: {fraction}");
+            fraction
+        })
+        .collect();
+    let counts = &document["counts"]["contamination"];
+    assert!(close(
+        &counts["fraction_drawn_mean"],
+        drawn.iter().sum::<f64>() / drawn.len() as f64
+    ));
+    assert_eq!(counts["fraction_min"], 0.1);
+}
+
+/// **Caso límite 106, la fracción realizada, y el multiconjunto**: sin
+/// contaminación al azar, `A_1` es donante indicado de `B_2` y de `B_3`, cada
+/// uno con 0,5 (suma exactamente 1, que se acepta). Cada pareja de `A_1` se
+/// copia exactamente a uno de los dos (las de los dos receptores, juntas,
+/// son las 300 de `A_1`, sin repetir), y la fracción realizada de cada uno
+/// queda a menos de cuatro desviaciones de 0,5. `A_1` conserva su fichero
+/// y los que no son receptores no cambian. Sin contaminación al azar,
+/// `parameters` y `counts` publican el rango y la media a `null`, y un
+/// individuo sin donante indicado tiene fracción 0. Muere si el donante
+/// indicado copia con `c / k` (`k` = 3 en la población de `A_1`: la
+/// realizada bajaría a 1/6) y si una pareja puede ir a los dos.
+#[test]
+fn a_designated_donor_gives_each_receptor_its_whole_fraction() {
+    let dir = workdir("exchange_designated_half");
+    let plain = all_pairs(&run_named(&dir, "plain", SCENARIO, 2));
+    let config = with(&format!(
+        "[reads.contamination]\n{}{}",
+        donor("B_2", "A_1", "0.5"),
+        donor("B_3", "A_1", "0.5")
+    ));
+    let out = run_named(&dir, "half", &config, 2);
+    let files = all_pairs(&out);
+    let document = scenario_json(&out);
+    let mut copies: Vec<Pair> = Vec::new();
+    for id in ["B_2", "B_3"] {
+        let file = &files[id];
+        let kept = check_layout(id, file, &plain[id]);
+        let received = &file[kept..];
+        assert!(received.iter().all(|p| p.individual() == "A_1"), "{id}");
+        copies.extend(received.iter().cloned());
+        let realized = received.len() as f64 / file.len() as f64;
+        let sd = (0.25 / file.len() as f64).sqrt();
+        assert!((realized - 0.5).abs() < 4.0 * sd, "{id}: {realized}");
+        let entry = &document["individuals"][column(id)]["contamination"];
+        assert_eq!(entry["donor"], "A_1");
+        assert_eq!(entry["fraction"], 0.5);
+        assert!(close(&entry["fraction_realized"], realized));
+    }
+    copies.sort();
+    let mut expected = plain["A_1"].clone();
+    expected.sort();
+    assert_eq!(copies, expected);
+    for id in ["A_1", "A_2", "A_3", "A_4", "B_1"] {
+        assert_eq!(files[id], plain[id], "{id}");
+        let entry = &document["individuals"][column(id)]["contamination"];
+        assert_eq!(entry["fraction"], 0.0, "{id}");
+        assert!(entry.get("donor").is_none(), "{id}");
+    }
+    let parameters = &document["parameters"]["reads"]["contamination"];
+    for key in ["model", "min", "max"] {
+        assert!(parameters[key].is_null(), "{key}");
+    }
+    assert!(parameters["limitations"][0].is_string());
+    let counts = &document["counts"]["contamination"];
+    for key in ["fraction_min", "fraction_max", "fraction_drawn_mean"] {
+        assert!(counts[key].is_null(), "{key}");
+    }
+    assert_eq!(counts["contaminant_pairs"], 300);
+}
+
+/// **Caso límite 107**: si lo que da un donante a sus receptores indicados
+/// suma más de 1, error de configuración que nombra al donante, sin salida.
+#[test]
+fn a_donor_giving_more_than_one_is_a_configuration_error() {
+    let dir = workdir("exchange_designated_excess");
+    let config = dir.join("excess.toml");
+    fs::write(
+        &config,
+        format!(
+            "seed = \"{SEED}\"\n{}",
+            with(&format!(
+                "[reads.contamination]\n{}{}",
+                donor("B_2", "A_1", "0.6"),
+                donor("B_3", "A_1", "0.5")
+            ))
+        ),
+    )
+    .unwrap();
+    let target = dir.join("excess");
+    let result = gps(&[
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        target.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("«A_1»") && stderr.contains("como mucho 1"),
+        "{stderr}"
+    );
+    assert!(!target.exists());
+}
+
+/// **Caso límite 108**: con donantes indicados, salto y contaminación al
+/// azar, 1 y 8 hilos dan los mismos bytes; y una lista vacía da los mismos
+/// bytes que no ponerla, sin la clave `donors`. (Sin la lista, las pruebas
+/// de identidad pasan sin tocar sus huellas; pero en ninguna hay
+/// contaminación activa, así que publicar siempre `donors` solo lo cazan
+/// esta prueba y la unitaria de la configuración.)
+#[test]
+fn designated_donors_give_identical_bytes_with_one_and_eight_threads() {
+    let dir = workdir("exchange_designated_threads");
+    let config = designated_config().replace(
+        "[reads.contamination]",
+        &format!("{HOP}[reads.contamination]"),
+    );
+    let one = run_named(&dir, "one", &config, 1);
+    let eight = run_named(&dir, "eight", &config, 8);
+    assert_eq!(tree(&one), tree(&eight));
+    let counts = &scenario_json(&one)["counts"];
+    assert!(counts["index_hopping"]["hopped_pairs"].as_u64().unwrap() > 100);
+
+    let random = run_named(&dir, "random", &with(CONTAMINATION), 2);
+    let empty = run_named(
+        &dir,
+        "empty",
+        &with(&format!("{CONTAMINATION}donors = []\n")),
+        2,
+    );
+    assert_eq!(tree(&random), tree(&empty));
+    // Las dos sin la clave de la lista: si se publicara siempre, la
+    // comparación anterior no lo vería (las dos llevarían `[]`).
+    let document = scenario_json(&random);
+    assert!(
+        document["parameters"]["reads"]["contamination"]
+            .get("donors")
+            .is_none()
+    );
+    assert!(
+        document["individuals"][0]["contamination"]
+            .get("donor")
+            .is_none()
+    );
 }

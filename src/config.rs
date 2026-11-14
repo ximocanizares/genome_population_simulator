@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::detection::{Criteria, DEFAULT_MAX_UNITS, DEFAULT_MIN_COPIES, MOTIF_LENGTHS};
-use crate::inbreeding::RohConfig;
+use crate::inbreeding::{RohConfig, RohDraw};
 use crate::matrix::{
     Component, Count, DEFAULT_INSERTION_FRACTION, DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH,
     Spectrum, SubstitutionProfile,
@@ -69,9 +69,10 @@ struct RawPrivate {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRoh {
-    mean: f64,
-    min_length: usize,
-    max_length: usize,
+    mean: Option<f64>,
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+    list: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -245,8 +246,17 @@ struct RawIndexHopping {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawContamination {
-    min: f64,
-    max: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+    donors: Option<Vec<RawDonor>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDonor {
+    receptor: String,
+    donor: String,
+    fraction: f64,
 }
 
 #[derive(Deserialize)]
@@ -368,9 +378,28 @@ pub struct ReadsConfig {
     /// `[reads.index_hopping]` o con tasa 0, que no cambia nada (F1-LEC-09).
     pub index_hopping_rate: Option<f64>,
     /// Rango `(min, max)` de la fracción de contaminación de cada receptor;
-    /// `None` sin `[reads.contamination]` o con `max = 0`, que no cambia
-    /// nada (F1-LEC-09).
+    /// `None` sin `[reads.contamination]`, sin `min` ni `max` o con
+    /// `max = 0`, que no cambia nada (F1-LEC-09).
     pub contamination: Option<(f64, f64)>,
+    /// Los donantes indicados (`[[reads.contamination.donors]]`,
+    /// F1-LEC-10), en el orden del TOML; vacía sin ellos.
+    pub donors: Vec<DesignatedDonor>,
+}
+
+/// Un receptor con su donante indicado y su fracción fija (F1-LEC-10).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DesignatedDonor {
+    pub receptor: String,
+    pub donor: String,
+    pub fraction: f64,
+}
+
+impl ReadsConfig {
+    /// Si hay contaminación de alguna clase: al azar o con donante indicado.
+    #[must_use]
+    pub fn contaminates(&self) -> bool {
+        self.contamination.is_some() || !self.donors.is_empty()
+    }
 }
 
 /// La sección de microsatélites: detección, deslizamiento y plantado.
@@ -433,6 +462,7 @@ impl Scenario {
         files.extend(self.snvs.genotypes.as_deref());
         files.extend(self.snvs.changes.as_deref());
         files.extend(self.structural.as_ref().and_then(|s| s.list.as_deref()));
+        files.extend(self.roh.as_ref().and_then(|r| r.list.as_deref()));
         files
     }
 
@@ -495,7 +525,10 @@ impl Scenario {
             .private
             .map(|raw| parse_private(raw, snvs.generated.as_ref()))
             .transpose()?;
-        let roh = raw.roh.map(|raw| parse_roh(raw, ploidy)).transpose()?;
+        let roh = raw
+            .roh
+            .map(|raw| parse_roh(raw, ploidy, base))
+            .transpose()?;
         Ok(Self {
             seed,
             ploidy,
@@ -645,23 +678,37 @@ impl Scenario {
         if let Some(rate) = self.reads.as_ref().and_then(|r| r.index_hopping_rate) {
             parameters["reads"]["index_hopping"] = json!({ "rate": rate });
         }
-        if let Some((min, max)) = self.reads.as_ref().and_then(|r| r.contamination) {
+        if let Some(reads) = self.reads.as_ref().filter(|r| r.contaminates()) {
+            let range = reads.contamination;
             parameters["reads"]["contamination"] = json!({
-                "model": "uniform",
-                "min": min,
-                "max": max,
+                "model": range.map(|_| "uniform"),
+                "min": range.map(|(min, _)| min),
+                "max": range.map(|(_, max)| max),
                 "limitations": CONTAMINATION_LIMITATIONS,
             });
+            // Los donantes indicados, solo con la lista (F1-LEC-10).
+            if !reads.donors.is_empty() {
+                parameters["reads"]["contamination"]["donors"] = reads
+                    .donors
+                    .iter()
+                    .map(|d| json!({"receptor": d.receptor, "donor": d.donor, "fraction": d.fraction}))
+                    .collect();
+            }
         }
         if let Some(private) = &self.private {
             parameters["private"] = private_json(private);
         }
         if let Some(roh) = &self.roh {
+            let draw = roh.draw.as_ref();
             parameters["roh"] = json!({
-                "poisson_mean_per_individual": roh.mean,
-                "min_length": roh.min_length,
-                "max_length": roh.max_length,
+                "poisson_mean_per_individual": draw.map(|d| d.mean),
+                "min_length": draw.map(|d| d.min_length),
+                "max_length": draw.map(|d| d.max_length),
             });
+            // La lista, solo si la hay (F1-IND-07).
+            if let Some(list) = &roh.list {
+                parameters["roh"]["list"] = json!(file_name(list));
+            }
         }
         parameters
     }
@@ -680,6 +727,29 @@ impl Scenario {
                     .map(move |id| (id.clone(), index))
             })
             .collect()
+    }
+
+    /// El donante indicado de cada individuo (F1-LEC-10), en el orden de las
+    /// columnas: la columna del donante y la fracción; vacía sin donantes
+    /// indicados. Los nombres ya se comprobaron al validar.
+    #[must_use]
+    pub fn designated_donors(&self) -> Vec<Option<(usize, f64)>> {
+        let donors = self.reads.as_ref().map_or(&[][..], |r| &r.donors[..]);
+        if donors.is_empty() {
+            return Vec::new();
+        }
+        let individuals = self.individuals();
+        let column = |id: &str| {
+            individuals
+                .iter()
+                .position(|(other, _)| other == id)
+                .expect("checked when validating")
+        };
+        let mut designated = vec![None; individuals.len()];
+        for entry in donors {
+            designated[column(&entry.receptor)] = Some((column(&entry.donor), entry.fraction));
+        }
+        designated
     }
 }
 
@@ -777,23 +847,37 @@ fn parse_private(
     })
 }
 
-/// `[roh]`: solo en diploides; media en [0, 10^6] y `1 ≤ min_length ≤
-/// max_length ≤ 10^9`.
-fn parse_roh(raw: RawRoh, ploidy: u8) -> Result<RohConfig, String> {
+/// `[roh]`: solo en diploides; lo sorteado (las tres claves, con media en
+/// [0, 10^6] y `1 ≤ min_length ≤ max_length ≤ 10^9`), la lista explícita o
+/// las dos (F1-IND-07). Sin lista, lo sorteado es obligatorio.
+fn parse_roh(raw: RawRoh, ploidy: u8, base: &Path) -> Result<RohConfig, String> {
     if ploidy != 2 {
         return error("[roh] (tramos de homocigosis) solo se admite en diploides");
     }
-    if !raw.mean.is_finite() || !(0.0..=1e6).contains(&raw.mean) {
-        return error("[roh] mean debe ser finita y estar en [0, 10^6]");
-    }
-    if raw.min_length == 0 || raw.min_length > raw.max_length || raw.max_length > 1_000_000_000 {
-        return error("[roh] hace falta 1 ≤ min_length ≤ max_length ≤ 10^9");
-    }
-    Ok(RohConfig {
-        mean: raw.mean,
-        min_length: raw.min_length,
-        max_length: raw.max_length,
-    })
+    let list = raw.list.map(|path| base.join(path));
+    let draw = match (raw.mean, raw.min_length, raw.max_length) {
+        (None, None, None) if list.is_some() => None,
+        (Some(mean), Some(min_length), Some(max_length)) => {
+            if !mean.is_finite() || !(0.0..=1e6).contains(&mean) {
+                return error("[roh] mean debe ser finita y estar en [0, 10^6]");
+            }
+            if min_length == 0 || min_length > max_length || max_length > 1_000_000_000 {
+                return error("[roh] hace falta 1 ≤ min_length ≤ max_length ≤ 10^9");
+            }
+            Some(RohDraw {
+                mean,
+                min_length,
+                max_length,
+            })
+        }
+        _ if list.is_some() => {
+            return error("[roh] mean, min_length y max_length van las tres o ninguna");
+        }
+        _ => {
+            return error("[roh] necesita mean, min_length y max_length (obligatorias sin `list`)");
+        }
+    };
+    Ok(RohConfig { draw, list })
 }
 
 /// Los parámetros efectivos de los estructurales.
@@ -1507,16 +1591,9 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
         }
         Some(RawIndexHopping { rate }) => (rate > 0.0).then_some(rate),
     };
-    let contamination = match raw.contamination {
-        None => None,
-        Some(RawContamination { min, max })
-            if !min.is_finite()
-                || !max.is_finite()
-                || !(0.0 <= min && min <= max && max <= 1.0) =>
-        {
-            return error("[reads.contamination] hace falta 0 ≤ min ≤ max ≤ 1");
-        }
-        Some(RawContamination { min, max }) => (max > 0.0).then_some((min, max)),
+    let (contamination, donors) = match raw.contamination {
+        None => (None, Vec::new()),
+        Some(raw) => parse_contamination(raw)?,
     };
     Ok(ReadsConfig {
         coverage: raw.coverage,
@@ -1537,7 +1614,59 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
         chimera_rate,
         index_hopping_rate,
         contamination,
+        donors,
     })
+}
+
+/// El rango de la contaminación al azar y los donantes indicados.
+type ContaminationParts = (Option<(f64, f64)>, Vec<DesignatedDonor>);
+
+/// `[reads.contamination]`: el rango de la fracción al azar (`min` y `max`,
+/// los dos o ninguno) y los donantes indicados (F1-LEC-09, F1-LEC-10). Lo
+/// que necesita los individuos se comprueba en [`check_exchange`].
+fn parse_contamination(raw: RawContamination) -> Result<ContaminationParts, String> {
+    let range = match (raw.min, raw.max) {
+        (None, None) if raw.donors.is_some() => None,
+        (None, None) => {
+            return error("[reads.contamination] necesita min y max, donors o los dos");
+        }
+        (Some(min), Some(max))
+            if !min.is_finite()
+                || !max.is_finite()
+                || !(0.0 <= min && min <= max && max <= 1.0) =>
+        {
+            return error("[reads.contamination] hace falta 0 ≤ min ≤ max ≤ 1");
+        }
+        (Some(min), Some(max)) => (max > 0.0).then_some((min, max)),
+        _ => return error("[reads.contamination] min y max van los dos o ninguno"),
+    };
+    let mut donors: Vec<DesignatedDonor> = Vec::new();
+    for (index, raw) in raw.donors.unwrap_or_default().into_iter().enumerate() {
+        let at = |detail: String| {
+            format!(
+                "[[reads.contamination.donors]] número {} (receptor «{}»): {detail}",
+                index + 1,
+                raw.receptor
+            )
+        };
+        if !raw.fraction.is_finite() || !(0.0..=1.0).contains(&raw.fraction) {
+            return Err(at("fraction debe estar en [0, 1]".to_owned()));
+        }
+        if raw.receptor == raw.donor {
+            return Err(at("el receptor no puede ser su propio donante".to_owned()));
+        }
+        if donors.iter().any(|d| d.receptor == raw.receptor) {
+            return Err(at(
+                "el receptor ya tiene donante: cada receptor tiene uno a lo sumo".to_owned(),
+            ));
+        }
+        donors.push(DesignatedDonor {
+            receptor: raw.receptor,
+            donor: raw.donor,
+            fraction: raw.fraction,
+        });
+    }
+    Ok((range, donors))
 }
 
 /// Lo que se publica como limitación de la contaminación (F1-LEC-09).
@@ -1546,8 +1675,10 @@ pub const CONTAMINATION_LIMITATIONS: &[&str] = &[
      del donante, y no pasa por la PCR del receptor",
 ];
 
-/// El salto de índice necesita dos individuos o más, y la contaminación,
-/// que cada población tenga dos o más (F1-LEC-09; casos límite 90 y 93).
+/// El salto de índice necesita dos individuos o más, y la contaminación al
+/// azar, que cada población tenga dos o más (F1-LEC-09; casos límite 90 y
+/// 93). Los donantes indicados deben existir y lo que da cada uno suma
+/// como mucho 1 (F1-LEC-10; caso límite 107).
 fn check_exchange(reads: &ReadsConfig, populations: &[Population]) -> Result<(), String> {
     let individuals: usize = populations.iter().map(|p| p.individuals.len()).sum();
     if reads.index_hopping_rate.is_some() && individuals < 2 {
@@ -1565,6 +1696,68 @@ fn check_exchange(reads: &ReadsConfig, populations: &[Population]) -> Result<(),
              tiene uno",
             alone.id
         ));
+    }
+    check_donors(reads, populations)
+}
+
+/// Holgura de la suma de lo que da un donante: las fracciones decimales no
+/// suman 1 exacto en coma flotante (0,7 + 0,2 + 0,1 da 0,999…), y una suma
+/// que pasa de 1 por una milmillonésima solo quita esa probabilidad al
+/// último receptor del sorteo.
+const DONOR_SUM_SLACK: f64 = 1e-9;
+
+/// Los donantes indicados (F1-LEC-10): receptor y donante existen y, para
+/// cada donante, sus fracciones indicadas más lo que puede dar al azar en el
+/// peor caso (`max × m / k`: `m` los receptores al azar de su población y
+/// `k` los otros individuos de ella) suman como mucho 1.
+fn check_donors(reads: &ReadsConfig, populations: &[Population]) -> Result<(), String> {
+    let population_of = |id: &str| {
+        populations
+            .iter()
+            .position(|p| p.individuals.iter().any(|i| i == id))
+    };
+    for (index, entry) in reads.donors.iter().enumerate() {
+        for (role, id) in [("receptor", &entry.receptor), ("donante", &entry.donor)] {
+            if population_of(id).is_none() {
+                return error(format!(
+                    "[[reads.contamination.donors]] número {}: el {role} «{id}» no está en \
+                     el escenario",
+                    index + 1
+                ));
+            }
+        }
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in &reads.donors {
+        let donor = entry.donor.as_str();
+        if seen.contains(&donor) {
+            continue;
+        }
+        seen.push(donor);
+        let mut total: f64 = reads
+            .donors
+            .iter()
+            .filter(|d| d.donor == donor)
+            .map(|d| d.fraction)
+            .sum();
+        if let Some((_, max)) = reads.contamination {
+            let population = &populations[population_of(donor).expect("checked above")];
+            let others = population.individuals.len() - 1;
+            let random = population
+                .individuals
+                .iter()
+                .filter(|id| *id != donor && !reads.donors.iter().any(|d| &d.receptor == *id))
+                .count();
+            total += max * random as f64 / others as f64;
+        }
+        if total > 1.0 + DONOR_SUM_SLACK {
+            return error(format!(
+                "[reads.contamination] el donante «{donor}» da a sus receptores una \
+                 fracción que suma {total} (sus receptores indicados más, con \
+                 contaminación al azar, lo que puede dar al azar con max): debe sumar \
+                 como mucho 1"
+            ));
+        }
     }
     Ok(())
 }
@@ -2045,6 +2238,161 @@ mod tests {
         assert!(with(&two, "[reads.contamination]\nmin = 0\nmax = 0\n").is_ok());
     }
 
+    /// **Donantes indicados** (F1-LEC-10; caso límite 107): `min` y `max`
+    /// dejan de ser obligatorios; los nombres deben existir; un receptor no
+    /// es su propio donante ni tiene dos; lo que da cada donante suma como
+    /// mucho 1, con lo que puede dar al azar en el peor caso (`max × m / k`,
+    /// con `m` solo los receptores al azar). Exactamente 1 se acepta. La
+    /// lista sola no exige poblaciones de dos. Muere sin la comprobación de
+    /// la suma, sin la parte al azar, si `m` cuenta también a los receptores
+    /// indicados y si se compara con `≥`.
+    #[test]
+    fn designated_donors_are_validated() {
+        let base = format!(
+            "{MINIMAL}[[populations]]\nid = \"Q\"\nsize = 3\nfrequencies = {{ model = \"uniform\", min = 0.05, max = 0.5 }}\n[reads]\ncoverage = 5\n[reads.contamination]\n"
+        );
+        let parse = |extra: &str| Scenario::parse(&format!("{base}{extra}"), Path::new("/x"));
+        let entry = |receptor: &str, donor: &str, fraction: &str| {
+            format!(
+                "[[reads.contamination.donors]]\nreceptor = \"{receptor}\"\ndonor = \"{donor}\"\nfraction = {fraction}\n"
+            )
+        };
+        // Solo la lista: sin contaminación al azar, con los parámetros a
+        // `null` y la lista publicada.
+        let scenario = parse(&entry("P1_1", "Q_2", "0.25")).unwrap();
+        let reads = scenario.reads.as_ref().unwrap();
+        assert_eq!(reads.contamination, None);
+        assert!(reads.contaminates());
+        assert_eq!(
+            reads.donors,
+            [DesignatedDonor {
+                receptor: "P1_1".to_owned(),
+                donor: "Q_2".to_owned(),
+                fraction: 0.25
+            }]
+        );
+        let json = &scenario.effective_json()["reads"]["contamination"];
+        for key in ["model", "min", "max"] {
+            assert!(json[key].is_null(), "{key}: {json}");
+        }
+        assert_eq!(json["donors"][0]["receptor"], "P1_1");
+        assert_eq!(json["donors"][0]["donor"], "Q_2");
+        assert_eq!(json["donors"][0]["fraction"], 0.25);
+        assert!(json["limitations"][0].is_string());
+        // Una lista vacía sin `min` ni `max`, como sin la sección.
+        let scenario = parse("donors = []\n").unwrap();
+        assert!(!scenario.reads.as_ref().unwrap().contaminates());
+        assert!(
+            scenario.effective_json()["reads"]
+                .get("contamination")
+                .is_none()
+        );
+        // Con contaminación al azar y sin lista, la clave no aparece.
+        let json = parse("min = 0\nmax = 0.1\n").unwrap().effective_json();
+        assert!(json["reads"]["contamination"].get("donors").is_none());
+        assert_eq!(json["reads"]["contamination"]["model"], "uniform");
+
+        for (extra, expected) in [
+            (String::new(), "necesita min y max"),
+            ("min = 0.1\n".to_owned(), "los dos o ninguno"),
+            (entry("P1_9", "Q_2", "0.1"), "«P1_9» no está"),
+            (entry("P1_1", "Q_9", "0.1"), "«Q_9» no está"),
+            (entry("P1_1", "P1_1", "0.1"), "su propio donante"),
+            (entry("P1_1", "Q_1", "1.5"), "[0, 1]"),
+            (entry("P1_1", "Q_1", "nan"), "[0, 1]"),
+            (
+                format!(
+                    "{}{}",
+                    entry("P1_1", "Q_1", "0.1"),
+                    entry("P1_1", "Q_2", "0.1")
+                ),
+                "ya tiene donante",
+            ),
+            (
+                format!(
+                    "{}{}",
+                    entry("P1_1", "Q_1", "0.5"),
+                    entry("P1_2", "Q_1", "0.6")
+                ),
+                "«Q_1»",
+            ),
+            // Con contaminación al azar, P1_1 puede dar además
+            // 0,3 × 2 / 2 a P1_2 y P1_3: 0,8 + 0,3 pasa de 1.
+            (
+                format!("min = 0\nmax = 0.3\n{}", entry("Q_1", "P1_1", "0.8")),
+                "«P1_1»",
+            ),
+        ] {
+            let error = parse(&extra).unwrap_err();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
+        // Justo por encima de 1, error: la holgura del redondeo es de una
+        // milmillonésima, no más (menor de la revisión de la entrega 11).
+        let error = parse(&format!(
+            "{}{}",
+            entry("P1_1", "Q_1", "0.5"),
+            entry("P1_2", "Q_1", "0.500001")
+        ))
+        .unwrap_err();
+        assert!(error.contains("«Q_1»"), "{error}");
+        // Exactamente 1 se acepta, sin y con la parte al azar.
+        for extra in [
+            format!(
+                "{}{}",
+                entry("P1_1", "Q_1", "0.5"),
+                entry("P1_2", "Q_1", "0.5")
+            ),
+            format!(
+                "{}{}{}",
+                entry("P1_1", "Q_1", "0.7"),
+                entry("P1_2", "Q_1", "0.2"),
+                entry("P1_3", "Q_1", "0.1")
+            ),
+            format!("min = 0\nmax = 0.2\n{}", entry("Q_1", "P1_1", "0.8")),
+            // P1_2 tiene donante indicado: P1_1 solo puede dar al azar a
+            // P1_3, 0,3 × 1 / 2, y 0,8 + 0,15 no pasa de 1.
+            format!(
+                "min = 0\nmax = 0.3\n{}{}",
+                entry("Q_1", "P1_1", "0.8"),
+                entry("P1_2", "Q_2", "0.1")
+            ),
+        ] {
+            assert!(parse(&extra).is_ok(), "{extra}: {:?}", parse(&extra));
+        }
+        // La lista sola no exige poblaciones de dos individuos.
+        let alone = format!(
+            "{MINIMAL}[[populations]]\nid = \"Q\"\nsize = 1\nfrequencies = {{ model = \"uniform\", min = 0.05, max = 0.5 }}\n[reads]\ncoverage = 5\n[reads.contamination]\n{}",
+            entry("P1_1", "Q_1", "0.3")
+        );
+        assert!(Scenario::parse(&alone, Path::new("/x")).is_ok());
+    }
+
+    /// `[roh]` con lista (F1-IND-07): sin las tres claves del sorteo no se
+    /// sortea, y `parameters.roh` las publica a `null` con el nombre de la
+    /// lista; con las tres, las dos cosas. La lista entra en los ficheros de
+    /// entrada (la huella del lote).
+    #[test]
+    fn the_roh_list_is_configured() {
+        let parse = |extra: &str| {
+            Scenario::parse(&format!("{MINIMAL}[roh]\n{extra}"), Path::new("/x")).unwrap()
+        };
+        let scenario = parse("list = \"dir/t.tsv\"\n");
+        let roh = scenario.roh.as_ref().unwrap();
+        assert_eq!(roh.draw, None);
+        assert_eq!(roh.list, Some(PathBuf::from("/x/dir/t.tsv")));
+        assert_eq!(scenario.input_files(), [Path::new("/x/dir/t.tsv")]);
+        let json = &scenario.effective_json()["roh"];
+        assert_eq!(json["list"], "t.tsv");
+        for key in ["poisson_mean_per_individual", "min_length", "max_length"] {
+            assert!(json[key].is_null(), "{key}: {json}");
+        }
+        let scenario = parse("list = \"t.tsv\"\nmean = 2\nmin_length = 10\nmax_length = 20\n");
+        let json = &scenario.effective_json()["roh"];
+        assert_eq!(json["list"], "t.tsv");
+        assert_eq!(json["poisson_mean_per_individual"], 2.0);
+        assert_eq!(json["max_length"], 20);
+    }
+
     /// `[reads.pcr]`: valores por omisión, dominios y el multiplicador de
     /// homopolímeros solo con tartamudeo (caso límite 46: de 1 a 37).
     #[test]
@@ -2222,11 +2570,15 @@ mod tests {
         assert_eq!(
             scenario.roh,
             Some(RohConfig {
-                mean: 1.5,
-                min_length: 100,
-                max_length: 100
+                draw: Some(RohDraw {
+                    mean: 1.5,
+                    min_length: 100,
+                    max_length: 100
+                }),
+                list: None,
             })
         );
+        assert!(scenario.effective_json()["roh"].get("list").is_none());
         assert_eq!(
             scenario.populations[0].individual_inbreeding,
             Some((0.2, 0.2))
@@ -2267,6 +2619,15 @@ mod tests {
                 "min_length ≤ max_length",
             ),
             (format!("{MINIMAL}[roh]\nmean = 1\n"), "min_length"),
+            (format!("{MINIMAL}[roh]\n"), "obligatorias sin `list`"),
+            (
+                format!("{MINIMAL}[roh]\nlist = \"t.tsv\"\nmean = 1\n"),
+                "las tres o ninguna",
+            ),
+            (
+                format!("{triploid}[roh]\nlist = \"t.tsv\"\n"),
+                "solo se admite en diploides",
+            ),
             (
                 triploid.replace(
                     "size = 3",

@@ -194,9 +194,9 @@ Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`.
 
 Numerados en `design/planteamiento-pendientes-funcion-1-0.1.md` (secciones
 2.1, 2.2, 2.3, 2.5 y 2.10), con las decisiones del responsable del
-14/11/2026. Los números 106 a 110 están reservados para la entrega 11
-(donante indicado y lista de tramos de homocigosis) y el 112 y el 113 para
-la 10 (tartamudeo lectura a lectura).
+14/11/2026. Los números 106 a 110 son de la entrega 11 (donante indicado
+y lista de tramos de homocigosis, más abajo) y el 112 y el 113 de la 10
+(tartamudeo lectura a lectura).
 
 | # | Caso | Entrega | Fuente |
 |---|---|---|---|
@@ -228,6 +228,36 @@ chain (F1-VER-09).
 | 121 | **Alineamiento a la izquierda, como `bcftools norm`.** Un genotipo de la forma 2 sin normalizar dentro de una tirada (`4 AA>A` en `GAAAAT`: hueco en la segunda base), una inserción al final de una tira de 6 C (por debajo del umbral de la detección: una inserción corriente, no el alelo de un microsatélite; *corregido tras la revisión de la entrega 10*, con 8 C caía en un microsatélite), y microsatélites con unidades de menos y de más: el hueco de cada copia va donde `bcftools norm -m -any` pone su registro. **Compuestos** (*añadido tras la revisión de la entrega 10, hallazgo medio*): en `(AAG)×6 G×10`, una copia que lleva el `(AAG)` como la referencia y una `G` menos tiene el hueco en la última `G` del `(AAG)`, la base de anclaje del segundo tracto; el alelo de referencia de un microsatélite no frena el hueco. Un cambio anterior de la misma copia (un SNP justo antes de la tirada) sí lo frena | E10 | F1-VER-09; F1-VER-02 |
 | 122 | **Activar las salidas no cambia nada más.** Sin `write_events` ni la clave del chain, ningún byte cambia (las pruebas de identidad pasan sin tocarlas). Con `write_events`, los FASTQ son idénticos byte a byte a los de sin ella; con el chain, todos los demás ficheros. Los dos ficheros nuevos son idénticos con 1 y con 8 hilos. Con `--no-reads` se escribe el chain y no hay TSV | E10 | F1-LEC-11; F1-VER-09; F1-LOT-05 |
 | 123 | **Divergencia y bordes de una cadena.** En repeticiones añadidas con divergencia (también en una duplicación simbólica, cuya divergencia no expresa la verdad), los cambios de base quedan dentro de los bloques, lo insertado fuera de todo bloque y lo borrado como hueco en la referencia; una inserción de divergencia delante de la primera base de una repetición, o una deleción que se lleva su última, no dejan ninguna cadena que empiece o acabe en hueco | E10 | F1-VER-09; F1-EST-07; F1-EST-08 |
+
+## Donante indicado y lista de tramos (pruebas en la entrega 11; del planteamiento de los pendientes)
+
+Numerados en `design/planteamiento-pendientes-funcion-1-0.1.md` (secciones
+2.6 y 2.9), con las decisiones del responsable del 14/11/2026 (PP-7 y
+PP-8).
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 106 | **Donante indicado con fracción 1:** todas las parejas del fichero del receptor son de su donante, con el nombre del donante, y ninguna suya ni de los otros individuos de su población (que tiene tres o más); con una fracción menor, la fracción realizada queda cerca de la pedida aunque la población del donante tenga tres individuos o más (el donante no la divide entre ellos) | E11 | F1-LEC-10; planteamiento 2.6 (PP-7) |
+| 107 | **Un donante que da más de 1:** la suma de las fracciones de sus receptores indicados (más, con contaminación al azar, lo que puede dar al azar) pasa de 1: error de configuración que nombra al donante, sin salida. Exactamente 1 se acepta | E11 | F1-LEC-10 |
+| 108 | **Sin la lista, bytes idénticos** (las pruebas de identidad pasan sin tocar sus huellas; `donors = []` es como no ponerla); **con ella, bytes idénticos con 1 y con 8 hilos** | E11 | F1-LEC-10; F1-LEC-09 |
+| 109 | **Un tramo de la lista que se solapa o se toca con uno sorteado se funde** con él en `individuals[].roh`; los sorteados son los mismos que sin la lista | E11 | F1-IND-07; planteamiento 2.9 (PP-8) |
+| 110 | **Un tramo fuera de su secuencia** (fin mayor que la longitud, inicio 0 o inicio mayor que el fin), **una secuencia o un individuo que no existe:** error con el fichero y la línea, sin salida. Un tramo que acaba justo en la última base de la secuencia vale, y uno que acaba en el locus justo en su borde lo cubre (el fin en base 1 cerrado pasa a semiabierto sin restar uno) | E11 | F1-IND-07; planteamiento 2.9 (PP-8) |
+
+## Dónde está la prueba de cada caso de la entrega 11
+
+Añadido por el implementador de la entrega 11 (14 de noviembre de 2026).
+Cada mutación se hizo sobre una copia del árbol fuera de git, con su propio
+directorio de compilación, la huella SHA-256 del fichero antes, mutado y
+restaurado, y las pruebas recompiladas en cada una: las 24 mueren, y las
+dos de la revisión de la entrega 11 (abajo, en 107 y 109), también.
+
+| # | Prueba | Mutaciones que mata |
+|---|---|---|
+| 106 | `tests/hopping_contamination.rs::a_designated_donor_with_fraction_one_fills_the_whole_receptor_file` (donante de otra población; el fichero del receptor es exactamente el del donante sin contaminación, con contaminación al azar en su población de cuatro), `::a_designated_donor_gives_each_receptor_its_whole_fraction` (un donante de una población de cuatro con dos receptores de 0,5: cada pareja suya va exactamente a uno, y la fracción realizada de cada uno a menos de cuatro desviaciones de 0,5) y `exchange::tests::a_designated_receptor_receives_only_from_its_donor_with_its_whole_fraction` | El donante indicado con `c / k` (las tres); el receptor indicado sigue entre los al azar de su población (la primera y la unitaria); su fracción sorteada en vez de la indicada (la primera y la unitaria); `k` sin contar al receptor indicado (la unitaria); `donor` publicado como `null` en los demás (las dos de integración); la media de las sorteadas con las indicadas (la primera) |
+| 107 | `config::tests::designated_donors_are_validated` (también exactamente 1, con y sin contaminación al azar) y `tests/hopping_contamination.rs::a_donor_giving_more_than_one_is_a_configuration_error` | Sin la comprobación de la suma (las dos); la suma sin lo que puede dar al azar; `m` contando también a los receptores indicados; un receptor en dos entradas aceptado; un nombre que no existe aceptado (todas, la unitaria); *tras la revisión:* la holgura del redondeo subida a 0,05 (la unitaria, con 0,5 + 0,500001) |
+| 108 | `tests/hopping_contamination.rs::designated_donors_give_identical_bytes_with_one_and_eight_threads` y las pruebas de identidad, que pasan sin tocar sus huellas | Publicar `donors` siempre (esta y la unitaria de 107; las de identidad no tienen contaminación activa y no lo verían). Un resultado que dependa del hilo no se puede construir: el reparto ya era independiente de los hilos y la lista no cambia el mecanismo |
+| 109 | `tests/private.rs::listed_runs_merge_with_the_drawn_ones_and_leave_the_draw_alone` (un tramo que pisa uno sorteado y otro que toca uno de otro individuo; juez de la fusión escrito aparte) e `inbreeding::tests::listed_runs_merge_with_the_drawn_ones` | Sin fundir (las dos); la lista que sustituye a lo sorteado (las dos); no sortear cuando hay lista; `listed` publicado siempre; `parameters.roh.list` como `null` sin lista (también `config::tests::the_entrega_7_sections_are_validated`); *tras la revisión:* `listed` contando los tramos de la lista ya fundidos en vez de sus filas (la unitaria, con filas repetidas y contiguas, y `listed_runs_copy_inherited_alleles_exactly_within_their_borders`, con dos filas más que se funden con otra) |
+| 110 | `tests/private.rs::listed_runs_copy_inherited_alleles_exactly_within_their_borders` (cuatro tramos con un SNP heterocigoto en su borde, dentro o justo fuera, y uno hasta la última base de una secuencia; el juez son los tramos escritos en la lista, no los publicados), `::a_wrong_listed_run_stops_the_run_with_file_and_line`, `inbreeding::tests::a_listed_run_goes_from_base_one_closed_to_base_zero_half_open` e `inbreeding::tests::a_wrong_listed_run_is_an_error_with_its_line` | El fin con un uno restado y con un uno sumado; el inicio sin restar uno y restando dos (las de integración y la unitaria de coordenadas); aceptar un fin mayor que la longitud, un inicio mayor que el fin o un inicio 0 (la unitaria de errores) |
 
 ## Dónde está la prueba de cada caso de la entrega 10
 

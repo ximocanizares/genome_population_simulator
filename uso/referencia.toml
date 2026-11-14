@@ -273,14 +273,31 @@ rate = 0.01
 rate = 0.002
 
 # Contaminación entre individuos (opcional): una fracción de las parejas de
-# cada individuo se sustituye por parejas de otro de su población. Exige
-# poblaciones de dos individuos o más.
+# cada individuo se sustituye por parejas de otros. Dos formas, que se pueden
+# juntar: al azar, de otros de su población (min y max), y con donante
+# indicado (donors). Hace falta al menos una de las dos.
 [reads.contamination]
-# La fracción de cada individuo es uniforme entre min y max, con
-# 0 ≤ min ≤ max ≤ 1. Las dos, obligatorias. Con max = 0, como sin la
-# sección.
+# Al azar: la fracción de cada individuo es uniforme entre min y max, con
+# 0 ≤ min ≤ max ≤ 1, y sus parejas vienen de otros de su población. Las dos
+# o ninguna; sin ellas, o con max = 0, no hay contaminación al azar. Exige
+# poblaciones de dos individuos o más.
 min = 0.0
 max = 0.05
+
+# Con donante indicado (opcional, tantas como receptores): el receptor
+# recibe solo de su donante, de cualquier población, con una fracción fija,
+# y nunca de la contaminación al azar. Un receptor tiene un donante a lo
+# sumo. Lo que da cada donante a todos sus receptores, más lo que puede dar
+# al azar (max por la parte de su población que recibe al azar), suma como
+# mucho 1. scenario.json anota en el receptor su donante y su fracción.
+[[reads.contamination.donors]]
+# Identificador del receptor. Obligatoria.
+receptor = "hija"
+# Identificador del donante, distinto del receptor. Obligatoria.
+donor = "P1_2"
+# Fracción de las parejas del receptor que vienen del donante, en [0, 1].
+# Obligatoria.
+fraction = 0.1
 
 # ---------------------------------------------------------------------------
 # Cambios estructurales por individuo y copia (opcional): una lista explícita,
@@ -361,12 +378,19 @@ max_extra_carriers = 0
 
 # ---------------------------------------------------------------------------
 # Tramos de homocigosis (opcional; solo diploides): dentro de un tramo, la
-# segunda copia repite lo heredado de la primera.
+# segunda copia repite lo heredado de la primera. Los tramos se sortean, se
+# dan en una lista o las dos cosas.
 [roh]
-# Media de Poisson de tramos por individuo, en [0, 10^6]. Obligatoria.
+# TSV con tramos concretos (individual, sequence, start, end; base 1,
+# cerrado, con cabecera), que se suman a los sorteados y se funden con
+# ellos. Opcional.
+#list = "tramos.tsv"
+# Media de Poisson de tramos por individuo, en [0, 10^6]. Obligatoria sin
+# list; con list, mean, min_length y max_length van las tres o ninguna, y
+# sin ellas no se sortea nada.
 mean = 1.0
 # Longitud de cada tramo, uniforme entre las dos, con
-# 1 ≤ min_length ≤ max_length ≤ 10^9. Las dos, obligatorias.
+# 1 ≤ min_length ≤ max_length ≤ 10^9. Las dos, obligatorias como mean.
 min_length = 2000
 max_length = 8000
 

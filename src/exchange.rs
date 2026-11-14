@@ -13,6 +13,15 @@
 //!   (las probabilidades de todos los receptores suman `≤ 1`) y `D` la
 //!   conserva.
 //!
+//! - **Donante indicado** (F1-LEC-10, entrega 11): un receptor `R` puede
+//!   tener un donante concreto `D`, de cualquier población, con una
+//!   fracción fija `c_R`. Es exclusivo: cada pareja de `D` se copia a `R`
+//!   con probabilidad `c_R` (sin dividir) y `R` deja de estar entre los
+//!   receptores al azar de su población; cada pareja propia de `R` sale con
+//!   probabilidad `c_R`, como siempre. `k` sigue siendo el número de los
+//!   otros individuos de la población, de modo que lo que recibe cada
+//!   receptor al azar no cambia.
+//!
 //! Si el salto y la copia de una misma pareja eligen el mismo receptor, la
 //! copia no se hace: ningún fichero recibe dos veces la misma pareja.
 //!
@@ -49,8 +58,45 @@ pub struct Exchange {
     hop_rate: Option<f64>,
     /// La fracción de cada individuo; vacía sin contaminación.
     fractions: Vec<f64>,
+    /// Si hay contaminación al azar (`[min, max]`).
+    random: bool,
+    /// El donante indicado de cada individuo (su columna); vacía sin
+    /// donantes indicados.
+    designated: Vec<Option<usize>>,
     /// La población de cada individuo.
     populations: Vec<usize>,
+}
+
+/// El donante indicado de cada receptor: la columna del donante y la
+/// fracción, en el orden de las columnas; vacía sin donantes indicados
+/// (F1-LEC-10).
+pub type Designated = [Option<(usize, f64)>];
+
+/// **La fracción de contaminación de cada individuo**, en el orden de las
+/// columnas: la indicada si tiene donante indicado (sin gastar azar); si no,
+/// la sorteada en `[min, max]` con contaminación al azar, o 0 sin ella.
+/// Vacía si no hay contaminación de ninguna clase.
+#[must_use]
+pub fn fractions(
+    seed: RootSeed,
+    individuals: &[(String, usize)],
+    random: Option<(f64, f64)>,
+    designated: &Designated,
+) -> Vec<f64> {
+    if random.is_none() && designated.is_empty() {
+        return Vec::new();
+    }
+    individuals
+        .iter()
+        .enumerate()
+        .map(
+            |(column, (id, _))| match (designated.get(column).copied().flatten(), random) {
+                (Some((_, fraction)), _) => fraction,
+                (None, Some((min, max))) => contamination_fraction(seed, id, min, max),
+                (None, None) => 0.0,
+            },
+        )
+        .collect()
 }
 
 /// La fracción de contaminación del individuo `id`: uniforme en
@@ -67,25 +113,26 @@ pub fn contamination_fraction(seed: RootSeed, id: &str, min: f64, max: f64) -> f
 impl Exchange {
     /// `None` si no hay ni salto ni contaminación: entonces nada cambia.
     /// `individuals` son los del escenario, con el índice de su población.
+    /// `designated`, el donante indicado de cada receptor ([`Designated`]).
     #[must_use]
     pub fn new(
         seed: RootSeed,
         hop_rate: Option<f64>,
         contamination: Option<(f64, f64)>,
+        designated: &Designated,
         individuals: &[(String, usize)],
     ) -> Option<Self> {
-        if hop_rate.is_none() && contamination.is_none() {
+        if hop_rate.is_none() && contamination.is_none() && designated.is_empty() {
             return None;
         }
-        let fractions = contamination.map_or_else(Vec::new, |(min, max)| {
-            individuals
-                .iter()
-                .map(|(id, _)| contamination_fraction(seed, id, min, max))
-                .collect()
-        });
         Some(Self {
             hop_rate,
-            fractions,
+            fractions: fractions(seed, individuals, contamination, designated),
+            random: contamination.is_some(),
+            designated: designated
+                .iter()
+                .map(|entry| entry.map(|(donor, _)| donor))
+                .collect(),
             populations: individuals.iter().map(|(_, p)| *p).collect(),
         })
     }
@@ -102,21 +149,37 @@ impl Exchange {
     pub fn router(&self, seed: RootSeed, column: usize, id: &str) -> Router {
         let contamination = (!self.fractions.is_empty()).then(|| {
             let population = self.populations[column];
-            let receptors: Vec<usize> = (0..self.populations.len())
-                .filter(|&other| other != column && self.populations[other] == population)
-                .collect();
-            // Con `k` otros individuos en la población, cada uno de ellos
+            let designated = |other: usize| self.designated.get(other).copied().flatten();
+            // Con `k` otros individuos en la población, cada receptor al azar
             // recibe la pareja con probabilidad `c / k`, de su propia `c`;
-            // la población tiene al menos dos individuos (lo exige la
-            // configuración), así que `k ≥ 1`.
-            let others = receptors.len() as f64;
+            // con contaminación al azar la población tiene al menos dos
+            // individuos (lo exige la configuración), así que `k ≥ 1`. Un
+            // receptor con donante indicado no está entre ellos, pero sigue
+            // contando en `k`; recibe de su donante con su `c`, sin dividir
+            // (F1-LEC-10). En orden de columna.
+            let others = (0..self.populations.len())
+                .filter(|&other| other != column && self.populations[other] == population)
+                .count() as f64;
+            let receptors: Vec<(usize, f64)> = (0..self.populations.len())
+                .filter_map(|other| match designated(other) {
+                    Some(donor) => (donor == column).then(|| (other, self.fractions[other])),
+                    None => {
+                        (self.random && other != column && self.populations[other] == population)
+                            .then(|| (other, self.fractions[other] / others))
+                    }
+                })
+                .collect();
             let mut total = 0.0;
             let cumulative = receptors
                 .iter()
-                .map(|&receptor| {
-                    total += self.fractions[receptor] / others;
+                .map(|&(_, probability)| {
+                    total += probability;
                     total
                 })
+                .collect();
+            let receptors = receptors
+                .into_iter()
+                .map(|(receptor, _)| receptor)
                 .collect();
             Contamination {
                 fraction: self.fractions[column],
@@ -454,7 +517,7 @@ mod tests {
     /// Sin salto ni contaminación no hay reparto.
     #[test]
     fn without_either_phenomenon_there_is_no_exchange() {
-        assert!(Exchange::new(seed(), None, None, &individuals()).is_none());
+        assert!(Exchange::new(seed(), None, None, &[], &individuals()).is_none());
     }
 
     /// **El salto nunca va al propio individuo** y se reparte uniforme entre
@@ -465,7 +528,7 @@ mod tests {
     /// falla, y si el reparto no es uniforme.
     #[test]
     fn a_hop_never_goes_to_its_own_individual_and_is_uniform_among_the_others() {
-        let exchange = Exchange::new(seed(), Some(1.0), None, &individuals()).unwrap();
+        let exchange = Exchange::new(seed(), Some(1.0), None, &[], &individuals()).unwrap();
         let mut router = exchange.router(seed(), 2, "I2");
         let mut counts = [0_u64; 7];
         let draws = 60_000;
@@ -492,7 +555,7 @@ mod tests {
     /// semilla queda congelado.
     #[test]
     fn realized_hop_fraction_with_a_fixed_seed() {
-        let exchange = Exchange::new(seed(), Some(0.03), None, &individuals()).unwrap();
+        let exchange = Exchange::new(seed(), Some(0.03), None, &[], &individuals()).unwrap();
         let mut router = exchange.router(seed(), 0, "I0");
         let pairs = 100_000;
         let hopped = (0..pairs).filter(|_| router.route().hop.is_some()).count();
@@ -513,7 +576,7 @@ mod tests {
     /// otra fracción.
     #[test]
     fn contamination_copies_only_to_the_same_population_with_probability_c_over_k() {
-        let exchange = Exchange::new(seed(), None, Some((0.1, 0.4)), &individuals()).unwrap();
+        let exchange = Exchange::new(seed(), None, Some((0.1, 0.4)), &[], &individuals()).unwrap();
         let fractions: Vec<f64> = (0..7).map(|c| exchange.fraction(c).unwrap()).collect();
         assert!(fractions.iter().all(|f| (0.1..0.4).contains(f)));
         let mut router = exchange.router(seed(), 1, "I1");
@@ -554,7 +617,8 @@ mod tests {
     /// o si la sustituida también salta.
     #[test]
     fn a_fixed_fraction_of_one_replaces_every_own_pair() {
-        let exchange = Exchange::new(seed(), Some(1.0), Some((1.0, 1.0)), &individuals()).unwrap();
+        let exchange =
+            Exchange::new(seed(), Some(1.0), Some((1.0, 1.0)), &[], &individuals()).unwrap();
         assert!((0..7).all(|c| exchange.fraction(c) == Some(1.0)));
         let mut router = exchange.router(seed(), 5, "I5");
         for _ in 0..1000 {
@@ -574,7 +638,8 @@ mod tests {
     /// ninguna con el mismo; sin la regla, unas 4 de cada 100 coincidirían.
     #[test]
     fn a_hop_and_a_copy_never_go_to_the_same_receptor() {
-        let exchange = Exchange::new(seed(), Some(1.0), Some((0.5, 0.9)), &individuals()).unwrap();
+        let exchange =
+            Exchange::new(seed(), Some(1.0), Some((0.5, 0.9)), &[], &individuals()).unwrap();
         let mut router = exchange.router(seed(), 0, "I0");
         let mut both = 0;
         for _ in 0..20_000 {
@@ -593,7 +658,7 @@ mod tests {
     /// búfer, así que el error sale en el envío.
     #[test]
     fn a_failing_temporary_is_named_in_the_error() {
-        let exchange = Exchange::new(seed(), Some(1.0), None, &individuals()).unwrap();
+        let exchange = Exchange::new(seed(), Some(1.0), None, &[], &individuals()).unwrap();
         let mut routed = Routed::new(
             Vec::new(),
             Vec::new(),
@@ -614,8 +679,8 @@ mod tests {
     /// parejas no sustituidas o si los dos fenómenos comparten flujo.
     #[test]
     fn activating_contamination_changes_no_hop_decision() {
-        let hop_only = Exchange::new(seed(), Some(0.2), None, &individuals()).unwrap();
-        let both = Exchange::new(seed(), Some(0.2), Some((0.2, 0.5)), &individuals()).unwrap();
+        let hop_only = Exchange::new(seed(), Some(0.2), None, &[], &individuals()).unwrap();
+        let both = Exchange::new(seed(), Some(0.2), Some((0.2, 0.5)), &[], &individuals()).unwrap();
         let mut alone = hop_only.router(seed(), 3, "I3");
         let mut together = both.router(seed(), 3, "I3");
         let (mut replaced, mut hopped) = (0, 0);
@@ -630,5 +695,117 @@ mod tests {
             }
         }
         assert!(replaced > 1000 && hopped > 1000, "{replaced} {hopped}");
+    }
+
+    /// **Donante indicado** (F1-LEC-10): `I1` (población 0) recibe de `I5`
+    /// (población 1) con su fracción 0,6, **sin dividir**; deja de estar
+    /// entre los receptores al azar de su población (`I0` nunca le copia) y
+    /// los demás reciben lo de siempre, `c / k`, con el mismo `k`. Las
+    /// fracciones de los demás son las de sin la lista, y la de `I1`, la
+    /// indicada. El salto y la copia siguen sin coincidir. Muere si el
+    /// indicado recibe `c / k`, si sigue entre los al azar, si `k` deja de
+    /// contarlo o si su fracción se sortea.
+    #[test]
+    fn a_designated_receptor_receives_only_from_its_donor_with_its_whole_fraction() {
+        let mut designated = vec![None; 7];
+        designated[1] = Some((5, 0.6));
+        let random = Some((0.1, 0.4));
+        let plain = Exchange::new(seed(), None, random, &[], &individuals()).unwrap();
+        let exchange =
+            Exchange::new(seed(), Some(1.0), random, &designated, &individuals()).unwrap();
+        let fractions: Vec<f64> = (0..7).map(|c| exchange.fraction(c).unwrap()).collect();
+        assert_eq!(fractions[1], 0.6);
+        for column in [0, 2, 3, 4, 5, 6] {
+            assert_eq!(Some(fractions[column]), plain.fraction(column));
+        }
+        let pairs = 100_000_u64;
+        let near = |count: u64, p: f64| {
+            let expected = pairs as f64 * p;
+            let sd = (pairs as f64 * p * (1.0 - p)).sqrt();
+            (count as f64 - expected).abs() < 4.0 * sd
+        };
+        let count = |column: usize, id: &str| {
+            let mut router = exchange.router(seed(), column, id);
+            let mut copies = [0_u64; 7];
+            for _ in 0..pairs {
+                let route = router.route();
+                if let Some(receptor) = route.copy {
+                    assert_ne!(route.hop, Some(receptor));
+                    copies[receptor] += 1;
+                }
+            }
+            copies
+        };
+        // Las copias se cuentan sin las que coinciden con el salto (tasa 1,
+        // uniforme entre los seis demás, solo si la pareja no se sustituye):
+        // se pierde `(1 − c_D) / 6` de cada receptor.
+        let kept = |donor: usize| 1.0 - (1.0 - fractions[donor]) / 6.0;
+        let from_donor = count(5, "I5");
+        assert!(near(from_donor[1], 0.6 * kept(5)), "{}", from_donor[1]);
+        for receptor in [4, 6] {
+            let p = fractions[receptor] / 2.0 * kept(5);
+            assert!(
+                near(from_donor[receptor], p),
+                "{receptor}: {}",
+                from_donor[receptor]
+            );
+        }
+        assert_eq!(
+            from_donor[0] + from_donor[2] + from_donor[3] + from_donor[5],
+            0
+        );
+        let from_mate = count(0, "I0");
+        assert_eq!(from_mate[1], 0);
+        for receptor in [2, 3] {
+            let p = fractions[receptor] / 3.0 * kept(0);
+            assert!(
+                near(from_mate[receptor], p),
+                "{receptor}: {}",
+                from_mate[receptor]
+            );
+        }
+    }
+
+    /// Sin contaminación al azar y con la lista, solo hay reparto para los
+    /// donantes indicados: un individuo que no es receptor tiene fracción 0
+    /// y no copia a nadie, y el donante copia a su receptor con su
+    /// fracción. Con una lista vacía y sin nada más, no hay reparto.
+    #[test]
+    fn designated_donors_alone_need_no_random_contamination() {
+        assert!(Exchange::new(seed(), None, None, &[], &individuals()).is_none());
+        let mut designated = vec![None; 7];
+        designated[6] = Some((0, 1.0));
+        let exchange = Exchange::new(seed(), None, None, &designated, &individuals()).unwrap();
+        assert_eq!(exchange.fraction(6), Some(1.0));
+        assert_eq!(exchange.fraction(3), Some(0.0));
+        let mut donor = exchange.router(seed(), 0, "I0");
+        let mut other = exchange.router(seed(), 3, "I3");
+        let mut receptor = exchange.router(seed(), 6, "I6");
+        for _ in 0..1000 {
+            assert_eq!(
+                donor.route(),
+                Route {
+                    keep: true,
+                    hop: None,
+                    copy: Some(6)
+                }
+            );
+            assert_eq!(
+                other.route(),
+                Route {
+                    keep: true,
+                    hop: None,
+                    copy: None
+                }
+            );
+            assert_eq!(
+                receptor.route(),
+                Route {
+                    keep: false,
+                    hop: None,
+                    copy: None
+                }
+            );
+        }
     }
 }

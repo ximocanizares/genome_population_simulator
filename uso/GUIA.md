@@ -21,7 +21,7 @@ Hace, en cada escenario: una **referencia** simulada o suministrada
 población, generados con un espectro de frecuencias o suministrados;
 **individuos** en una o varias poblaciones, de ploidía 1 a 10, con
 Hardy-Weinberg, endogamia F (por población o por individuo) y tramos de
-homocigosis (estos dos, solo diploides); **microsatélites** de motivo de 1 a
+homocigosis, sorteados o dados en una lista (estos dos, solo diploides); **microsatélites** de motivo de 1 a
 6 pb, detectados en la referencia (y plantados si es simulada), con alelos
 por deslizamiento; **estructurales** de 50 pb o más por copia (deleciones,
 inserciones, duplicaciones en tándem y dispersas, con divergencia y
@@ -29,15 +29,15 @@ orientación invertida, e inversiones; cada uno lo lleva una sola copia de
 un solo individuo: no segregan en la población); **variantes privadas** de un
 individuo y unos pocos portadores; y **lecturas** pareadas 2 × 150 pb con
 los errores y calidades de un perfil HiSeq X, con tartamudeo, PCR,
-quimeras, salto de índice y contaminación opcionales.
+quimeras, salto de índice y contaminación (al azar o con un donante
+indicado por receptor) opcionales.
 
 No hace: BAM ni CRAM (solo FASTQ), lecturas largas o de un solo extremo,
 varias bibliotecas por escenario, genomas grandes, desequilibrio de
 ligamiento ni fundadores por coalescente, evolución, cruces, pedigríes,
 recombinación, translocaciones, estimación previa de recursos ni interfaz
-gráfica. Tampoco, por ahora: lista explícita de tramos de homocigosis,
-releer una verdad con estructurales como entrada, ni contaminación con un
-donante elegido.
+gráfica. Tampoco, por ahora, releer una verdad con estructurales como
+entrada.
 
 ## 2. Instalación
 
@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.4.0`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.5.0`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -168,10 +168,10 @@ directorio del TOML; las posiciones van en base 1.
 | `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto, `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
 | `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
 | `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`) |
-| `[reads.chimeras]`, `[reads.index_hopping]`, `[reads.contamination]` | Quimeras; salto de índice (dos individuos o más); contaminación (dos o más por población) |
+| `[reads.chimeras]`, `[reads.index_hopping]`, `[reads.contamination]` | Quimeras; salto de índice (dos individuos o más); contaminación: al azar (`min` y `max`, dos o más por población) y con donante indicado (`[[reads.contamination.donors]]`, ver abajo) |
 | `[structural]` | `list` y una subsección por clase (`deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications`) con `mean` por copia y longitudes |
 | `[private]` | Variantes privadas por copia y portadores extra |
-| `[roh]` | Tramos de homocigosis (`mean`, `min_length`, `max_length`) |
+| `[roh]` | Tramos de homocigosis: sorteados (`mean`, `min_length`, `max_length`), de una lista (`list`) o las dos cosas |
 | `[output]` | `haplotypes = true` escribe el FASTA de cada copia; `chain = true`, su correspondencia con la referencia (sección 5.2) |
 
 Los individuos se llaman `<población>_<n>` con ceros a la izquierda según
@@ -188,6 +188,40 @@ Ficheros de entrada, TSV con tabuladores y esta cabecera exacta:
 | `[snvs] genotypes` | VCF con `GT` faseado por individuo, buscado por su nombre |
 | `[snvs] changes` | `individual copy contig position ref alt`, cambios de 1 a 49 pb por copia |
 | `[structural] list` | `individual copy contig position class length copies source_contig source_position orientation`; `class` `DEL`, `INS`, `DUP`, `INV` o `DISP`; `.` donde no aplica |
+| `[roh] list` | `individual sequence start end`: un tramo de homocigosis por fila, en base 1 y **cerrado** (`1 1000` son las mil primeras bases) |
+
+**Tramos de homocigosis de una lista.** Para poner un tramo concreto en un
+individuo concreto (por ejemplo, para probar un detector de tramos con
+verdad conocida), `list = "tramos.tsv"` en `[roh]`. Los tramos de la lista se
+suman a los sorteados del individuo y se funden con ellos (los que se
+solapan o se tocan, en uno); dentro, la segunda copia repite lo heredado de
+la primera, como en los sorteados. Con lista, `mean`, `min_length` y
+`max_length` van las tres o ninguna, y sin ellas no se sortea nada; los
+sorteados son los mismos con lista que sin ella. Un individuo o una
+secuencia que no existen, o un tramo fuera de su secuencia, son un error
+con el fichero y la línea.
+
+**Contaminación con donante indicado.** Para probar las herramientas que
+detectan una muestra contaminada y estiman de quién y cuánto:
+
+```toml
+[reads.contamination]
+[[reads.contamination.donors]]
+receptor = "P1_2"
+donor = "P2_1"
+fraction = 0.05
+```
+
+El receptor recibe **solo** de su donante (de cualquier población, salvo él
+mismo), con esa fracción fija: cada pareja suya sale de su fichero con esa
+probabilidad, y cada pareja del donante se copia a él con la misma. Los
+demás individuos siguen con la contaminación al azar si hay `min` y `max`
+(sin ellos, no hay contaminación al azar), y el receptor con donante
+indicado deja de recibirla. Un receptor tiene un donante a lo sumo. Lo que
+un donante da a todos sus receptores suma como mucho 1, contando, con
+contaminación al azar, lo más que puede darle al azar (`max` por la parte
+de su población que recibe al azar); si pasa, es un error que nombra al
+donante.
 
 ## 5. La salida
 
@@ -456,7 +490,10 @@ aparecen con su sección `counts.private`, `roh`, `chimeras`,
 `index_hopping`, `contamination` y `read_pairs_in_files`, y en
 `individuals[i]`, `read_pairs_in_file`, `index_hopping`, `contamination`,
 `chimeras`, `inbreeding`, `private`, `roh` y, con PCR,
-`clonal_net_steps_written`.
+`clonal_net_steps_written`. Con una lista de tramos de homocigosis,
+`counts.roh.listed` cuenta sus filas (aparte de `drawn`, los sorteados) y
+`parameters.roh.list` da su nombre; sin sorteo, `parameters.roh` tiene la
+media y las longitudes a `null`.
 
 | Pregunta | Clave |
 |---|---|
@@ -464,6 +501,7 @@ aparecen con su sección `counts.private`, `roh`, `chimeras`,
 | Cuántos estructurales de cada clase | `counts.structural.deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications` (`counts.deletions` son las deleciones **pequeñas** de la matriz) |
 | Tartamudeo | `individuals[i].stutter_events` (sin PCR) e `individuals[i].clonal_net_steps_written` (clonal, con PCR; su suma es `counts.pcr.clonal_net_steps_written`) |
 | Microsatélites | `counts.microsatellites.loci`, `planted`, `planted_not_detected` |
+| Contaminación de cada individuo | `individuals[i].contamination.fraction` (la usada: sorteada, indicada o 0) y `fraction_realized`; con donante indicado, también `donor` |
 
 Los nombres de las claves dicen lo que cuentan. Conviene saber que `sites`,
 `snps`, `insertions` y `deletions` cuentan los sitios compartidos de la
@@ -497,6 +535,13 @@ Con contaminación, también `read_bases`, `sequencing_errors`,
 `chimeras.chimeric_pairs` (en `counts` y, los que están, por individuo)
 cuentan las parejas **sorteadas** por cada donante, no las de los ficheros: una pareja sustituida no está en ninguno
 y una copiada está en dos. Sin contaminación cuadran con los ficheros.
+
+Con donantes indicados, `parameters.reads.contamination.donors` repite la
+lista y cada receptor lleva `contamination.donor`. Sin contaminación al azar,
+`parameters.reads.contamination` tiene `model`, `min` y `max` a `null`, y
+`counts.contamination`, `fraction_min`, `fraction_max` y
+`fraction_drawn_mean`; con ella, `fraction_drawn_mean` es la media de las
+fracciones sorteadas (sin las indicadas).
 
 `zero_coverage_sequences` lista las secuencias de las que no salió ninguna
 pareja en ningún individuo: las que quedan por debajo del inserto mínimo
@@ -673,8 +718,10 @@ Lecturas:
   calidad media queda algo por encima de la curva. No hay tramos malos
   dentro de una lectura ni relación entre R1 y R2.
 - La pareja contaminante llega terminada y no pasa por la PCR del receptor
-  (`parameters.reads.contamination.limitations`); cada receptor recibe de
-  todos los demás de su población.
+  (`parameters.reads.contamination.limitations`); cada receptor al azar
+  recibe de todos los demás de su población, y uno con donante indicado,
+  solo de su donante. La fracción realizada fluctúa alrededor de la pedida
+  (no es una cantidad exacta), también con donante indicado.
 - En una quimera, el GC que decide la PCR y el tamaño de la familia se
   calculan sobre la molécula original.
 - La calibración del tartamudeo clonal es aproximada
@@ -682,7 +729,7 @@ Lecturas:
 
 ## 8. Errores frecuentes
 
-Comprobados con `gps` 0.4.0. Un error de argumentos sale con código 2 y la
+Comprobados con `gps` 0.5.0. Un error de argumentos sale con código 2 y la
 ayuda; uno de configuración o de ejecución, con código 1 y `gps: error: …`.
 Un `gps run` que falla no deja directorio de salida, ni su temporal, ni los
 directorios padres que creó para ella (si siguen vacíos).
@@ -703,7 +750,9 @@ directorios padres que creó para ella (si siguen vacíos).
 | `la población «P1» necesita frequencies porque la matriz se genera` | Añade `frequencies = { model = "uniform", min = 0.05, max = 0.5 }` |
 | `[snvs] declara el número de SNP de más de una forma` | `snps`, `snp_mean` y `snp_density` se excluyen |
 | `[reads.stutter] necesita la sección [microsatellites]`; `homopolymer_pcr_fold necesita la sección [reads.stutter]` | Añade la sección que pide |
-| `[reads.contamination] necesita al menos dos individuos en cada población` (o `[reads.index_hopping]` en el escenario) | Más individuos, o quita la sección |
+| `[reads.contamination] necesita al menos dos individuos en cada población` (o `[reads.index_hopping]` en el escenario) | Más individuos, o quita la sección (con solo donantes indicados no hace falta) |
+| `[reads.contamination] el donante «P2_1» da a sus receptores una fracción que suma 1.2 …` | Baja las fracciones de sus receptores indicados o `max` |
+| `tramos.tsv: línea 3 de la lista de tramos: el tramo 4900-5100 está fuera de la secuencia «chr2» …` | Corrige la fila: base 1, cerrado, dentro de la secuencia |
 | `[[microsatellites.planted]] solo se admite con la referencia simulada` | Con `fasta` no se planta |
 | `el motivo «AC» no cabe en la secuencia … baje la densidad` | Baja `per_mb` |
 | `el locus compuesto que empieza en chr1:5 tiene 264 alelos alternativos (máximo 255); baje …` | Matriz generada demasiado densa: baja `snps`, `indels` o su media o densidad |

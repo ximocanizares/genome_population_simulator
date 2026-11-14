@@ -14,6 +14,10 @@
   sección 14. Lo que el planteamiento no fijaba y es formato público lo
   decidió el responsable el 14/11/2026, en las siete ocasiones la opción
   recomendada; cada punto conserva su alternativa descartada.
+  **Ampliada el 14 de noviembre de 2026** (entrega 11) con las dos últimas
+  decisiones del planteamiento de los pendientes: la lista explícita de
+  tramos de homocigosis (PP-8, enmienda de F1-IND-06 y F1-IND-07) y el
+  donante indicado por receptor (PP-7, F1-LEC-10).
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -257,7 +261,11 @@
     sobrescribe, de modo que activar los tramos no cambia nada fuera. No se
     tocan lo suministrado, las variantes privadas ni los estructurales
     (mutaciones posteriores al antepasado común).
-  - Sin lista explícita de tramos por ahora.
+  - Sin lista explícita de tramos por ahora. *Enmendado por el responsable
+    el 14/11/2026* (PP-8 (b) del planteamiento de los pendientes, sección
+    2.9; entrega 11): además de los sorteados, una **lista explícita** de
+    tramos por individuo, que se suma a lo sorteado y se funde con ello
+    (F1-IND-07, «Lista explícita»).
 - **F1-IND-07 (E7). Detalles de la endogamia por individuo.** *Propuesto
   por el implementador de E7 y aceptado por el responsable el 12/11/2026* (cada punto con su
   alternativa):
@@ -286,6 +294,48 @@
     (`runs` con secuencia, inicio base 1 y fin de cada tramo, `bases` y
     `genome_fraction`), solo con `[roh]`. Publicar los tramos permite usarlos
     como verdad.
+  - **Lista explícita** (*decidido por el responsable el 14/11/2026*, PP-8
+    (b); entrega 11). Sirve para poner un tramo concreto en un individuo
+    concreto, por ejemplo para probar un detector de tramos con verdad
+    conocida.
+    - **Configuración:** `list = "tramos.tsv"` en `[roh]`, con la ruta
+      relativa al TOML, como la lista de estructurales. Con la lista,
+      `mean`, `min_length` y `max_length` son opcionales: las tres o
+      ninguna; sin ellas no se sortea nada y el flujo `roh` no se usa. Sin
+      la lista siguen obligatorias. `[roh]` sin lista y sin las tres es un
+      error de configuración. Solo en diploides, como siempre: en otra
+      ploidía `[roh]` es un error de configuración antes de leer la lista.
+    - **Fichero:** TSV con la cabecera `individual  sequence  start  end`
+      (tabuladores) en la primera línea, obligatoria como en la lista de
+      estructurales, y una fila por tramo: identificador del individuo,
+      secuencia de la referencia, inicio y fin en **base 1, cerrado** (el
+      tramo `[start, end]` incluye las dos bases). Las líneas vacías se
+      saltan. Hace falta `1 ≤ start ≤ end ≤` longitud de la secuencia. Son
+      errores, con la ruta del fichero y el número de línea, sin salida: la
+      cabecera distinta, un número de columnas distinto de cuatro, un
+      individuo que no está en la configuración, una secuencia que no está
+      en la referencia, un número que no se lee y un tramo fuera de su
+      secuencia (`start` 0, `start > end` o `end` mayor que su longitud).
+      Un individuo puede tener varias filas, y los tramos repetidos o que
+      se solapan valen.
+    - **Fusión:** el tramo `[start, end]` en base 1 es `[start − 1, end)`
+      en base 0 semiabierto. Los tramos de la lista se suman a los
+      sorteados del individuo y se funden con ellos, con la misma regla:
+      los que se solapan **o se tocan**, en uno. Todo lo demás (qué se
+      copia dentro de un tramo, el registro de cada locus, la fracción del
+      genoma) es lo de los sorteados, sobre la unión.
+    - **Azar:** el flujo `roh` de cada individuo no cambia: con la lista y
+      las tres claves, los sorteados son los mismos que sin la lista.
+    - **`scenario.json`:** los tramos de cada individuo, ya fundidos con los
+      sorteados, en `individuals[].roh` como siempre. En `counts.roh`, la
+      clave `listed` con el número de filas de la lista (antes de fundir),
+      **aparte** de `drawn`, que sigue contando solo los sorteados; solo con
+      lista. *Decidido por el responsable el 14/11/2026* (recomendación del
+      implementador): en `parameters.roh`, la clave `list` con el nombre
+      del fichero, solo con lista (sin ella, `parameters` no cambia); y sin
+      sorteo, `poisson_mean_per_individual`, `min_length` y `max_length` a
+      `null`, como las clases de estructural que no se piden.
+      *Alternativa descartada:* sin sorteo, omitir esas tres claves.
 
 ## 5. Microsatélites
 
@@ -855,6 +905,10 @@
   identidad pasan sin tocar sus huellas (neutralizan la versión, y en sus
   escenarios el índice `truth.vcf.gz.tbi` no cambió; podría haberlo hecho:
   ver el párrafo anterior).
+  **Versión de la entrega 11.** *Decidido por el responsable el 14/11/2026:
+  0.5.0,* con el mismo criterio que la 0.4.0: la entrega trae funciones
+  nuevas (la lista de tramos, F1-IND-07, y el donante indicado, F1-LEC-10),
+  no correcciones. Sin sus claves ningún byte cambia salvo la versión.
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 - **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
@@ -1354,7 +1408,7 @@
   sin cantidad exacta y con la fracción realizada publicada; la pareja
   contaminante llega terminada y no pasa por la PCR del receptor
   (limitación publicada). Un donante indicado por receptor queda como mejora
-  posterior. Condición para entrar: bytes idénticos con 1 y con 8 hilos.
+  posterior (entró en la entrega 11: F1-LEC-10). Condición para entrar: bytes idénticos con 1 y con 8 hilos.
   *Propuesto por el implementador de E7c y aceptado por el responsable el
   12/11/2026:*
   - **Configuración:** sección `[reads.index_hopping]` con `rate`
@@ -1430,8 +1484,88 @@
     `index_hopping` (`sent`, `received`) y `contamination` (`fraction`
     sorteada, `replaced`, `sent`, `received` y `fraction_realized`, que es
     `received / (read_pairs − replaced + received)`).
-- **F1-LEC-10 (E11).** Reservado para el donante indicado por receptor
-  (sección 2.6 del planteamiento de los pendientes).
+- **F1-LEC-10 (E11). Contaminación con donante indicado.** *Decidido por
+  el responsable el 14/11/2026* (PP-7 (b) del planteamiento de los
+  pendientes, sección 2.6): un receptor puede recibir la contaminación de
+  un **donante concreto**, con una **fracción fija** conocida. Sirve para
+  probar las herramientas que detectan una muestra contaminada y estiman de
+  quién y cuánto.
+  - **Configuración:** una lista de tablas en el TOML,
+    `[[reads.contamination.donors]]`, cada una con `receptor` y `donor`
+    (identificadores de individuo) y `fraction` (en [0, 1]). `min` y `max`
+    de `[reads.contamination]` dejan de ser obligatorios: los dos o
+    ninguno, y sin ellos no hay contaminación al azar. La sección sin
+    `min`, `max` ni `donors` es un error; con `donors = []` y sin `min` ni
+    `max`, como sin la sección. Son errores de configuración, sin salida,
+    que nombran la entrada: un receptor o un donante que no está en el
+    escenario, un receptor que es su propio donante, una fracción fuera de
+    [0, 1] y un receptor en dos entradas (cada receptor tiene un donante a
+    lo sumo).
+  - **Exclusiva por receptor:** el receptor con donante indicado recibe
+    **solo** de su donante, con su fracción, y nunca de la contaminación al
+    azar; los demás siguen como en F1-LEC-09 (fracción sorteada en
+    `[min, max]` y parejas de los otros individuos de su población). Su
+    fracción no se sortea.
+  - **El donante** puede ser de cualquier población, salvo el propio
+    receptor. Un individuo puede ser donante indicado de varios receptores,
+    y receptor con donante indicado y donante a la vez.
+  - **Reparto** (el mecanismo de F1-LEC-09, con un receptor más en la lista
+    del donante): cada pareja propia del receptor `R` sale de su fichero con
+    probabilidad `c_R`, su fracción indicada; cada pareja terminada de su
+    donante `D` se copia a `R` con probabilidad `c_R`, sin dividir entre
+    nadie. Las parejas de `D` también se copian, como hasta ahora, a los
+    receptores al azar de su población, con `c / k`; los receptores con
+    donante indicado dejan de estar entre ellos, pero `k` sigue siendo el
+    número de los otros individuos de la población (lo que recibe cada
+    receptor al azar no cambia). Como todos los individuos tienen el mismo
+    número de parejas (F1-LEC-01), en esperanza entran tantas como salen.
+    Una pareja de `D` se sigue copiando a lo sumo a un receptor, en un solo
+    sorteo entre todos, y sigue la regla «si el salto y la copia eligen el
+    mismo receptor, la copia no se hace».
+  - **Lo que da un donante suma como mucho 1:** para cada donante, la suma
+    de las fracciones de sus receptores indicados, más lo que puede dar al
+    azar, no pasa de 1; si pasa, error de configuración que nombra al
+    donante y la suma, antes de simular. Se admite un redondeo de hasta
+    10⁻⁹ por encima de 1 (las fracciones decimales no suman 1 exacto en
+    coma flotante); 1,000001 ya es un error. *Decidido por el responsable el
+    14/11/2026* (recomendación del implementador): lo que puede dar al azar se cuenta
+    en el peor caso, `max × m / k`, con `m` los receptores al azar de su
+    población y `k` los otros individuos de la población: la fracción de
+    cada uno se sortea al simular, y así la comprobación es de
+    configuración y no depende de la semilla. Sin contaminación al azar,
+    solo cuentan las indicadas. *Alternativa descartada:* comprobar con las fracciones
+    ya sorteadas, que acepta más configuraciones pero da un error que
+    depende de la semilla.
+  - **Requisitos de población:** la contaminación al azar sigue exigiendo
+    dos individuos o más en cada población (F1-LEC-09), también con la
+    lista; la lista sola no exige nada más que lo anterior.
+  - **Azar:** el donante decide la suerte de cada pareja con su flujo de
+    contaminación como hasta ahora (un Bernoulli con su propia fracción y,
+    si tiene algún receptor posible, un uniforme). **Sin la lista, ningún
+    byte cambia.** Con ella cambian las decisiones de los donantes con
+    algún receptor indicado y las de los de la población de un receptor
+    indicado (que deja de estar entre los suyos), y nada más.
+  - **`scenario.json`**, solo con la lista no vacía (sin ella, como en
+    F1-LEC-09): `parameters.reads.contamination.donors`, con `receptor`,
+    `donor` y `fraction` de cada entrada, en el orden del TOML; y en
+    `individuals[].contamination`, `donor` con el identificador del
+    donante y `fraction` con la fracción indicada. Los recuentos
+    (`replaced`, `sent`, `received`, `fraction_realized` y los de `counts`)
+    son los de F1-LEC-09, con el mismo significado. *Decidido por el
+    responsable el 14/11/2026* (recomendación del implementador): (a)
+    `individuals[].contamination.donor` solo en los receptores con donante
+    indicado (*alternativa descartada:* `null` en los demás); (b) sin contaminación al
+    azar, `parameters.reads.contamination` lleva `model`, `min` y `max` a
+    `null`, y `counts.contamination`, `fraction_min` y `fraction_max` a
+    `null` (*alternativa descartada:* omitirlas); (c) `fraction` de un individuo sin
+    donante indicado y sin contaminación al azar es 0 (no recibe nada);
+    (d) `counts.contamination.fraction_drawn_mean` es la media solo de las
+    fracciones sorteadas (las de los receptores al azar), `null` si no hay
+    ninguna (*alternativa descartada:* la media de las fracciones usadas por todos,
+    con las indicadas y los ceros). `limitations` sale siempre que haya
+    contaminación: la pareja contaminante tampoco pasa por la PCR del
+    receptor con donante indicado.
+  - **Hilos:** bytes idénticos con 1 y con 8 hilos, como en F1-LEC-09.
 - **F1-LEC-11 (E10). Tartamudeo lectura a lectura.** *Decidido por el
   responsable el 14/11/2026* (PP-11 (b) del planteamiento de los
   pendientes, sección 2.12): con `write_events = true` en `[reads.stutter]`
