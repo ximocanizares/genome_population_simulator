@@ -100,7 +100,11 @@ Todo encargo a un subagente debe llevar:
    darla por buena.
 3. Los hallazgos vuelven **al mismo implementador**, que los aplica él.
 4. El agente raíz verifica **por su cuenta** las puertas y la discriminación de
-   las regresiones, mutando y restaurando.
+   las regresiones, mutando y restaurando. Si la entrega mide filas del banco,
+   las compara con las últimas del mismo escenario y explica en su informe
+   cualquier subida de más de un 20 % en tiempo o memoria (decidido por el
+   responsable el 14/11/2026: la puerta de rendimiento de la integración
+   continua solo caza regresiones de orden de magnitud).
 5. Commit y push **solo con autorización explícita**.
 
 El implementador puede rechazar un arreglo propuesto por el revisor si demuestra

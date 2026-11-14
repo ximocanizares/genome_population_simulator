@@ -53,8 +53,6 @@ función 1 por publicable.
   de su población; un donante fijo con una fracción conocida es el caso que
   prueba las herramientas de identidad entre muestras. Aplazado por el
   responsable el 12 de noviembre de 2026.
-- **BAM colocado sin mapeador**, la primera ampliación tras la función 1
-  (decisión D9; especificación, sección 14).
 - **Releer como entrada una verdad con estructurales** (F1-EST-06): hoy la
   lectura de genotipos suministrados rechaza el alelo `*` y los alelos
   simbólicos.
