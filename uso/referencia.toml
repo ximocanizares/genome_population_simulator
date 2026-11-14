@@ -186,7 +186,9 @@ mean_extra_copies = 5.0
 # Lecturas pareadas (opcional): sin la sección, o con --no-reads, no hay
 # lecturas. El perfil es Illumina PE150 sin PCR (calidades y errores).
 [reads]
-# Cobertura media por individuo, finita y no negativa. Obligatoria.
+# Cobertura media por individuo, finita y no negativa, sin tope. Obligatoria.
+# Si cobertura × longitud de la referencia × individuos pasa de 3·10^10 bases
+# (diez veces R1), gps run avisa en stderr y simula igual.
 coverage = 5
 # Longitud de cada lectura, de 1 a 150. Por omisión, 150.
 read_length = 150

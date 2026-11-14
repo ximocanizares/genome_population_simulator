@@ -1,7 +1,8 @@
 # Casos límite que debe superar la función 1
 
 - **Fecha:** 7 de noviembre de 2026; corregida el 9 de noviembre tras la
-  revisión adversarial.
+  revisión adversarial; ampliada el 14 de noviembre con los casos 102 a 105
+  y 111 (entrega 9), y con los 114 a 117 tras su revisión.
 - **Qué es:** las lecciones del programa viejo que el código nuevo no puede
   perder. Cada caso se convierte en una prueba en la entrega indicada, y la
   prueba se verifica **fallando** contra la variante defectuosa (CLAUDE.md,
@@ -186,6 +187,26 @@ Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`.
 |---|---|---|---|
 | 100 | Una referencia de más de 10 Mb (sumadas sus secuencias) o más de 1000 individuos (sumadas las poblaciones) avisan en `stderr` con el valor y el umbral y se simula igual, sin cambiar ningún fichero; exactamente en el umbral (R2) no hay aviso; en el lote, el aviso sale por el `stderr` del lote con el id del escenario, una vez, sin hacer fallar la fila ni repetirse al reanudar | Cierre | F1-REF-01; F1-IND-01 |
 | 101 | El inserto máximo de las lecturas es 1000 pb, el límite de la tecnología que simula el perfil: 1000 se acepta y 1001 se rechaza con un error de configuración | Cierre | F1-LEC-01 |
+
+## Deuda y verdad (pruebas en la entrega 9; del planteamiento de los pendientes)
+
+Numerados en `design/planteamiento-pendientes-funcion-1-0.1.md` (secciones
+2.1, 2.2, 2.3, 2.5 y 2.10), con las decisiones del responsable del
+14/11/2026. Los números 106 a 110 están reservados para la entrega 11
+(donante indicado y lista de tramos de homocigosis) y el 112 y el 113 para
+la 10 (tartamudeo lectura a lectura).
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 102 | Dos registros de la forma 2 de una copia en loci distintos que juntos dan la referencia (`11 A>ATG` y `13 GTG>G` sobre `…ATGTG…`): la copia no lleva alelo, `alternate_alleles_per_copy` no le cuenta esos loci y cuenta una vez en `counts.supplied.net_null_copies`. Vale tanto si el registro fundido se descarta (ninguna copia lleva nada en él) como si se escribe porque otra copia lleva algo en él | E9 | F1-VER-07; caso 19; planteamiento 2.1 (PP-1) |
+| 103 | Identificadores largos: con identificadores calculados para que el nombre de lectura más largo posible mida 254 caracteres, se escribe; con 255, error que nombra al individuo, sin salida. Con y sin quimeras (con PCR y quimeras, el nombre más largo) | E9 | F1-LEC-03; planteamiento 2.2 (PP-3) |
+| 104 | `--threads` y `--jobs` de 1024 se aceptan y de 1025 dan error de argumentos sin crear nada; el aviso por volumen de lecturas sale por encima de 3·10^10 bases estimadas y no exactamente en el umbral, sin cambiar ningún fichero | E9 | F1-LOT-06; F1-LEC-01; planteamiento 2.3 (PP-4) |
+| 105 | Dos cambios sin normalizar de una copia en loci distintos cuya combinación se alinea a la izquierda de los dos, con un registro de otra copia delante: la verdad se escribe (antes, «defecto interno») y pasa la puerta externa. Las dos reproducciones: referencia `GACCTG…`, otra copia con `1 G>T` y la copia con `2 A>C` y `3 CC>C` (juntas, `1 GA>G`); referencia `CAATTG…`, otra copia con `2 A>G` y la copia con `4 T>A` y `5 T>TT` (juntas, una `A` más en la tirada, `1 C>CA`; los dos cambios solo son adyacentes una vez alineados) | E9 | F1-SNV-07; F1-SNV-09; F1-VER-02; planteamiento 2.5 (PP-2) |
+| 114 | **(Revisión de la entrega 9)** Un cambio suministrado cuyo tramo en bruto empieza a la izquierda de su registro normalizado, fundido con un microsatélite que no se normaliza: el genotipo de la forma 2 `24 TCT>TCC` (su `REF` entra en el tracto `(TC)n`, su cambio está en su última base) entre `(TC)n` y `(TA)n` que deslizan; o el locus compuesto de la forma 3 `8 CCGGG>C` y `7 TC>T` entre `(AT)n` y `(GA)n` (semillas 2, 4 y 5). El fundido empezaba en el inicio en bruto y pisaba el registro ya escrito del primer microsatélite («defecto interno», también en 0.3.0); ahora sale un solo registro que pasa la puerta externa | E9 | F1-SNV-07; F1-VER-02; hallazgo medio de la revisión de la entrega 9 |
+| 115 | **(Revisión de la entrega 9; decidido el 14/11/2026)** Cambios **normalizados** de la forma 3 que se combinan sin normalizar: `S2` lleva `10 G>GGC` y `10 GGGC>G` (una inserción y una deleción en la misma ancla, que dan la deleción de una `G` de la tirada) y `5 A>G`, que alarga la tirada; juntos son `4 GA>G`, sobre el `4 G>A` de `S1` ya escrito («defecto interno», también en 0.3.0). La forma 3 se retiene como la 2: la verdad se escribe y pasa la puerta externa | E9 | F1-SNV-07; búsqueda larga de la revisión |
+| 116 | **(Revisión de la entrega 9; decidido el 14/11/2026)** Cambios suministrados de una copia que se anulan dentro de un microsatélite que los absorbe (`8 A>ACA` y `16 ACA>A` en `(CA)n`): la copia lleva el alelo 0 del microsatélite y cuenta una vez en `counts.supplied.net_null_copies` (antes, 0), no en los microsatélites; sin `[microsatellites]` sale lo mismo | E9 | F1-VER-07 |
+| 117 | **(Revisión de la entrega 9; decidido el 14/11/2026)** Sin nada suministrado, un alelo de microsatélite y variantes generadas o privadas pegadas a su tracto que juntas dan la referencia en el registro fundido: se restan sus loci de `alternate_alleles_per_copy` y la copia cuenta en `counts.microsatellites.net_null_copies`, que sale siempre con `[microsatellites]` | E9 | F1-VER-07; búsqueda del revisor (1 de cada 15 000 escenarios) |
+| 111 | Una duplicación simbólica invertida sin divergencia (en tándem y dispersa) lleva la marca `INVDUP`, y su hueco en el haplotipo es el complementario inverso del cuerpo (o del origen) de su copia; una no invertida no la lleva; la cabecera declara `INVDUP` solo si hay alguna. Una invertida y una no invertida de copias distintas que por lo demás serían el mismo registro salen en dos | E9 | F1-EST-08; planteamiento 2.10 (PP-9) |
 
 ## Dónde está la prueba de cada caso de la entrega 2
 
@@ -530,6 +551,20 @@ lector de las pruebas dan lo mismo), la prueba del caso 94.
 |---|---|
 | 100 | `tests/cli.rs::a_reference_over_ten_megabases_warns_and_runs_anyway` (6 Mb y 4 Mb más una base), `tests/cli.rs::more_than_a_thousand_individuals_warn_and_run_anyway` (600 y 401), `tests/cli.rs::exactly_at_both_thresholds_there_is_no_warning` (10 Mb y 1000 individuos exactos, `stderr` vacío) y `tests/cli.rs::a_size_warning_does_not_fail_a_batch_row` (filas de 1001 y 3 individuos; relanzado, sin aviso). Matan: sin aviso, ≥ en vez de > en cada umbral, umbral de la referencia en 10^6, 10^8 o 10^7 + 1, de individuos en 100 o 10 000, contar solo la primera secuencia o población, el aviso como error, por `stdout` o en un fichero, y en el lote sin reenvío, sin id, duplicado o con aviso de la fila pequeña |
 | 101 | `config::tests::the_reads_section_is_validated` (`insert_max = 1001` rechazado, `insert_max = 1000` aceptado). Mata el tope en 999, 1001 y 10 000 |
+
+## Dónde está la prueba de cada caso de la entrega 9
+
+| # | Prueba |
+|---|---|
+| 102 | `tests/supplied.rs::a_copy_whose_changes_cancel_across_loci_carries_nothing_when_the_record_is_dropped` (el registro fundido se descarta) y `tests/supplied.rs::a_copy_whose_changes_cancel_across_loci_carries_nothing_in_a_written_record` (se escribe porque otra copia lleva un SNP en él). Matan: no contar en la rama del descartado, no contar en la del escrito, no restar en `run.rs`, contar también la copia que sigue llevando alelo y saltarse siempre la cuenta |
+| 103 | `tests/cli.rs::a_read_name_of_254_characters_is_written_and_one_of_255_is_refused` (con PCR y quimeras) y `tests/cli.rs::without_chimeras_the_read_name_limit_is_exact_too` (con PCR), las dos con el nombre más largo escrito igual a 254 (fixture saturado), y `tests/cli.rs::the_read_name_bound_takes_each_sequence_with_its_own_length` (cota por haplotipo, hallazgo de la revisión: secuencia de identificador largo y 600 bases junto a otra corta de 99 999, y una de 200 bases sin parejas). Matan: `>=` en la comparación, sin el término de la quimera, sin la familia de PCR, la unión con una cifra de menos, la suma por separado del identificador más largo y las cifras del haplotipo más largo, y contar los haplotipos que no dan parejas |
+| 104 | `tests/cli.rs::threads_and_jobs_go_up_to_1024` (`gps run --threads`, `gps batch --threads` y `--jobs`), `run::tests::the_read_volume_warning_starts_just_above_the_threshold` (el borde exacto) y `tests/cli.rs::a_read_volume_over_the_threshold_warns_and_runs_anyway` (justo en el umbral, por encima y con `--no-reads`). Matan: tope en 1023 o 1025, `--jobs` sin tope, umbral una base más o menos, `>=` y el aviso sin emitir |
+| 105 | `tests/external_gate.rs::unnormalized_changes_of_one_copy_that_align_left_of_a_written_record_pass_the_gate` (las dos reproducciones, con la puerta externa) y la búsqueda adversarial `vcf::tests::the_writer_holds_unnormalized_supplied_changes_in_a_search` (20 000 casos; exige, contados dentro, al menos 8000 aceptados, 20 000 cambios sin normalizar, 5000 copias con dos o más en loci distintos y 80 casos que sin retención se detenían; medido: 9994, 25 219, 6072 y 114). Pasada larga a mano, `vcf::tests::long_writer_search` con `GPS_WRITER_SEARCH_CASES=1000000`: ningún contraejemplo, 5033 casos que sin retención se detenían (14/11/2026). Matan: quitar la retención, no pasarla desde `run.rs` y retener solo hasta el primer cambio de la forma 2 |
+| 114 | `tests/external_gate.rs::a_supplied_genotype_fused_with_a_repeat_does_not_overwrite_a_written_record` (forma 2) y `tests/external_gate.rs::compound_supplied_changes_fused_with_a_repeat_do_not_overwrite_a_written_record` (forma 3, tres semillas), con la puerta externa; y la búsqueda con microsatélites `vcf::tests::the_writer_never_overwrites_a_record_when_a_repeat_fuses_a_site` (20 000 casos; exige, contados dentro, 11 000 aceptados, 7500 con microsatélites, 4000 registros de microsatélite fundidos, 300 de ellos antes del ancla, y 15 casos que sin el alcance de los pendientes se detenían; medido con la forma 3 retenida: 12 932, 8790, 4658, 406 y 22). Matan: quitar el alcance de los pendientes (las tres pruebas). No mata nada quitar el inicio en bruto del locus que llega: queda como cota de seguridad, sin un caso que lo necesite |
+| 115 | `tests/external_gate.rs::normalized_changes_that_combine_unnormalized_pass_the_gate`, con la puerta externa; además, las dos búsquedas del escritor retienen la forma 3 como `run.rs`. Mata: no retener la forma 3 |
+| 116 | `tests/supplied.rs::supplied_changes_that_cancel_inside_an_absorbing_repeat_count_as_a_null_copy` (con y sin `[microsatellites]`). Matan: que la absorción no detecte la copia nula y que `run.rs` no la sume |
+| 117 | `tests/microsatellites.rs::a_repeat_allele_and_adjacent_variants_that_cancel_count_as_a_null_copy` (el escenario de la búsqueda del revisor, caso 9776 de su generador). Matan: no contar la copia en los microsatélites y no restarle los loci si no hay nada suministrado. No mata nada tratar como no suministrado un microsatélite que tomó sus alelos de lo suministrado: ninguna prueba llega a una copia nula con él y sin un sitio suministrado en el mismo registro |
+| 111 | `tests/structural.rs::only_inverted_symbolic_duplications_carry_the_invdup_flag`. Matan: la marca en todas las simbólicas, también en las explícitas, la cabecera siempre y la orientación fuera de la clave de fusión |
 
 ## Revisión de cierre: estructurales y verdad
 

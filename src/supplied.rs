@@ -42,19 +42,21 @@
 //! Los locus fijados no gastan azar: cada individuo copia sus alelos
 //! ([`crate::individual`]). Lo generado los evita (F1-SNV-09).
 //!
-//! **Limitación de los recuentos.** El efecto nulo se cuenta dentro de un
+//! **Efecto nulo entre loci.** Aquí el efecto nulo se cuenta dentro de un
 //! locus. Con cambios normalizados (forma 3) una inserción y una deleción
 //! que se anulan comparten siempre el ancla y caen en el mismo locus; con
 //! registros sin normalizar de la forma 2 (`11 A>ATG` y `13 GTG>G` en una
 //! copia) quedan en loci distintos. La verdad sale bien (el escritor
 //! normaliza el segundo registro, que pisa al primero, los funde y la copia
-//! queda como la referencia, `0|0`), pero `scenario.json` no lo ve:
-//! `net_null_copies` no cuenta esa copia y `alternate_alleles_per_copy` le
-//! cuenta dos alelos. Corregirlo exigiría contar los alelos por copia en los
-//! registros escritos y no en los loci, lo que cambiaría ese recuento en
-//! todos los escenarios; no se normalizan los registros de la forma 2 porque
-//! mover una deleción a la izquierda puede hacerla chocar con otro cambio de
-//! la misma copia.
+//! queda como la referencia, `0|0`), y desde la entrega 9 también los
+//! recuentos (F1-VER-07, caso límite 102): el escritor anota, en cada
+//! registro final, las copias que llevaban alelo en sus loci y han quedado
+//! como la referencia ([`crate::vcf::TruthStats::net_null_copies`]); se les
+//! restan esos loci de `alternate_alleles_per_copy` y se suman a
+//! `net_null_copies`. `alternate_alleles_per_copy` sigue contando loci, no
+//! registros. No se normalizan los registros de la forma 2 porque mover una
+//! deleción a la izquierda puede hacerla chocar con otro cambio de la misma
+//! copia.
 
 use std::collections::BTreeMap;
 use std::io::Read;

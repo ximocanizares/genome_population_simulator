@@ -100,6 +100,10 @@ pub struct RepeatReport {
     pub detected: u64,
     pub retired: u64,
     pub absorbed_sites: u64,
+    /// Copias cuyos cambios suministrados absorbidos por un tracto se anulan
+    /// entre sí: llevan el alelo de la referencia y cuentan en
+    /// `counts.supplied.net_null_copies` (F1-VER-07, caso límite 116).
+    pub absorbed_null_copies: u64,
     pub lineages: u64,
     pub drawn_steps: u64,
     pub applied_steps: u64,
@@ -342,11 +346,13 @@ pub fn classify(
             // Con más de 256 alelos distintos no cabe un índice de un byte:
             // el tracto se retira, como lo que no cabe, y los cambios
             // siguen en la matriz con el alelo de cada copia.
-            let Some((alleles, copies)) = fixed_alleles(&matrix, &absorbed[index], bases, &tract)
+            let Some((alleles, copies, null)) =
+                fixed_alleles(&matrix, &absorbed[index], bases, &tract)
             else {
                 report.retired += 1;
                 continue;
             };
+            report.absorbed_null_copies += null;
             for locus in &absorbed[index] {
                 remove[*locus] = true;
                 let locus = &matrix.loci[*locus];
@@ -450,14 +456,15 @@ pub fn classify(
 /// genotipos por copia): el de cada copia es el tracto de la referencia con
 /// los cambios que lleva en los loci absorbidos; los distintos de la
 /// referencia, ordenados por longitud y bytes, tras ella. Devuelve los
-/// alelos y el índice del de cada copia, o `None` si son más de 256 (no
-/// caben en un byte).
+/// alelos, el índice del de cada copia y cuántas copias llevan algún cambio
+/// absorbido y quedan como la referencia (sus cambios se anulan: copias
+/// nulas, F1-VER-07), o `None` si son más de 256 (no caben en un byte).
 fn fixed_alleles(
     matrix: &Matrix,
     loci: &[usize],
     bases: &[u8],
     tract: &Tract,
-) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
+) -> Option<(Vec<Vec<u8>>, Vec<u8>, u64)> {
     let rows: Vec<(&[u8], usize)> = loci
         .iter()
         .map(|locus| {
@@ -471,6 +478,9 @@ fn fixed_alleles(
     let copies = rows.first().map_or(0, |(row, _)| row.len());
     let mut per_copy: Vec<Vec<u8>> = Vec::with_capacity(copies);
     let mut edits: Vec<(usize, usize, &[u8])> = Vec::new();
+    let reference_allele = &bases[tract.start..tract.end];
+    // Copias con algún cambio absorbido que queda como la referencia.
+    let mut null = 0;
     for copy in 0..copies {
         edits.clear();
         for (row, first) in &rows {
@@ -487,9 +497,11 @@ fn fixed_alleles(
             cursor = *end;
         }
         allele.extend_from_slice(&bases[cursor..tract.end]);
+        if !edits.is_empty() && allele == reference_allele {
+            null += 1;
+        }
         per_copy.push(allele);
     }
-    let reference_allele = &bases[tract.start..tract.end];
     let mut alleles: Vec<Vec<u8>> = per_copy
         .iter()
         .filter(|allele| allele.as_slice() != reference_allele)
@@ -515,7 +527,7 @@ fn fixed_alleles(
                 .expect("every copy's allele is listed and indexed in one byte")
         })
         .collect();
-    Some((alleles, genotypes))
+    Some((alleles, genotypes, null))
 }
 
 impl Microsatellite {

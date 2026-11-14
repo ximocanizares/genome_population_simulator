@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{SEED, gps, read_gz, run_ok, tree, workdir};
+use common::{SEED, frozen_tree, gps, read_gz, run_ok, tree, workdir};
 use genome_population_simulator::exchange::Exchange;
 use genome_population_simulator::rng::RootSeed;
 
@@ -126,8 +126,8 @@ const ENTREGA_7B_DIGESTS: &[(&str, u64)] = &[
     ("reads/B_3_R1.fastq.gz", 0xdba9_6191_b352_6761),
     ("reads/B_3_R2.fastq.gz", 0x0ef4_c918_c2c6_c12c),
     ("reference.fa", 0x8628_a8f6_5db5_7941),
-    ("scenario.json", 0xc169_e1c5_e56c_5175),
-    ("truth.vcf.gz", 0xc8a0_1d5b_fd1c_41b3),
+    ("scenario.json", 0xfb0d_18c6_f670_9420),
+    ("truth.vcf.gz", 0xc907_11d0_9003_cd40),
     ("truth.vcf.gz.tbi", 0xbf9b_151c_3bcb_d8b0),
 ];
 
@@ -234,9 +234,10 @@ fn fixed_quality(config: &str) -> String {
     fixed
 }
 
-/// Las huellas de una salida.
+/// Las huellas de una salida, con la versión de `scenario.json`
+/// neutralizada ([`common::with_frozen_version`]).
 fn digests(out: &Path) -> Vec<(String, u64)> {
-    tree(out)
+    frozen_tree(out)
         .into_iter()
         .map(|(path, bytes)| (path.to_string_lossy().into_owned(), fnv1a(&bytes)))
         .collect()
@@ -261,6 +262,20 @@ fn digests(out: &Path) -> Vec<(String, u64)> {
 /// del responsable); su huella es la nueva, comprobado que solo cambia esa
 /// clave frente al binario de `534c9e8`. Lo demás sigue siendo la huella de
 /// antes.
+///
+/// **Desde la entrega 9** (política de versión, F1-VER-07): la versión se
+/// neutraliza a [`common::FROZEN_VERSION`] en `scenario.json` y en la línea
+/// `##source` de la verdad ([`common::frozen_tree`]), así que subirla no
+/// cambia las huellas; cualquier otra clave, línea o registro, sí. La huella
+/// de `truth.vcf.gz` es ahora la de su texto descomprimido, rehecha el
+/// 14/11/2026: con el binario de 0.3.0 (commit `ddf7b18`), la verdad
+/// comprimida daba la huella congelada de antes y su texto, la de ahora.
+///
+/// **`scenario.json` renovado en la entrega 9** por el campo nuevo
+/// `counts.microsatellites.net_null_copies` (copias nulas con un
+/// microsatélite, caso límite 117; decidido por el responsable el
+/// 14/11/2026), que sale con 0: comparado con la salida del binario de 0.3.0,
+/// es la única clave que cambia (además de `version`, que se neutraliza).
 #[test]
 fn without_hopping_or_contamination_or_at_zero_the_output_is_that_of_entrega_7b() {
     let dir = workdir("exchange_identity");

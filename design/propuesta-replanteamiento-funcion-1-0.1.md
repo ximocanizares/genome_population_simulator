@@ -768,7 +768,7 @@ Lista para la hoja de ruta posterior, con lo que ya existe y sirve:
 | **Poblaciones y evolución** (generaciones, selección, migración) | Especificación §4.3.3, 4.3.5 a 4.3.8; sin código | Especificación archivada |
 | **Familias y cruces** (F2, retrocruces, RIL) | Especificación §4.3.4 y 4.3.10; la revisión propuso un cruce mínimo con recombinación uniforme (su §8); sin código | Especificación archivada; nota de la revisión |
 | **Referencias estructurales derivadas y varias referencias de mapeo** | Especificación §4.2; sin código | Especificación archivada |
-| **BAM directo sin mapeador** | Nada; D9 (c) | Primera ampliación recomendada tras la función 1 |
+| **BAM directo sin mapeador** | Nada; D9 (c) | Primera ampliación recomendada tras la función 1. **Descartado por el responsable el 14/11/2026** (planteamiento de los pendientes, PP-12): lo sustituye un fichero chain haplotipo → referencia por individuo |
 | **BAM/CRAM con mapeador, lecturas largas, *single-end*, varios eventos técnicos** | Ampliaciones DTF-055, 049, 057, 050 | Registro de ampliaciones |
 | **Estimación previa de recursos** | Solo en F5 (`src/f5_preflight.rs`) | Tag |
 | **Interfaz Marimo** | `ui/` (9137 líneas, 202 pruebas) | Tag, hasta D10 |

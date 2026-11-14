@@ -478,3 +478,77 @@ fn microsatellite_parameters_reach_the_alleles_by_population() {
     assert_eq!(absorbed[1], 0, "{absorbed:?}");
     assert_eq!(haplotypes_match_the_truth(&out, 2), 800 * 2 * 3);
 }
+
+/// **Caso límite 117** (F1-VER-07; decidido por el responsable el
+/// 14/11/2026, tras la revisión de la entrega 9). Sin nada suministrado, un
+/// alelo de microsatélite y variantes generadas o privadas pegadas a su
+/// tracto pueden juntas dar la referencia en una copia. El escenario es el
+/// que halló la búsqueda del revisor (caso 9776 de su generador; uno de cada
+/// 15 000 escenarios pequeños): 23 bases, triploide, SNP e *indels*
+/// generados, privadas y la tirada de `T` como microsatélite. En el registro
+/// del microsatélite (`chr1:8`, fundido con lo de su ancla), la copia 3 de
+/// `S1` lleva tres loci con alelo y queda como la referencia. Desde la
+/// corrección, `alternate_alleles_per_copy` de esa copia baja de 7 a 4, la
+/// copia cuenta en `counts.microsatellites.net_null_copies` y no hay
+/// `counts.supplied`; la verdad es la de 0.3.0 byte a byte (salvo la
+/// versión). Muere si no se restan esos loci o si la copia no se cuenta.
+#[test]
+fn a_repeat_allele_and_adjacent_variants_that_cancel_count_as_a_null_copy() {
+    let dir = workdir("microsatellite_null_copy");
+    fs::write(dir.join("ref.fa"), ">chr1\nAAAAAAAAACTTTTTTTCCACCA\n").unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            ploidy = 3
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            snps = 4
+            indels = 3
+            max_indel_length = 4
+            [[populations]]
+            id = "P"
+            individual_ids = ["S0", "S1", "S2"]
+            frequencies = {{ model = "uniform", min = 0.1, max = 0.9 }}
+            [microsatellites]
+            mean_steps = 1.0
+            min_copies = [5, 3, 3, 3, 3, 3]
+            [private]
+            snp_mean = 1.0
+            indel_mean = 1.0
+            max_extra_carriers = 1
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let alternates: Vec<serde_json::Value> = scenario["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|individual| individual["alternate_alleles_per_copy"].clone())
+        .collect();
+    assert_eq!(
+        alternates,
+        [
+            serde_json::json!([6, 6, 3]),
+            serde_json::json!([7, 4, 4]),
+            serde_json::json!([4, 6, 2])
+        ]
+    );
+    assert_eq!(scenario["counts"]["microsatellites"]["net_null_copies"], 1);
+    assert!(scenario["counts"]["supplied"].is_null());
+    let record = vcf_records(&read_gz(&out.join("truth.vcf.gz")))
+        .into_iter()
+        .find(|record| record.starts_with("chr1\t8\t"))
+        .unwrap();
+    assert!(record.ends_with("\t5|3|0\t1|4|0\t3|6|2"), "{record}");
+    assert_eq!(haplotypes_match_the_truth(&out, 3), 8 * 9);
+}

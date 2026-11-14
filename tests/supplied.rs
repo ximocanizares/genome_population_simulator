@@ -845,3 +845,179 @@ fn an_n_inside_a_repeat_keeps_the_truth_readable_as_genotypes() {
         tree(&second.join("haplotypes"))
     );
 }
+
+/// Escribe y ejecuta un escenario con la referencia de los recuentos nulos
+/// entre loci (`…ATGTG…` en 11-15) y las filas de genotipos `rows` para
+/// `A` y `B`; devuelve los registros de la verdad y `scenario.json`.
+fn run_null_between_loci(name: &str, rows: &str) -> (Vec<String>, serde_json::Value) {
+    let dir = workdir(name);
+    write_fasta(
+        &dir.join("ref.fa"),
+        &[("chr1", b"GCATCGACGTATGTGCAGCTAGGCATCC")],
+    );
+    fs::write(
+        dir.join("genotypes.vcf"),
+        format!("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n{rows}"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            genotypes = "genotypes.vcf"
+            [[populations]]
+            id = "P"
+            individual_ids = ["A", "B"]
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let scenario =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    (vcf_records(&read_gz(&out.join("truth.vcf.gz"))), scenario)
+}
+
+/// `alternate_alleles_per_copy` de cada individuo.
+fn alternates_per_copy(scenario: &serde_json::Value) -> Vec<serde_json::Value> {
+    scenario["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|individual| individual["alternate_alleles_per_copy"].clone())
+        .collect()
+}
+
+/// **Caso límite 102, el registro descartado** (F1-VER-07, corrección de la
+/// entrega 9; el ejemplo de `TO_DO.md`). La copia 1 de `A` lleva `11 A>ATG`
+/// y `13 GTG>G`, dos registros de la forma 2 en loci distintos que juntos
+/// dan la referencia; su copia 2 lleva `5 C>A`, que no tiene nada que ver.
+/// La verdad solo tiene el SNP (el registro fundido se descarta: nadie más
+/// lleva nada en él), y `scenario.json` no cuenta alelos en la copia 1 y la
+/// cuenta una vez como nula. Hasta la entrega 9 decía `[2, 1]` y 0 nulas.
+/// Muere si la rama del registro descartado no resta o no cuenta, o si
+/// resta de otra copia.
+#[test]
+fn a_copy_whose_changes_cancel_across_loci_carries_nothing_when_the_record_is_dropped() {
+    let (records, scenario) = run_null_between_loci(
+        "supplied_null_between_loci_dropped",
+        "chr1\t5\t.\tC\tA\t.\t.\t.\tGT\t0|1\t0|0\n\
+         chr1\t11\t.\tA\tATG\t.\t.\t.\tGT\t1|0\t0|0\n\
+         chr1\t13\t.\tGTG\tG\t.\t.\t.\tGT\t1|0\t0|0\n",
+    );
+    assert_eq!(records, ["chr1\t5\t.\tC\tA\t.\tPASS\t.\tGT\t0|1\t0|0"]);
+    assert_eq!(
+        alternates_per_copy(&scenario),
+        [serde_json::json!([0, 1]), serde_json::json!([0, 0])]
+    );
+    assert_eq!(scenario["counts"]["supplied"]["fixed_loci"], 3);
+    assert_eq!(scenario["counts"]["supplied"]["net_null_copies"], 1);
+}
+
+/// **Caso límite 102, el registro escrito**: lo mismo, con `12 T>C` en la
+/// copia 1 de `B`, entre los dos registros de `A`. El fundido se escribe
+/// (lo lleva `B`) y en él la copia 1 de `A` queda como la referencia: no se
+/// le cuentan alelos y cuenta una vez como nula; a `B` se le cuenta el suyo.
+/// Muere si la rama del registro escrito no resta o no cuenta, si resta de
+/// la copia que sí lleva alelo o si cuenta en un paso intermedio de la
+/// fusión (aquí hay dos: el registro de `B` con el de la deleción y el
+/// resultado con el de la inserción).
+#[test]
+fn a_copy_whose_changes_cancel_across_loci_carries_nothing_in_a_written_record() {
+    let (records, scenario) = run_null_between_loci(
+        "supplied_null_between_loci_written",
+        "chr1\t5\t.\tC\tA\t.\t.\t.\tGT\t0|1\t0|0\n\
+         chr1\t11\t.\tA\tATG\t.\t.\t.\tGT\t1|0\t0|0\n\
+         chr1\t12\t.\tT\tC\t.\t.\t.\tGT\t0|0\t1|0\n\
+         chr1\t13\t.\tGTG\tG\t.\t.\t.\tGT\t1|0\t0|0\n",
+    );
+    assert_eq!(
+        records,
+        [
+            "chr1\t5\t.\tC\tA\t.\tPASS\t.\tGT\t0|1\t0|0",
+            "chr1\t12\t.\tT\tC\t.\tPASS\t.\tGT\t0|0\t1|0",
+        ]
+    );
+    assert_eq!(
+        alternates_per_copy(&scenario),
+        [serde_json::json!([0, 1]), serde_json::json!([1, 0])]
+    );
+    assert_eq!(scenario["counts"]["supplied"]["fixed_loci"], 4);
+    assert_eq!(scenario["counts"]["supplied"]["net_null_copies"], 1);
+}
+
+/// **Caso límite 116** (F1-VER-07; decidido por el responsable el
+/// 14/11/2026, tras la revisión de la entrega 9). La copia 1 de `A` lleva
+/// `8 A>ACA` y `16 ACA>A`, dos registros de la forma 2 dentro del tracto
+/// `(CA)n`, que los absorbe (sin deslizamiento): juntos dan la referencia y
+/// el microsatélite le da el alelo 0. Su copia 2 lleva `30 C>G`. La verdad
+/// solo tiene el SNP; la copia 1 no cuenta alelos y cuenta una vez en
+/// `counts.supplied.net_null_copies`, y no en la de los microsatélites. Sin
+/// la sección `[microsatellites]` (sin absorción) sale lo mismo, por el
+/// escritor (caso 102). Hasta la corrección, con microsatélites daba 0
+/// copias nulas. Muere si la absorción no cuenta la copia nula o si la
+/// cuenta en los microsatélites.
+#[test]
+fn supplied_changes_that_cancel_inside_an_absorbing_repeat_count_as_a_null_copy() {
+    for (name, microsatellites) in [
+        (
+            "supplied_null_absorbed",
+            "[microsatellites]\nmean_steps = 0.0\n",
+        ),
+        ("supplied_null_not_absorbed", ""),
+    ] {
+        let dir = workdir(name);
+        write_fasta(
+            &dir.join("ref.fa"),
+            &[("chr1", b"GTCAGTCACACACACACACACACAGGTTACGTTGACCTAG")],
+        );
+        fs::write(
+            dir.join("genotypes.vcf"),
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n\
+             chr1\t8\t.\tA\tACA\t.\t.\t.\tGT\t1|0\t0|0\n\
+             chr1\t16\t.\tACA\tA\t.\t.\t.\tGT\t1|0\t0|0\n\
+             chr1\t30\t.\tC\tG\t.\t.\t.\tGT\t0|1\t0|0\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            format!(
+                "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n\
+                 [snvs]\ngenotypes = \"genotypes.vcf\"\n\
+                 [[populations]]\nid = \"P\"\nindividual_ids = [\"A\", \"B\"]\n\
+                 {microsatellites}"
+            ),
+        )
+        .unwrap();
+        let out = dir.join("out");
+        run_ok(&dir.join("config.toml"), &out, 1);
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        assert_eq!(
+            vcf_records(&read_gz(&out.join("truth.vcf.gz"))),
+            ["chr1\t30\t.\tC\tG\t.\tPASS\t.\tGT\t0|1\t0|0"],
+            "{name}"
+        );
+        assert_eq!(
+            alternates_per_copy(&scenario),
+            [serde_json::json!([0, 1]), serde_json::json!([0, 0])],
+            "{name}"
+        );
+        assert_eq!(
+            scenario["counts"]["supplied"]["net_null_copies"], 1,
+            "{name}"
+        );
+        if !microsatellites.is_empty() {
+            assert_eq!(scenario["counts"]["microsatellites"]["loci"], 1, "{name}");
+            assert_eq!(
+                scenario["counts"]["microsatellites"]["net_null_copies"], 0,
+                "{name}"
+            );
+        }
+    }
+}

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{
-    SEED, gps, read_gz, run_ok, tree, vcf_records, with_divergence, workdir,
+    SEED, frozen_tree, gps, read_gz, run_ok, tree, vcf_records, with_divergence, workdir,
     write_duplication_cases, write_structural_cases,
 };
 
@@ -148,14 +148,14 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     ("drawn", "reads/B_4_R1.fastq.gz", 0xf58f4dd42a944fd2),
     ("drawn", "reads/B_4_R2.fastq.gz", 0x2404de637ae2bfe4),
     ("drawn", "reference.fa", 0x4fb5ccffcd0ea6e7),
-    ("drawn", "scenario.json", 0x288f54ce80e53be2),
-    ("drawn", "truth.vcf.gz", 0xf1c3540b25456958),
-    ("drawn", "truth.vcf.gz.tbi", 0x9fcb3af4d6597469),
+    ("drawn", "scenario.json", 0x4a4741cb39e74ebb),
+    ("drawn", "truth.vcf.gz", 0x9a09afc42a7dbeca),
+    ("drawn", "truth.vcf.gz.tbi", 0x50fa621dd9af7732),
     ("duplications", "haplotypes/I1.fa", 0xf465586bb42650f2),
     ("duplications", "haplotypes/I2.fa", 0x3179b780b4092087),
     ("duplications", "reference.fa", 0x58f307ecabe83208),
     ("duplications", "scenario.json", 0xd4ebd462d5fc8a70),
-    ("duplications", "truth.vcf.gz", 0x149dc312d5a06aab),
+    ("duplications", "truth.vcf.gz", 0xdf6c193857cb7035),
     ("duplications", "truth.vcf.gz.tbi", 0x62c83b58dc357737),
 ];
 
@@ -178,6 +178,28 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
 /// del responsable); su huella es la nueva, comprobado que solo cambia esa
 /// clave frente al binario de `534c9e8`. Lo demás sigue siendo la huella de
 /// antes.
+///
+/// **Desde la entrega 9** (política de versión, F1-VER-07): la versión se
+/// neutraliza a [`common::FROZEN_VERSION`] en `scenario.json` y en la línea
+/// `##source` de la verdad ([`common::frozen_tree`]), así que subirla no
+/// cambia las huellas; cualquier otra clave, línea o registro, sí. La huella
+/// de `truth.vcf.gz` es ahora la de su texto descomprimido, rehecha el
+/// 14/11/2026: con el binario de 0.3.0 (commit `ddf7b18`), la verdad
+/// comprimida daba la huella congelada de antes y su texto, la de ahora.
+///
+/// **`scenario.json` renovado en la entrega 9** por el campo nuevo
+/// `counts.microsatellites.net_null_copies` (copias nulas con un
+/// microsatélite, caso límite 117; decidido por el responsable el
+/// 14/11/2026), que sale con 0: comparado con la salida del binario de 0.3.0,
+/// es la única clave que cambia (además de `version`, que se neutraliza).
+///
+/// **Renovada en la entrega 9 por la marca `INVDUP`** (F1-EST-08, caso
+/// límite 111): el escenario sorteado tiene dos dispersas simbólicas
+/// invertidas. Su verdad y su índice tienen huella nueva, comprobado con
+/// `bcftools view` 1.24 frente a la del binario de 0.3.0: solo cambian la
+/// línea `##source`, la declaración de `INVDUP` en la cabecera y la marca en
+/// esos dos registros (`chr1:10997` y `chr1:26906`); los 438 registros son
+/// los mismos y ninguno se separa.
 #[test]
 fn without_the_new_options_the_output_is_that_of_entrega_6b() {
     let dir = workdir("entrega_6b_identity");
@@ -199,7 +221,7 @@ fn without_the_new_options_the_output_is_that_of_entrega_6b() {
     for (name, input) in [("drawn", &drawn), ("duplications", &duplications)] {
         let out = input.join("out");
         run_ok(&input.join("config.toml"), &out, 2);
-        for (path, bytes) in tree(&out) {
+        for (path, bytes) in frozen_tree(&out) {
             digests.push((name, path.to_string_lossy().into_owned(), fnv1a(&bytes)));
         }
     }

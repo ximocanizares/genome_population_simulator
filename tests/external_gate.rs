@@ -2969,3 +2969,252 @@ fn an_insertion_joined_with_the_anchor_site_is_cancelled() {
         1
     );
 }
+
+/// **Caso límite 105** (F1-SNV-07, escritura con la forma 2; decisión del
+/// responsable del 14/11/2026). Dos cambios sin normalizar de una copia en
+/// loci distintos cuya combinación se alinea a la izquierda de los dos, con
+/// un registro de otra copia en ese tramo, ya escrito cuando llega el
+/// fundido. Las dos reproducciones del planteamiento de los pendientes
+/// (sección 2.5), una por secuencia:
+///
+/// - `chr1` (`GACCTG…`): `S2` lleva `1 G>T`; la copia 1 de `S1`, `2 A>C` y
+///   `3 CC>C`, que juntas son `1 GA>G`;
+/// - `chr2` (`CAATTG…`): `S2` lleva `2 A>G`; la copia 1 de `S1`, `4 T>A` y
+///   `5 T>TT`, que juntas son una `A` más en la tirada, `1 C>CA` (los dos
+///   cambios solo son adyacentes una vez alineados).
+///
+/// Hasta la entrega 9 cada una abortaba `gps run` con «defecto interno: un
+/// registro normalizado … pisa uno ya escrito» (comprobado con el binario de
+/// 0.3.0, cada secuencia por separado). Ahora sale un registro por secuencia
+/// y pasa la puerta externa; los haplotipos se comprueban además a mano.
+#[test]
+fn unnormalized_changes_of_one_copy_that_align_left_of_a_written_record_pass_the_gate() {
+    check_versions();
+    let dir = workdir("gate_unnormalized_left_of_written");
+    fs::write(
+        dir.join("ref.fa"),
+        ">chr1\nGACCTGCATGCATTGACGTA\n>chr2\nCAATTGCATGACGTAGCTAG\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("gt.vcf"),
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=20>\n##contig=<ID=chr2,length=20>\n\
+         ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n\
+         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\tS2\n\
+         chr1\t1\t.\tG\tT\t.\t.\t.\tGT\t0|0\t1|0\n\
+         chr1\t2\t.\tA\tC\t.\t.\t.\tGT\t1|0\t0|0\n\
+         chr1\t3\t.\tCC\tC\t.\t.\t.\tGT\t1|0\t0|0\n\
+         chr2\t2\t.\tA\tG\t.\t.\t.\tGT\t0|0\t1|0\n\
+         chr2\t4\t.\tT\tA\t.\t.\t.\tGT\t1|0\t0|0\n\
+         chr2\t5\t.\tT\tTT\t.\t.\t.\tGT\t1|0\t0|0\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            genotypes = "gt.vcf"
+            [[populations]]
+            id = "P"
+            individual_ids = ["S1", "S2"]
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { records, .. } = gate(&out, 2);
+    assert_eq!(records, 2);
+    let haplotypes = fasta_records(&fs::read_to_string(out.join("haplotypes/S1.fa")).unwrap());
+    assert_eq!(haplotypes["S1#1#chr1"].concat(), "GCCTGCATGCATTGACGTA");
+    assert_eq!(haplotypes["S1#1#chr2"].concat(), "CAAATTGCATGACGTAGCTAG");
+    assert_eq!(
+        vcf_records(&read_gz(&out.join("truth.vcf.gz"))),
+        [
+            "chr1\t1\t.\tGA\tG,TA\t.\tPASS\t.\tGT\t1|0\t2|0",
+            "chr2\t2\t.\tA\tAA,G\t.\tPASS\t.\tGT\t1|0\t2|0",
+        ]
+    );
+}
+
+/// Escribe en `dir` la referencia `bases` (una secuencia, `chr1`), el
+/// fichero de entrada `input` con nombre `file` y una configuración con
+/// microsatélites que desliza (`mean_steps = 1`), haplotipos y la clave
+/// `key` de `[snvs]`; lo ejecuta con la semilla `seed` y devuelve la salida.
+fn run_repeat_case(
+    dir: &Path,
+    bases: &str,
+    (key, file, input): (&str, &str, &str),
+    min_copies: &str,
+    seed: &str,
+) -> std::path::PathBuf {
+    fs::write(dir.join("ref.fa"), format!(">chr1\n{bases}\n")).unwrap();
+    fs::write(dir.join(file), input).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{seed}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            {key} = "{file}"
+            [[populations]]
+            id = "P"
+            individual_ids = ["S0", "S1"]
+            [microsatellites]
+            mean_steps = 1.0
+            {min_copies}
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    out
+}
+
+/// **Caso límite 114, con la forma 2** (hallazgo medio de la revisión de la
+/// entrega 9; ya pasaba en 0.3.0). Un genotipo sin normalizar,
+/// `chr1 24 TCT>TCC` en `S1`, cuyo `REF` empieza dentro del tracto `(TC)n`
+/// y cuyo cambio está en su última base, entre dos microsatélites que
+/// deslizan. Su registro normalizado empieza a la derecha del primer
+/// microsatélite, que por eso se escribía; después el segundo microsatélite
+/// se funde con él, y un registro con microsatélite no se normaliza: empieza
+/// donde empieza el grupo en bruto del genotipo, a la izquierda de lo ya
+/// escrito, y `gps run` se detenía con «defecto interno» (comprobado con los
+/// binarios de 0.3.0 y 0.3.1). Ahora no se escribe ningún registro que
+/// acabe después del inicio en bruto de un grupo pendiente o del locus que
+/// llega, y sale un solo registro con los dos microsatélites, que pasa la
+/// puerta externa.
+#[test]
+fn a_supplied_genotype_fused_with_a_repeat_does_not_overwrite_a_written_record() {
+    check_versions();
+    let dir = workdir("gate_repeat_fusion_form2");
+    let out = run_repeat_case(
+        &dir,
+        "CGCCGCTGTGATCTCTCTCTCTCTCTTATATATATATATACCGGAGTCAGT",
+        (
+            "genotypes",
+            "gt.vcf",
+            "##fileformat=VCFv4.2\n\
+             #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS0\tS1\n\
+             chr1\t24\t.\tTCT\tTCC\t.\t.\t.\tGT\t0|0\t1|0\n",
+        ),
+        "",
+        SEED,
+    );
+    let GateCounts {
+        records, repeats, ..
+    } = gate(&out, 2);
+    assert_eq!((records, repeats), (1, 1));
+    let truth = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    assert!(
+        truth[0].starts_with("chr1\t11\t.\tATCTCTCTCTCTCTCTTATATATATATATA\t"),
+        "{truth:?}"
+    );
+    assert!(truth[0].contains("RN=2,2;"), "{truth:?}");
+}
+
+/// **Caso límite 114, con la forma 3**: dos cambios normalizados de copias
+/// distintas, `S0 8 CCGGG>C` y `S1 7 TC>T`, que comparten bases y forman un
+/// locus compuesto; [`build_fixed`] reescribe cada copia sobre todo su
+/// tramo (7-12), que empieza en la última base del tracto `(AT)n` y a la
+/// izquierda del registro normalizado (8). Con el `(GA)n` del final, la
+/// fusión empezaba en 7 y pisaba el registro ya escrito del primer
+/// microsatélite. Fallaba con las semillas 2, 4 y 5 (comprobado con los
+/// binarios de 0.3.0 y 0.3.1); ahora las tres dan un solo registro que pasa
+/// la puerta externa.
+///
+/// [`build_fixed`]: genome_population_simulator::supplied::build_fixed
+#[test]
+fn compound_supplied_changes_fused_with_a_repeat_do_not_overwrite_a_written_record() {
+    check_versions();
+    for seed in [2_u64, 4, 5] {
+        let dir = workdir(&format!("gate_repeat_fusion_form3_{seed}"));
+        let out = run_repeat_case(
+            &dir,
+            "GATATATCCGGGGAGAGAG",
+            (
+                "changes",
+                "ch.tsv",
+                "individual\tcopy\tcontig\tposition\tref\talt\n\
+                 S0\t1\tchr1\t8\tCCGGG\tC\n\
+                 S1\t1\tchr1\t7\tTC\tT\n",
+            ),
+            "min_copies = [5, 3, 3, 3, 3, 3]",
+            &format!("{seed:064x}"),
+        );
+        let GateCounts {
+            records, repeats, ..
+        } = gate(&out, 2);
+        assert_eq!((records, repeats), (1, 1), "seed {seed}");
+        let truth = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+        assert!(
+            truth[0].starts_with("chr1\t1\t.\tGATATATCCGGGGAGAGA\t"),
+            "seed {seed}: {truth:?}"
+        );
+    }
+}
+
+/// **Caso límite 115** (F1-SNV-07; hallado en la búsqueda larga de la
+/// revisión de la entrega 9, decidido por el responsable el 14/11/2026: se
+/// retiene la forma 3 como la 2). Cambios **normalizados** de la forma 3:
+/// `S2` lleva en su copia 1 una inserción y una deleción en la misma ancla
+/// (`10 G>GGC` y `10 GGGC>G`), que se reúnen en un locus y se combinan en
+/// la deleción de una `G` de la tirada, sin normalizar; y `5 A>G`, que
+/// alarga esa tirada por la izquierda. Juntos son `4 GA>G`, a la izquierda
+/// de los dos, donde `S1` lleva `4 G>A` en su copia 2, que ya estaba
+/// escrito: `gps run` se detenía con «defecto interno … chr1:4» (también en
+/// 0.3.0). Ahora sale un registro en la 4 y pasa la puerta externa.
+#[test]
+fn normalized_changes_that_combine_unnormalized_pass_the_gate() {
+    check_versions();
+    let dir = workdir("gate_form3_combined_left");
+    fs::write(dir.join("ref.fa"), ">chr1\nAGAGAGGGGGGGCTCTCT\n").unwrap();
+    fs::write(
+        dir.join("ch.tsv"),
+        "individual\tcopy\tcontig\tposition\tref\talt\n\
+         S1\t2\tchr1\t4\tG\tA\n\
+         S2\t1\tchr1\t5\tA\tG\n\
+         S2\t1\tchr1\t10\tGGGC\tG\n\
+         S2\t1\tchr1\t10\tG\tGGC\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            changes = "ch.tsv"
+            [[populations]]
+            id = "P"
+            individual_ids = ["S0", "S1", "S2"]
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { records, .. } = gate(&out, 2);
+    assert_eq!(records, 1);
+    let haplotypes = fasta_records(&fs::read_to_string(out.join("haplotypes/S2.fa")).unwrap());
+    assert_eq!(haplotypes["S2#1#chr1"].concat(), "AGAGGGGGGGGCTCTCT");
+    assert_eq!(
+        vcf_records(&read_gz(&out.join("truth.vcf.gz"))),
+        ["chr1\t4\t.\tGA\tAA,G\t.\tPASS\t.\tGT\t0|0\t0|1\t2|0"]
+    );
+}

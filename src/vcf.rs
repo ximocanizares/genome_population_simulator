@@ -30,8 +30,29 @@
 //! los que faltan puede llegar a él: el registro de un locus que falta
 //! empieza, como muy a la izquierda, donde se alinea su sitio más a la
 //! izquierda ([`crate::structural::locus_spans`]), y el de un microsatélite,
-//! en su ancla. Si aun así un registro pisara uno ya escrito, la escritura
-//! se detiene con un defecto interno, sin escribir nada falso.
+//! en su ancla. Ese suelo alinea cada sitio por separado, y con la forma 2
+//! no basta: dos cambios sin normalizar de una copia en loci distintos
+//! pueden alinearse juntos más a la izquierda que cada uno (`2 A>C` y
+//! `3 CC>C` sobre `GACC` son `1 GA>G`; caso límite 105, refutado en la
+//! entrega 9). Por eso, mientras quede por delante un locus con cambios de
+//! la forma 2, no se escribe nada de su secuencia
+//! ([`TruthWriter::hold_unnormalized`]; F1-SNV-07). Un registro con
+//! microsatélite tampoco se normaliza y, al fundirse con un grupo pendiente,
+//! empieza donde empieza el grupo en bruto, que puede quedar a la izquierda
+//! de su registro normalizado: por eso tampoco se escribe un registro que
+//! acabe después del inicio en bruto de un pendiente que va detrás ni del
+//! locus que llega (`TruthWriter::flush`; caso límite 114, refutado en la
+//! revisión de la entrega 9). La forma 3, aunque venga normalizada, se
+//! retiene como la 2 (decidido por el responsable el 14/11/2026; caso
+//! límite 115): dos cambios suyos de una copia en el mismo locus (una
+//! inserción y una deleción en la misma ancla) se combinan en una deleción
+//! sin normalizar, que con un SNP de la copia en otro locus se alinea a la
+//! izquierda de los dos. Con el resto de partes normalizadas (lo generado y
+//! las privadas, que una copia lleva de una en una por locus) el suelo de
+//! siempre se sostiene con un argumento y con las búsquedas adversariales
+//! de las pruebas, no con una demostración. Si un registro pisara uno ya
+//! escrito, la escritura se detiene con un defecto interno, sin escribir
+//! nada falso.
 //!
 //! **Microsatélites (F1-SSR-06 y excepción de F1-VER-02).** El registro de un
 //! microsatélite cubre su base de anclaje (la anterior de la referencia) y el
@@ -63,12 +84,14 @@
 //! `RUL`, `RUC` ni `RB`; en uno estructural, `.` en `SVLEN` y `CN`. La
 //! duplicación dispersa (F1-EST-07) es una inserción en su destino con
 //! `ORIGIN=contig:inicio-fin` (base 1, inclusivo), declarado en la cabecera
-//! solo si hay alguna.
+//! solo si hay alguna. Una duplicación simbólica invertida lleva la marca
+//! `INVDUP` (`Flag`), declarada también solo si hay alguna (F1-EST-08, desde
+//! la entrega 9).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 
-use crate::matrix::Matrix;
+use crate::matrix::{Draw, Matrix};
 use crate::microsatellite::Microsatellite;
 use crate::reference::Reference;
 use crate::structural::{Plan, SvRecord};
@@ -117,7 +140,7 @@ impl Built {
 }
 
 /// Recuentos de la verdad, para `scenario.json`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TruthStats {
     pub records: u64,
     pub multiallelic_records: u64,
@@ -130,6 +153,23 @@ pub struct TruthStats {
     pub symbolic_records: u64,
     /// Registros con el alelo `*`.
     pub star_records: u64,
+    /// **Copias nulas entre loci** (F1-VER-07, corrección de la entrega 9;
+    /// casos límite 102 y 116): copias que llevaban alelo en algún locus de
+    /// un registro final (escrito o descartado) y han quedado en él como la
+    /// referencia, con algo suministrado en él (un sitio de las formas 2 o 3
+    /// o un microsatélite que tomó sus alelos de lo suministrado). Van a
+    /// `counts.supplied.net_null_copies`.
+    pub net_null_copies: u64,
+    /// Las demás copias nulas con un microsatélite en el registro (su alelo
+    /// y una variante generada o privada pegada a su tracto que juntos dan
+    /// la referencia; caso límite 117). Van a
+    /// `counts.microsatellites.net_null_copies`.
+    pub microsatellite_null_copies: u64,
+    /// Por copia, cuántos loci (de la matriz y microsatélites) llevaba en
+    /// los registros donde quedó nula, sea cual sea su origen: se restan de
+    /// `alternate_alleles_per_copy`, que cuenta loci con alelo alternativo.
+    /// Vacío hasta el primero.
+    pub null_loci_per_copy: Vec<u64>,
 }
 
 /// Escritor de `truth.vcf.gz`, alimentado locus a locus en orden de inicio
@@ -153,6 +193,12 @@ pub struct TruthWriter<'a, W: Write> {
     /// El locus siguiente al último añadido.
     next_locus: usize,
     line: Vec<u8>,
+    /// Memoria de [`Self::flush`] para el alcance de los pendientes.
+    reach: Vec<(usize, usize)>,
+    /// Solo en las pruebas: sin el alcance, para contar en la búsqueda los
+    /// casos que lo necesitan y comprobar que con él salen los mismos bytes.
+    #[cfg(test)]
+    without_reach: bool,
     genotypes: Vec<u32>,
     stats: TruthStats,
     structural: Option<&'a Plan>,
@@ -246,6 +292,12 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                  dispersed duplication: contig:start-end, 1-based and inclusive\">\n",
             );
         }
+        if sv_records.iter().any(|record| record.inverted_duplication) {
+            header.push_str(
+                "##INFO=<ID=INVDUP,Number=0,Type=Flag,Description=\"The added copy of this \
+                 symbolic duplication is inverted and complemented\">\n",
+            );
+        }
         header.push_str("##FILTER=<ID=PASS,Description=\"All filters passed\">\n");
         header.push_str(
             "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased genotype, one allele \
@@ -278,6 +330,9 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             floor: (0, 0),
             next_locus: 0,
             line: Vec::new(),
+            reach: Vec::new(),
+            #[cfg(test)]
+            without_reach: false,
             genotypes: Vec::new(),
             stats: TruthStats::default(),
             structural,
@@ -287,11 +342,55 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         })
     }
 
+    /// **Retiene la escritura con lo suministrado por copia** (F1-SNV-07,
+    /// decidido por el responsable el 14/11/2026; casos límite 105 y 115).
+    /// `held[seq]` es la posición (base 0) del último cambio de las formas 2
+    /// y 3 en la secuencia `seq`, si tiene alguno. Dos cambios sin normalizar
+    /// de una copia en loci distintos pueden alinearse juntos más a la
+    /// izquierda que cada uno (`2 A>C` y `3 CC>C` sobre `GACC` son `1 GA>G`);
+    /// con la forma 3, normalizada, pasa lo mismo cuando los cambios de una
+    /// copia que comparten bases se combinan en uno sin normalizar (una
+    /// inserción y una deleción en la misma ancla que dan una deleción en una
+    /// tirada). El suelo de
+    /// [`crate::structural::locus_spans`], que alinea cada sitio por
+    /// separado, no lo ve: mientras quede por añadir un locus que empieza en
+    /// esa posición o antes, el suelo es el principio de la secuencia y no se
+    /// escribe ningún registro suyo. Después, el de siempre. Retrasar la
+    /// escritura no cambia ningún registro: lo que se escribía sale igual. Se
+    /// llama antes de añadir ningún locus.
+    pub fn hold_unnormalized(&mut self, held: &[Option<usize>]) {
+        debug_assert_eq!(self.next_locus, 0, "before any locus");
+        let loci = &self.matrix.loci;
+        for index in (0..loci.len()).rev() {
+            let site = &self.matrix.sites[loci[index].first];
+            let mut floor = self.floors[index].min(self.floors[index + 1]);
+            if held
+                .get(site.seq)
+                .copied()
+                .flatten()
+                .is_some_and(|last| site.pos <= last)
+            {
+                floor = floor.min((site.seq, 0));
+            }
+            self.floors[index] = floor;
+        }
+    }
+
     /// Añade el locus `locus` de la matriz con el alelo de cada copia (`0`
     /// es la referencia e `i` su sitio `i`), en el orden de las muestras.
     pub fn push_locus(&mut self, locus: usize, column: &[u8]) -> Result<(), String> {
         debug_assert_eq!(column.len(), self.copies);
-        self.floor = self.floors[locus];
+        // Ni lo que falta alineado (`floors`) ni el inicio en bruto de este
+        // locus, que es el de todo lo que falta: un registro con microsatélite
+        // que lo funda empieza ahí (caso límite 114). **Ninguna prueba puede
+        // ejercitar este segundo término**: es una red de seguridad. Para que
+        // importe, el inicio en bruto del locus tendría que quedar a la
+        // izquierda de todos sus sitios alineados y dentro de un registro
+        // pendiente; con lo suministrado eso lo impide la retención
+        // ([`Self::hold_unnormalized`]), y lo generado y las privadas empiezan
+        // en su ancla. Quitarlo no hace fallar ninguna prueba ni búsqueda.
+        let first = &self.matrix.sites[self.matrix.loci[locus].first];
+        self.floor = self.floors[locus].min((first.seq, first.pos));
         self.next_locus = locus + 1;
         let locus = &self.matrix.loci[locus];
         let mut carriers: Vec<(u32, u32)> = column
@@ -468,13 +567,53 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         self.flush()
     }
 
-    /// Escribe los registros pendientes que acaban antes de [`Self::floor`].
+    /// Escribe los registros pendientes que acaban antes de [`Self::floor`] y
+    /// del **alcance** de los pendientes que van detrás: el inicio en bruto de
+    /// su grupo ([`Group::start`]). Un registro con microsatélite no se
+    /// normaliza y, al fundirse con un pendiente, empieza donde empieza el
+    /// grupo de este, que puede quedar a la izquierda de su registro
+    /// normalizado (un genotipo de la forma 2 con bases de contexto, o un
+    /// locus compuesto que la forma 3 reescribe sobre todo su tramo); si el
+    /// registro de delante ya estuviera escrito, el fundido lo pisaría (caso
+    /// límite 114). Retrasar la escritura no cambia ningún registro.
     fn flush(&mut self) -> Result<(), String> {
+        if !self
+            .pending
+            .front()
+            .is_some_and(|first| (first.group.seq, first.end()) <= self.floor)
+        {
+            return Ok(());
+        }
+        // `reach[i]`: el menor inicio en bruto de los pendientes desde `i`.
+        self.reach.clear();
+        let mut lowest = (usize::MAX, usize::MAX);
+        for built in self.pending.iter().rev() {
+            lowest = lowest.min((built.group.seq, built.group.start));
+            self.reach.push(lowest);
+        }
+        self.reach.reverse();
+        // El alcance solo cuenta mientras pueda llegar algo más a la secuencia
+        // del registro: si el suelo ya está en una secuencia posterior (o al
+        // final), nada puede fundirse con los pendientes de la suya.
+        #[cfg(test)]
+        let ignore_reach = self.without_reach;
+        #[cfg(not(test))]
+        let ignore_reach = false;
+        let mut index = 0;
         while let Some(first) = self.pending.front()
             && (first.group.seq, first.end()) <= self.floor
+            && (ignore_reach
+                || self.floor.0 > first.group.seq
+                || (first.group.seq, first.end())
+                    <= self
+                        .reach
+                        .get(index + 1)
+                        .copied()
+                        .unwrap_or((usize::MAX, usize::MAX)))
         {
             let first = self.pending.pop_front().expect("checked above");
             self.write(&first)?;
+            index += 1;
         }
         Ok(())
     }
@@ -497,8 +636,9 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     /// El registro de un grupo, o `None` si ninguna copia difiere de la
     /// referencia sobre su tramo. Un registro con microsatélites no se
     /// normaliza (F1-VER-02, excepción): lleva su base de anclaje y el tracto
-    /// entero.
-    fn build(&self, group: Group) -> Result<Option<Built>, String> {
+    /// entero. Un grupo descartado cuenta sus copias nulas
+    /// ([`Self::count_null`]).
+    fn build(&mut self, group: Group) -> Result<Option<Built>, String> {
         let bases = &self.reference.sequences[group.seq].bases;
         let reference = &bases[group.start..group.end];
         let mut per_copy: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -525,6 +665,9 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             }
         }
         if per_copy.is_empty() {
+            // Descartado: es el registro final de todas sus copias (las dos
+            // llamadas lo descartan sin fundirlo más).
+            self.count_null(&group, &[]);
             return Ok(None);
         }
         let mut distinct: Vec<Vec<u8>> = per_copy.iter().map(|(_, a)| a.clone()).collect();
@@ -635,7 +778,89 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         )
     }
 
+    /// Anota las copias de `group` que llevaban alelo en alguno de sus loci
+    /// y no están en `kept` (las que no llevan `REF` en el registro final):
+    /// han quedado como la referencia (F1-VER-07, caso límite 102). Se llama
+    /// solo con el registro final, al escribirlo o al descartarlo, nunca en
+    /// los pasos intermedios de una fusión. Sus loci se restan siempre de
+    /// `alternate_alleles_per_copy`. La copia se cuenta (decidido por el
+    /// responsable el 14/11/2026): en lo suministrado si alguno de esos loci
+    /// lo es (un sitio de las formas 2 o 3, o un microsatélite cuyos alelos
+    /// vienen de lo suministrado: los dos son [`Draw::Fixed`]; **ninguna
+    /// prueba ejercita** el del microsatélite sin un sitio suministrado en el
+    /// mismo registro, porque lo generado y las privadas no tocan un tracto
+    /// ni su ancla, y quitarlo no hace fallar nada); si no, en los
+    /// microsatélites si el registro lleva uno. Una copia nula solo con sitios
+    /// generados o privados no se ha visto en ninguna búsqueda (son
+    /// normalizados, uno por locus): se resta, pero no se cuenta en ningún
+    /// campo.
+    fn count_null(&mut self, group: &Group, kept: &[(u32, u32)]) {
+        let carriers = &group.carriers;
+        // `carriers` va en orden de copia y `kept` sale de ellas en el mismo
+        // orden: casi siempre todas las copias siguen llevando su alelo, y
+        // basta con contarlas (sin esto, la comparación copia a copia era
+        // cuadrática en los portadores y R2 tardaba un 50 % más).
+        let distinct = 1 + carriers
+            .windows(2)
+            .filter(|pair| pair[0].0 != pair[1].0)
+            .count();
+        if carriers.is_empty() || distinct == kept.len() {
+            return;
+        }
+        let loci = &self.matrix.loci;
+        let mut kept = kept.iter().map(|(copy, _)| *copy).peekable();
+        let mut index = 0;
+        while index < carriers.len() {
+            let copy = carriers[index].0;
+            let first = index;
+            while index < carriers.len() && carriers[index].0 == copy {
+                index += 1;
+            }
+            while kept.next_if(|other| *other < copy).is_some() {}
+            if kept.peek() == Some(&copy) {
+                continue;
+            }
+            let supplied = carriers[first..index]
+                .iter()
+                .any(|(_, carried)| match carried {
+                    Carried::Site(site) => matches!(
+                        loci[loci.partition_point(|locus| locus.last <= *site as usize)].draw,
+                        Draw::Fixed(_)
+                    ),
+                    Carried::Repeat(repeat, _) => {
+                        matches!(self.repeats[*repeat as usize].draw, Draw::Fixed(_))
+                    }
+                });
+            let repeat = carriers[first..index]
+                .iter()
+                .any(|(_, carried)| matches!(carried, Carried::Repeat(..)));
+            let mut carried: Vec<(bool, usize)> = carriers[first..index]
+                .iter()
+                .map(|(_, carried)| match carried {
+                    Carried::Site(site) => (
+                        false,
+                        loci.partition_point(|locus| locus.last <= *site as usize),
+                    ),
+                    Carried::Repeat(repeat, _) => (true, *repeat as usize),
+                })
+                .collect();
+            carried.sort_unstable();
+            carried.dedup();
+            let counts = &mut self.stats.null_loci_per_copy;
+            if counts.is_empty() {
+                counts.resize(self.copies, 0);
+            }
+            counts[copy as usize] += carried.len() as u64;
+            if supplied {
+                self.stats.net_null_copies += 1;
+            } else if repeat {
+                self.stats.microsatellite_null_copies += 1;
+            }
+        }
+    }
+
     fn write(&mut self, built: &Built) -> Result<(), String> {
+        self.count_null(&built.group, &built.alleles);
         self.flush_structural_before(built.group.seq, built.pos)?;
         // Un registro de microsatélite no da `*` (qué unidad se pierde es
         // ambiguo, F1-VER-04).
@@ -789,6 +1014,9 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                 first + 1,
                 last + 1
             ));
+        }
+        if record.inverted_duplication {
+            info.push_str(";INVDUP");
         }
         line.extend_from_slice(b"\t.\tPASS\t");
         line.extend_from_slice(info.as_bytes());
@@ -1536,5 +1764,836 @@ pub(crate) mod tests {
         assert_eq!(lines[1][1], "16");
         assert!(!lines[1][4].contains('*'), "{:?}", lines[1]);
         assert_eq!((lines[1][9].as_str(), lines[1][10].as_str()), ("0", "1"));
+    }
+
+    /// **Búsqueda adversarial del escritor de la verdad con la forma 2**
+    /// (caso límite 105; F1-SNV-07, decisión del responsable del
+    /// 14/11/2026). Cada caso, de semilla fija:
+    ///
+    /// - una referencia de 16 a 40 bases hecha de tiradas de homopolímeros y
+    ///   de dinucleótidos (donde un *indel* tiene varias colocaciones);
+    /// - de dos a cuatro individuos diploides;
+    /// - en algunas copias, de uno a cuatro cambios **sin normalizar** de la
+    ///   forma 2: *indels* desplazados a la derecha dentro de su tirada y SNP
+    ///   con bases de contexto sin recortar; en otras, cambios normalizados
+    ///   (como la forma 3), delante y detrás.
+    ///
+    /// Lo fijado se reúne con [`crate::supplied::build_fixed`] (los casos que
+    /// rechaza no cuentan) y se escribe dos veces: con la retención de la
+    /// forma 2 ([`TruthWriter::hold_unnormalized`]) y sin ella. Con ella,
+    /// nunca un error, los registros no se pisan, cada uno está normalizado y
+    /// aplicar los `GT` a la referencia reproduce cada copia. Sin ella, si no
+    /// hay error, los bytes son **los mismos** (retener no cambia lo que ya
+    /// se escribía); y los casos en que sin ella sale «defecto interno» se
+    /// cuentan **dentro** de la búsqueda, como prueba de que llega a la
+    /// situación que la retención arregla.
+    #[derive(Debug, Default)]
+    struct SearchStats {
+        cases: u64,
+        accepted: u64,
+        /// Cambios de la forma 2 sin normalizar en los casos aceptados.
+        unnormalized: u64,
+        /// Copias con dos o más cambios sin normalizar en loci distintos.
+        split_copies: u64,
+        /// Casos en que el escritor sin retención se detiene con «defecto
+        /// interno».
+        needed_hold: u64,
+    }
+
+    /// Un registro leído: posición base 0, `REF`, `ALT` y `GT` como texto.
+    type ParsedDiploid = (usize, Vec<u8>, Vec<Vec<u8>>, Vec<String>);
+
+    /// Un cambio generado: `(posición base 0, REF, ALT, sin normalizar)`.
+    type Change = (usize, Vec<u8>, Vec<u8>, bool);
+
+    fn search_reference(rng: &mut impl crate::rng::WordSource) -> Vec<u8> {
+        let mut bases = Vec::new();
+        let length = 16 + uniform_below(rng, 25) as usize;
+        while bases.len() < length {
+            let first = b"ACGT"[uniform_below(rng, 4) as usize];
+            match uniform_below(rng, 3) {
+                0 => bases.extend(std::iter::repeat_n(
+                    first,
+                    2 + uniform_below(rng, 4) as usize,
+                )),
+                1 => {
+                    let mut second = b"ACGT"[uniform_below(rng, 4) as usize];
+                    if second == first {
+                        second = if first == b'A' { b'C' } else { b'A' };
+                    }
+                    for _ in 0..2 + uniform_below(rng, 3) {
+                        bases.extend_from_slice(&[first, second]);
+                    }
+                }
+                _ => bases.push(first),
+            }
+        }
+        bases
+    }
+
+    /// Un cambio al azar: SNP, deleción o inserción, normalizado (alineado a
+    /// la izquierda y recortado) o, con `shift`, desplazado a la derecha
+    /// todo lo que admita su tirada o con contexto sin recortar. Devuelve
+    /// también el ancla que tendría normalizado.
+    fn search_change(
+        rng: &mut impl crate::rng::WordSource,
+        bases: &[u8],
+        shift: bool,
+    ) -> Option<(Change, usize)> {
+        let n = bases.len();
+        match uniform_below(rng, 3) {
+            0 => {
+                let p = uniform_below(rng, n as u64) as usize;
+                // La mitad de las veces, la base de un vecino: alarga o une
+                // tiradas, que es donde los cambios se combinan.
+                let alt = match uniform_below(rng, 4) {
+                    0 if p + 1 < n => bases[p + 1],
+                    1 if p > 0 => bases[p - 1],
+                    _ => b"ACGT"[uniform_below(rng, 4) as usize],
+                };
+                if alt == bases[p] {
+                    return None;
+                }
+                let pad = if shift {
+                    uniform_below(rng, 3) as usize
+                } else {
+                    0
+                };
+                let end = (p + 1 + pad).min(n);
+                let mut alternate = vec![alt];
+                alternate.extend_from_slice(&bases[p + 1..end]);
+                Some(((p, bases[p..end].to_vec(), alternate, end > p + 1), p))
+            }
+            1 => {
+                let k = 1 + uniform_below(rng, 3) as usize;
+                if n < k + 2 {
+                    return None;
+                }
+                let mut a = uniform_below(rng, (n - k - 1) as u64) as usize;
+                // Alineada a la izquierda...
+                while a > 0 && bases[a] == bases[a + k] {
+                    a -= 1;
+                }
+                // ...y, con `shift`, a la derecha tanto como admita la tirada.
+                let normal = a;
+                if shift {
+                    while a + k + 1 < n && bases[a + 1] == bases[a + k + 1] {
+                        a += 1;
+                    }
+                }
+                Some((
+                    (a, bases[a..=a + k].to_vec(), vec![bases[a]], a != normal),
+                    normal,
+                ))
+            }
+            _ => {
+                let mut a = uniform_below(rng, n as u64) as usize;
+                let mut inserted: Vec<u8> = (0..1 + uniform_below(rng, 3))
+                    .map(|_| b"ACGT"[uniform_below(rng, 4) as usize])
+                    .collect();
+                while a > 0 && bases[a] == *inserted.last().expect("not empty") {
+                    inserted.rotate_right(1);
+                    inserted[0] = bases[a];
+                    a -= 1;
+                }
+                let normal = a;
+                if shift {
+                    while a + 1 < n && bases[a + 1] == inserted[0] {
+                        inserted.rotate_left(1);
+                        *inserted.last_mut().expect("not empty") = bases[a + 1];
+                        a += 1;
+                    }
+                }
+                let mut alternate = vec![bases[a]];
+                alternate.extend_from_slice(&inserted);
+                Some(((a, vec![bases[a]], alternate, a != normal), normal))
+            }
+        }
+    }
+
+    /// Un SNP en el borde de la tirada de un *indel* cuya ancla normalizada
+    /// es `normal`: en el ancla, con la base de la tirada, o en la primera
+    /// base de la tirada, con la del ancla. Junto al *indel* desplazado, la
+    /// copia puede alinearse más a la izquierda que los dos (las
+    /// reproducciones del caso límite 105 son así).
+    fn boundary_snp(
+        rng: &mut impl crate::rng::WordSource,
+        bases: &[u8],
+        normal: usize,
+    ) -> Option<Change> {
+        if normal + 1 >= bases.len() {
+            return None;
+        }
+        let (at, alt) = if uniform_below(rng, 2) == 0 {
+            (normal, bases[normal + 1])
+        } else {
+            (normal + 1, bases[normal])
+        };
+        (alt != bases[at]).then(|| (at, vec![bases[at]], vec![alt], false))
+    }
+
+    /// El texto de la verdad, o el error del escritor.
+    fn write_search_truth(
+        matrix: &Matrix,
+        reference: &Reference,
+        samples: &[String],
+        held: Option<&[Option<usize>]>,
+    ) -> Result<String, String> {
+        let mut writer =
+            TruthWriter::new(Vec::new(), matrix, &[], reference, samples, 2).expect("header");
+        if let Some(held) = held {
+            writer.hold_unnormalized(held);
+        }
+        for (index, locus) in matrix.loci.iter().enumerate() {
+            let crate::matrix::Draw::Fixed(row) = &locus.draw else {
+                unreachable!("only fixed loci");
+            };
+            writer.push_locus(index, row)?;
+        }
+        let (out, _) = writer.finish()?;
+        Ok(String::from_utf8(out).expect("UTF-8"))
+    }
+
+    fn search_case(case: u64, stats: &mut SearchStats) {
+        use crate::supplied::{FixedAllele, Origin, build_fixed};
+        stats.cases += 1;
+        let seed = RootSeed::from_bytes([105; 32]);
+        let mut rng = seed.stream("writer-search", &[&case.to_string()]);
+        let bases = search_reference(&mut rng);
+        let reference = reference_of(&bases);
+        let individuals = 2 + uniform_below(&mut rng, 3) as usize;
+        let copies = individuals * 2;
+        let names: Vec<String> = (0..individuals).map(|i| format!("S{i}")).collect();
+        let mut alleles = Vec::new();
+        let mut per_copy: Vec<Vec<Change>> = vec![Vec::new(); copies];
+        for (copy, changes) in per_copy.iter_mut().enumerate() {
+            // Uno de cada dos: cambios sin normalizar; si no, normalizados o
+            // ninguno.
+            let (shift, count) = match uniform_below(&mut rng, 4) {
+                0 | 1 => (true, 1 + uniform_below(&mut rng, 4)),
+                2 => (false, 1 + uniform_below(&mut rng, 2)),
+                _ => (false, 0),
+            };
+            for _ in 0..count {
+                let Some((change, normal)) = search_change(&mut rng, &bases, shift) else {
+                    continue;
+                };
+                let companion = if shift && change.3 && change.1.len() != change.2.len() {
+                    if uniform_below(&mut rng, 2) == 0 {
+                        boundary_snp(&mut rng, &bases, normal)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                for change in std::iter::once(change).chain(companion) {
+                    alleles.push(FixedAllele {
+                        site: Site {
+                            seq: 0,
+                            pos: change.0,
+                            reference: change.1.clone(),
+                            alternate: change.2.clone(),
+                            frequencies: Vec::new(),
+                        },
+                        carriers: vec![copy as u32],
+                        origin: Origin {
+                            source: usize::from(!shift),
+                            line: alleles.len() + 1,
+                        },
+                    });
+                    changes.push(change);
+                }
+            }
+        }
+        let sources = ["forma 2".to_owned(), "forma 3".to_owned()];
+        let Ok((matrix, _)) = build_fixed(alleles.clone(), &reference, &names, 2, &sources) else {
+            return;
+        };
+        stats.accepted += 1;
+        // Lo que retiene el escritor: la posición del último cambio
+        // suministrado (formas 2 y 3), como en `run.rs`.
+        let held: Vec<Option<usize>> = vec![alleles.iter().map(|allele| allele.site.pos).max()];
+        let locus_of = |pos: usize| {
+            matrix
+                .loci
+                .iter()
+                .position(|locus| {
+                    let site = &matrix.sites[locus.first];
+                    site.pos <= pos && pos < site.end()
+                })
+                .expect("every change is in a locus")
+        };
+        for changes in &per_copy {
+            let unnormalized: Vec<usize> = changes
+                .iter()
+                .filter(|change| change.3)
+                .map(|change| locus_of(change.0))
+                .collect();
+            stats.unnormalized += unnormalized.len() as u64;
+            let mut distinct = unnormalized.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            if distinct.len() >= 2 {
+                stats.split_copies += 1;
+            }
+        }
+        let describe = || {
+            format!(
+                "case {case}: {} {per_copy:?}",
+                String::from_utf8_lossy(&bases)
+            )
+        };
+        let text = write_search_truth(&matrix, &reference, &names, Some(&held))
+            .unwrap_or_else(|error| panic!("{error}; {}", describe()));
+        match write_search_truth(&matrix, &reference, &names, None) {
+            Ok(unheld) => assert_eq!(unheld, text, "holding changed bytes; {}", describe()),
+            Err(error) if error.starts_with("defecto interno") => stats.needed_hold += 1,
+            Err(error) => panic!("{error}; {}", describe()),
+        }
+        let parsed: Vec<ParsedDiploid> = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|line| {
+                let f: Vec<&str> = line.split('\t').collect();
+                (
+                    f[1].parse::<usize>().unwrap() - 1,
+                    f[3].as_bytes().to_vec(),
+                    f[4].split(',').map(|a| a.as_bytes().to_vec()).collect(),
+                    f[9..].iter().map(|g| (*g).to_owned()).collect(),
+                )
+            })
+            .collect();
+        for pair in parsed.windows(2) {
+            assert!(
+                pair[0].0 + pair[0].1.len() <= pair[1].0,
+                "overlap; {}",
+                describe()
+            );
+        }
+        for (pos, reference_allele, alternates, _) in &parsed {
+            let mut all = vec![reference_allele.clone()];
+            all.extend(alternates.iter().cloned());
+            assert_eq!(
+                normalize(&bases, *pos, all.clone()),
+                (*pos, all),
+                "{}",
+                describe()
+            );
+        }
+        for (copy, changes) in per_copy.iter().enumerate() {
+            let mut edits: Vec<(usize, usize, Vec<u8>)> = changes
+                .iter()
+                .map(|(pos, r, a, _)| {
+                    let site = Site {
+                        seq: 0,
+                        pos: *pos,
+                        reference: r.clone(),
+                        alternate: a.clone(),
+                        frequencies: Vec::new(),
+                    };
+                    let (start, end, new) = site.edit();
+                    (start, end, new.to_vec())
+                })
+                .collect();
+            edits.sort_by_key(|(start, end, _)| (*start, *end));
+            let mut expected = Vec::new();
+            let mut cursor = 0;
+            for (start, end, new) in &edits {
+                expected.extend_from_slice(&bases[cursor..*start]);
+                expected.extend_from_slice(new);
+                cursor = *end;
+            }
+            expected.extend_from_slice(&bases[cursor..]);
+            let mut rebuilt = Vec::new();
+            let mut cursor = 0;
+            for (pos, reference_allele, alternates, genotypes) in &parsed {
+                rebuilt.extend_from_slice(&bases[cursor..*pos]);
+                let gt: usize = genotypes[copy / 2]
+                    .split('|')
+                    .nth(copy % 2)
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                match gt {
+                    0 => rebuilt.extend_from_slice(reference_allele),
+                    g => rebuilt.extend_from_slice(&alternates[g - 1]),
+                }
+                cursor = pos + reference_allele.len();
+            }
+            rebuilt.extend_from_slice(&bases[cursor..]);
+            assert_eq!(rebuilt, expected, "copy {copy}; {}", describe());
+        }
+    }
+
+    /// La búsqueda corta, para la integración continua: 20 000 casos. Exige
+    /// que genere de verdad lo que busca (contado dentro de la búsqueda):
+    /// cambios sin normalizar, copias con dos o más en loci distintos y casos
+    /// en que el escritor sin retención se detenía.
+    #[test]
+    fn the_writer_holds_unnormalized_supplied_changes_in_a_search() {
+        let mut stats = SearchStats::default();
+        for case in 0..20_000 {
+            search_case(case, &mut stats);
+        }
+        println!("{stats:?}");
+        // Medido el 14/11/2026: 9994 aceptados, 25 219 cambios sin
+        // normalizar, 6072 copias con dos o más en loci distintos y 114 casos
+        // que sin retención se detenían.
+        assert!(stats.accepted >= 8000, "{stats:?}");
+        assert!(stats.unnormalized >= 20_000, "{stats:?}");
+        assert!(stats.split_copies >= 5000, "{stats:?}");
+        assert!(stats.needed_hold >= 80, "{stats:?}");
+    }
+
+    /// La pasada larga, fuera de la integración continua:
+    /// `GPS_WRITER_SEARCH_CASES=1000000 cargo test --release --lib
+    /// long_writer_search -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "pasada larga; se ejecuta a mano"]
+    fn long_writer_search() {
+        let cases: u64 = std::env::var("GPS_WRITER_SEARCH_CASES")
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(100_000);
+        let mut stats = SearchStats::default();
+        for case in 0..cases {
+            search_case(case, &mut stats);
+        }
+        println!("{stats:?}");
+        assert!(stats.needed_hold > 0, "{stats:?}");
+    }
+
+    /// **Búsqueda adversarial del escritor con microsatélites** (caso límite
+    /// 114; hallazgo de la revisión de la entrega 9). Como
+    /// [`search_case`], con tractos de microsatélite en las tiradas de la
+    /// referencia (homopolímeros de 4 bases o más y dinucleótidos de 3
+    /// unidades o más, algunos pegados) que llevan alelos de más o menos
+    /// unidades por copia, junto a cambios de la forma 2 (desplazados, con
+    /// contexto) y de la forma 3 (normalizados, que [`build_fixed`] reescribe
+    /// sobre el tramo del locus compuesto). Como en el programa, un tracto
+    /// que toca el cambio de algún sitio se retira (aquí no se absorbe). Los
+    /// registros de microsatélite no se normalizan y, fundidos con un sitio,
+    /// empiezan donde empieza su grupo en bruto: es lo que hacía pisar un
+    /// registro ya escrito. Cada caso: ningún error, los registros no se
+    /// pisan, los que no llevan microsatélite están normalizados y aplicar
+    /// los `GT` reproduce cada copia.
+    ///
+    /// [`build_fixed`]: crate::supplied::build_fixed
+    #[derive(Debug, Default)]
+    struct RepeatSearchStats {
+        cases: u64,
+        accepted: u64,
+        /// Casos aceptados con algún microsatélite que lleva alguna copia.
+        with_repeats: u64,
+        /// Registros con un microsatélite y algo más (otro microsatélite o un
+        /// sitio): los que empiezan en el inicio en bruto de su grupo.
+        fused_repeat_records: u64,
+        /// De ellos, los que empiezan antes del ancla de su primer tracto.
+        fused_left_of_anchor: u64,
+        /// Casos en que el escritor sin el alcance de los pendientes se
+        /// detiene con «defecto interno»: los que el arreglo corrige.
+        needed_reach: u64,
+    }
+
+    /// Los tractos de `bases`: tiradas de una base de 4 o más y de dos bases
+    /// de 3 unidades o más, que no se solapan (pueden ir pegadas) y empiezan
+    /// en la base 1 o después (tienen ancla); cada una se queda con
+    /// probabilidad 3/4.
+    fn search_tracts(
+        rng: &mut impl crate::rng::WordSource,
+        bases: &[u8],
+    ) -> Vec<crate::detection::Tract> {
+        let mut tracts = Vec::new();
+        let mut at = 1;
+        while at < bases.len() {
+            let mut run = 1;
+            while at + run < bases.len() && bases[at + run] == bases[at] {
+                run += 1;
+            }
+            let mut pair = 0;
+            if at + 1 < bases.len() && bases[at + 1] != bases[at] {
+                pair = 2;
+                while at + pair < bases.len() && bases[at + pair] == bases[at + pair - 2] {
+                    pair += 1;
+                }
+                pair -= pair % 2;
+            }
+            let (length, motif) = if run >= 4 {
+                (run, vec![bases[at]])
+            } else if pair >= 6 {
+                (pair, bases[at..at + 2].to_vec())
+            } else {
+                at += 1;
+                continue;
+            };
+            if uniform_below(rng, 4) > 0 {
+                tracts.push(crate::detection::Tract {
+                    seq: 0,
+                    start: at,
+                    end: at + length,
+                    motif,
+                });
+            }
+            // El siguiente puede empezar justo detrás: pegados, con su ancla
+            // en la última base de este.
+            at += length;
+        }
+        tracts
+    }
+
+    /// Si el cambio de `site` toca `tract` (la regla de los microsatélites:
+    /// una inserción en sus bordes o dentro, o un cambio que comparte una de
+    /// sus bases).
+    fn touches(site: &Site, tract: &crate::detection::Tract) -> bool {
+        let (start, end, _) = site.edit();
+        if start == end {
+            (tract.start..=tract.end).contains(&start)
+        } else {
+            start < tract.end && end > tract.start
+        }
+    }
+
+    /// Un cambio pegado al final de un tracto de `tracts`, donde se funde con
+    /// su microsatélite: un SNP en la base siguiente o la de después, con
+    /// `shift` (forma 2) y una a tres bases de contexto delante que entran en
+    /// el tracto (como `24 TCT>TCC`); o una deleción anclada en la última
+    /// base del tracto, normalizada (como `7 TC>T`).
+    fn near_tract_change(
+        rng: &mut impl crate::rng::WordSource,
+        bases: &[u8],
+        tracts: &[crate::detection::Tract],
+        shift: bool,
+    ) -> Option<Change> {
+        let tract = &tracts[uniform_below(rng, tracts.len() as u64) as usize];
+        let n = bases.len();
+        if uniform_below(rng, 2) == 0 {
+            let p = tract.end + uniform_below(rng, 2) as usize;
+            if p >= n {
+                return None;
+            }
+            let alt = b"ACGT"[uniform_below(rng, 4) as usize];
+            if alt == bases[p] {
+                return None;
+            }
+            let pad = if shift {
+                (1 + uniform_below(rng, 3) as usize).min(p)
+            } else {
+                0
+            };
+            let mut alternate = bases[p - pad..p].to_vec();
+            alternate.push(alt);
+            Some((p - pad, bases[p - pad..=p].to_vec(), alternate, pad > 0))
+        } else {
+            let a = tract.end - 1;
+            let k = 1 + uniform_below(rng, 3) as usize;
+            (a + k < n && bases[a] != bases[a + k])
+                .then(|| (a, bases[a..=a + k].to_vec(), vec![bases[a]], false))
+        }
+    }
+
+    fn search_repeat_case(case: u64, stats: &mut RepeatSearchStats) {
+        use crate::matrix::Draw;
+        use crate::microsatellite::Microsatellite;
+        use crate::supplied::{FixedAllele, Origin, build_fixed};
+        stats.cases += 1;
+        let seed = RootSeed::from_bytes([114; 32]);
+        let mut rng = seed.stream("writer-repeat-search", &[&case.to_string()]);
+        let bases = search_reference(&mut rng);
+        let reference = reference_of(&bases);
+        let tracts = search_tracts(&mut rng, &bases);
+        let individuals = 2 + uniform_below(&mut rng, 2) as usize;
+        let copies = individuals * 2;
+        let names: Vec<String> = (0..individuals).map(|i| format!("S{i}")).collect();
+        let mut alleles = Vec::new();
+        let mut per_copy: Vec<Vec<Change>> = vec![Vec::new(); copies];
+        for (copy, changes) in per_copy.iter_mut().enumerate() {
+            let (shift, count) = match uniform_below(&mut rng, 3) {
+                0 => (true, 1 + uniform_below(&mut rng, 3)),
+                1 => (false, 1 + uniform_below(&mut rng, 3)),
+                _ => (false, 0),
+            };
+            for _ in 0..count {
+                if !tracts.is_empty() && uniform_below(&mut rng, 2) == 0 {
+                    if let Some(change) = near_tract_change(&mut rng, &bases, &tracts, shift) {
+                        alleles.push(FixedAllele {
+                            site: Site {
+                                seq: 0,
+                                pos: change.0,
+                                reference: change.1.clone(),
+                                alternate: change.2.clone(),
+                                frequencies: Vec::new(),
+                            },
+                            carriers: vec![copy as u32],
+                            origin: Origin {
+                                source: usize::from(!shift),
+                                line: alleles.len() + 1,
+                            },
+                        });
+                        changes.push(change);
+                    }
+                    continue;
+                }
+                let Some((change, normal)) = search_change(&mut rng, &bases, shift) else {
+                    continue;
+                };
+                let companion = if shift && change.3 && uniform_below(&mut rng, 2) == 0 {
+                    boundary_snp(&mut rng, &bases, normal)
+                } else {
+                    None
+                };
+                for change in std::iter::once(change).chain(companion) {
+                    alleles.push(FixedAllele {
+                        site: Site {
+                            seq: 0,
+                            pos: change.0,
+                            reference: change.1.clone(),
+                            alternate: change.2.clone(),
+                            frequencies: Vec::new(),
+                        },
+                        carriers: vec![copy as u32],
+                        origin: Origin {
+                            source: usize::from(!shift),
+                            line: alleles.len() + 1,
+                        },
+                    });
+                    changes.push(change);
+                }
+            }
+        }
+        let sources = ["forma 2".to_owned(), "forma 3".to_owned()];
+        let Ok((matrix, _)) = build_fixed(alleles.clone(), &reference, &names, 2, &sources) else {
+            return;
+        };
+        stats.accepted += 1;
+        // Lo que toca un sitio de la matriz se retira, como en el programa.
+        let tracts: Vec<crate::detection::Tract> = tracts
+            .into_iter()
+            .filter(|tract| !matrix.sites.iter().any(|site| touches(site, tract)))
+            .collect();
+        let repeats: Vec<Microsatellite> = tracts
+            .iter()
+            .map(|tract| {
+                let units = tract.len() / tract.motif.len();
+                let mut alleles = vec![bases[tract.start..tract.end].to_vec()];
+                for delta in [-2_i64, -1, 1, 2] {
+                    let n = units as i64 + delta;
+                    if n >= 1 {
+                        alleles.push(tract.motif.repeat(n as usize));
+                    }
+                }
+                Microsatellite {
+                    tract: tract.clone(),
+                    id: String::new(),
+                    alleles,
+                    draw: Draw::Fixed(Vec::new()),
+                }
+            })
+            .collect();
+        let columns: Vec<Vec<u8>> = repeats
+            .iter()
+            .map(|repeat| {
+                (0..copies)
+                    .map(|_| {
+                        if uniform_below(&mut rng, 2) == 0 {
+                            0
+                        } else {
+                            uniform_below(&mut rng, repeat.alleles.len() as u64) as u8
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        if columns.iter().flatten().any(|allele| *allele > 0) {
+            stats.with_repeats += 1;
+        }
+        let held: Vec<Option<usize>> = vec![alleles.iter().map(|allele| allele.site.pos).max()];
+        // El orden de `run.rs`: por inicio de registro, el locus antes que el
+        // microsatélite.
+        let mut items: Vec<((usize, u8), usize)> = matrix
+            .loci
+            .iter()
+            .enumerate()
+            .map(|(index, locus)| ((matrix.sites[locus.first].pos, 0), index))
+            .chain(
+                repeats
+                    .iter()
+                    .enumerate()
+                    .map(|(index, repeat)| ((repeat.record_start(), 1), index)),
+            )
+            .collect();
+        items.sort_unstable();
+        let describe = || {
+            format!(
+                "case {case}: {} {per_copy:?} tracts {:?} columns {columns:?}",
+                String::from_utf8_lossy(&bases),
+                tracts.iter().map(|t| (t.start, t.end)).collect::<Vec<_>>()
+            )
+        };
+        let write = |without_reach: bool| -> Result<String, String> {
+            let mut writer = TruthWriter::new(Vec::new(), &matrix, &repeats, &reference, &names, 2)
+                .expect("header");
+            writer.without_reach = without_reach;
+            writer.hold_unnormalized(&held);
+            for ((_, kind), index) in &items {
+                if *kind == 0 {
+                    let Draw::Fixed(row) = &matrix.loci[*index].draw else {
+                        unreachable!("only fixed loci");
+                    };
+                    writer.push_locus(*index, row)?;
+                } else {
+                    writer.push_repeat(*index, &columns[*index])?;
+                }
+            }
+            let (out, _) = writer.finish()?;
+            Ok(String::from_utf8(out).expect("UTF-8"))
+        };
+        let text = write(false).unwrap_or_else(|error| panic!("{error}; {}", describe()));
+        match write(true) {
+            Ok(unreached) => assert_eq!(unreached, text, "the reach changed bytes; {}", describe()),
+            Err(error) if error.starts_with("defecto interno") => stats.needed_reach += 1,
+            Err(error) => panic!("{error}; {}", describe()),
+        }
+        let parsed: Vec<(ParsedDiploid, bool)> = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|line| {
+                let f: Vec<&str> = line.split('\t').collect();
+                (
+                    (
+                        f[1].parse::<usize>().unwrap() - 1,
+                        f[3].as_bytes().to_vec(),
+                        f[4].split(',').map(|a| a.as_bytes().to_vec()).collect(),
+                        f[9..].iter().map(|g| (*g).to_owned()).collect(),
+                    ),
+                    f[7].starts_with("RN="),
+                )
+            })
+            .collect();
+        for pair in parsed.windows(2) {
+            assert!(
+                pair[0].0.0 + pair[0].0.1.len() <= pair[1].0.0,
+                "overlap; {}",
+                describe()
+            );
+        }
+        for ((pos, reference_allele, alternates, _), repeat) in &parsed {
+            if *repeat {
+                let alone = tracts
+                    .iter()
+                    .any(|t| t.start == pos + 1 && t.end == pos + reference_allele.len());
+                if !alone {
+                    stats.fused_repeat_records += 1;
+                    if !tracts.iter().any(|t| t.start == pos + 1) {
+                        stats.fused_left_of_anchor += 1;
+                    }
+                }
+                continue;
+            }
+            let mut all = vec![reference_allele.clone()];
+            all.extend(alternates.iter().cloned());
+            assert_eq!(
+                normalize(&bases, *pos, all.clone()),
+                (*pos, all),
+                "{}",
+                describe()
+            );
+        }
+        for copy in 0..copies {
+            // El haplotipo de la copia: los sitios de la matriz que lleva (su
+            // alelo combinado en cada locus, como lo construye el programa)
+            // y el alelo de cada microsatélite.
+            let mut edits: Vec<(usize, usize, Vec<u8>)> = matrix
+                .loci
+                .iter()
+                .filter_map(|locus| {
+                    let Draw::Fixed(row) = &locus.draw else {
+                        unreachable!("only fixed loci");
+                    };
+                    (row[copy] > 0).then(|| {
+                        let (start, end, new) =
+                            matrix.sites[locus.first + usize::from(row[copy]) - 1].edit();
+                        (start, end, new.to_vec())
+                    })
+                })
+                .collect();
+            for (repeat, column) in repeats.iter().zip(&columns) {
+                if column[copy] > 0 {
+                    edits.push((
+                        repeat.tract.start,
+                        repeat.tract.end,
+                        repeat.alleles[usize::from(column[copy])].clone(),
+                    ));
+                }
+            }
+            edits.sort_by_key(|(start, end, _)| (*start, *end));
+            let mut expected = Vec::new();
+            let mut cursor = 0;
+            for (start, end, new) in &edits {
+                expected.extend_from_slice(&bases[cursor..*start]);
+                expected.extend_from_slice(new);
+                cursor = *end;
+            }
+            expected.extend_from_slice(&bases[cursor..]);
+            let mut rebuilt = Vec::new();
+            let mut cursor = 0;
+            for ((pos, reference_allele, alternates, genotypes), _) in &parsed {
+                rebuilt.extend_from_slice(&bases[cursor..*pos]);
+                let gt: usize = genotypes[copy / 2]
+                    .split('|')
+                    .nth(copy % 2)
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                match gt {
+                    0 => rebuilt.extend_from_slice(reference_allele),
+                    g => rebuilt.extend_from_slice(&alternates[g - 1]),
+                }
+                cursor = pos + reference_allele.len();
+            }
+            rebuilt.extend_from_slice(&bases[cursor..]);
+            assert_eq!(rebuilt, expected, "copy {copy}; {}", describe());
+        }
+    }
+
+    /// La búsqueda corta con microsatélites, para la integración continua:
+    /// 20 000 casos. Exige que genere lo que busca, contado dentro: casos con
+    /// microsatélites, registros de microsatélite fundidos, los que empiezan
+    /// antes del ancla de su tracto y los casos que sin el alcance de los
+    /// pendientes se detenían (con él, los demás dan los mismos bytes).
+    #[test]
+    fn the_writer_never_overwrites_a_record_when_a_repeat_fuses_a_site() {
+        let mut stats = RepeatSearchStats::default();
+        for case in 0..20_000 {
+            search_repeat_case(case, &mut stats);
+        }
+        println!("{stats:?}");
+        // Medido el 14/11/2026, con la forma 3 retenida como la 2: 12 932
+        // aceptados, 8790 con microsatélites, 4658 registros de microsatélite
+        // fundidos (406 antes de su ancla) y 22 casos que sin el alcance de
+        // los pendientes se detenían.
+        assert!(stats.accepted >= 11_000, "{stats:?}");
+        assert!(stats.with_repeats >= 7500, "{stats:?}");
+        assert!(stats.fused_repeat_records >= 4000, "{stats:?}");
+        assert!(stats.fused_left_of_anchor >= 300, "{stats:?}");
+        assert!(stats.needed_reach >= 15, "{stats:?}");
+    }
+
+    /// La pasada larga con microsatélites, fuera de la integración continua:
+    /// `GPS_WRITER_SEARCH_CASES=1000000 cargo test --release --lib
+    /// long_writer_repeat_search -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "pasada larga; se ejecuta a mano"]
+    fn long_writer_repeat_search() {
+        let cases: u64 = std::env::var("GPS_WRITER_SEARCH_CASES")
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(100_000);
+        let mut stats = RepeatSearchStats::default();
+        for case in 0..cases {
+            search_repeat_case(case, &mut stats);
+        }
+        println!("{stats:?}");
+        assert!(stats.needed_reach > 0, "{stats:?}");
     }
 }

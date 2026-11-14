@@ -3,44 +3,46 @@
 Asuntos decididos como aplazados por el responsable. Las decisiones vigentes
 están en `design/especificaciones-funcion-1-0.1.md`.
 
-## Deuda publicada de la función 1
-
-- **Recuentos de `scenario.json` con cambios que se anulan en registros
-  distintos** (entrega 4). Con la forma 2 sin normalizar, una inserción y una
-  deleción de una copia en loci distintos que juntas dan la referencia (por
-  ejemplo `11 A>ATG` y `13 GTG>G`) dejan la verdad bien (`0|0`), pero
-  `net_null_copies` no cuenta esa copia y `alternate_alleles_per_copy` le
-  cuenta dos alelos. Arreglarlo exige contar sobre los registros escritos y no
-  sobre los loci, lo que cambia el recuento en todos los escenarios y las
-  huellas congeladas de las pruebas de identidad de las entregas 6b, 7, 7b y
-  7c. Anotado el 9 de noviembre de 2026. **Se publica como limitación en la
-  guía de uso y no se corrige en la función 1** (responsable, 13/11/2026,
-  planteamiento de la entrega 8, E8-8).
-
 ## Deuda menor anotada en la revisión de cierre
 
 Hallazgos menores de la revisión de cierre (13/11/2026) que no se
 corrigieron; ninguno escribe nada falso. Reunidos aquí por el responsable el
-14 de noviembre de 2026.
+14 de noviembre de 2026. Los demás se corrigieron en la entrega 9.
 
-- **Nombres de lectura de más de 254 caracteres** (hallazgo B-6). Con
-  identificadores de individuo o de secuencia muy largos, el nombre de
-  lectura pasa del límite de SAM y `samtools` lo rechaza. La guía lo avisa
-  (sección 5.3), pero `gps` no da un error previo: acotarlo exactamente
-  exige conocer antes de simular las cifras de posición y de número de
-  pareja, que crecen con los estructurales. La parte segura sería rechazar
-  cuando los identificadores, por sí solos, ya superan el límite.
-- **`coverage` y `--threads` sin tope.** No reservan memoria en proporción a
-  su valor; solo cuestan tiempo y disco.
 - **La puerta de rendimiento de la integración continua es muy holgada**
   (observación C-15): R0 gasta unos 5 s de CPU de un umbral de 20 y 6 MB de
-  100; R2, unos 2 s de 120. Caza una regresión grosera, no una del 50 %.
-- **Un supuesto del escritor de la verdad sin demostración formal**
-  (corrección de la revisión de cierre, área de estructurales y VCF): que un
-  registro fundido nunca llega más a la izquierda que el sitio más alineado
-  de sus partes. Una búsqueda al azar de 200 000 matrices no encontró
-  contraejemplo. Si fallara, `gps` se detiene con «defecto interno» sin
-  escribir nada falso.
+  100; R2, unos 2 s de 120. Caza una regresión grosera, no una del 50 %. Se
+  queda así: la compensa la comparación de las filas del banco en cada
+  entrega, con tolerancia del 20 % (`CLAUDE.md`, sección 4; responsable,
+  14/11/2026).
+
+## Deuda menor de la entrega 9
+
+Anotada por el agente raíz al cerrar la entrega 9 (14/11/2026). Ninguna
+escribe nada falso.
+
+- **La huella de la verdad ya no cubre la compresión.** Para neutralizar la
+  versión, las pruebas de identidad toman la huella de la verdad
+  descomprimida. Un cambio involuntario en cómo se comprime `truth.vcf.gz`
+  no lo caza ninguna huella; sí lo cazan la puerta externa (`bcftools` y
+  `tabix` leen el fichero) y la reproducibilidad byte a byte.
+- **La búsqueda adversarial corta repite el cálculo de la retención.** La
+  búsqueda que corre con las pruebas calcula por su cuenta hasta dónde se
+  retiene la escritura, igual que `src/run.rs`. Si uno cambia y el otro no,
+  la búsqueda deja de probar lo que hace el programa.
+- **Protecciones que ninguna prueba ejercita.** Dos, dichas en sus
+  comentarios: el tope por el inicio en bruto del locus que llega, en el
+  escritor de la verdad, y la cuenta como suministrada de un microsatélite
+  que tomó sus alelos de lo suministrado sin ningún sitio suministrado en
+  el registro. Quitar cualquiera de las dos no hace fallar nada.
+- **Copia nula solo con variantes generadas o privadas.** Si una copia
+  quedara como la referencia en un registro sin microsatélite y sin nada
+  suministrado, se le restarían sus loci de `alternate_alleles_per_copy`,
+  pero no se contaría en ningún campo de `scenario.json`. Ninguna búsqueda
+  lo ha encontrado.
+- **La prueba de la cota del nombre de lectura no llega al borde.** El
+  nombre más largo que escribe mide 252 caracteres frente a una cota de
+  254.
 
 ## Después de la función 1
 
@@ -57,13 +59,16 @@ función 1 por publicable.
   lectura de genotipos suministrados rechaza el alelo `*` y los alelos
   simbólicos.
 - **Lista explícita de tramos de homocigosis** (F1-IND-06).
-- **Un campo que marque la orientación de una duplicación simbólica**
-  (F1-EST-08): hoy solo la recoge el FASTA de haplotipos.
 - **Translocaciones** (F1-EST-07; especificación, sección 14).
+- **`SVTYPE` y `END`, obsoletos en VCF 4.5.** La verdad los escribe en los
+  estructurales; el estándar los declara obsoletos. No impide nada hoy.
+  Anotado el 14 de noviembre de 2026 al comprobar `INVDUP` contra el
+  estándar.
 - **Publicar el tartamudeo lectura a lectura** (F1-LEC-02, punto 10; opción
   (c) del hallazgo C-3 de la revisión de cierre): un campo más en el nombre
   de lectura o un TSV por individuo con la pareja, el locus y los pasos, para
   saber qué lecturas tartamudean también en un escenario con errores. Hoy
   hay que repetirlo con `errors = false` (vale con las calidades variables)
   o alinear cada lectura con su haplotipo. Aplazado por el responsable el
-  13 de noviembre de 2026.
+  13 de noviembre de 2026. Planificado para la entrega 10 (planteamiento de
+  los pendientes, PP-11).

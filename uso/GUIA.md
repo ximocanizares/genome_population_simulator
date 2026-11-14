@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.3.0`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.3.1`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -67,11 +67,17 @@ salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 3. Lee `salida/scenario.json`: comprueba que lo realizado es lo pedido y
    busca ahí las cifras (sección 5.4).
 
-Opciones: `--threads N` (por omisión, todos los núcleos), `--seed <64 hex>`
-(manda sobre la del TOML), `--no-reads` (ignora `[reads]`) y `--config-base
-<dir>` (desde dónde se resuelven las rutas del TOML; por omisión, su
-directorio). Misma configuración, semilla y versión dan los mismos bytes con
-cualquier número de hilos.
+Opciones: `--threads N` (por omisión, todos los núcleos; de 1 a 1024),
+`--seed <64 hex>` (manda sobre la del TOML), `--no-reads` (ignora `[reads]`)
+y `--config-base <dir>` (desde dónde se resuelven las rutas del TOML; por
+omisión, su directorio). Misma configuración, semilla y versión dan los
+mismos bytes con cualquier número de hilos.
+
+**Los mismos individuos con otra secuenciación:** repite la configuración y
+la semilla cambiando solo `[reads]` (cobertura, longitud, errores,
+calidades, PCR, quimeras, salto, contaminación). La referencia, la verdad y
+los haplotipos salen idénticos byte a byte; solo cambian las lecturas y
+`scenario.json`.
 
 Mientras trabaja, `gps run` escribe en un temporal junto a la salida,
 `salida.<marca>.gps-partial`, y solo al terminar lo renombra a `salida`. Dos
@@ -96,7 +102,8 @@ gps batch REPO/uso/lote/plantilla.toml REPO/uso/lote/tabla.tsv --output lote \
   `lote/batch.tsv`. La semilla de cada uno sale de `--seed` (obligatoria) y
   de su `scenario_id`; la `seed` de la plantilla no cuenta (el lote lo avisa).
 - `--jobs N`: escenarios a la vez (por omisión, los núcleos); `--threads`:
-  hilos de cada uno (por omisión, 1); `--no-reads`: sin lecturas.
+  hilos de cada uno (por omisión, 1); los dos, de 1 a 1024; `--no-reads`:
+  sin lecturas.
 - Antes de lanzar nada, rellena y valida **todas** las filas.
 - Los avisos de cada escenario (los de tamaño grande, por ejemplo) salen
   por el `stderr` del lote con su id, `gps: aviso en el escenario <id>: …`,
@@ -158,7 +165,7 @@ directorio del TOML; las posiciones van en base 1.
 | `[snvs]` | SNV compartidos: generados (`snps`, `snp_mean` o `snp_density`; ídem `indels`; perfil; `[[snvs.regions]]`) y suministrados (`tsv`, `vcf`, `genotypes`, `changes`). `snp_density` e `indel_density` van **por base elegible**, no por base de la referencia: A, C, G o T, con peso positivo según las regiones y fuera de lo suministrado; para un *indel*, además, ni la última base de la secuencia ni un microsatélite ni la base anterior a uno |
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding`, `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
 | `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20) |
-| `[reads]` | Lecturas: `coverage` (obligatoria), longitud, inserto, `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
+| `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto, `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
 | `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR |
 | `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`) |
 | `[reads.chimeras]`, `[reads.index_hopping]`, `[reads.contamination]` | Quimeras; salto de índice (dos individuos o más); contaminación (dos o más por población) |
@@ -238,7 +245,13 @@ se escribe.
   `<DUP:TANDEM>`, `<INV>`) con `END`. La duplicación en tándem explícita es
   una inserción tras el anclaje; la inversión explícita no lleva anclaje
   (`POS` es la primera base invertida); la duplicación dispersa es
-  `SVTYPE=INS` con `ORIGIN=contig:inicio-fin`, la región copiada.
+  `SVTYPE=INS` con `ORIGIN=contig:inicio-fin`, la región copiada. Una
+  duplicación **simbólica** (en tándem o dispersa) cuya copia añadida va
+  invertida y complementada lleva además la marca `INVDUP` (sin valor), que
+  la cabecera declara solo si hay alguna; VCF 4.5 no tiene un campo
+  estándar para esto. En las explícitas, la orientación se ve en la
+  secuencia. Dos duplicaciones simbólicas que solo difieren en la
+  orientación van en registros distintos.
 - **Varios registros en una posición**, solo con estructurales: primero el
   de las variantes pequeñas, después los estructurales.
 - **Alelo `*`:** lo lleva la copia cuya deleción (estructural o pequeña)
@@ -312,8 +325,12 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
   `--READ_NAME_REGEX null` no lo intenta y no avisa.
 - **Longitud del nombre:** lleva el identificador del individuo y el de la
   secuencia (dos veces en una quimera). SAM y BAM no admiten nombres de más
-  de 254 caracteres: con identificadores muy largos, `samtools` no podrá
-  escribir el BAM. `gps` no lo comprueba; mantén cortos los identificadores.
+  de 254 caracteres, y `gps` no los escribe: antes de las lecturas de cada
+  individuo calcula el nombre más largo que puede tener (con sus
+  identificadores, la longitud de sus haplotipos y su número de parejas) y,
+  si pasa de 254, falla con un error que nombra al individuo, sin dejar
+  salida. Lo verás solo con identificadores de muchas decenas de
+  caracteres: acórtalos.
 
 ### 5.4. `scenario.json`
 
@@ -350,6 +367,20 @@ contaminación); y que en `individuals[i]`
 están, entre otros, `alternate_alleles_per_copy`, `pcr_duplicates`,
 `stutter_events`, la F usada (`inbreeding`) y los tramos de homocigosis
 (`roh.runs`, con secuencia, inicio y fin).
+
+`alternate_alleles_per_copy` cuenta, por copia, **loci** con un alelo
+distinto de la referencia (sitios de la matriz, también los suministrados y
+las privadas, y microsatélites), no registros del VCF ni estructurales: un
+microsatélite y un SNP en su ancla, de la misma copia, salen en un registro
+y cuentan 2. Una copia que en un registro queda como la referencia aunque
+lleve cambios en él no lleva alelo ahí: esos loci no se le cuentan, y la
+copia cuenta una vez como **nula**. Va a `counts.supplied.net_null_copies`
+si interviene algo suministrado (por ejemplo, una inserción y una deleción
+escritas sin normalizar en dos registros de la forma `genotypes`, o que se
+anulan dentro de un microsatélite que las absorbe); si no, a
+`counts.microsatellites.net_null_copies`, cuando un alelo de microsatélite y
+una variante generada o privada pegada a su tracto juntos dan la referencia
+(raro: uno de cada 15 000 escenarios pequeños y densos).
 
 Con contaminación, también `read_bases`, `sequencing_errors`,
 `pcr_duplicates`, `stutter_events`, `clonal_net_steps_written` y
@@ -434,6 +465,20 @@ una medida a 3×). La memoria apenas crece: de 33 a 213 MB con 10 Mb, y
 individuos, `gps run` avisa en `stderr` y simula igual (ver la sección 8);
 los topes que dan error son 10⁸ bases y 100 000 individuos.
 
+**La cobertura no tiene tope**, pero si las bases de lectura estimadas
+(cobertura × longitud de la referencia × individuos) pasan de 3·10¹⁰, diez
+veces R1 (unos 22 GB de lecturas), `gps run` avisa en `stderr` y simula
+igual, sin cambiar la salida; exactamente en el umbral no avisa. Sirve para
+cazar una errata como `coverage = 3000` por `30`. Sin lecturas no hay
+aviso.
+
+**Memoria con salto de índice o contaminación.** Cada pareja que sale de
+su fichero deja 24 bytes en memoria (y la pareja, sin comprimir, en un
+temporal de la salida) hasta el paso final, así que la memoria crece con la
+cobertura y con la tasa: con 20 individuos a 300× sobre 100 kb, 8 hilos y
+contaminación total (`min = max = 1`), 73 MB frente a 12 sin
+contaminación; a 3000×, unos 600 MB (extrapolado).
+
 Todas las cifras de tiempo son con la máquina libre. Con los núcleos
 ocupados (un lote con `--jobs` igual a los núcleos, otros trabajos a la vez
 o un portátil que baja de frecuencia) el mismo escenario gasta de 1,5 a 3
@@ -478,14 +523,13 @@ Población y verdad:
 - Un estructural anula las variantes pequeñas de su copia que toca
   (`small_alleles_cancelled`); dentro de una inversión, el microsatélite de
   esa copia queda con el alelo de referencia.
-- La divergencia y la orientación de una duplicación **simbólica** no están
-  en el VCF, solo en el FASTA de haplotipos (`counts.structural` las cuenta).
-- Con genotipos suministrados sin normalizar, una inserción y una deleción de
-  una copia que juntas dan la referencia dejan la verdad bien, pero
-  `net_null_copies` no cuenta esa copia y `alternate_alleles_per_copy` le
-  cuenta dos alelos.
-- Releer como `genotypes` una verdad propia: los alelos simbólicos y el `*`
-  se rechazan, y un estructural explícito se aplica como una variante más
+- La divergencia de una duplicación **simbólica** no está en el VCF, solo en
+  el FASTA de haplotipos (`counts.structural` la cuenta); su orientación,
+  sí (`INVDUP`, sección 5.1).
+- Releer como `genotypes` una verdad propia (para los mismos individuos con
+  otra secuenciación no hace falta: ver la sección 3.1): los alelos
+  simbólicos y el `*` se rechazan, y un estructural explícito se aplica como
+  una variante más
   (sale sin `SVTYPE`). Los haplotipos salen siempre idénticos; lo que puede
   cambiar es la forma de los registros. Un microsatélite fundido con otro
   sitio que cambia su ancla (un SNP en el ancla, o una deleción que la
@@ -515,7 +559,7 @@ Lecturas:
 
 ## 8. Errores frecuentes
 
-Comprobados con `gps` 0.3.0. Un error de argumentos sale con código 2 y la
+Comprobados con `gps` 0.3.1. Un error de argumentos sale con código 2 y la
 ayuda; uno de configuración o de ejecución, con código 1 y `gps: error: …`.
 Un `gps run` que falla no deja directorio de salida, ni su temporal, ni los
 directorios padres que creó para ella (si siguen vacíos).
@@ -525,7 +569,9 @@ directorios padres que creó para ella (si siguen vacíos).
 | `la salida salida ya existe; no se sobrescribe` | Otro `--output`, o bórralo si es tuyo |
 | `la salida salida apareció mientras se trabajaba (¿otro gps run con la misma --output?)` | Otro proceso creó la salida antes de que este terminara; este se descarta y no deja nada. Usa una salida por ejecución |
 | `las secuencias simuladas suman más de 100000000 bases`; `size no puede pasar de 100000`; `el escenario no puede tener más de 100000 individuos` | Topes contra el agotamiento de la memoria, cien veces R1 y R2 (1 Mb y 1000 individuos): baja `length` o `size` |
-| `gps: aviso: la referencia suma … bases, más que el umbral de 10000000 (10 Mb)`; `gps: aviso: el escenario tiene … individuos, más que el umbral de 1000` (en el lote, `gps: aviso en el escenario <id>: …`) | **No es un error**: el escenario se simula igual y la salida no cambia. Avisa de que el tiempo y el disco crecerán en proporción al tamaño (ver la sección 6). Si es lo que quieres, no hay nada que arreglar |
+| `gps: aviso: la referencia suma … bases, más que el umbral de 10000000 (10 Mb)`; `gps: aviso: el escenario tiene … individuos, más que el umbral de 1000`; `gps: aviso: las lecturas sumarán unas … bases (cobertura × longitud de la referencia × individuos), más que el umbral de 30000000000` (en el lote, `gps: aviso en el escenario <id>: …`) | **No es un error**: el escenario se simula igual y la salida no cambia. Avisa de que el tiempo y el disco crecerán en proporción al tamaño (ver la sección 6). Si es lo que quieres, no hay nada que arreglar; el de las lecturas suele ser una errata en `coverage` |
+| `--threads necesita un entero de 1 a 1024: 1025` (o `--jobs`) | Error de argumentos (código 2): como mucho 1024 hilos o trabajos |
+| `el nombre de lectura de «…» puede medir hasta 260 caracteres, más que los 254 que admiten SAM y BAM` | Identificadores de individuo o de secuencia demasiado largos (sección 5.3): acórtalos |
 | `el FASTA tiene bases antes de la primera cabecera (línea 1)` | Si el FASTA está comprimido, descomprímelo: `gps` lo lee sin comprimir |
 | `falta la semilla: escribe seed en la configuración o usa --seed` | Añade una de las dos |
 | `la semilla debe tener exactamente 64 cifras hexadecimales` | 64 cifras `0-9a-f` |

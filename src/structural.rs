@@ -1171,15 +1171,22 @@ pub struct SvRecord {
     /// Solo en la dispersa: la región de origen, `(secuencia, primera,
     /// última)` en base 0 (el campo `ORIGIN`).
     pub origin: Option<(usize, usize, usize)>,
+    /// La marca `INVDUP`: una duplicación **simbólica** (en tándem o
+    /// dispersa) cuya copia añadida va invertida y complementada
+    /// (F1-EST-08, decidido por el responsable el 14/11/2026; caso límite
+    /// 111). Las explícitas ya lo dicen con su secuencia.
+    pub inverted_duplication: bool,
     pub carriers: Vec<u32>,
 }
 
 /// La clave de orden y de fusión de un registro estructural: todo salvo
 /// quién lo lleva. Incluye `SVTYPE` y `SVLEN`, porque dos inserciones
 /// simbólicas en la misma ancla tienen el mismo `ALT` y el mismo `END` aunque
-/// midan distinto (hallazgo de la revisión de la entrega 6), y el origen,
+/// midan distinto (hallazgo de la revisión de la entrega 6), el origen,
 /// porque dos dispersas simbólicas en la misma ancla y de la misma longitud
-/// pueden venir de sitios distintos.
+/// pueden venir de sitios distintos, y la marca `INVDUP`, porque es del
+/// registro: una simbólica invertida y otra que no lo es salen en dos
+/// (decidido por el responsable el 14/11/2026).
 type RecordKey<'a> = (
     usize,
     usize,
@@ -1190,6 +1197,7 @@ type RecordKey<'a> = (
     Option<usize>,
     Option<u8>,
     Option<(usize, usize, usize)>,
+    bool,
 );
 
 impl SvRecord {
@@ -1204,6 +1212,7 @@ impl SvRecord {
             self.end,
             self.copy_number,
             self.origin,
+            self.inverted_duplication,
         )
     }
 
@@ -1687,6 +1696,9 @@ impl Plan {
                         let (seq, start, end) = structural.body();
                         (seq, start, end - 1)
                     }),
+                    inverted_duplication: !explicit
+                        && structural.inverted
+                        && structural.class.is_duplication(),
                     carriers: vec![structural.copy],
                 };
                 if explicit {

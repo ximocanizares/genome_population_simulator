@@ -54,7 +54,7 @@ use crate::microsatellite::{Classified, Microsatellite, RepeatReport, classify};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
 use crate::private::{self, PrivateReport};
-use crate::reads::{ChimeraStats, PairSampler, ReadStats, Template, pair_count};
+use crate::reads::{ChimeraStats, MAX_READ_NAME, PairSampler, ReadStats, Template, pair_count};
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
 use crate::structural::{self, Added, Divergence, DrawReport, Inserted, Plan, Small, Structural};
@@ -234,6 +234,11 @@ fn load_reference(scenario: &Scenario, seed: RootSeed) -> Result<Reference, Stri
     }
 }
 
+/// La matriz, lo generado y lo suministrado para `scenario.json`, y, por
+/// secuencia, el último cambio suministrado por copia, de las formas 2 y 3
+/// ([`TruthWriter::hold_unnormalized`]).
+type LoadedMatrix = (Matrix, Value, Value, Vec<Option<usize>>);
+
 /// La matriz: lo suministrado de cada forma (que no puede chocar entre sí)
 /// y, si se pide, lo generado, que lo evita y rellena el resto (F1-SNV-09).
 /// Devuelve también los recuentos de lo generado y de lo suministrado.
@@ -242,7 +247,7 @@ fn load_matrix(
     reference: &Reference,
     tracts: &[Tract],
     seed: RootSeed,
-) -> Result<(Matrix, Value, Value), String> {
+) -> Result<LoadedMatrix, String> {
     let populations: Vec<String> = scenario.populations.iter().map(|p| p.id.clone()).collect();
     let snvs = &scenario.snvs;
     fn in_file(path: &Path) -> impl Fn(String) -> String + '_ {
@@ -250,6 +255,13 @@ fn load_matrix(
     }
     let mut parts = Vec::new();
     let mut supplied = serde_json::Map::new();
+    // Por secuencia, la posición del último cambio suministrado por copia
+    // (formas 2 y 3): el escritor de la verdad retiene sus registros hasta
+    // pasarlo (F1-SNV-07). La forma 3 viene normalizada, pero los cambios de
+    // una copia que comparten bases se reescriben juntos sobre su tramo y
+    // pueden dar un cambio sin normalizar (decidido por el responsable el
+    // 14/11/2026, caso límite 115).
+    let mut held: Vec<Option<usize>> = vec![None; reference.sequences.len()];
     if let Some(file) = &snvs.frequencies {
         let (path, sites) = match file {
             FrequencyFile::Tsv(tsv) => {
@@ -297,6 +309,10 @@ fn load_matrix(
                 "genotype_samples_ignored_ids".to_owned(),
                 json!(report.ignored_samples),
             );
+            for allele in &read {
+                let last = &mut held[allele.site.seq];
+                *last = Some(last.map_or(allele.site.pos, |pos| pos.max(allele.site.pos)));
+            }
             alleles.extend(read);
         }
         if let Some(path) = &snvs.changes {
@@ -306,6 +322,10 @@ fn load_matrix(
                     .map_err(in_file(path))?;
             sources.push(file_label(path));
             supplied.insert("changes".to_owned(), json!(read.len()));
+            for allele in &read {
+                let last = &mut held[allele.site.seq];
+                *last = Some(last.map_or(allele.site.pos, |pos| pos.max(allele.site.pos)));
+            }
             alleles.extend(read);
         }
         let (fixed, report) =
@@ -383,7 +403,7 @@ fn load_matrix(
     } else {
         Value::Object(supplied)
     };
-    Ok((matrix, generation, supplied))
+    Ok((matrix, generation, supplied, held))
 }
 
 /// El nombre de un fichero suministrado para los mensajes: sin directorio.
@@ -459,6 +479,9 @@ struct Prepared {
     matrix: Matrix,
     generation: Value,
     supplied: Value,
+    /// Por secuencia, el último cambio suministrado por copia, de las formas 2
+    /// y 3 ([`TruthWriter::hold_unnormalized`]).
+    held: Vec<Option<usize>>,
     repeats: Vec<Microsatellite>,
     report: Option<RepeatReport>,
     structural: Option<(Plan, DrawReport)>,
@@ -476,6 +499,32 @@ const WARN_REFERENCE_LENGTH: u64 = 10_000_000;
 /// Por encima de estos individuos, sumadas las poblaciones, `gps run` avisa
 /// y simula igual (decisión del responsable, 13/11/2026; F1-IND-01).
 const WARN_INDIVIDUALS: usize = 1_000;
+/// Por encima de estas bases de lectura estimadas (cobertura × longitud de la
+/// referencia × individuos: diez veces R1), `gps run` avisa y simula igual
+/// (decisión del responsable, 14/11/2026; F1-LEC-01).
+const WARN_READ_BASES: f64 = 3e10;
+
+/// El aviso por volumen de lecturas, si las bases de lectura estimadas pasan
+/// de [`WARN_READ_BASES`]: una errata en la cobertura multiplica el tiempo,
+/// el disco y, con salto de índice o contaminación, la memoria. Sin lecturas
+/// (`coverage` es `None`), ninguno. No cambia ningún byte de la salida.
+fn read_volume_warning(
+    coverage: Option<f64>,
+    reference_length: u64,
+    individuals: usize,
+) -> Option<String> {
+    let estimate = coverage? * reference_length as f64 * individuals as f64;
+    (estimate > WARN_READ_BASES).then(|| {
+        format!(
+            "las lecturas sumarán unas {estimate:.0} bases (cobertura × longitud de la \
+             referencia × individuos), más que el umbral de {WARN_READ_BASES:.0} (diez \
+             veces R1); se simula igual, pero el tiempo y el disco crecen en proporción \
+             (en el umbral, unos 22 GB de lecturas con las calidades por omisión) y, con \
+             salto de índice o contaminación, también la memoria (24 bytes por pareja \
+             que sale)"
+        )
+    })
+}
 
 /// Los avisos de tamaño grande: el tiempo y el disco crecen en proporción a
 /// la longitud y a los individuos. Las cifras son las medidas el 13/11/2026
@@ -514,7 +563,12 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         .iter()
         .map(|sequence| sequence.bases.len() as u64)
         .sum();
-    for warning in size_warnings(length, scenario.individuals().len()) {
+    let individuals = scenario.individuals().len();
+    let coverage = scenario.reads.as_ref().map(|reads| reads.coverage);
+    for warning in size_warnings(length, individuals)
+        .into_iter()
+        .chain(read_volume_warning(coverage, length, individuals))
+    {
         eprintln!("gps: aviso: {warning}");
     }
     let microsatellites = scenario.microsatellites.as_ref();
@@ -528,7 +582,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         microsatellites.map_or_else(Vec::new, |config| detect(&reference, &config.criteria));
     let undetected: Vec<PlantedTract> =
         undetected(&planted, &tracts).into_iter().cloned().collect();
-    let (matrix, generation, supplied) = load_matrix(scenario, &reference, &tracts, seed)?;
+    let (matrix, generation, supplied, held) = load_matrix(scenario, &reference, &tracts, seed)?;
     let (matrix, repeats, report) = match microsatellites {
         None => (matrix, Vec::new(), None),
         Some(config) => {
@@ -617,6 +671,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         matrix,
         generation,
         supplied,
+        held,
         repeats,
         report,
         structural,
@@ -650,6 +705,7 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         repeats: &prepared.repeats,
         reference,
         structural: prepared.structural.as_ref().map(|(plan, _)| plan),
+        held: &prepared.held,
         inbreeding: &prepared.inbreeding,
         runs: &prepared.runs,
     };
@@ -725,6 +781,7 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
     }
 
     let read_pairs: u64 = counts.iter().map(|c| c.reads.pairs).sum();
+    let records = truth.records;
     let document = scenario_document(
         &truth_input,
         &prepared,
@@ -739,7 +796,7 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
     text.push('\n');
     fs::write(&path, text).map_err(io_error("no se puede escribir", &path))?;
     Ok(RunSummary {
-        records: truth.records,
+        records,
         read_pairs,
     })
 }
@@ -784,6 +841,9 @@ struct TruthInput<'a> {
     repeats: &'a [Microsatellite],
     reference: &'a Reference,
     structural: Option<&'a Plan>,
+    /// Por secuencia, el último cambio suministrado por copia, de las formas 2
+    /// y 3 ([`TruthWriter::hold_unnormalized`]).
+    held: &'a [Option<usize>],
     /// La F de cada individuo (F1-IND-06).
     inbreeding: &'a [f64],
     /// Los tramos de homocigosis de cada individuo; vacío sin `[roh]`.
@@ -868,6 +928,7 @@ fn write_truth(
         sv_records,
     )
     .map_err(io_error("no se puede escribir", &path))?;
+    truth.hold_unnormalized(input.held);
     let individuals = scenario.individuals();
     let mut samplers: Vec<TruthSampler<'_>> = individuals
         .iter()
@@ -969,6 +1030,11 @@ fn write_truth(
         }
     }
     let (writer, stats) = truth.finish()?;
+    // Las copias que quedaron como la referencia en un registro final no
+    // llevan alelo en sus loci (F1-VER-07, caso límite 102).
+    for (count, null) in alternate_sites.iter_mut().zip(&stats.null_loci_per_copy) {
+        *count -= null;
+    }
     writer
         .finish()
         .and_then(|mut inner| inner.flush())
@@ -1468,6 +1534,16 @@ fn individual_outputs(
     if let Some(rate) = reads.chimera_rate {
         sampler = sampler.with_chimeras(rate);
     }
+    // SAM y BAM no admiten nombres de lectura de más de 254 caracteres: se
+    // comprueba antes de la primera lectura del individuo (F1-LEC-03).
+    let longest = sampler.longest_name(id, pairs);
+    if longest > MAX_READ_NAME {
+        return Err(format!(
+            "el nombre de lectura de «{id}» puede medir hasta {longest} caracteres, más que \
+             los {MAX_READ_NAME} que admiten SAM y BAM; acorte el identificador del individuo \
+             o los de las secuencias"
+        ));
+    }
     let (r1_path, r2_path) = read_files(dir, id);
     let mut r1 = bgzf_writer(&r1_path, FASTQ_COMPRESSION)?;
     let mut r2 = bgzf_writer(&r2_path, FASTQ_COMPRESSION)?;
@@ -1568,6 +1644,20 @@ fn scenario_document(
             .flat_map(|locus| &matrix.sites[locus.first..locus.last])
     };
     let kinds = |kind: SiteKind| shared_sites().filter(|s| s.kind() == kind).count();
+    // Las copias nulas entre loci, que solo ve el escritor de la verdad, y
+    // las que deja un microsatélite al absorber lo suministrado se suman a
+    // las nulas dentro de un locus (F1-VER-07, casos límite 102 y 116).
+    let mut supplied = prepared.supplied.clone();
+    let absorbed_null = prepared
+        .report
+        .map_or(0, |report| report.absorbed_null_copies);
+    let null = truth.net_null_copies + absorbed_null;
+    if null > 0
+        && let Some(entry) = supplied.get_mut("net_null_copies")
+    {
+        // Solo se cuentan con algo suministrado ([`TruthStats`]).
+        *entry = json!(entry.as_u64().unwrap_or(0) + null);
+    }
     let total_alternates: u64 = counts.iter().flat_map(|c| &c.alternate_sites).sum();
     let copies = (individuals.len() * usize::from(scenario.ploidy)) as f64;
     let read_pairs: u64 = counts.iter().map(|c| c.reads.pairs).sum();
@@ -1598,6 +1688,7 @@ fn scenario_document(
             "slippage_steps_applied": report.applied_steps,
             "slippage_steps_unapplied": report.unapplied_steps,
             "vcf_records": truth.repeat_records,
+            "net_null_copies": truth.microsatellite_null_copies,
         })
     });
     let structural = prepared.structural.as_ref().map(|(_, report)| {
@@ -1625,7 +1716,7 @@ fn scenario_document(
         "parameters": scenario.effective_json(),
         "counts": {
             "generated": prepared.generation,
-            "supplied": prepared.supplied,
+            "supplied": supplied,
             "sites": shared_sites().count(),
             "snps": kinds(SiteKind::Snp),
             "insertions": kinds(SiteKind::Insertion),
@@ -1852,4 +1943,32 @@ fn scenario_document(
         }
     }
     document
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Caso límite 104, el aviso por volumen** (F1-LEC-01): exactamente en
+    /// 3·10^10 bases estimadas no avisa y una base más, sí; sin lecturas,
+    /// nunca. El producto es el de las tres cifras (cobertura, longitud e
+    /// individuos). Muere si el umbral se mueve una base en cualquier
+    /// sentido, si se compara con ≥ o si falta un factor.
+    #[test]
+    fn the_read_volume_warning_starts_just_above_the_threshold() {
+        assert_eq!(read_volume_warning(Some(1.0), 30_000_000_000, 1), None);
+        assert!(read_volume_warning(Some(1.0), 30_000_000_001, 1).is_some());
+        assert_eq!(read_volume_warning(Some(30.0), 1_000_000, 1000), None);
+        let warning = read_volume_warning(Some(30.0), 1_000_001, 1000).unwrap();
+        assert!(
+            warning.starts_with(
+                "las lecturas sumarán unas 30000030000 bases (cobertura × longitud de la \
+                 referencia × individuos), más que el umbral de 30000000000"
+            ),
+            "{warning}"
+        );
+        assert!(read_volume_warning(Some(30.0), 1_000_000, 1001).is_some());
+        assert!(read_volume_warning(Some(30.000_001), 1_000_000, 1000).is_some());
+        assert_eq!(read_volume_warning(None, 1_000_000_000, 100_000), None);
+    }
 }

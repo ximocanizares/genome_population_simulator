@@ -708,3 +708,324 @@ fn a_size_warning_does_not_fail_a_batch_row() {
     assert!(!resumed.contains("aviso"), "{resumed}");
     assert_eq!(fs::read_to_string(out.join("batch.tsv")).unwrap(), summary);
 }
+
+/// Ejecuta un individuo de identificador de `individual` caracteres sobre
+/// una secuencia de 9999 bases de identificador de `sequence` caracteres,
+/// con PCR y, si `chimeras`, quimeras a tasa 1; 45× dan 1500 parejas.
+/// Devuelve la salida de `gps run` y la longitud del nombre más largo
+/// escrito (sin la `@`), si terminó.
+fn run_with_long_names(
+    name: &str,
+    individual: usize,
+    sequence: usize,
+    chimeras: bool,
+) -> (std::process::Output, Option<usize>) {
+    let dir = workdir(name);
+    let (individual, sequence) = ("I".repeat(individual), "S".repeat(sequence));
+    let chimeras = if chimeras {
+        "[reads.chimeras]\nrate = 1\n"
+    } else {
+        ""
+    };
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "seed = \"{SEED}\"\n[reference]\nsequences = [{{ id = \"{sequence}\", length = 9999 }}]\n\
+             [[populations]]\nid = \"P\"\nindividual_ids = [\"{individual}\"]\n\
+             [reads]\ncoverage = 45\n\
+             [reads.pcr]\nduplicate_fraction = 0.2\ncycles = 10\nefficiency = 0.9\n{chimeras}"
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let output = gps(&[
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--threads",
+        "1",
+    ]);
+    let longest = output.status.success().then(|| {
+        read_gz(&out.join("reads").join(format!("{individual}_R1.fastq.gz")))
+            .lines()
+            .step_by(4)
+            .map(|header| header.len() - 1)
+            .max()
+            .unwrap()
+    });
+    if !output.status.success() {
+        assert!(!out.exists(), "a failed run leaves no output");
+    }
+    (output, longest)
+}
+
+/// **Caso límite 103** (F1-LEC-03, decidido por el responsable el
+/// 14/11/2026): el nombre de lectura no pasa de 254 caracteres, el máximo de
+/// SAM y BAM. Con PCR y quimeras a tasa 1 (el nombre más largo: 10 campos),
+/// el nombre más largo posible mide `I + 2·S + 39` con 4 cifras de posición
+/// (9999 bases), 4 de pareja y de familia (1500 parejas) y 3 de unión
+/// (inserto máximo 450): con `I = 95` y `S = 60` son 254 y se escribe; con
+/// `I = 96`, 255, y `gps run` falla con un error que nombra al individuo,
+/// la longitud y el límite, sin salida.
+///
+/// **Fixture saturado**: se exige además que el nombre más largo escrito
+/// mida exactamente 254, es decir, que alguna lectura llegue a la vez a una
+/// posición, una pareja, una familia y una unión con todas sus cifras. Así
+/// la prueba de 255 falla si la cota se queda corta en un solo carácter (por
+/// ejemplo, sin el término de la quimera, o con `>=`): no hay holgura entre
+/// la cota y lo escrito que tape un error de uno.
+#[test]
+fn a_read_name_of_254_characters_is_written_and_one_of_255_is_refused() {
+    let (output, longest) = run_with_long_names("cli_name_254_chimeras", 95, 60, true);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(longest, Some(254));
+    let (output, longest) = run_with_long_names("cli_name_255_chimeras", 96, 60, true);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(longest, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "el nombre de lectura de «{}» puede medir hasta 255 caracteres, más que los 254 \
+             que admiten SAM y BAM",
+            "I".repeat(96)
+        )),
+        "{stderr}"
+    );
+}
+
+/// **Caso límite 103, sin quimeras** (con PCR, 9 campos): el nombre más
+/// largo posible mide `I + S + 27`; con `I = 167` y `S = 60` son 254 y se
+/// escribe, también saturado (el más largo escrito mide 254); con `I = 168`,
+/// 255 y error. Muere si la cota cuenta las quimeras sin haberlas o si
+/// olvida la familia de la PCR.
+#[test]
+fn without_chimeras_the_read_name_limit_is_exact_too() {
+    let (output, longest) = run_with_long_names("cli_name_254_plain", 167, 60, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(longest, Some(254));
+    let (output, longest) = run_with_long_names("cli_name_255_plain", 168, 60, false);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(longest, None);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("puede medir hasta 255 caracteres"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// **Caso límite 104, el tope de hilos y trabajos** (F1-LOT-06, decidido por
+/// el responsable el 14/11/2026): `--threads` y `--jobs` admiten hasta 1024,
+/// en `gps run` y en `gps batch`; 1025 es un error de argumentos (código 2,
+/// con el texto de uso) que no crea nada, ni la salida ni su temporal. Muere
+/// si el tope se mueve una unidad en cualquier sentido o si falta en alguna
+/// de las tres opciones.
+#[test]
+fn threads_and_jobs_go_up_to_1024() {
+    let dir = workdir("cli_parallelism_cap");
+    let config = dir.join("config.toml");
+    fs::write(&config, SMALL).unwrap();
+    fs::write(dir.join("table.tsv"), "scenario_id\none\n").unwrap();
+    let s = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let table = s(&dir.join("table.tsv"));
+    for (name, value, accepted) in [("ok", "1024", true), ("over", "1025", false)] {
+        let run_out = dir.join(format!("run_{name}"));
+        let batch_threads = dir.join(format!("batch_threads_{name}"));
+        let batch_jobs = dir.join(format!("batch_jobs_{name}"));
+        let cases: [Vec<String>; 3] = [
+            vec![
+                "run".into(),
+                s(&config),
+                "--output".into(),
+                s(&run_out),
+                "--seed".into(),
+                SEED.into(),
+                "--threads".into(),
+                value.into(),
+            ],
+            vec![
+                "batch".into(),
+                s(&config),
+                table.clone(),
+                "--output".into(),
+                s(&batch_threads),
+                "--seed".into(),
+                SEED.into(),
+                "--threads".into(),
+                value.into(),
+            ],
+            vec![
+                "batch".into(),
+                s(&config),
+                table.clone(),
+                "--output".into(),
+                s(&batch_jobs),
+                "--seed".into(),
+                SEED.into(),
+                "--jobs".into(),
+                value.into(),
+            ],
+        ];
+        for (args, out) in cases.iter().zip([&run_out, &batch_threads, &batch_jobs]) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let result = gps(&args);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            if accepted {
+                assert!(result.status.success(), "{args:?}: {stderr}");
+            } else {
+                assert_eq!(result.status.code(), Some(2), "{args:?}: {stderr}");
+                assert!(
+                    stderr.contains("necesita un entero de 1 a 1024: 1025"),
+                    "{stderr}"
+                );
+                assert!(stderr.contains("--help"), "{stderr}");
+                assert!(!out.exists(), "{args:?}");
+            }
+        }
+    }
+    let leftovers: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("over") || name.ends_with(".gps-partial"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// Ejecuta `gps run` con lecturas sobre una secuencia de 200 bases (más
+/// corta que el inserto mínimo: no sale ninguna pareja, así que la prueba es
+/// rápida) y 10 individuos a la cobertura `coverage`; devuelve `stderr`.
+fn run_read_volume(name: &str, coverage: &str, no_reads: bool) -> String {
+    let dir = workdir(name);
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "[reference]\nsequences = [{{ id = \"chr1\", length = 200 }}]\n\
+             [[populations]]\nid = \"P\"\nsize = 10\n[reads]\ncoverage = {coverage}\n"
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let mut args = vec![
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--seed",
+        SEED,
+        "--threads",
+        "2",
+    ];
+    if no_reads {
+        args.push("--no-reads");
+    }
+    let result = gps(&args);
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(result.status.success(), "{stderr}");
+    assert_no_warning_in(&out);
+    stderr
+}
+
+/// **Caso límite 104, el aviso por volumen** (F1-LEC-01, decidido por el
+/// responsable el 14/11/2026): con 200 bases y 10 individuos, una cobertura
+/// de 15 000 000 da justo 3·10^10 bases estimadas y no avisa; 15 000 001,
+/// sí, una vez, con la estimación y el umbral, y se simula igual sin que el
+/// aviso llegue a ningún fichero; con `--no-reads`, no. La función del
+/// umbral se prueba en su borde exacto en `run::tests`.
+#[test]
+fn a_read_volume_over_the_threshold_warns_and_runs_anyway() {
+    let at = run_read_volume("cli_volume_at", "15000000", false);
+    assert!(at.is_empty(), "{at}");
+    let over = run_read_volume("cli_volume_over", "15000001", false);
+    assert_eq!(over.lines().count(), 1, "{over}");
+    assert!(
+        over.starts_with(
+            "gps: aviso: las lecturas sumarán unas 30000002000 bases (cobertura × longitud de \
+             la referencia × individuos), más que el umbral de 30000000000 (diez veces R1); \
+             se simula igual"
+        ),
+        "{over}"
+    );
+    let no_reads = run_read_volume("cli_volume_no_reads", "15000001", true);
+    assert!(no_reads.is_empty(), "{no_reads}");
+}
+
+/// **Caso límite 103, la cota por plantilla** (hallazgo medio de la revisión
+/// de la entrega 9). Una secuencia de identificador largo y pocas bases
+/// (100 caracteres, 600 bases) junto a otra de identificador corto y muchas
+/// (`c`, 99 999 bases), con PCR y 1006 parejas: el nombre más largo posible
+/// sale de la primera, `I + 1 + 100 + 2·3 + 4 + 9 + 5 = I + 125`. Con
+/// `I = 129` son 254 y se escribe; con 130, 255 y error. Sumar por separado
+/// el identificador más largo (100) y las cifras de la secuencia más larga
+/// (5) daba `I + 129` y rechazaba ya con `I = 126`, cuyo nombre más largo
+/// escrito mide 251. Muere si la cota vuelve a la suma por separado. No está
+/// saturado (con `I = 129` el más largo escrito mide 252: pocas parejas de
+/// la secuencia corta llevan número de cuatro cifras); lo exacto en el borde
+/// lo cubren las dos pruebas de arriba. Una tercera secuencia de
+/// identificador aún más largo (140) y 200 bases, más corta que el inserto
+/// mínimo, no da ninguna pareja y no cuenta: muere si la cota la incluye.
+#[test]
+fn the_read_name_bound_takes_each_sequence_with_its_own_length() {
+    let run = |name: &str, individual: usize| {
+        let dir = workdir(name);
+        let config = dir.join("config.toml");
+        fs::write(
+            &config,
+            format!(
+                "seed = \"{SEED}\"\n[reference]\nsequences = [{{ id = \"{}\", length = 600 }}, \
+                 {{ id = \"c\", length = 99999 }}, {{ id = \"{}\", length = 200 }}]\n\
+                 [[populations]]\nid = \"P\"\nindividual_ids = [\"{}\"]\n\
+                 [reads]\ncoverage = 3\n\
+                 [reads.pcr]\nduplicate_fraction = 0.2\ncycles = 10\nefficiency = 0.9\n",
+                "S".repeat(100),
+                "L".repeat(140),
+                "I".repeat(individual)
+            ),
+        )
+        .unwrap();
+        let out = dir.join("out");
+        let output = gps(&[
+            "run",
+            config.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--threads",
+            "1",
+        ]);
+        let longest = output.status.success().then(|| {
+            read_gz(
+                &out.join("reads")
+                    .join(format!("{}_R1.fastq.gz", "I".repeat(individual))),
+            )
+            .lines()
+            .step_by(4)
+            .map(|header| header.len() - 1)
+            .max()
+            .unwrap()
+        });
+        (output, longest)
+    };
+    let (output, longest) = run("cli_name_per_template_129", 129);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(longest.unwrap() <= 254, "{longest:?}");
+    let (output, _) = run("cli_name_per_template_130", 130);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("puede medir hasta 255 caracteres"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

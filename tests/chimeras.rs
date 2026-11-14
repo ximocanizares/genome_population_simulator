@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{SEED, fasta_records, read_gz, reverse_complement, run_ok, tree, workdir};
+use common::{
+    SEED, fasta_records, frozen_tree, read_gz, reverse_complement, run_ok, tree, workdir,
+};
 
 /// FNV-1a de 64 bits: una huella sin dependencias para congelar salidas.
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -116,8 +118,8 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     ("reads/B_3_R1.fastq.gz", 0xb749_1271_fa02_df72),
     ("reads/B_3_R2.fastq.gz", 0x4763_39c1_10fd_1ee0),
     ("reference.fa", 0x8336_4202_ce1b_f36d),
-    ("scenario.json", 0xf821_781e_cd62_fbc3),
-    ("truth.vcf.gz", 0x4e01_10be_d169_c24c),
+    ("scenario.json", 0x452c_52d1_d9fc_2e5c),
+    ("truth.vcf.gz", 0xdf14_a510_a2a0_d04a),
     ("truth.vcf.gz.tbi", 0x5bfc_f9fe_f57d_00fa),
 ];
 
@@ -131,9 +133,10 @@ fn fixed_quality(config: &str) -> String {
     fixed
 }
 
-/// Las huellas de una salida.
+/// Las huellas de una salida, con la versión de `scenario.json`
+/// neutralizada ([`common::with_frozen_version`]).
 fn digests(out: &Path) -> Vec<(String, u64)> {
-    tree(out)
+    frozen_tree(out)
         .into_iter()
         .map(|(path, bytes)| (path.to_string_lossy().into_owned(), fnv1a(&bytes)))
         .collect()
@@ -158,6 +161,20 @@ fn digests(out: &Path) -> Vec<(String, u64)> {
 /// del responsable); su huella es la nueva, comprobado que solo cambia esa
 /// clave frente al binario de `534c9e8`. Lo demás sigue siendo la huella de
 /// antes.
+///
+/// **Desde la entrega 9** (política de versión, F1-VER-07): la versión se
+/// neutraliza a [`common::FROZEN_VERSION`] en `scenario.json` y en la línea
+/// `##source` de la verdad ([`common::frozen_tree`]), así que subirla no
+/// cambia las huellas; cualquier otra clave, línea o registro, sí. La huella
+/// de `truth.vcf.gz` es ahora la de su texto descomprimido, rehecha el
+/// 14/11/2026: con el binario de 0.3.0 (commit `ddf7b18`), la verdad
+/// comprimida daba la huella congelada de antes y su texto, la de ahora.
+///
+/// **`scenario.json` renovado en la entrega 9** por el campo nuevo
+/// `counts.microsatellites.net_null_copies` (copias nulas con un
+/// microsatélite, caso límite 117; decidido por el responsable el
+/// 14/11/2026), que sale con 0: comparado con la salida del binario de 0.3.0,
+/// es la única clave que cambia (además de `version`, que se neutraliza).
 #[test]
 fn without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7() {
     let dir = workdir("chimeras_identity");

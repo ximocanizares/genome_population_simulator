@@ -2,6 +2,10 @@
 
 - **Fecha:** 7 de noviembre de 2026; corregida el 9 de noviembre tras la
   revisión adversarial. **Estado:** aprobada por el responsable el 9 de noviembre de 2026.
+  **Enmendada el 14 de noviembre de 2026** (entrega 9) con las decisiones del
+  responsable de `design/planteamiento-pendientes-funcion-1-0.1.md` (el
+  «planteamiento de los pendientes»): F1-SNV-07, F1-EST-06, F1-EST-08,
+  F1-VER-07, F1-LEC-01, F1-LEC-03, F1-LOT-05, F1-LOT-06 y la sección 14.
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -99,7 +103,51 @@
   A/C/G/T e igual a la referencia; `INFO`, `FILTER` y `QUAL` no se leen. La
   endogamia F de una población solo actúa en lo generado y en el
   deslizamiento. En memoria, un byte por copia y locus fijado (del tamaño de
-  la entrada). **Decidido por el responsable el 9/11/2026:**
+  la entrada), más lo que retiene el escritor de la verdad (punto siguiente).
+  **Escritura de la verdad con la forma 2** (*decidido por el responsable el
+  14/11/2026*, PP-2 (b) del planteamiento de los pendientes). Dos cambios sin
+  normalizar de una misma copia en loci distintos pueden alinearse juntos más
+  a la izquierda que cada uno por separado: con la referencia `GACCTG…`,
+  `2 A>C` y `3 CC>C` en una copia equivalen a `1 GA>G`, a la izquierda de
+  donde se alinea cada uno (la posición 2). Si otra copia lleva un registro
+  en ese tramo (`1 G>T`), ese registro ya estaba escrito cuando llega el
+  fundido, y hasta la entrega 9 el programa se
+  detenía con «defecto interno» sin escribir nada, aunque la entrada cumple
+  este requisito y F1-SNV-09 (caso límite 105). Desde la entrega 9, mientras
+  quede por delante, en la misma secuencia, algún locus fijado con cambios de
+  la forma 2 (o de la forma 3, ver más abajo), el escritor de la verdad no escribe ningún registro de esa
+  secuencia: los retiene en memoria hasta pasar el último de esos loci, y
+  después sigue como siempre. Lo que antes se escribía sale con los mismos
+  bytes (retrasar la escritura no cambia los registros); lo que antes se
+  detenía se escribe bien. Precio: con la forma 2, la memoria de los
+  registros de cada secuencia hasta su último locus de la forma 2. La
+  comprobación de «defecto interno» se conserva como última red.
+  **Con microsatélites** (*corregido tras la revisión de la entrega 9*;
+  caso límite 114; pasaba ya en 0.3.0). Un registro con microsatélite no se
+  normaliza (F1-VER-02) y, si se funde con un locus pendiente, empieza donde
+  empieza el tramo en bruto de ese locus: con un genotipo de la forma 2 con
+  bases de contexto (`24 TCT>TCC`, cuyo `REF` entra en el tracto) o con un
+  locus compuesto de la forma 3, que se reescribe en cada copia sobre todo
+  su tramo, ese inicio queda a la izquierda del registro normalizado y del
+  final de otro ya escrito, y el programa se detenía con «defecto interno».
+  Desde la entrega 9 tampoco se escribe un registro que acabe después del
+  inicio en bruto de un locus pendiente que va detrás o del que llega,
+  mientras pueda llegar algo más a su secuencia. Como la retención de la
+  forma 2, no cambia ningún byte de lo que antes se escribía.
+  **También la forma 3** (*decidido por el responsable el 14/11/2026*,
+  hallado en la búsqueda larga de la revisión de la entrega 9; caso límite
+  115). Dos cambios de la forma 3 de una copia en el mismo locus, una
+  inserción y una deleción en la misma ancla (`10 GGGC>G` y `10 G>GGC`), se
+  combinan en una deleción de una `G` sin normalizar, aunque cada uno venga
+  normalizado; con un SNP de la copia en otro locus (`5 A>G`, que alarga la
+  tirada) se alinean juntos a la izquierda de los dos (`4 GA>G`), y si otra
+  copia lleva un registro ahí (`4 G>A`), `gps run` se detenía con «defecto
+  interno», también en 0.3.0. Desde la entrega 9 los loci de la forma 3 se
+  retienen igual que los de la forma 2: mientras quede por delante en la
+  secuencia algún locus con cambios de las formas 2 o 3, no se escribe nada
+  de ella. Lo que antes se escribía sale con los mismos bytes; el precio es
+  la memoria también con la forma 3.
+  **Decidido por el responsable el 9/11/2026:**
   - **(D1) Muestras.** Los individuos de la configuración se buscan en el
     VCF por su nombre, en cualquier orden (las columnas de la verdad siguen
     la configuración). Las muestras del VCF que no son individuos del
@@ -393,8 +441,19 @@
     revisión de la entrega 6).
   - **Releer una verdad con estructurales** como genotipos suministrados (la
     forma 2) no se admite: `*` y los simbólicos se rechazan, y lo grande se
-    sigue aplicando como un SNV (D4 de F1-SNV-07). Queda para cuando se
-    decida.
+    sigue aplicando como un SNV (D4 de F1-SNV-07). *Decidido por el
+    responsable el 14/11/2026* (PP-10 (a) del planteamiento de los
+    pendientes): sigue sin admitirse. Su uso típico, los mismos individuos
+    con otra secuenciación, ya se cubre: la misma configuración y la misma
+    semilla, cambiando solo `[reads]`, dan la misma verdad, la misma
+    referencia y los mismos haplotipos byte a byte. Comprobado el 14/11/2026
+    con `uso/referencia.toml` (microsatélites, privadas, tramos de
+    homocigosis y lecturas con PCR, quimeras, salto y contaminación) con más
+    duplicaciones e inversiones, hasta 3000 pb, divergencia 0,02 y la mitad
+    invertidas (207 registros, 52 estructurales de todas las clases, 33
+    simbólicos), frente a la misma configuración con otra cobertura, otra
+    longitud de lectura y sin errores, PCR, quimeras, salto ni
+    contaminación: verdad, referencia y haplotipos idénticos.
 
 - **F1-EST-07 (E6b). Duplicaciones divergentes, dispersas e invertidas.**
   *Decidido por el responsable el 10/11/2026:*
@@ -510,14 +569,42 @@
   - **Tartamudeo.** Un cambio cae «dentro» de un tracto si cambia una de sus
     bases o inserta entre dos de ellas; una inserción justo delante o detrás
     no lo toca.
-  - **Lo que el VCF no expresa de una simbólica.** Ni la divergencia (como
-    manda F1-EST-07) ni la orientación de una duplicación simbólica están en
-    la verdad; solo en el FASTA de haplotipos. `scenario.json` cuenta las
+  - **Lo que el VCF no expresa de una simbólica.** La divergencia de una
+    duplicación simbólica no está en la verdad (como manda F1-EST-07); solo
+    en el FASTA de haplotipos. Hasta la entrega 9 tampoco lo estaba su
+    orientación (ver el punto siguiente). `scenario.json` cuenta las
     simbólicas con divergencia y las invertidas (`counts.structural`:
     `dispersed_duplications`, `inverted_duplications`,
     `divergence_base_changes`, `divergence_indels` y
-    `symbolic_duplications_with_divergence`). *Alternativa (descartada por ahora):* un
-    campo informativo que marque la orientación.
+    `symbolic_duplications_with_divergence`).
+  - **Marca de orientación (desde E9).** *Decidido por el responsable el
+    14/11/2026* (PP-9 (b) del planteamiento de los pendientes; antes era la
+    alternativa «descartada por ahora»). El registro de una duplicación
+    **simbólica** cuya copia añadida va invertida y complementada (un
+    `<DUP:TANDEM>`, o el `<INS>` con `ORIGIN` de una dispersa) lleva en
+    `INFO` la marca `INVDUP`, de tipo `Flag` (`Number=0`, sin valor). La
+    cabecera la declara (`##INFO=<ID=INVDUP,Number=0,Type=Flag,…>`, con una
+    descripción que dice que la copia añadida va invertida y complementada)
+    solo si el escenario tiene alguna, como `ORIGIN`. No la llevan las
+    duplicaciones simbólicas no invertidas, las explícitas (su secuencia ya
+    dice la orientación) ni las demás clases. Como la marca es del registro,
+    dos duplicaciones simbólicas de copias distintas que solo difieren en la
+    orientación salen en registros separados, como las que difieren en `CN`
+    (F1-EST-06). Un escenario sin duplicaciones simbólicas
+    invertidas no cambia ningún byte de la verdad. *Comprobado en el estándar* (fuente
+    `VCFv4.5.tex` de `samtools/hts-specs`, rama `master` en el commit
+    `510c107`, 14/11/2026): VCF 4.5 no tiene un campo para esto. Sus claves
+    `INFO` reservadas para estructurales (`IMPRECISE`, `NOVEL`, `END`,
+    `SVTYPE`, `SVLEN`, `CIPOS`, `CIEND`, `HOMLEN`, `HOMSEQ`, `BKPTID`,
+    `MEINFO`, `METRANS`, `DGVID`, `DBVARID`, `DBRIPID`, `MATEID`, `PARID`,
+    `EVENT`, `EVENTTYPE`, `CILEN`, `CN`, `CICN`, `SVCLAIM` y las de
+    repeticiones en tándem) no marcan la orientación de lo duplicado; la
+    polaridad de `MEINFO` y `METRANS` es la de un elemento móvil. Los
+    subtipos simbólicos recomendados son `CNV:TR`, `DUP:TANDEM`, `DEL:ME` e
+    `INS:ME`, y `EVENTTYPE` reserva `DUP:DISPERSED`, pero ninguno invertido.
+    El estándar solo expresa una duplicación invertida con rupturas (`BND`)
+    y la orientación de sus corchetes, que `gps` no escribe. `INVDUP` no
+    coincide con ninguna clave reservada, de estructurales ni general.
   - **Puerta externa.** Con divergencia o invertidas, la comprobación propia
     trata lo que añade un `<DUP:TANDEM>` como un hueco de longitud
     desconocida y comprueba los bordes de cada tramo entre huecos; la
@@ -668,6 +755,80 @@
 - **F1-VER-07 (E1).** Junto a la verdad se escribe `scenario.json`: parámetros
   efectivos, semilla, versión del programa y recuentos realizados (sitios,
   alelos por copia, lecturas, duplicados, tartamudeos).
+  **Alelos por copia** (*precisado y corregido por decisión del responsable
+  del 14/11/2026*, PP-1 (b) del planteamiento de los pendientes).
+  `individuals[i].alternate_alleles_per_copy` da, por copia, cuántos
+  **loci** llevan en ella un alelo distinto del de la referencia: loci de la
+  matriz (lo generado, lo suministrado y las privadas, F1-PRIV-01; un locus
+  compuesto cuenta una vez) y microsatélites, después de las anulaciones de
+  los estructurales. No cuenta registros del VCF (un microsatélite fundido
+  con un SNP en su ancla puede salir en un registro y contar 2) ni los
+  estructurales. **Corrección desde E9:** con la forma 2 sin normalizar,
+  una copia puede llevar cambios en loci distintos que juntos dan la
+  referencia (`11 A>ATG` y `13 GTG>G` sobre `…ATGTG…`). La verdad sale bien
+  (el escritor los funde y la copia queda como la referencia), pero hasta la
+  entrega 9 esa copia contaba esos loci como alelos y no entraba en
+  `counts.supplied.net_null_copies`. Desde E9, en cada registro final del
+  escritor de la verdad, se escriba (porque otra copia lleva algo en él) o
+  se descarte (porque todas quedan como la referencia), a cada copia que
+  llevaba alelo en alguno de sus loci, alguno de ellos suministrado
+  (formas 2 y 3), y ha quedado como la referencia se le restan esos loci de
+  `alternate_alleles_per_copy` y cuenta una vez en
+  `counts.supplied.net_null_copies` (caso límite 102). Se cuenta en el
+  registro final, nunca en los pasos intermedios de una fusión repetida. En
+  R0, R1, R2, R1 completo y R2 con privadas, sin lecturas, `scenario.json`
+  es idéntico al de 0.3.0 salvo la versión y el campo nuevo de abajo
+  (medido el 14/11/2026).
+  **Copias nulas con microsatélites** (*decidido y corregido por el
+  responsable el 14/11/2026*, tras la revisión de la entrega 9). Dos casos:
+  - **Lo suministrado que absorbe un microsatélite** (caso límite 116).
+    Cambios suministrados de una copia dentro de un tracto que los absorbe y
+    se anulan entre sí: el microsatélite le da el alelo de la referencia.
+    Hasta la corrección no contaba como nula; ahora la absorción la cuenta
+    en `counts.supplied.net_null_copies`. `alternate_alleles_per_copy` ya no
+    le contaba ese microsatélite (lleva su alelo 0).
+  - **Sin nada suministrado** (caso límite 117). Un alelo de microsatélite y
+    una variante generada o privada pegada a su tracto pueden juntas dar la
+    referencia en el registro fundido (un caso en 15 000 escenarios pequeños
+    con microsatélites, generado y privadas). La copia cuenta en el campo
+    nuevo `counts.microsatellites.net_null_copies`, que sale siempre que
+    hay `[microsatellites]`, también con 0.
+  - **La regla exacta** en el registro final: a la copia nula se le restan
+    siempre de `alternate_alleles_per_copy` los loci que llevaba en él,
+    sea cual sea su origen. Se cuenta **una sola vez**: en
+    `counts.supplied.net_null_copies` si alguno de esos loci es
+    suministrado (un sitio de las formas 2 o 3, o un microsatélite que tomó
+    sus alelos de lo suministrado); si no, en
+    `counts.microsatellites.net_null_copies` si el registro lleva un
+    microsatélite. Una copia nula solo con sitios generados o privados no
+    se ha visto en ninguna búsqueda (vienen normalizados y una copia lleva
+    uno por locus): se le restarían sus loci, pero no se cuenta en ningún
+    campo.
+  *Alternativa
+  descartada:* contar registros del VCF, que cambiaba el recuento en todos
+  esos escenarios (21 de 50 individuos en R0).
+  **Versión del programa** (*decidido por el responsable*: E8-9 del
+  planteamiento de la entrega 8, 13/11/2026, y PP-6 del de los pendientes,
+  14/11/2026). Desde la etiqueta `v0.3.0`, todo cambio que altere la salida
+  sube la versión, para que dos escenarios con la misma versión salgan del
+  mismo código (F1-LOT-05): una subida en cada entrega que cambie la salida,
+  0.3.1 con la entrega 9. La versión va en **dos sitios** de la salida: la
+  clave `version` de `scenario.json` y la línea `##source=gps <versión>` de
+  la cabecera de la verdad (que el VCF conserva, decidido por el
+  responsable el 14/11/2026), así que una subida cambia los bytes de
+  `truth.vcf.gz` en todos los escenarios. Las pruebas de identidad, que
+  congelan las huellas de salidas de entregas anteriores, neutralizan la
+  versión en los dos sitios antes de la huella: sustituyen el valor de
+  `version` y esa línea por los de una versión fija (cada uno debe aparecer
+  exactamente una vez), y la huella de la verdad se toma sobre su texto
+  descomprimido. Así una subida no las obliga a rehacer las huellas, y
+  cambiar cualquier otra clave, otra línea de la cabecera o un registro
+  sigue haciéndolas fallar. El índice `truth.vcf.gz.tbi` se compara tal
+  cual: guarda posiciones dentro del fichero comprimido, que no cambian
+  mientras la versión mida lo mismo; si cambia su longitud (de 0.3.9 a
+  0.3.10, por ejemplo), hay que rehacer la huella del índice. *Hallado al
+  implementar la entrega 9:* el planteamiento suponía la versión solo en
+  `scenario.json`.
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 
@@ -693,6 +854,23 @@
   algo más corta que el inserto mínimo puede dar lecturas si alguna copia
   lo alcanza, y una algo más larga puede no darlas (con muy poca
   cobertura, también por azar).
+  **Aviso por volumen de lecturas** (*decidido por el responsable el
+  14/11/2026*, PP-4 (c) del planteamiento de los pendientes). La cobertura
+  no tiene tope: un panel muy profundo es un uso legítimo. Pero una errata
+  (`coverage = 3000` por `30`) multiplica el tiempo y el disco, y con salto
+  de índice o contaminación también la memoria (24 bytes por pareja que
+  sale, F1-LEC-09; medido: de 12 a 73 MB con 20 individuos a 300× sobre
+  100 kb y contaminación total). Por eso, si las **bases de lectura
+  estimadas**, `cobertura × longitud de la referencia × individuos` (la
+  longitud es la suma de las secuencias, la misma del aviso de F1-REF-01),
+  pasan de **3·10^10** (diez veces R1, unos 22 GB de FASTQ con las calidades
+  por omisión), `gps run` escribe un aviso en `stderr` con la estimación y
+  el umbral, y simula igual. Como los avisos de tamaño (F1-REF-01,
+  F1-IND-01): no cambia ningún byte de la salida ni de `scenario.json`;
+  exactamente en el umbral no hay aviso; no hay clave para cambiar el
+  umbral; en el lote sale por el `stderr` del lote con el id del escenario.
+  Sin lecturas (sin `[reads]` o con `--no-reads`) no hay aviso. Caso límite
+  104.
 - **F1-LEC-02 (E1).** Errores de secuenciación y calidades con la curva del
   perfil anterior; se pueden desactivar. Una N de la plantilla sale como `N` con
   calidad 0. *Origen:* REQ-DAT-72/73.
@@ -816,6 +994,39 @@
      (opción (c)) queda aplazado por el responsable (`TO_DO.md`).
 - **F1-LEC-03 (E1).** El nombre de cada lectura dice su **origen verdadero**:
   individuo, copia, secuencia, posición de inicio y hebra (decisión D9).
+  **Longitud del nombre** (*decidido por el responsable el 14/11/2026*,
+  PP-3 (c) del planteamiento de los pendientes). El nombre (sin la `@` del
+  FASTQ) no pasa de **254 caracteres**, el máximo que admiten SAM y BAM
+  para el nombre de una lectura; con identificadores de individuo o de
+  secuencia muy largos, `samtools` rechazaría el fichero alineado. Los
+  identificadores no tienen longitud máxima. Antes de escribir la primera
+  lectura de cada individuo, `gps run` calcula la longitud más larga que
+  puede tener un nombre suyo: sus identificadores y, en cada campo
+  numérico, el valor más alto posible con sus haplotipos y su número de
+  parejas, **haplotipo a haplotipo** (la copia, el identificador de la
+  secuencia y las dos posiciones con las cifras de la longitud de ese
+  haplotipo, entre los que dan parejas; la pareja y la familia de PCR, con
+  su número de parejas; en una quimera, además el segundo trozo con lo
+  mismo de cualquiera de sus haplotipos y la unión más larga). *Corregido
+  tras la revisión de la entrega 9:* sumar por separado el identificador de
+  secuencia más largo y las cifras del haplotipo más largo rechazaba con
+  varios caracteres de margen una secuencia de identificador largo y pocas
+  bases junto a otra de identificador corto y muchas. Si pasa de 254, la ejecución falla con un
+  error que nombra al individuo, esa longitud y el límite, y no deja salida
+  (F1-LOT-01); en el lote, la fila queda `failed`. Lo que se pierde es, como
+  mucho, el tiempo de la verdad y los haplotipos. Es una cota: supone que
+  alguna lectura reúne a la vez las posiciones, la pareja y la familia con
+  todas sus cifras. Casi siempre las reúne (en las pruebas del borde, el
+  nombre más largo escrito mide justo la cota); si no, se rechaza un
+  escenario cuyo nombre más largo habría quedado unas cifras por debajo de
+  254. Pasa sobre todo con un haplotipo corto de identificador largo, del
+  que salen pocas parejas (medido en la revisión de la entrega 9: cota 254,
+  nombre más largo escrito 252). Con salto de índice o contaminación,
+  la pareja recibida lleva el nombre del donante, que ya se comprobó en el
+  donante. Caso límite 103. *Alternativas descartadas:* rechazar al validar
+  solo lo que ya no cabe con una cifra por campo (deja pasar casi todo lo
+  que falla) y un tope de 60 caracteres a los identificadores (rechaza
+  entradas que funcionan y cambia un formato público).
 - **F1-LEC-04 (E1).** Sin errores, cada lectura es un trozo exacto del
   haplotipo que dice su nombre.
   **En una quimera (desde E7b, aceptado por el responsable el 12/11/2026),**
@@ -1116,9 +1327,16 @@
   congelados (decisión D12). *Origen:* DTC-037.
 - **F1-LOT-05 (E1).** Misma configuración, semilla y versión dan **bytes
   idénticos** en todas las salidas de cada escenario, con cualquier número de
-  hilos (los tiempos que anota `batch.tsv` quedan fuera).
+  hilos (los tiempos que anota `batch.tsv` quedan fuera). Cuándo cambia la
+  versión: F1-VER-07.
 - **F1-LOT-06 (E1).** Paralelismo por individuo dentro de un escenario
   (`--threads`) y entre escenarios en el lote (`--jobs`, desde E5) (decisión D7).
+  **Tope** (*decidido por el responsable el 14/11/2026*, PP-4 (c) del
+  planteamiento de los pendientes): `--threads` y `--jobs` admiten de 1 a
+  **1024**, en `gps run` y en `gps batch`. Un valor mayor es un error de
+  argumentos (código 2, como el resto de errores de argumentos), antes de
+  crear nada: ni salida ni temporal ni directorios. Antes, `--threads 100000`
+  no terminaba en 60 s (revisión de cierre). Caso límite 104.
 
 ## 11. Rapidez
 
@@ -1214,11 +1432,23 @@ responsable el 9 de noviembre de 2026: se publica (F1-VER-08).
 
 ## 14. Fuera de la función 1
 
-Queda en la etiqueta `v0.2.0-alfa-f5`: BAM o CRAM (el BAM colocado sin
-mapeador es la primera ampliación, D9), lecturas largas o simples, varios
+Queda en la etiqueta `v0.2.0-alfa-f5`: BAM o CRAM, lecturas largas o simples, varios
 eventos técnicos, estimación previa de recursos, referencias estructurales
 derivadas, reducción de referencias, genomas grandes, LD y fundadores (F5 o
 coalescente), evolución, cruces y recombinación, translocaciones
 (las duplicaciones dispersas entraron en E6b el 10/11/2026), Marimo (D10), y el aparato de contratos viejo
 (`truth.jsonl`, manifiestos, identidades, configuración efectiva, publicación
 atómica, catálogo de diagnósticos, jueces que releen lo publicado).
+
+**El BAM colocado sin mapeador** (cada lectura escrita donde se generó, con
+su CIGAR, sin pasar por un alineador; decisión D9 (c) de la propuesta) se
+anunciaba aquí como «la primera ampliación» tras la función 1. **Descartado
+por el responsable el 14/11/2026** (PP-12 del planteamiento de los
+pendientes), tras medir el coste de mapear con minimap2 (de 3 a 11 veces la
+simulación en R0 y R1; la velocidad sola no lo justificaba) y el tamaño de
+lo que obliga a decidir (sección 2.7 del planteamiento). Lo sustituye
+(PP-15) un **fichero chain** por individuo, haplotipo → referencia, que
+dice dónde está en la referencia el origen de cada lectura, con la receta
+de mapear con minimap2 en la guía: entrega 10, con su propia especificación
+(paso E10.0). Las translocaciones siguen fuera hasta que haya un uso
+concreto (PP-13).

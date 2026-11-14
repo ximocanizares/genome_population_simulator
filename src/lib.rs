@@ -45,7 +45,8 @@ Uso:
 --threads: hilos por escenario (en `run`, por omisión los núcleos
 disponibles; en `batch`, 1). El resultado es idéntico byte a byte con
 cualquier número de hilos. --jobs: escenarios a la vez, cada uno en su
-proceso (por omisión, los núcleos disponibles). --no-reads: ignora [reads].
+proceso (por omisión, los núcleos disponibles). Los dos, de 1 a 1024.
+--no-reads: ignora [reads].
 --config-base: directorio desde el que se resuelven las rutas del TOML (por
 omisión, el del propio TOML).
 

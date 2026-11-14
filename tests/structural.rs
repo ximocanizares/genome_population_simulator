@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use common::{
-    SEED, fasta_records, read_gz, run_ok, snp_base, tree, vcf_records, workdir,
+    SEED, fasta_records, frozen_tree, read_gz, run_ok, snp_base, tree, vcf_records, workdir,
     write_duplication_cases, write_structural_cases,
 };
 
@@ -1165,7 +1165,7 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     ("cases", "reads/I2_R1.fastq.gz", 0x69f60fe57bb3f8d3),
     ("cases", "reads/I2_R2.fastq.gz", 0x2af005045a936989),
     ("cases", "reference.fa", 0x8cee85bab8161071),
-    ("cases", "truth.vcf.gz", 0x56adae532bc1ef63),
+    ("cases", "truth.vcf.gz", 0x8fb4413fbc1663a8),
     ("cases", "truth.vcf.gz.tbi", 0x23939e225900cb26),
     ("drawn", "haplotypes/A_1.fa", 0x42cf1161203e4e9d),
     ("drawn", "haplotypes/A_2.fa", 0xc43b59115f75848d),
@@ -1201,7 +1201,7 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     ("drawn", "reads/B_4_R1.fastq.gz", 0x8a03408efaf2c568),
     ("drawn", "reads/B_4_R2.fastq.gz", 0xb21554486602a251),
     ("drawn", "reference.fa", 0x4fb5ccffcd0ea6e7),
-    ("drawn", "truth.vcf.gz", 0x32ca07fbf7e95f60),
+    ("drawn", "truth.vcf.gz", 0x3c0a0550e90f23d6),
     ("drawn", "truth.vcf.gz.tbi", 0x7288e952fd9dacd5),
 ];
 
@@ -1219,6 +1219,14 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
 /// propósito): los dos escenarios se ejecutan con la curva fija de calidad
 /// (las dos desviaciones en 0), que reproduce la salida de antes byte a
 /// byte; las huellas congeladas siguen siendo las de la entrega 6.
+///
+/// **Desde la entrega 9** (política de versión, F1-VER-07): la versión se
+/// neutraliza a [`common::FROZEN_VERSION`] en la línea `##source` de la verdad
+/// ([`common::frozen_tree`]), así que subirla no
+/// cambia las huellas; cualquier otra línea o registro, sí. La huella
+/// de `truth.vcf.gz` es ahora la de su texto descomprimido, rehecha el
+/// 14/11/2026: con el binario de 0.3.0 (commit `ddf7b18`), la verdad
+/// comprimida daba la huella congelada de antes y su texto, la de ahora.
 #[test]
 fn without_the_new_duplications_the_output_is_that_of_entrega_6() {
     let dir = workdir("entrega_6_identity");
@@ -1250,7 +1258,7 @@ fn without_the_new_duplications_the_output_is_that_of_entrega_6() {
     for (name, input) in [("cases", &cases), ("drawn", &drawn)] {
         let out = input.join("out");
         run_ok(&input.join("config.toml"), &out, 2);
-        for (path, bytes) in tree(&out) {
+        for (path, bytes) in frozen_tree(&out) {
             if path != std::path::Path::new("scenario.json") {
                 digests.push((name, path.to_string_lossy().into_owned(), fnv1a(&bytes)));
             }
@@ -1262,4 +1270,189 @@ fn without_the_new_duplications_the_output_is_that_of_entrega_6() {
         .map(|(name, path, digest)| (*name, (*path).to_owned(), *digest))
         .collect();
     assert_eq!(digests, expected);
+}
+
+/// Escribe y ejecuta el escenario de la marca `INVDUP`: `chr1` de 12 000
+/// bases, tres individuos y la lista `list` (filas de la lista de la entrega
+/// 6b). Devuelve la referencia, la verdad entera y los haplotipos.
+fn run_invdup(name: &str, list: &str) -> (Vec<u8>, String, BTreeMap<String, Vec<u8>>) {
+    let dir = workdir(name);
+    let mut chr1 = common::lcg_bases(12_000, 111);
+    // Anclas y bordes de los cuerpos y orígenes, para que cada duplicación
+    // quepa normalizada en las dos orientaciones (F1-EST-08): el ancla no
+    // repite la última base del cuerpo ni la complementaria de la primera.
+    for (at, base) in [
+        (1000, b'A'),
+        (1001, b'C'),
+        (2100, b'C'),
+        (6000, b'A'),
+        (9000, b'A'),
+        (3001, b'C'),
+        (4100, b'C'),
+        (4501, b'C'),
+        (5600, b'C'),
+        (11_000, b'A'),
+        (11_001, b'C'),
+        (11_080, b'C'),
+    ] {
+        chr1[at - 1] = base;
+    }
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">chr1\n{}\n", String::from_utf8_lossy(&chr1)),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        format!(
+            "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\tsource_contig\t\
+             source_position\torientation\n{list}"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [[populations]]
+            id = "P"
+            individual_ids = ["I1", "I2", "I3"]
+            [structural]
+            list = "sv.tsv"
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let mut haplotypes = BTreeMap::new();
+    for individual in ["I1", "I2", "I3"] {
+        let text = fs::read_to_string(out.join(format!("haplotypes/{individual}.fa"))).unwrap();
+        for (name, lines) in fasta_records(&text) {
+            haplotypes.insert(name, lines.concat().into_bytes());
+        }
+    }
+    (chr1, read_gz(&out.join("truth.vcf.gz")), haplotypes)
+}
+
+/// **Caso límite 111** (F1-EST-08, marca de orientación; decidido por el
+/// responsable el 14/11/2026). Sin divergencia, en `chr1` (posiciones base
+/// 1):
+///
+/// - `I1`: en la copia 1, una duplicación en tándem **simbólica e invertida**
+///   (ancla 1000, cuerpo de 1100 pb, 2 copias); en la copia 2, la misma sin
+///   invertir. Solo difieren en la orientación: salen en **dos** registros,
+///   y solo el de la copia 1 lleva `INVDUP`;
+/// - `I2`: en la copia 1, una dispersa simbólica invertida (origen
+///   3001-4100, destino tras la 6000), con `INVDUP`; en la copia 2, una
+///   dispersa simbólica sin invertir (origen 4501-5600, destino tras la
+///   9000), sin ella;
+/// - `I3`: una duplicación en tándem **explícita** invertida (80 pb), sin la
+///   marca: su secuencia ya dice la orientación.
+///
+/// La cabecera declara `INVDUP` una vez. En los haplotipos, el hueco de cada
+/// simbólica es el complementario inverso del cuerpo o del origen si es
+/// invertida, y el cuerpo o el origen tal cual si no. Con la misma lista sin
+/// las simbólicas invertidas, ni la marca ni su cabecera. Muere si la marca
+/// va en todas las simbólicas, en las explícitas o en ninguna, si la
+/// cabecera se declara siempre o nunca, o si la orientación no separa los
+/// registros.
+#[test]
+fn only_inverted_symbolic_duplications_carry_the_invdup_flag() {
+    let rows = "I1\t1\tchr1\t1000\tDUP\t1100\t2\t.\t.\t-\n\
+                I1\t2\tchr1\t1000\tDUP\t1100\t2\t.\t.\t+\n\
+                I2\t1\tchr1\t6000\tDISP\t1100\t.\tchr1\t3001\t-\n\
+                I2\t2\tchr1\t9000\tDISP\t1100\t.\tchr1\t4501\t+\n\
+                I3\t1\tchr1\t11000\tDUP\t80\t2\t.\t.\t-\n";
+    let (chr1, truth, haplotypes) = run_invdup("structural_invdup", rows);
+    let declared: Vec<&str> = truth
+        .lines()
+        .filter(|line| line.starts_with("##INFO=<ID=INVDUP,"))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            "##INFO=<ID=INVDUP,Number=0,Type=Flag,Description=\"The added copy of this symbolic \
+          duplication is inverted and complemented\">"
+        ]
+    );
+    let records = vcf_records(&truth);
+    let summary: Vec<(String, String, String, String)> = records
+        .iter()
+        .map(|record| {
+            let f: Vec<&str> = record.split('\t').collect();
+            let alternate = if f[4].len() > 20 { "explicit" } else { f[4] };
+            (
+                f[1].to_owned(),
+                alternate.to_owned(),
+                f[7].to_owned(),
+                f[9..].join(" "),
+            )
+        })
+        .collect();
+    let owned = |pos: &str, alt: &str, info: &str, gt: &str| {
+        (
+            pos.to_owned(),
+            alt.to_owned(),
+            info.to_owned(),
+            gt.to_owned(),
+        )
+    };
+    assert_eq!(
+        summary,
+        [
+            owned(
+                "1000",
+                "<DUP:TANDEM>",
+                "SVTYPE=DUP;SVLEN=1100;END=2100;CN=2",
+                "0|1 0|0 0|0"
+            ),
+            owned(
+                "1000",
+                "<DUP:TANDEM>",
+                "SVTYPE=DUP;SVLEN=1100;END=2100;CN=2;INVDUP",
+                "1|0 0|0 0|0"
+            ),
+            owned(
+                "6000",
+                "<INS>",
+                "SVTYPE=INS;SVLEN=1100;END=6000;ORIGIN=chr1:3001-4100;INVDUP",
+                "0|0 1|0 0|0"
+            ),
+            owned(
+                "9000",
+                "<INS>",
+                "SVTYPE=INS;SVLEN=1100;END=9000;ORIGIN=chr1:4501-5600",
+                "0|0 0|1 0|0"
+            ),
+            owned(
+                "11000",
+                "explicit",
+                "SVTYPE=DUP;SVLEN=80;CN=2",
+                "0|0 0|0 1|0"
+            ),
+        ]
+    );
+    // El hueco de cada simbólica en su haplotipo, en base 0.
+    let body = &chr1[1000..2100];
+    let hole = |name: &str, at: usize| haplotypes[name][at..at + 1100].to_vec();
+    assert_eq!(hole("I1#1#chr1", 1000), reverse_complement(body));
+    assert_eq!(&hole("I1#1#chr1", 2100)[..], body);
+    assert_eq!(&hole("I1#2#chr1", 1000)[..], body);
+    assert_eq!(
+        hole("I2#1#chr1", 6000),
+        reverse_complement(&chr1[3000..4100])
+    );
+    assert_eq!(&hole("I2#2#chr1", 9000)[..], &chr1[4500..5600]);
+    // Sin simbólicas invertidas, ni la marca ni su cabecera.
+    let rows = "I1\t2\tchr1\t1000\tDUP\t1100\t2\t.\t.\t+\n\
+                I2\t2\tchr1\t9000\tDISP\t1100\t.\tchr1\t4501\t+\n\
+                I3\t1\tchr1\t11000\tDUP\t80\t2\t.\t.\t-\n";
+    let (_, truth, _) = run_invdup("structural_invdup_none", rows);
+    assert!(!truth.contains("INVDUP"), "{truth}");
 }

@@ -368,6 +368,15 @@ pub fn lineage_tracts(
 
 const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
 
+/// El nombre de lectura más largo que admiten SAM y BAM (`QNAME`, 254
+/// caracteres; F1-LEC-03).
+pub const MAX_READ_NAME: usize = 254;
+
+/// Cifras decimales de `n`.
+fn digits(n: u64) -> usize {
+    n.checked_ilog10().map_or(1, |log| log as usize + 1)
+}
+
 impl<'a> PairSampler<'a> {
     #[must_use]
     pub fn new(
@@ -439,6 +448,53 @@ impl<'a> PairSampler<'a> {
     pub fn with_chimeras(mut self, rate: f64) -> Self {
         self.chimera_rate = Some(rate);
         self
+    }
+
+    /// **La longitud más larga que puede tener el nombre** (sin la `@`) de
+    /// las `pairs` parejas de un individuo llamado `name` (F1-LEC-03,
+    /// decidido por el responsable el 14/11/2026; caso límite 103), o 0 si no
+    /// sale ninguna. Cada campo numérico con su valor más alto posible, **por
+    /// plantilla**: la copia, el identificador de la secuencia y las dos
+    /// posiciones con las cifras de la longitud de esa plantilla, en las que
+    /// caben el inserto mínimo (de las demás no sale ninguna pareja); la
+    /// pareja y la familia, `pairs`; en una quimera, además el segundo trozo
+    /// con lo mismo de cualquier plantilla y la unión más larga (el inserto
+    /// máximo menos uno). Sumar por separado el identificador más largo y las
+    /// cifras de la secuencia más larga rechazaba con varios caracteres de
+    /// margen (hallazgo de la revisión de la entrega 9). Es una cota: una
+    /// cifra de más solo si ninguna lectura llega a una posición con tantas
+    /// cifras como su plantilla. Los campos, en `write_pairs_to`:
+    /// `individuo:copia:secuencia:inicio:hebra:inicio:hebra:pareja`, más
+    /// `:familia` con PCR y `:-` o `:copia,secuencia,inicio,unión` con
+    /// quimeras.
+    #[must_use]
+    pub fn longest_name(&self, name: &str, pairs: u64) -> usize {
+        if pairs == 0 || !self.can_sample() {
+            return 0;
+        }
+        // Copia, secuencia y una posición de cada plantilla.
+        let fields = |t: &Template<'_>| {
+            digits(t.copy as u64) + t.sequence.len() + digits(t.bases.len() as u64)
+        };
+        let origin = self
+            .templates
+            .iter()
+            .filter(|t| t.bases.len() >= self.min_insert)
+            .map(|t| fields(t) + digits(t.bases.len() as u64))
+            .max()
+            .unwrap_or(0);
+        let pair = digits(pairs);
+        let mut longest = name.len() + origin + pair + 9;
+        if self.pcr.is_some() {
+            longest += pair + 1;
+        }
+        if self.chimera_rate.is_some() {
+            let max_insert = self.min_insert + self.cumulative.len() - 1;
+            let junction = digits(max_insert.saturating_sub(1) as u64);
+            let piece = self.templates.iter().map(fields).max().unwrap_or(0);
+            longest += piece + junction + 4;
+        }
+        longest
     }
 
     /// Decide si la molécula `(index, start, insert)` es quimera, con el

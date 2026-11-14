@@ -1041,6 +1041,21 @@ público o prioridades.
   desaparece la limitación de la guía.
 - **Coste:** unas 40 líneas y dos pruebas, en la entrega 9.
 - **Decidido por el responsable (14/11/2026): (b).**
+- **Ampliado por el responsable (14/11/2026), tras la revisión de la
+  entrega 9.** La revisión halló copias que quedan como la referencia y no
+  se cuentan cuando interviene un microsatélite:
+  - cambios suministrados que se anulan dentro de un microsatélite que los
+    absorbió;
+  - sin nada suministrado, un alelo de microsatélite y una variante generada
+    o privada pegada a su tracto que juntos dan la referencia (uno de cada
+    15 000 escenarios pequeños).
+
+  Se recomendó aplazarlo como deuda. El responsable decidió **corregirlo en
+  la entrega 9**:
+  - en los dos casos se restan esos loci de `alternate_alleles_per_copy`;
+  - el primer caso cuenta en `counts.supplied.net_null_copies`;
+  - el segundo cuenta en un campo nuevo, `counts.microsatellites.net_null_copies`,
+    que sale siempre en ese objeto.
 
 ### PP-2. El supuesto falso del escritor (2.5) — técnica
 
@@ -1051,6 +1066,18 @@ público o prioridades.
   búsqueda (unas 150 líneas). Más memoria solo con forma 2.
 - **Decidido por el responsable (14/11/2026): (b),** con la búsqueda
   adversarial.
+- **Ampliado por el responsable (14/11/2026), tras la revisión de la
+  entrega 9.** La búsqueda larga halló que la verdad abortaba también con
+  la forma 3 normalizada, sin microsatélites, y ya en 0.3.0. Ocurre con dos
+  cambios de una copia en la misma ancla que se combinan sin normalizar
+  (`10 GGGC>G` y `10 G>GGC`) más un SNP de esa copia que alarga la tirada.
+  Opciones:
+  - (a) retener también los loci de la forma 3;
+  - (b) publicarlo como limitación;
+  - (c) rechazar esas entradas.
+
+  **Decidido: (a).** Probado en un millón de casos sin ningún error, y lo
+  que ya funcionaba sale con los mismos bytes.
 
 ### PP-3. Nombres de lectura de más de 254 caracteres (2.2)
 
@@ -1094,6 +1121,13 @@ público o prioridades.
 - **Decidido por el responsable (14/11/2026):** subida en cada entrega que
   cambie la salida, 0.3.1 con la entrega 9; las pruebas de identidad
   neutralizan `version` antes de la huella.
+- **Ampliado por el responsable (14/11/2026),** tras hallar el implementador
+  que la versión también va en la cabecera de la verdad
+  (`##source=gps <versión>`, `src/vcf.rs:205`): las pruebas de identidad
+  neutralizan también esa línea, tomando la huella de la verdad sobre el VCF
+  descomprimido con `##source` sustituida por la versión congelada (opción
+  (a)); el VCF conserva la versión. Las cuatro huellas de la verdad se
+  rehacen una vez, demostrando que solo cambia esa línea.
 
 ### PP-7. Contaminación con donante indicado (2.6)
 

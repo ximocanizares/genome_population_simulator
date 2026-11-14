@@ -25,11 +25,17 @@ fn usage_error() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn positive(name: &str, text: &str) -> Result<usize, String> {
+/// El tope de `--threads` y de `--jobs` (decisión del responsable,
+/// 14/11/2026; F1-LOT-06): ningún uso legítimo pide más, y un valor absurdo
+/// (`--threads 100000`) no terminaba.
+const MAX_PARALLELISM: usize = 1024;
+
+/// Un entero de 1 a [`MAX_PARALLELISM`]; si no, error de argumentos.
+fn parallelism(name: &str, text: &str) -> Result<usize, String> {
     text.parse::<usize>()
         .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| format!("{name} necesita un entero positivo: {text}"))
+        .filter(|n| (1..=MAX_PARALLELISM).contains(n))
+        .ok_or_else(|| format!("{name} necesita un entero de 1 a {MAX_PARALLELISM}: {text}"))
 }
 
 /// Lo que piden los argumentos de `run` o `batch`: la ayuda o una ejecución.
@@ -59,8 +65,10 @@ fn parse(args: &[String]) -> Result<Request, String> {
         };
         match arg.as_str() {
             "--output" => output = Some(PathBuf::from(value("--output")?)),
-            "--threads" => parsed.threads = Some(positive("--threads", &value("--threads")?)?),
-            "--jobs" => parsed.jobs = Some(positive("--jobs", &value("--jobs")?)?),
+            "--threads" => {
+                parsed.threads = Some(parallelism("--threads", &value("--threads")?)?);
+            }
+            "--jobs" => parsed.jobs = Some(parallelism("--jobs", &value("--jobs")?)?),
             "--seed" => parsed.seed = Some(RootSeed::parse(&value("--seed")?)?),
             "--config-base" => parsed.config_base = Some(PathBuf::from(value("--config-base")?)),
             "--after" => parsed.after = Some(value("--after")?),

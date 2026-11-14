@@ -95,6 +95,69 @@ pub fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+/// La versión del programa con la que se tomaron las huellas congeladas de
+/// `scenario.json` de las pruebas de identidad.
+pub const FROZEN_VERSION: &str = "0.3.0";
+
+/// `scenario.json` con el valor de su clave `version` (la de primer nivel)
+/// sustituido por [`FROZEN_VERSION`] (F1-VER-07, política de versión: una
+/// subida de versión no obliga a rehacer las huellas). Exige que la clave
+/// aparezca exactamente una vez con la versión del programa; cualquier otro
+/// byte queda igual, así que cambiar otra clave sigue cambiando la huella.
+pub fn with_frozen_version(bytes: &[u8]) -> Vec<u8> {
+    let text = std::str::from_utf8(bytes).expect("scenario.json is UTF-8");
+    let current = format!("\n  \"version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        text.matches(&current).count(),
+        1,
+        "scenario.json must carry the program version once at the top level"
+    );
+    text.replace(&current, &format!("\n  \"version\": \"{FROZEN_VERSION}\""))
+        .into_bytes()
+}
+
+/// El texto **descomprimido** de `truth.vcf.gz` con su línea `##source=gps
+/// <versión>` sustituida por la de [`FROZEN_VERSION`] (F1-VER-07, política de
+/// versión: la verdad también lleva la versión, en su cabecera). Exige que
+/// esa línea aparezca exactamente una vez con la versión del programa;
+/// cualquier otro byte del texto queda igual, así que cambiar otra línea de
+/// la cabecera o un registro sigue cambiando la huella. La huella se toma
+/// sobre el texto y no sobre los bytes comprimidos, que cambian con la
+/// versión aunque la neutralicemos.
+pub fn with_frozen_truth_version(bytes: &[u8]) -> Vec<u8> {
+    let mut text = String::new();
+    noodles_bgzf::io::Reader::new(bytes)
+        .read_to_string(&mut text)
+        .expect("truth.vcf.gz is BGZF text");
+    let current = format!("\n##source=gps {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        text.matches(&current).count(),
+        1,
+        "truth.vcf.gz must carry the program version once in its header"
+    );
+    text.replace(&current, &format!("\n##source=gps {FROZEN_VERSION}\n"))
+        .into_bytes()
+}
+
+/// Como [`tree`], con la versión neutralizada en `scenario.json`
+/// ([`with_frozen_version`]) y en `truth.vcf.gz`, que pasa a ser su texto
+/// descomprimido ([`with_frozen_truth_version`]): lo que comparan las
+/// pruebas de identidad con sus huellas congeladas. El índice
+/// `truth.vcf.gz.tbi` se compara tal cual: guarda desplazamientos dentro del
+/// fichero comprimido, que no cambian mientras la versión mida lo mismo
+/// («0.3.0», «0.3.1»…); **si cambia la longitud de la versión, hay que
+/// rehacer su huella** en las pruebas de identidad.
+pub fn frozen_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = tree(root);
+    if let Some(bytes) = files.get_mut(Path::new("scenario.json")) {
+        *bytes = with_frozen_version(bytes);
+    }
+    if let Some(bytes) = files.get_mut(Path::new("truth.vcf.gz")) {
+        *bytes = with_frozen_truth_version(bytes);
+    }
+    files
+}
+
 /// Bases A/C/G/T pseudoaleatorias y deterministas (generador congruencial).
 pub fn lcg_bases(length: usize, mut state: u64) -> Vec<u8> {
     (0..length)
