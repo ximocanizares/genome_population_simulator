@@ -214,6 +214,18 @@ fn apply_step(target: &mut Vec<u8>, at: usize, period: usize, step: i64) {
     }
 }
 
+/// Lo que tartamudeó un tracto de una molécula (F1-LEC-11): el índice del
+/// tracto en la lista que recibió [`stutter_fragment_recording`], el paso sin
+/// PCR aplicado (0 si no resbaló o no cupo ningún paso) y el paso neto
+/// clonal escrito (0 sin PCR o si no cupo, caso límite 45). Solo se anota si
+/// alguno de los dos no es 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StutterEvent {
+    pub tract: usize,
+    pub steps: i64,
+    pub clonal: i64,
+}
+
 /// **El tartamudeo de una molécula**: `fragment` empieza en `fragment_start`
 /// de una plantilla con los tractos `tracts` (ordenados). Devuelve la
 /// molécula cambiada, o `None` si ningún tracto resbaló.
@@ -236,6 +248,34 @@ pub fn stutter_fragment(
     stats: &mut StutterStats,
     inherited: Option<InheritedSteps<'_>>,
 ) -> Option<Vec<u8>> {
+    stutter_fragment_recording(
+        model,
+        rng,
+        fragment,
+        fragment_start,
+        tracts,
+        read_length,
+        stats,
+        inherited,
+        None,
+    )
+}
+
+/// [`stutter_fragment`] que además anota en `events`, si se le da, lo que
+/// tartamudeó cada tracto, en el orden en que se evalúan ([`StutterEvent`]).
+/// Anotar no gasta azar ni cambia la molécula.
+#[allow(clippy::too_many_arguments)]
+pub fn stutter_fragment_recording(
+    model: &StutterModel,
+    rng: &mut impl WordSource,
+    fragment: &[u8],
+    fragment_start: usize,
+    tracts: &[TractSpan<'_>],
+    read_length: usize,
+    stats: &mut StutterStats,
+    inherited: Option<InheritedSteps<'_>>,
+    mut events: Option<&mut Vec<StutterEvent>>,
+) -> Option<Vec<u8>> {
     let fragment_end = fragment_start + fragment.len();
     let first = tracts.partition_point(|tract| tract.end <= fragment_start);
     let mut rewritten: Option<Vec<u8>> = None;
@@ -257,6 +297,7 @@ pub fn stutter_fragment(
                 Some(steps.net[k])
             })
             .unwrap_or(0);
+        let mut clonal = 0;
         if net != 0 {
             let molecule: &[u8] = rewritten.as_deref().unwrap_or(fragment);
             if let Some((run_start, run_units)) =
@@ -269,36 +310,73 @@ pub fn stutter_fragment(
                 window_end = window_end.saturating_add_signed(delta);
                 shift += delta;
                 stats.inherited_applied += 1;
+                clonal = net;
             }
         }
-        let molecule: &[u8] = rewritten.as_deref().unwrap_or(fragment);
-        let Some((run_start, run_units)) =
-            longest_run(&molecule[window_start..window_end], tract.motif)
-        else {
-            continue;
-        };
-        stats.evaluated += 1;
-        if !bernoulli(rng, model.probability(period, run_units)) {
-            continue;
+        let steps = base_step(
+            model,
+            rng,
+            &mut rewritten,
+            fragment,
+            (window_start, window_end),
+            tract.motif,
+            read_length,
+            stats,
+        );
+        shift += steps as isize * period as isize;
+        if let Some(events) = events.as_deref_mut()
+            && (steps != 0 || clonal != 0)
+        {
+            events.push(StutterEvent {
+                tract: index,
+                steps,
+                clonal,
+            });
         }
-        let viable: [bool; 4] = std::array::from_fn(|index| {
-            step_is_viable(
-                STUTTER_STEPS[index],
-                run_units,
-                period,
-                molecule.len(),
-                read_length,
-            )
-        });
-        let Some(step) = choose_step(rng, &model.step_weights, &viable) else {
-            continue;
-        };
-        let target = rewritten.get_or_insert_with(|| fragment.to_vec());
-        apply_step(target, window_start + run_start, period, step);
-        shift += step as isize * period as isize;
-        stats.applied += 1;
     }
     rewritten
+}
+
+/// La decisión de base de un tracto (sin PCR): su tirada más larga dentro
+/// de la ventana `[start, end)` de la molécula tal como va, el ensayo de
+/// Bernoulli y el paso. Devuelve el paso aplicado, o 0.
+#[allow(clippy::too_many_arguments)]
+fn base_step(
+    model: &StutterModel,
+    rng: &mut impl WordSource,
+    rewritten: &mut Option<Vec<u8>>,
+    fragment: &[u8],
+    (window_start, window_end): (usize, usize),
+    motif: &[u8],
+    read_length: usize,
+    stats: &mut StutterStats,
+) -> i64 {
+    let period = motif.len();
+    let molecule: &[u8] = rewritten.as_deref().unwrap_or(fragment);
+    let Some((run_start, run_units)) = longest_run(&molecule[window_start..window_end], motif)
+    else {
+        return 0;
+    };
+    stats.evaluated += 1;
+    if !bernoulli(rng, model.probability(period, run_units)) {
+        return 0;
+    }
+    let viable: [bool; 4] = std::array::from_fn(|index| {
+        step_is_viable(
+            STUTTER_STEPS[index],
+            run_units,
+            period,
+            molecule.len(),
+            read_length,
+        )
+    });
+    let Some(step) = choose_step(rng, &model.step_weights, &viable) else {
+        return 0;
+    };
+    let target = rewritten.get_or_insert_with(|| fragment.to_vec());
+    apply_step(target, window_start + run_start, period, step);
+    stats.applied += 1;
+    step
 }
 
 #[cfg(test)]
@@ -699,6 +777,104 @@ mod tests {
         expected.extend_from_slice(&template[336..500]);
         assert_eq!(out, expected);
         assert_eq!(stats.inherited_applied, 2);
+    }
+
+    /// F1-LEC-11: lo que anota [`stutter_fragment_recording`] es lo que se
+    /// aplicó, tracto a tracto, y anotar no cambia nada. Tres tractos: el
+    /// `(CAG)` hereda +2 y resbala +1 (tasa 1 en trinucleótidos y solo peso
+    /// en +1: sin azar); el `(AC)` hereda −3 y no resbala (tasa 0 en
+    /// dinucleótidos); el `(TCA)` no hereda nada y resbala +1. Las filas
+    /// llevan el índice del tracto en la lista recibida, su paso sin PCR y el
+    /// clonal, cada uno en su columna. Que un tracto sin ningún paso no dé
+    /// fila lo ejercita el caso límite 112 (recuentos), no esta prueba.
+    #[test]
+    fn the_recorded_events_are_the_applied_steps_of_each_tract() {
+        let mut core = b"TAGTT".to_vec();
+        core.extend_from_slice(&b"CAG".repeat(5));
+        core.extend_from_slice(b"TTGT");
+        core.extend_from_slice(&b"AC".repeat(6));
+        core.extend_from_slice(b"TTC");
+        core.extend_from_slice(&b"TCA".repeat(5));
+        let template = template_with(&core);
+        let tracts = [
+            TractSpan {
+                start: 300,
+                end: 320,
+                motif: b"CAG",
+            },
+            TractSpan {
+                start: 324,
+                end: 336,
+                motif: b"AC",
+            },
+            TractSpan {
+                start: 339,
+                end: 354,
+                motif: b"TCA",
+            },
+        ];
+        let model = StutterModel {
+            rates: [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            step_weights: [0.0, 0.0, 0.0, 1.0],
+        };
+        let inherited = Some(InheritedSteps {
+            tracts: &[0, 1],
+            net: &[2, -3],
+        });
+        let mut plain_stats = StutterStats::default();
+        let plain = stutter_fragment(
+            &model,
+            &mut Scripted::new(&[]),
+            &template[100..500],
+            100,
+            &tracts,
+            150,
+            &mut plain_stats,
+            inherited,
+        );
+        let mut stats = StutterStats::default();
+        let mut events = Vec::new();
+        let recorded = stutter_fragment_recording(
+            &model,
+            &mut Scripted::new(&[]),
+            &template[100..500],
+            100,
+            &tracts,
+            150,
+            &mut stats,
+            inherited,
+            Some(&mut events),
+        );
+        assert_eq!(recorded, plain);
+        assert_eq!(stats, plain_stats);
+        assert_eq!(
+            events,
+            [
+                StutterEvent {
+                    tract: 0,
+                    steps: 1,
+                    clonal: 2
+                },
+                StutterEvent {
+                    tract: 1,
+                    steps: 0,
+                    clonal: -3
+                },
+                StutterEvent {
+                    tract: 2,
+                    steps: 1,
+                    clonal: 0
+                },
+            ]
+        );
+        let mut expected = template[100..305].to_vec();
+        expected.extend_from_slice(&b"CAG".repeat(8));
+        expected.extend_from_slice(b"TTGT");
+        expected.extend_from_slice(&b"AC".repeat(3));
+        expected.extend_from_slice(b"TTC");
+        expected.extend_from_slice(&b"TCA".repeat(6));
+        expected.extend_from_slice(&template[354..500]);
+        assert_eq!(recorded.unwrap(), expected);
     }
 
     /// El paso heredado cae **donde empieza la tirada más larga**, no al

@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.3.1`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.4.0`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -166,13 +166,13 @@ directorio del TOML; las posiciones van en base 1.
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding`, `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
 | `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20) |
 | `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto, `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
-| `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR |
+| `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
 | `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`) |
 | `[reads.chimeras]`, `[reads.index_hopping]`, `[reads.contamination]` | Quimeras; salto de índice (dos individuos o más); contaminación (dos o más por población) |
 | `[structural]` | `list` y una subsección por clase (`deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications`) con `mean` por copia y longitudes |
 | `[private]` | Variantes privadas por copia y portadores extra |
 | `[roh]` | Tramos de homocigosis (`mean`, `min_length`, `max_length`) |
-| `[output]` | `haplotypes = true` escribe el FASTA de cada copia |
+| `[output]` | `haplotypes = true` escribe el FASTA de cada copia; `chain = true`, su correspondencia con la referencia (sección 5.2) |
 
 Los individuos se llaman `<población>_<n>` con ceros a la izquierda según
 el tamaño (`P1_1` con 3 individuos, `P1_03` con 50, `P1_003` con 100), salvo
@@ -197,7 +197,9 @@ salida/
   truth.vcf.gz, .tbi           la verdad (VCF 4.5, BGZF) y su índice
   scenario.json                parámetros efectivos, semilla, versión y recuentos
   haplotypes/<individuo>.fa    con [output] haplotypes = true
+  haplotypes/<individuo>.chain con [output] chain = true (sección 5.2)
   reads/<individuo>_R1.fastq.gz, _R2.fastq.gz   con [reads] (BGZF)
+  reads/<individuo>_stutter.tsv con write_events = true en [reads.stutter] (sección 5.3)
 ```
 
 `reference.fa` incluye los microsatélites plantados; las coordenadas del VCF
@@ -292,6 +294,36 @@ haplotipos.
 salen las lecturas. Sin comprimir: algo más de 1 byte por base, copia e
 individuo.
 
+**De cada haplotipo a la referencia: `haplotypes/<individuo>.chain`.** Con
+`chain = true` en `[output]` (con `haplotypes` o sin él, y también con
+`--no-reads`), un fichero por individuo en formato **chain** de UCSC, el
+que leen `liftOver` y `CrossMap`, sin comprimir. Dice, tramo a tramo, de
+qué bases de la referencia sale cada base de cada haplotipo. Sirve para
+llevar a la referencia el origen de cada lectura, que el nombre da sobre el
+haplotipo, y comparar con donde la deja tu mapeador (receta al final de
+5.3). Coordenadas en base 0, como manda el formato (el nombre de lectura va
+en base 1: resta 1).
+
+- El objetivo (`tName`) es el haplotipo, con su nombre del FASTA
+  (`P1_1#2#chr1`), y la consulta (`qName`), la secuencia de `reference.fa`:
+  `liftOver` lleva posiciones del haplotipo a la referencia.
+- Por haplotipo, primero la cadena **principal** (hebra `+`, su misma
+  secuencia): todo lo que sigue en su sitio. Una deleción es un hueco en la
+  referencia; lo insertado (un `INS`, un *indel* pequeño) es un hueco en el
+  haplotipo que ninguna cadena cubre: no viene de ningún sitio.
+- Una **inversión** da otra cadena, en hebra `-`, sobre su cuerpo. Cada
+  repetición que añade una **duplicación** da otra, sobre su cuerpo o su
+  origen (el de una dispersa puede estar en otra secuencia), en `-` si va
+  invertida. Las copias de una duplicación **apuntan al mismo sitio** de la
+  referencia: es la verdad, y tu mapeador tiene ahí una ambigüedad legítima.
+  La divergencia de las repeticiones añadidas va dentro, también en las
+  simbólicas (que el VCF no expresa).
+- Los cambios de base no cortan los tramos (el formato no anota bases
+  distintas). Un *indel* en una tirada o en un microsatélite va **a la
+  izquierda**, donde lo pone `bcftools norm`.
+- En hebra `-`, las posiciones de la referencia cuentan sobre la
+  complementaria inversa (`qSize − 1 − x`), como en cualquier chain.
+
 ### 5.3. Lecturas y nombre de lectura
 
 Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
@@ -323,6 +355,33 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
   PCR, pero avisa una vez de que no entiende el nombre y no busca
   duplicados ópticos (no los hay en datos simulados). Con
   `--READ_NAME_REGEX null` no lo intenta y no avisa.
+- **Qué tartamudeó cada pareja: `reads/<individuo>_stutter.tsv`.** Con
+  `write_events = true` en `[reads.stutter]`, una fila por pareja y tracto
+  que tartamudeó en la molécula que se leyó, sin comprimir. Las lecturas no
+  cambian ni un byte. Columnas:
+
+  | Columna | Qué es |
+  |---|---|
+  | `pair` | El número de pareja del nombre |
+  | `family` | La familia de PCR del nombre; `.` sin PCR |
+  | `piece` | `2` si el tracto está en el segundo trozo de una quimera; si no, `1` |
+  | `copy`, `sequence` | El haplotipo del tracto (en el segundo trozo, el del último campo del nombre) |
+  | `tract_start` | Primera base del tracto en ese haplotipo (base 1, como el nombre), aunque la molécula solo lleve una parte |
+  | `repeat_sequence`, `repeat_position` | El microsatélite en la referencia: su secuencia y su base de anclaje, que es la `POS` de su registro en la verdad (salvo si se funde con un cambio que empieza antes: el registro que lo cubre). Un microsatélite que todos llevan como la referencia no tiene registro y tartamudea igual |
+  | `motif` | El motivo con que se leyó el tracto: invertido y complementado dentro de una inversión o de una duplicación invertida |
+  | `steps` | Paso sin PCR: −3, −2, −1, 1, o 0 si no hubo |
+  | `clonal_steps` | Paso neto heredado de la PCR que se escribió; 0 sin PCR o si no cupo |
+
+  Las filas van en orden de pareja, de trozo y de tracto, y en la tabla del
+  individuo del **nombre**, también si la pareja salta o contamina, o si la
+  contaminación la sustituye (esa no está en ningún fichero): la tabla
+  describe las parejas sorteadas, como `stutter_events`. Las filas con
+  `steps` distinto de 0 son `stutter_events` del individuo; las de
+  `clonal_steps`, su `clonal_net_steps_written`. Sin errores
+  (`errors = false`), cada lectura es su haplotipo con esos pasos: en cada
+  tracto, primero el clonal y después el otro, cada uno en la tirada pura
+  más larga del motivo (la de la izquierda si empatan), donde se añaden o
+  quitan unidades al principio.
 - **Longitud del nombre:** lleva el identificador del individuo y el de la
   secuencia (dos veces en una quimera). SAM y BAM no admiten nombres de más
   de 254 caracteres, y `gps` no los escribe: antes de las lecturas de cada
@@ -331,6 +390,57 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
   si pasa de 254, falla con un error que nombra al individuo, sin dejar
   salida. Lo verás solo con identificadores de muchas decenas de
   caracteres: acórtalos.
+
+**Mapear las lecturas y compararlas con su origen.** `gps` no escribe BAM:
+mapea con tu mapeador, por ejemplo desde el lote, con `--after` (sección
+3.2). Con minimap2 y samtools, un BAM ordenado e indexado por individuo, con
+su grupo de lecturas:
+
+```bash
+gps batch plantilla.toml tabla.tsv --output lote --seed <64 hex> --jobs 4 --after '
+  set -e
+  cd "$GPS_SCENARIO_DIR/reads"
+  for r1 in *_R1.fastq.gz; do
+    id=${r1%_R1.fastq.gz}
+    minimap2 -ax sr -t 2 -R "@RG\tID:$id\tSM:$id" ../reference.fa "$r1" "${id}_R2.fastq.gz" \
+      | samtools sort -o "$id.bam" -
+    samtools index "$id.bam"
+  done'
+```
+
+Cuesta de 3 a 11 veces la simulación (medido en R0 y R1 con 8 hilos), y
+`bytes` de `batch.tsv` cuenta los BAM. Para saber dónde está en la
+referencia el origen de cada lectura, pasa los inicios del nombre a un BED
+sobre el haplotipo (base 0) y llévalo a la referencia con su chain
+(`[output] chain = true`). Con lecturas de 150 pb, para `P1_03`:
+
+```bash
+zcat reads/P1_03_R1.fastq.gz | awk -v L=150 'NR % 4 == 1 {
+    name = substr($1, 2); split(name, f, ":"); hap = f[1] "#" f[2] "#" f[3]
+    print hap "\t" f[4] - 1 "\t" f[4] - 1 + L "\t" name "/1\t0\t" f[5]
+    print hap "\t" f[6] - 1 "\t" f[6] - 1 + L "\t" name "/2\t0\t" f[7] }' > origen.bed
+liftOver -minMatch=0.5 origen.bed haplotypes/P1_03.chain origen_referencia.bed sin_origen.bed
+```
+
+Une `origen_referencia.bed` con el BAM por el nombre (`/1` es R1).
+`liftOver` da una línea por lectura (lo que cruza un hueco sale como un
+solo intervalo, si conserva la mitad de sus bases). Con **CrossMap**
+(probado con la 0.7.4), `CrossMap bed --chromid n haplotypes/P1_03.chain
+origen.bed origen_referencia.bed`: sin `--chromid n` escribe `1` en vez de
+`chr1`, y una lectura que cruza un hueco del chain (un *indel*, una
+ruptura) sale partida en **varias líneas** con el mismo nombre, una por
+tramo, así que para unir por el nombre hay que quedarse con una (la
+primera, por ejemplo) o juntarlas. Lo que
+queda en `sin_origen.bed` cae en lo nuevo (una inserción) o cruza una
+ruptura de un estructural; una lectura de una repetición añadida sale en el
+cuerpo u origen de su duplicación. Con salto de índice o contaminación,
+filtra antes las líneas cuyo individuo (primer campo) no es el del fichero,
+o usa el chain de su individuo; con quimeras, descarta las parejas cuyo
+último campo no es `-` (o trata su segundo trozo aparte). `liftOver` y
+`CrossMap` no son parte de `gps` ni de sus pruebas: las pruebas comprueban
+el chain con un juez propio que rehace cada haplotipo desde la referencia.
+Las dos recetas se probaron a mano el 14/11/2026 sobre un escenario con
+inversiones y deleciones.
 
 ### 5.4. `scenario.json`
 
@@ -407,17 +517,11 @@ la PCR (por copia, ciclo y tracto, se escriban o no) y no es comparable con
 los anteriores. Los alelos de cada individuo (línea germinal) están en el
 VCF.
 
-No se publica qué lectura o qué locus tartamudeó. Para verlo lectura a
-lectura, repite el escenario con la misma semilla, `errors = false` y
-`haplotypes = true`: **con las calidades por omisión** salen las mismas
-parejas, con los mismos nombres, el mismo tartamudeo y las mismas familias
-de PCR, y solo faltan los errores (la verdad tampoco cambia). Así, una
-lectura sin quimera es un trozo exacto de su haplotipo salvo donde
-tartamudea, y una diferencia de longitud dentro de un tracto es
-tartamudeo. **Con la curva fija** (`quality_read_sd = 0` y
-`quality_base_sd = 0`) no vale: sin errores el sorteo gasta el azar de otro
-modo y salen otras parejas y otro tartamudeo; ahí hay que alinear cada
-lectura con su haplotipo.
+Qué pareja tartamudeó, en qué microsatélite y cuántos pasos lo da la tabla
+`reads/<individuo>_stutter.tsv` (`write_events = true`, sección 5.3), también
+con errores. Con la clave, `parameters.reads.stutter.write_events` vale
+`true`; sin ella no aparece. Lo mismo con el chain: `parameters.chain`, solo
+con `chain = true`.
 
 Microsatélites de `P1_03` con algún alelo distinto de la referencia:
 
@@ -451,6 +555,12 @@ omisión (desde la entrega 8b). La memoria se queda en unos MB: 6 en R0 y
 las dos últimas, **de antes**, con la curva fija: con las calidades
 variables, cuenta con unas 1,4 veces ese tiempo (R0 pasó de 3,9 a 5,5 s) y
 1,6 veces ese disco (extrapolado de R0 y R1).
+
+**La tabla de tartamudeo y el chain** (secciones 5.2 y 5.3) cuestan poco:
+en R0, con las dos activadas, de 5,2 a 6,2 s con 1 hilo (frente a 5,2–5,5 s
+sin ellas) y de 1,3 a 1,4 s con 8 (frente a 1,2), la misma memoria, y 134 KB más de
+disco (84 KB de tablas y 50 KB de chains, para 50 individuos). Sin ellas no
+cuestan nada.
 
 Casi todo el tiempo y el disco son las lecturas. **Regla aproximada**
 (extrapolada de R0 y R1): 0,75 MB de disco y 0,03–0,04 s de CPU por
@@ -524,8 +634,21 @@ Población y verdad:
   (`small_alleles_cancelled`); dentro de una inversión, el microsatélite de
   esa copia queda con el alelo de referencia.
 - La divergencia de una duplicación **simbólica** no está en el VCF, solo en
-  el FASTA de haplotipos (`counts.structural` la cuenta); su orientación,
-  sí (`INVDUP`, sección 5.1).
+  el FASTA de haplotipos y en su chain (`counts.structural` la cuenta); su
+  orientación, sí (`INVDUP`, sección 5.1).
+- El chain no dice qué bases difieren dentro de un tramo, solo de dónde
+  viene cada una. Dentro de una tirada o un microsatélite, dónde va un
+  *indel* es una convención (a la izquierda, como `bcftools norm`); en un
+  cambio complejo de distinta longitud, el hueco va al principio. Los
+  *indels* de la divergencia van donde se sortearon, sin alinear. Una
+  lectura que cruza una ruptura de un estructural no tiene un único origen
+  en la referencia. El chain alinea **cada cambio de una copia por
+  separado**: si varios se combinan en otro (genotipos o cambios
+  suministrados sin normalizar, dos microsatélites pegados cambiados en la
+  misma copia), la verdad da su combinación normalizada y el chain los
+  cambios uno a uno (por ejemplo, una deleción y una inserción donde la
+  verdad tiene una sola deleción en otro sitio, o nada si la copia queda
+  como la referencia).
 - Releer como `genotypes` una verdad propia (para los mismos individuos con
   otra secuenciación no hace falta: ver la sección 3.1): los alelos
   simbólicos y el `*` se rechazan, y un estructural explícito se aplica como
@@ -559,7 +682,7 @@ Lecturas:
 
 ## 8. Errores frecuentes
 
-Comprobados con `gps` 0.3.1. Un error de argumentos sale con código 2 y la
+Comprobados con `gps` 0.4.0. Un error de argumentos sale con código 2 y la
 ayuda; uno de configuración o de ejecución, con código 1 y `gps: error: …`.
 Un `gps run` que falla no deja directorio de salida, ni su temporal, ni los
 directorios padres que creó para ella (si siguen vacíos).

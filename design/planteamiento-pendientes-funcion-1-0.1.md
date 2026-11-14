@@ -1207,6 +1207,20 @@ público o prioridades.
   dos. **Recomendación: (a).**
 - **Decidido por el responsable (14/11/2026): (a),** con la receta de
   minimap2 desde el lote en la guía.
+- **Formato de las dos salidas de la entrega 10** (decidido por el
+  responsable el 14/11/2026, al aprobar su especificación; las siete en la
+  recomendada; detalle en F1-LEC-11 y F1-VER-09):
+  1. la tabla de tartamudeo lleva siempre las mismas columnas, con `.` en
+     la familia sin PCR y `1` en el trozo sin quimeras;
+  2. el microsatélite se identifica por su secuencia y su base de anclaje
+     en la referencia;
+  3. el motivo es el leído en el haplotipo, invertido y complementado
+     dentro de una inversión;
+  4. las parejas que sustituye la contaminación conservan sus filas;
+  5. las claves nuevas salen en `parameters` solo cuando están activas;
+  6. el chain se activa con `[output] chain = true` y se escribe en
+     `haplotypes/<individuo>.chain`, sin comprimir;
+  7. versión 0.4.0.
 - **Coste:** ver 2.14.
 
 ### PP-13. Translocaciones (2.11)

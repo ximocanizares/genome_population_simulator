@@ -42,6 +42,7 @@ use noodles_bgzf as bgzf;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
+use crate::chain;
 use crate::config::{FrequencyFile, ReferenceSource, Scenario};
 use crate::detection::{Tract, detect};
 use crate::exchange::{self, Exchange, Outbox, Received, Routed, Sent};
@@ -54,7 +55,10 @@ use crate::microsatellite::{Classified, Microsatellite, RepeatReport, classify};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
 use crate::private::{self, PrivateReport};
-use crate::reads::{ChimeraStats, MAX_READ_NAME, PairSampler, ReadStats, Template, pair_count};
+use crate::reads::{
+    ChimeraStats, MAX_READ_NAME, MateFiles, PairSampler, ReadStats, STUTTER_TABLE_HEADER,
+    StutterTable, Template, pair_count,
+};
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
 use crate::structural::{self, Added, Divergence, DrawReport, Inserted, Plan, Small, Structural};
@@ -720,11 +724,11 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         .collect();
 
     let mut zero_coverage = Vec::new();
-    if scenario.reads.is_some() || scenario.haplotypes {
+    if scenario.reads.is_some() || scenario.haplotypes || scenario.chain {
         if scenario.reads.is_some() {
             fs::create_dir(dir.join("reads")).map_err(io_error("no se puede crear", dir))?;
         }
-        if scenario.haplotypes {
+        if scenario.haplotypes || scenario.chain {
             fs::create_dir(dir.join("haplotypes")).map_err(io_error("no se puede crear", dir))?;
         }
         let exchange = scenario.reads.as_ref().and_then(|reads| {
@@ -1047,8 +1051,13 @@ fn write_truth(
 }
 
 /// Las copias de un individuo: `haplotypes[copia][secuencia]` y, en las
-/// mismas posiciones, dónde quedó cada microsatélite.
-type Copies = (Vec<Vec<Vec<u8>>>, Vec<Vec<Vec<PlacedRepeat>>>);
+/// mismas posiciones, dónde quedó cada microsatélite y, si se piden, sus
+/// cadenas haplotipo → referencia (F1-VER-09).
+type Copies = (
+    Vec<Vec<Vec<u8>>>,
+    Vec<Vec<Vec<PlacedRepeat>>>,
+    Option<Vec<Vec<chain::HaplotypeChains>>>,
+);
 
 /// Las variantes pequeñas de un individuo, ya sin lo que anulan sus
 /// estructurales: los sitios de cada copia y, por microsatélite y copia, su
@@ -1142,6 +1151,7 @@ fn small_edits<'a>(
                 end: repeat.tract.end,
                 bases: &repeat.alleles[usize::from(allele)],
                 repeat: Some(index as u32),
+                structural: None,
             });
         }
     }
@@ -1164,7 +1174,17 @@ fn duplicated_body(
     structural: &Structural,
 ) -> Result<(Vec<u8>, Vec<PlacedRepeat>), String> {
     let (_, start, end) = structural.body();
-    let mut inside: Vec<Edit<'_>> = edits
+    let mut inside = body_edits(edits, structural);
+    let mut tracts = Vec::new();
+    let body = apply_edits(&bases[start..end], &mut inside, &mut tracts)?;
+    Ok((body, tracts))
+}
+
+/// Los cambios pequeños de la copia que se copian con el cuerpo (u origen)
+/// de una duplicación, en coordenadas del cuerpo ([`duplicated_body`]).
+fn body_edits<'a>(edits: &[Edit<'a>], structural: &Structural) -> Vec<Edit<'a>> {
+    let (_, start, end) = structural.body();
+    edits
         .iter()
         .filter(|edit| {
             edit.start >= start && edit.end > start && edit.end <= end && edit.start < end
@@ -1174,10 +1194,76 @@ fn duplicated_body(
             end: edit.end - start,
             ..*edit
         })
+        .collect()
+}
+
+/// **De dónde viene cada base que añade una duplicación** (F1-VER-09): una
+/// pieza por repetición añadida, sobre su cuerpo (u origen) en la referencia,
+/// en hebra contraria si es invertida, con los cambios pequeños de la copia
+/// que se copiaron (alineados como en la cadena principal, sin salir del
+/// cuerpo) y la divergencia de cada repetición donde se sorteó.
+fn duplication_map(
+    reference: &Reference,
+    edits: &[Edit<'_>],
+    structural: &Structural,
+    added: &Added,
+) -> chain::StructuralMap {
+    let (seq, start, end) = structural.body();
+    let mut inside = body_edits(edits, structural);
+    inside.sort_by_key(|edit| (edit.start, edit.end));
+    let mut body = chain::mapped_bases(
+        &reference.sequences[seq].bases[start..end],
+        0,
+        end - start,
+        &inside,
+    );
+    for base in body.iter_mut().flatten() {
+        *base += start;
+    }
+    if structural.inverted {
+        body.reverse();
+    }
+    let pieces = (0..structural.added_repeats())
+        .map(|repeat| {
+            let mut mapped = Vec::with_capacity(body.len() + 8);
+            let mut cursor = 0;
+            for change in added.changes.get(repeat).into_iter().flatten() {
+                mapped.extend_from_slice(&body[cursor..change.start]);
+                if change.end - change.start == 1 && change.inserted == 1 {
+                    // Un cambio de base: sigue alineada.
+                    mapped.push(body[change.start]);
+                } else {
+                    mapped.extend(std::iter::repeat_n(None, change.inserted));
+                }
+                cursor = change.end;
+            }
+            mapped.extend_from_slice(&body[cursor..]);
+            chain::Piece {
+                q_seq: seq,
+                reverse: structural.inverted,
+                mapped,
+            }
+        })
         .collect();
-    let mut tracts = Vec::new();
-    let body = apply_edits(&bases[start..end], &mut inside, &mut tracts)?;
-    Ok((body, tracts))
+    chain::StructuralMap { pieces }
+}
+
+/// De dónde vienen las bases que pone un estructural que no es una
+/// duplicación (F1-VER-09): la inversión, de su cuerpo en hebra contraria;
+/// la inserción, de ningún sitio; la deleción no pone nada.
+fn structural_map(structural: &Structural) -> chain::StructuralMap {
+    let pieces = match structural.class {
+        structural::Class::Inversion => vec![chain::Piece {
+            q_seq: structural.seq,
+            reverse: true,
+            mapped: (structural.anchor + 1..=structural.last())
+                .rev()
+                .map(Some)
+                .collect(),
+        }],
+        _ => Vec::new(),
+    };
+    chain::StructuralMap { pieces }
 }
 
 /// **Lo que inserta la duplicación** `structural` (en tándem o dispersa) en
@@ -1289,12 +1375,14 @@ fn build_copies(
     id: &str,
     column: usize,
     population: usize,
+    with_chains: bool,
 ) -> Result<Copies, String> {
     let reference = input.reference;
     let ploidy = usize::from(input.scenario.ploidy);
     let variants = sample_individual(input, id, column, population);
     let mut haplotypes: Vec<Vec<Vec<u8>>> = Vec::with_capacity(ploidy);
     let mut placed_repeats: Vec<Vec<Vec<PlacedRepeat>>> = Vec::with_capacity(ploidy);
+    let mut chains: Vec<Vec<chain::HaplotypeChains>> = Vec::new();
     for copy in 0..ploidy {
         let structurals: Vec<&Structural> = input
             .structural
@@ -1302,11 +1390,14 @@ fn build_copies(
             .unwrap_or_default();
         let mut by_sequence = Vec::with_capacity(reference.sequences.len());
         let mut placed_by_sequence = Vec::with_capacity(reference.sequences.len());
+        let mut chains_by_sequence = Vec::new();
         for (seq, sequence) in reference.sequences.iter().enumerate() {
             let mut edits = small_edits(input, &variants, copy, seq);
             let mut replacements = Vec::new();
             // Por estructural, los tractos de lo que inserta una duplicación.
             let mut added_tracts = Vec::new();
+            // Por estructural, de dónde viene lo que pone (solo con chain).
+            let mut maps = Vec::new();
             let on_sequence: Vec<&Structural> = structurals
                 .iter()
                 .copied()
@@ -1323,8 +1414,15 @@ fn build_copies(
                         source_edits = small_edits(input, &variants, copy, source);
                         &source_edits
                     };
-                    Some(added_sequence(input, id, copy, structural, body_edits)?)
+                    let added = added_sequence(input, id, copy, structural, body_edits)?;
+                    if with_chains {
+                        maps.push(duplication_map(reference, body_edits, structural, &added));
+                    }
+                    Some(added)
                 } else {
+                    if with_chains {
+                        maps.push(structural_map(structural));
+                    }
                     None
                 };
                 replacements.push(
@@ -1332,21 +1430,37 @@ fn build_copies(
                 );
                 added_tracts.push(added.map(|a| a.tracts));
             }
-            edits.extend(replacements.iter().map(|(start, end, bases)| Edit {
-                start: *start,
-                end: *end,
-                bases,
-                repeat: None,
-            }));
+            edits.extend(
+                replacements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (start, end, bases))| Edit {
+                        start: *start,
+                        end: *end,
+                        bases,
+                        repeat: None,
+                        structural: Some(index as u32),
+                    }),
+            );
             let mut placed = Vec::new();
             by_sequence.push(apply_edits(&sequence.bases, &mut edits, &mut placed)?);
+            if with_chains {
+                // Los cambios ya van ordenados, como los aplicó `apply_edits`.
+                chains_by_sequence.push(chain::haplotype_chains(
+                    seq,
+                    &sequence.bases,
+                    &edits,
+                    |index| &maps[index as usize],
+                ));
+            }
             place_structural_tracts(input, &edits, &on_sequence, &added_tracts, &mut placed);
             placed_by_sequence.push(placed);
         }
         haplotypes.push(by_sequence);
         placed_repeats.push(placed_by_sequence);
+        chains.push(chains_by_sequence);
     }
-    Ok((haplotypes, placed_repeats))
+    Ok((haplotypes, placed_repeats, with_chains.then_some(chains)))
 }
 
 /// **Los tractos que añaden los estructurales**, para el tartamudeo de las
@@ -1438,7 +1552,37 @@ fn individual_outputs(
 ) -> Result<(ReadStats, Option<(Outbox, Sent)>), String> {
     let scenario = input.scenario;
     let reference = input.reference;
-    let (haplotypes, placed) = build_copies(input, id, column, population)?;
+    let (haplotypes, placed, chains) = build_copies(input, id, column, population, scenario.chain)?;
+    if let Some(chains) = chains {
+        // El fichero chain (F1-VER-09): haplotipo → referencia, por copia y
+        // secuencia.
+        let path = dir.join("haplotypes").join(format!("{id}.chain"));
+        let file = File::create(&path).map_err(io_error("no se puede crear", &path))?;
+        let mut out = BufWriter::new(file);
+        let names: Vec<(&str, usize)> = reference
+            .sequences
+            .iter()
+            .map(|sequence| (sequence.id.as_str(), sequence.bases.len()))
+            .collect();
+        let mut next_id = 1;
+        for (copy, (by_sequence, chains)) in haplotypes.iter().zip(&chains).enumerate() {
+            for ((sequence, bases), chains) in
+                reference.sequences.iter().zip(by_sequence).zip(chains)
+            {
+                chain::write_chains(
+                    &mut out,
+                    &format!("{id}#{}#{}", copy + 1, sequence.id),
+                    bases.len(),
+                    &names,
+                    chains,
+                    &mut next_id,
+                )
+                .map_err(io_error("no se puede escribir", &path))?;
+            }
+        }
+        out.flush()
+            .map_err(io_error("no se puede escribir", &path))?;
+    }
     if scenario.haplotypes {
         let path = dir.join("haplotypes").join(format!("{id}.fa"));
         let file = File::create(&path).map_err(io_error("no se puede crear", &path))?;
@@ -1551,19 +1695,56 @@ fn individual_outputs(
     let mut stutter_rng = input.seed.stream("stutter", &[id]);
     let mut pcr_rng = input.seed.stream("pcr", &[id]);
     let mut chimera_rng = input.seed.stream("chimera", &[id]);
+    // La tabla de tartamudeo (F1-LEC-11): de cada tracto de cada plantilla,
+    // la secuencia y la base de anclaje (base 1) de su microsatélite.
+    let table_path = dir.join("reads").join(format!("{id}_stutter.tsv"));
+    let anchors: Vec<Vec<(&str, usize)>> = if reads.stutter_events {
+        placed
+            .iter()
+            .flatten()
+            .map(|placed| {
+                placed
+                    .iter()
+                    .map(|p| {
+                        let tract = &input.repeats[p.repeat as usize].tract;
+                        (reference.sequences[tract.seq].id.as_str(), tract.start)
+                    })
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut table_file = if reads.stutter_events {
+        let file = File::create(&table_path).map_err(io_error("no se puede crear", &table_path))?;
+        let mut out = BufWriter::new(file);
+        out.write_all(STUTTER_TABLE_HEADER.as_bytes())
+            .map_err(io_error("no se puede escribir", &table_path))?;
+        Some(out)
+    } else {
+        None
+    };
+    let mut table = table_file.as_mut().map(|out| StutterTable {
+        anchors: &anchors,
+        out,
+    });
     let Some(exchange) = exchange else {
         let stats = sampler
-            .write_pairs(
+            .write_pairs_to(
                 &mut rng,
                 &mut stutter_rng,
                 &mut pcr_rng,
                 &mut chimera_rng,
                 id,
                 pairs,
-                &mut r1,
-                &mut r2,
+                &mut MateFiles {
+                    r1: &mut r1,
+                    r2: &mut r2,
+                },
+                table.as_mut(),
             )
             .map_err(io_error("no se pueden escribir las lecturas de", &r1_path))?;
+        finish_table(table_file, &table_path)?;
         for (writer, path) in [(r1, r1_path), (r2, r2_path)] {
             writer
                 .finish()
@@ -1589,6 +1770,7 @@ fn individual_outputs(
             id,
             pairs,
             &mut sink,
+            table.as_mut(),
         )
         .map_err(|e| {
             // Un error del temporal ya lleva su ruta.
@@ -1597,6 +1779,7 @@ fn individual_outputs(
                 dir.join("reads").display()
             )
         })?;
+    finish_table(table_file, &table_path)?;
     let (r1, r2, outbox, sent) = sink
         .finish()
         .map_err(|e| format!("no se pueden escribir las lecturas de {id}: {e}"))?;
@@ -1608,6 +1791,14 @@ fn individual_outputs(
             .map_err(io_error("no se puede escribir", &path))?;
     }
     Ok((stats, Some((outbox, sent))))
+}
+
+/// Cierra la tabla de tartamudeo, si se escribe (F1-LEC-11).
+fn finish_table(table: Option<BufWriter<File>>, path: &Path) -> Result<(), String> {
+    match table {
+        Some(mut out) => out.flush().map_err(io_error("no se puede escribir", path)),
+        None => Ok(()),
+    }
 }
 
 fn planted_json(reference: &Reference, tract: &PlantedTract) -> Value {

@@ -156,13 +156,16 @@ pub fn sites_per_copy(matrix: &Matrix, alleles: &[u8], ploidy: usize) -> Vec<Vec
 /// Un cambio de una copia sobre su secuencia, en base 0: `[start, end)` se
 /// sustituye por `bases`. Los sitios de la matriz entran sin su base de
 /// anclaje ([`Site::edit`]); `repeat` marca el tramo de un microsatélite, con
-/// su índice, para devolver dónde queda en el haplotipo.
+/// su índice, para devolver dónde queda en el haplotipo; `structural`, el
+/// cambio de un estructural, con su índice entre los de la copia y la
+/// secuencia (para el fichero chain, [`crate::chain`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Edit<'a> {
     pub start: usize,
     pub end: usize,
     pub bases: &'a [u8],
     pub repeat: Option<u32>,
+    pub structural: Option<u32>,
 }
 
 impl<'a> Edit<'a> {
@@ -174,6 +177,7 @@ impl<'a> Edit<'a> {
             end,
             bases,
             repeat: None,
+            structural: None,
         }
     }
 }

@@ -144,9 +144,11 @@ pub fn with_frozen_truth_version(bytes: &[u8]) -> Vec<u8> {
 /// descomprimido ([`with_frozen_truth_version`]): lo que comparan las
 /// pruebas de identidad con sus huellas congeladas. El índice
 /// `truth.vcf.gz.tbi` se compara tal cual: guarda desplazamientos dentro del
-/// fichero comprimido, que no cambian mientras la versión mida lo mismo
-/// («0.3.0», «0.3.1»…); **si cambia la longitud de la versión, hay que
-/// rehacer su huella** en las pruebas de identidad.
+/// fichero comprimido, que dependen de lo que mida comprimido el bloque de la
+/// cabecera, y eso puede cambiar con cualquier subida de versión, también
+/// del mismo número de cifras (corregido tras la revisión de la entrega 10).
+/// **Si cambia, hay que rehacer su huella** en las pruebas de identidad,
+/// comprobando que solo cambió eso.
 pub fn frozen_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = tree(root);
     if let Some(bytes) = files.get_mut(Path::new("scenario.json")) {

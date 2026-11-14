@@ -229,6 +229,10 @@ step_weights = [0.05, 0.15, 0.6, 0.2]
 # PCR; seis valores en [0, 1]. Por omisión, la columna sin PCR de Gymrek
 # (2016): [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010].
 rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]
+# Escribir reads/<individuo>_stutter.tsv: una fila por pareja y tracto que
+# tartamudeó, con los pasos sin PCR y los clonales. No cambia ninguna
+# lectura. Por omisión, false.
+write_events = false
 
 # PCR (opcional): familias de duplicados y, con [reads.stutter], tartamudeo
 # clonal heredado dentro de la familia. El nombre de lectura gana un campo,
@@ -371,3 +375,8 @@ max_length = 8000
 # Escribir haplotypes/<individuo>.fa con la secuencia de cada copia. Por
 # omisión, false.
 haplotypes = false
+# Escribir haplotypes/<individuo>.chain: la correspondencia de cada copia y
+# secuencia con la referencia, en formato chain de UCSC (haplotipo →
+# referencia, para liftOver o CrossMap). Con haplotypes o sin él, y también
+# con --no-reads. Por omisión, false.
+chain = false

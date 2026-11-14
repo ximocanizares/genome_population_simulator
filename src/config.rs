@@ -128,6 +128,7 @@ struct RawPlanted {
 struct RawStutter {
     step_weights: Vec<f64>,
     rates: Option<Vec<f64>>,
+    write_events: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -269,6 +270,7 @@ struct RawPcr {
 #[serde(deny_unknown_fields)]
 struct RawOutput {
     haplotypes: Option<bool>,
+    chain: Option<bool>,
 }
 
 /// De dónde sale la referencia.
@@ -355,6 +357,9 @@ pub struct ReadsConfig {
     pub profile: ReadProfile,
     pub errors: bool,
     pub stutter: Option<StutterModel>,
+    /// Escribir la tabla de tartamudeo de cada individuo (`write_events` de
+    /// `[reads.stutter]`, F1-LEC-11).
+    pub stutter_events: bool,
     pub pcr: Option<PcrModel>,
     /// Tasa de quimeras por molécula; `None` sin `[reads.chimeras]` o con
     /// tasa 0, que no cambia nada (F1-LEC-08).
@@ -391,6 +396,9 @@ pub struct Scenario {
     pub private: Option<PrivateConfig>,
     pub roh: Option<RohConfig>,
     pub haplotypes: bool,
+    /// Escribir el fichero chain de cada individuo (`chain` de `[output]`,
+    /// F1-VER-09).
+    pub chain: bool,
 }
 
 fn error<T>(detail: impl Into<String>) -> Result<T, String> {
@@ -499,7 +507,12 @@ impl Scenario {
             structural,
             private,
             roh,
-            haplotypes: raw.output.and_then(|o| o.haplotypes).unwrap_or(false),
+            haplotypes: raw
+                .output
+                .as_ref()
+                .and_then(|o| o.haplotypes)
+                .unwrap_or(false),
+            chain: raw.output.and_then(|o| o.chain).unwrap_or(false),
         })
     }
 
@@ -617,6 +630,14 @@ impl Scenario {
                 "base_sd": spread.base_sd,
                 "levels": QUALITY_LEVELS,
             });
+        }
+        // Las salidas de la entrega 10, solo si se piden: sin ellas, la salida
+        // es la de antes byte a byte (F1-LEC-11, F1-VER-09).
+        if self.reads.as_ref().is_some_and(|r| r.stutter_events) {
+            parameters["reads"]["stutter"]["write_events"] = json!(true);
+        }
+        if self.chain {
+            parameters["chain"] = json!(true);
         }
         if let Some(rate) = self.reads.as_ref().and_then(|r| r.chimera_rate) {
             parameters["reads"]["chimeras"] = json!({ "rate": rate });
@@ -1506,6 +1527,11 @@ fn parse_reads(raw: RawReads) -> Result<ReadsConfig, String> {
             ..default
         },
         errors: raw.errors.unwrap_or(true),
+        stutter_events: raw
+            .stutter
+            .as_ref()
+            .and_then(|s| s.write_events)
+            .unwrap_or(false),
         stutter: raw.stutter.map(parse_stutter).transpose()?,
         pcr,
         chimera_rate,

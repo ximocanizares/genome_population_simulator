@@ -6,6 +6,14 @@
   responsable de `design/planteamiento-pendientes-funcion-1-0.1.md` (el
   «planteamiento de los pendientes»): F1-SNV-07, F1-EST-06, F1-EST-08,
   F1-VER-07, F1-LEC-01, F1-LEC-03, F1-LOT-05, F1-LOT-06 y la sección 14.
+  **Ampliada el 14 de noviembre de 2026** (paso E10.0 de la entrega 10,
+  **aprobado por el responsable el 14/11/2026**) con las dos salidas de la
+  verdad lectura a lectura: F1-LEC-11 (tartamudeo por lectura, PP-11) y
+  F1-VER-09 (fichero chain haplotipo → referencia, PP-15), y enmiendas de
+  F1-VER-05, F1-VER-07 (versión), F1-LEC-02 (punto 10), F1-LEC-05 y la
+  sección 14. Lo que el planteamiento no fijaba y es formato público lo
+  decidió el responsable el 14/11/2026, en las siete ocasiones la opción
+  recomendada; cada punto conserva su alternativa descartada.
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -735,7 +743,9 @@
   *Alternativa:* la colocación alineada a la izquierda, que pondría `*` en
   bases que la copia puede conservar.
 - **F1-VER-05 (E1).** Opcionalmente, un FASTA por individuo con la secuencia
-  de cada copia, de la que salen sus lecturas.
+  de cada copia, de la que salen sus lecturas. **Desde E10**, opcionalmente
+  también la correspondencia de cada copia con la referencia, en formato
+  chain (F1-VER-09).
 - **F1-VER-06 (E1).** **Puerta externa** en cada entrega, con `bcftools` y
   `tabix` exactamente 1.24: (1) para cada individuo, `bcftools consensus` con
   `truth.vcf.gz` y cada copia reproduce byte a byte su FASTA de haplotipo; (2)
@@ -824,13 +834,207 @@
   descomprimido. Así una subida no las obliga a rehacer las huellas, y
   cambiar cualquier otra clave, otra línea de la cabecera o un registro
   sigue haciéndolas fallar. El índice `truth.vcf.gz.tbi` se compara tal
-  cual: guarda posiciones dentro del fichero comprimido, que no cambian
-  mientras la versión mida lo mismo; si cambia su longitud (de 0.3.9 a
-  0.3.10, por ejemplo), hay que rehacer la huella del índice. *Hallado al
+  cual: guarda posiciones dentro del fichero comprimido, que dependen de lo
+  que mida comprimido el bloque de la cabecera, y eso puede cambiar con
+  cualquier subida, también entre versiones del mismo número de cifras
+  (*corregido tras la revisión de la entrega 10:* decía que no cambiaban
+  mientras la versión midiera lo mismo; en un escenario de la revisión, el
+  bloque pasó de 8546 a 8547 bytes y el índice cambió). Si cambia, hay que
+  rehacer la huella del índice, comprobando que solo cambió eso. *Hallado al
   implementar la entrega 9:* el planteamiento suponía la versión solo en
   `scenario.json`.
+  **Versión de la entrega 10.** *Decidido por el responsable el 14/11/2026:
+  0.4.0.* Sin las claves nuevas (F1-LEC-11, F1-VER-09) ningún byte cambia salvo la
+  versión, pero el código que escribe la salida sí cambia (y una
+  configuración con las claves nuevas, que 0.3.1 rechaza, ya da salida), así
+  que la regla de E8-9 pide subirla. Se elige **0.4.0** porque la
+  entrega trae salidas y claves nuevas, no correcciones (la 0.3.1 fue de
+  corrección), y es la numeración que ya ponía de ejemplo el planteamiento
+  de los pendientes (sección 2.13). *Alternativa descartada:* **0.3.2**, reservando la
+  cifra intermedia para un cambio de función. Con 0.4.0, las pruebas de
+  identidad pasan sin tocar sus huellas (neutralizan la versión, y en sus
+  escenarios el índice `truth.vcf.gz.tbi` no cambió; podría haberlo hecho:
+  ver el párrafo anterior).
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
+- **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
+  chain).** *Decidido por el responsable el 14/11/2026* (PP-15 (a) del
+  planteamiento de los pendientes, sección 2.14): opcionalmente, un fichero
+  por individuo en formato **chain** de UCSC con la correspondencia por
+  tramos de cada copia y secuencia de su haplotipo con la referencia,
+  construida en la misma pasada que el haplotipo. Sirve para llevar a la
+  referencia el origen de cada lectura, que el nombre da sobre el haplotipo
+  (F1-LEC-03), y separar así los fallos del mapeador de los del llamador:
+  el usuario mapea con su mapeador (la guía da la receta con minimap2 desde
+  `gps batch --after`) y compara. Sustituye al BAM colocado, descartado
+  (sección 14). Va en la verdad porque describe los haplotipos, no las
+  lecturas: no cambia con `[reads]`.
+  - **Activación, nombre y compresión.** *Decidido por el responsable el
+    14/11/2026:* `chain = true` en `[output]` (falso por
+    omisión), junto a `haplotypes`, y el fichero
+    `haplotypes/<individuo>.chain`, al lado de su FASTA de haplotipos, **sin
+    comprimir** (ocupa en proporción a las variantes de cada copia, no a las
+    lecturas: del orden de 1 a 2 MB en todo R1 [estimación: unas 600
+    líneas por copia]). Se escribe con `haplotypes` o sin él, y con o sin
+    `[reads]` y `--no-reads`. *Alternativa descartada:* `chains = true` y un directorio
+    propio, `chains/<individuo>.chain`, o comprimido con gzip (`liftOver` y
+    `CrossMap` leen los dos).
+  - **Sin la clave**, ningún byte de la salida cambia (ni `scenario.json`,
+    ver más abajo) y no se construye nada. Con ella, lo demás sale idéntico
+    byte a byte: el mapa no gasta azar.
+  - **`scenario.json`.** *Decidido por el responsable el 14/11/2026:*
+    `parameters.chain = true` solo con la clave activa, como
+    las secciones opcionales de las lecturas (`chimeras`, `index_hopping`),
+    de modo que las pruebas de identidad no se tocan (criterio de cierre de
+    la entrega 10). *Alternativa descartada:* publicar siempre `chain`, como
+    `haplotypes`; cambia `scenario.json` de todos los escenarios y obliga a
+    rehacer las huellas de las tres pruebas de identidad.
+  - **Formato** (el de UCSC, <https://genome.ucsc.edu/goldenPath/help/chain.html>).
+    Cada cadena es una línea `chain score tName tSize tStrand tStart tEnd
+    qName qSize qStrand qStart qEnd id`, seguida de una línea `size dt dq`
+    por bloque alineado (con el hueco que le sigue en el haplotipo, `dt`, y
+    en la referencia, `dq`), la última solo con `size`, y una línea en
+    blanco. Coordenadas **en base 0 y semiabiertas**, como manda el formato
+    (el nombre de lectura va en base 1: hay que restar 1, y la guía lo
+    dice). El **objetivo** (`t`) es el haplotipo y la **consulta** (`q`), la
+    referencia: es el sentido en que `liftOver` y `CrossMap` llevan
+    posiciones de `t` a `q`. `tStrand` es siempre `+`; con `qStrand` `-`,
+    las coordenadas de `q` cuentan sobre la complementaria inversa: la
+    posición `x` de la hebra directa es la `qSize − 1 − x`.
+  - **Nombres.** `tName` es el del registro del FASTA de haplotipos,
+    `individuo#copia#secuencia` (copia de 1 en adelante), y `tSize` su
+    longitud; `qName` y `qSize`, los de la secuencia de `reference.fa`. Los
+    identificadores no admiten blancos (solo letras, cifras y `_ . | + -`),
+    así que los nombres nunca parten un campo.
+  - **Orden, puntuación e identificador.** Las cadenas van por copia, por
+    secuencia en el orden de la referencia y, dentro, primero la principal y
+    después las demás por `tStart`. `score` es el número de bases alineadas
+    de la cadena (la suma de sus `size`); `id`, 1, 2, … en el orden del
+    fichero. *Propuesto por el implementador de E10* (no es formato que use
+    nadie: `liftOver` no mira la puntuación).
+  - **Las cadenas de cada haplotipo** (cada copia y secuencia):
+    1. **La principal**, hebra `+`, sobre la misma secuencia de la
+       referencia: todo lo que sigue en su sitio, de la primera a la última
+       base alineada. Una deleción, pequeña o estructural, es un hueco en la
+       referencia (`dt = 0`). **Lo nuevo** (lo que inserta un `INS`
+       estructural y lo insertado por un cambio pequeño) es un hueco en el
+       haplotipo (`dq = 0`) que ninguna cadena cubre. Una inversión es un
+       hueco doble (`dt = dq =` longitud del cuerpo), que cubre su propia
+       cadena. Una duplicación, en tándem o dispersa, es un hueco en el
+       haplotipo justo detrás de su ancla, del tamaño de lo que añade, que
+       cubren las cadenas de sus repeticiones añadidas; el cuerpo original
+       de una de tándem sigue en la principal. *Alternativa:* partir la
+       principal en cada estructural; `liftOver` da lo mismo y el fichero es
+       más largo.
+    2. **Una por inversión**, hebra `-`, de un solo bloque: su cuerpo, que
+       dentro no lleva cambios pequeños (los anula, F1-EST-06).
+    3. **Una por repetición añadida de una duplicación**: `copias − 1` en la
+       de tándem, todas sobre su cuerpo; una en la dispersa, sobre su origen
+       (el `ORIGIN` de su registro, que puede estar en otra secuencia: su
+       `qName` es la del origen). Hebra `+`, o `-` si la duplicación es
+       invertida (la marca `INVDUP` en las simbólicas, F1-EST-08). **Las
+       copias de una duplicación apuntan al mismo origen** de la referencia:
+       es la verdad, y el mapeador tiene ahí una ambigüedad legítima. Dentro
+       de cada repetición van los cambios pequeños de su copia que se
+       copiaron con el cuerpo (F1-EST-05) y la divergencia (F1-EST-07): sus
+       cambios de base, dentro de los bloques; lo que inserta, como hueco en
+       el haplotipo; lo que borra, como hueco en la referencia. Una cadena
+       empieza y acaba en una base alineada: lo insertado en el borde de una
+       repetición queda fuera de su cadena, como lo nuevo. Una repetición
+       sin ninguna base alineada (toda borrada por la divergencia) no da
+       cadena.
+  - **Los cambios de base** (SNP, la parte sustituida de un cambio complejo,
+    la divergencia) **no cortan los bloques**: el formato chain no anota
+    las bases distintas, solo dónde está cada base. Una `N` se alinea como
+    cualquier otra base.
+  - **Alineamiento de los cambios pequeños: a la izquierda, como `bcftools
+    norm`.** Cada cambio pequeño de la copia (un sitio de la matriz,
+    generado, suministrado o privado, o el alelo de un microsatélite, que
+    sustituye el tracto entero) se alinea con su tramo de la referencia así:
+    1. se recorta el sufijo común más largo y después el prefijo común más
+       largo (como al normalizar un registro, sin base de anclaje);
+    2. si las dos partes que quedan miden lo mismo, se alinean base a base,
+       sin hueco;
+    3. si una queda vacía, es un hueco (una inserción o una deleción) que se
+       **corre a la izquierda** mientras el haplotipo siga igual (la base de
+       delante del hueco es igual a la última de las bases del hueco, que
+       rotan), sin pasar del final del cambio anterior de la misma copia,
+       pequeño o estructural, ni del principio de la secuencia. Es lo que
+       hace `bcftools norm` con un registro, mirando solo esa copia. Un
+       microsatélite que la copia lleva **como la referencia** no es un
+       cambio y no frena nada (*corregido tras la revisión de la entrega
+       10, hallazgo medio:* lo frenaba, y en un compuesto como
+       `(AAG)n(G)n`, cuya tirada de `G` empieza en la última base del
+       `(AAG)`, una `G` menos quedaba una base a la derecha de donde la pone
+       `bcftools norm`). Dentro de un microsatélite, las unidades ganadas o
+       perdidas van al principio de la tirada, y pasan a la base de anclaje
+       si la tirada sigue en ella (como en ese compuesto). Ejemplo: en `GAAAAT`, el genotipo de la forma 2 `4 AA>A`, sin
+       normalizar, borra la quinta base, pero su hueco es el de la segunda,
+       la primera `A`, que es donde lo pone la verdad (`1 GA>G`);
+    4. si las dos quedan con bases y distinta longitud (un cambio complejo),
+       el hueco va al principio de lo que queda, sin correrlo más, y el
+       resto se alinea base a base.
+    En una repetición añadida, la misma regla con el cuerpo (o el origen)
+    como contexto: el hueco no sale de la repetición; en una invertida, lo
+    alineado sobre el cuerpo se refleja. Los *indels* de la divergencia van
+    donde se sortearon (F1-EST-08), sin correrlos: no están en la verdad.
+    *Alternativa:* no correr nada (cada hueco en el sitio del cambio tal
+    como se aplica), más simple, pero un genotipo de la forma 2 sin
+    normalizar o un microsatélite dejarían el hueco donde no lo pone la
+    verdad normalizada.
+  - **Cambios de una copia que se combinan** (*precisado tras la revisión
+    de la entrega 10*). Cada cambio se alinea **por separado**, tal como se
+    aplica a la copia (un sitio de la matriz por locus y el alelo de cada
+    microsatélite). Cuando varios cambios de una misma copia se combinan en
+    uno distinto (genotipos de la forma 2 o cambios de la forma 3 sin
+    normalizar, un locus compuesto que se reescribe, dos microsatélites
+    pegados que la copia lleva cambiados los dos, o un microsatélite que
+    absorbe cambios suministrados), la verdad escribe su combinación
+    normalizada, que puede ser otro cambio en otro sitio, o ninguno si la
+    copia queda como la referencia (una copia nula, F1-VER-07), y la cadena
+    sigue mostrando los cambios uno a uno. Ejemplos: los genotipos `58
+    TTT>T` y `62 T>TT` de una copia, que la verdad funde en `54 GT>G`,
+    salen en la cadena como un hueco de dos bases en la referencia y otro
+    de una en el haplotipo; una copia nula en un compuesto que absorbió una
+    inserción sale con un hueco de cada lado. El haplotipo que se rehace
+    desde la cadena es el mismo; lo que cambia es qué bases se toman por
+    nuevas o borradas, y estas pueden caer fuera de todo registro de la
+    verdad que lleve esa copia. *Alternativa (no hecha, decisión del
+    responsable si se quiere):* alinear juntos los cambios de una copia que
+    se combinan, como la verdad.
+  - **Lo que no expresa:** el tartamudeo, los errores de secuenciación y las
+    quimeras, que son de las lecturas y no del haplotipo. El segundo trozo
+    de una quimera se lleva a la referencia con su propio haplotipo (el
+    último campo del nombre, F1-LEC-08).
+  - **Cómo se comprueba** (casos límite 118 a 123). Un **juez propio** en
+    las pruebas, independiente del código que construye el mapa, que lee
+    solo lo publicado (`reference.fa`, el FASTA de haplotipos, la verdad y
+    las cadenas): (1) **formato**: cabeceras de 13 campos, sumas de
+    bloques y huecos iguales a `tEnd − tStart` y `qEnd − qStart`, nombres y
+    longitudes iguales a los de los dos FASTA, `tStrand` `+`, identificadores
+    distintos; (2) **partición**: cada base del haplotipo está como mucho en
+    un bloque de una cadena; (3) **reconstrucción**: rehace cada haplotipo
+    desde la referencia y sus cadenas (cada base de bloque, la de la
+    referencia, complementada en `-`) y lo compara con el FASTA; cada base
+    distinta y cada base fuera de todo bloque ha de estar explicada por la
+    verdad (un registro que lleva esa copia y cubre su posición en la
+    referencia, o el cuerpo o el origen copiados) o por la divergencia, sin
+    pasar en total de lo que cuenta `scenario.json`
+    (`divergence_base_changes`). Esta explicación por la verdad solo vale
+    sin cambios de una copia que se combinan (punto anterior): con ellos,
+    una base nueva o borrada puede caer fuera de todo registro de la copia,
+    y los escenarios del juez no los llevan, salvo dos microsatélites
+    pegados cambiados en la misma copia, cuyo registro cubre las dos
+    tiradas; (4) **estructurales**: por cada inversión
+    que lleva la copia, una cadena `-` sobre su cuerpo; por cada
+    duplicación en tándem, `CN − 1` cadenas sobre su cuerpo, y por cada
+    dispersa una sobre su `ORIGIN`, con la hebra que dice su secuencia (o
+    `INVDUP`); (5) **alineamiento a la izquierda**: la posición de cada
+    hueco de un *indel* es la que da `bcftools norm -m -any` al registro de
+    esa copia, cuando ningún otro cambio de la copia lo frena ni se combina
+    con él. `liftOver` y
+    `CrossMap` no están en las puertas: no son dependencias (y Python
+    tampoco lo es).
 
 ## 9. Lecturas
 
@@ -991,7 +1195,13 @@
      pasos clonales netos escritos de cada individuo (por pareja y tracto,
      de las parejas que sorteó), y su suma es
      `counts.pcr.clonal_net_steps_written`. Publicar qué lectura tartamudeó
-     (opción (c)) queda aplazado por el responsable (`TO_DO.md`).
+     (opción (c)) quedó aplazado por el responsable el 13/11/2026.
+     *Enmendado (14/11/2026, PP-11 (b) del planteamiento de los
+     pendientes):* desde E10 se publica, opcionalmente, en un TSV por
+     individuo con una fila por pareja y tracto que tartamudeó, con los
+     pasos sin PCR y los clonales (F1-LEC-11). Este recuento por individuo
+     sigue igual: el número de filas del TSV con pasos clonales es
+     `clonal_net_steps_written` (caso límite 112).
 - **F1-LEC-03 (E1).** El nombre de cada lectura dice su **origen verdadero**:
   individuo, copia, secuencia, posición de inicio y hebra (decisión D9).
   **Longitud del nombre** (*decidido por el responsable el 14/11/2026*,
@@ -1041,6 +1251,11 @@
   por longitud de motivo y por la tirada ininterrumpida más larga y pasos de
   −3, −2, −1 y +1 unidades; las dos lecturas de una pareja ven lo mismo.
   *Origen:* REQ-DAT-75 a 79; DTC-090, DTC-093; `design/archivo/calibracion-tartamudeo-0.1.md`.
+  **Desde E10** (*decidido por el responsable el 14/11/2026*, PP-11 (b)):
+  lo que tartamudea cada pareja, tracto a tracto, se puede publicar en
+  `reads/<individuo>_stutter.tsv` (F1-LEC-11). `scenario.json` sigue dando
+  los totales: `stutter_events` cuenta **sucesos** (uno por pareja y tracto
+  con paso), no unidades; `stutter_evaluated`, los tractos evaluados.
 - **F1-LEC-06 (E3).** **PCR**: familias de duplicados muestreadas hacia atrás
   desde la fracción de duplicados pedida, sesgo por composición y tartamudeo
   heredado dentro de la familia; la fracción realizada se anota. *Origen:*
@@ -1215,6 +1430,133 @@
     `index_hopping` (`sent`, `received`) y `contamination` (`fraction`
     sorteada, `replaced`, `sent`, `received` y `fraction_realized`, que es
     `received / (read_pairs − replaced + received)`).
+- **F1-LEC-10 (E11).** Reservado para el donante indicado por receptor
+  (sección 2.6 del planteamiento de los pendientes).
+- **F1-LEC-11 (E10). Tartamudeo lectura a lectura.** *Decidido por el
+  responsable el 14/11/2026* (PP-11 (b) del planteamiento de los
+  pendientes, sección 2.12): con `write_events = true` en `[reads.stutter]`
+  (falso por omisión), cada individuo escribe `reads/<individuo>_stutter.tsv`,
+  **sin comprimir**, con una fila por pareja y tracto que tartamudeó en la
+  molécula que se leyó. Sirve para saber qué lecturas tartamudean, en qué
+  microsatélite y cuántos pasos, también en un escenario con errores de
+  secuenciación; hasta E10 había que repetirlo con `errors = false`
+  (F1-LEC-02, punto 9) o alinear cada lectura con su haplotipo.
+  - **Activación.** Sin la clave, o con `false`, no se escribe nada más y
+    ningún byte cambia. Con ella, los FASTQ salen **idénticos byte a byte**:
+    publicar no gasta azar ni cambia el orden de nada, y el tartamudeo sigue
+    saliendo de su flujo (ámbito `stutter`) como siempre. Exige
+    `[reads.stutter]`, que exige `[microsatellites]`. Con `--no-reads` no hay
+    lecturas ni TSV. Con la clave, el fichero existe siempre, aunque solo
+    tenga la cabecera (ninguna pareja, ningún microsatélite o ningún
+    tartamudeo).
+  - **`scenario.json`.** *Decidido por el responsable el 14/11/2026:*
+    `parameters.reads.stutter.write_events = true` solo con
+    la clave activa, como las secciones opcionales de las lecturas, de modo
+    que sin ella `scenario.json` no cambia y las pruebas de identidad (que
+    llevan `[reads.stutter]`) no se tocan, como pide el criterio de cierre
+    de la entrega 10. *Alternativa descartada:* publicar siempre `write_events`, también
+    `false`; cambia `scenario.json` de todo escenario con tartamudeo y obliga
+    a rehacer las huellas de las tres pruebas de identidad.
+  - **Qué es una fila.** Una por pareja sorteada y tracto de su molécula con
+    algún paso: el paso sin PCR aplicado (−3, −2, −1 o +1), el paso neto
+    clonal escrito (con PCR) o los dos. Un tracto evaluado sin paso no da
+    fila; un paso clonal que no cupo (caso límite 45) no se escribió y
+    cuenta como 0.
+  - **Columnas**, separadas por tabuladores, con una línea de cabecera.
+    *Decidido por el responsable el 14/11/2026* (nombres, columnas siempre
+    las mismas y las dos que el planteamiento no traía; ver los puntos
+    siguientes):
+
+    | Columna | Qué es |
+    |---|---|
+    | `pair` | Número de la pareja: el octavo campo del nombre de lectura |
+    | `family` | Con PCR, la familia de duplicados: el noveno campo del nombre (el número de su primera pareja); sin PCR, `.` |
+    | `piece` | `2` si el tracto está en el segundo trozo de una quimera; si no, `1` (también sin quimeras) |
+    | `copy` | Copia del haplotipo del tracto, de 1 en adelante (en el segundo trozo, la del último campo del nombre) |
+    | `sequence` | Secuencia del haplotipo del tracto |
+    | `tract_start` | Primera base del tracto en ese haplotipo, en base 1, como el nombre. Si solo una parte del tracto cae en la molécula, sigue siendo el inicio del tracto entero |
+    | `repeat_sequence` | Secuencia de la referencia donde está el microsatélite |
+    | `repeat_position` | Posición, en base 1, de su base de anclaje en la referencia (ver abajo) |
+    | `motif` | El motivo con que se leyó el tracto (ver abajo) |
+    | `steps` | Paso sin PCR aplicado: −3, −2, −1, 1 o 0 (entero con signo, sin `+`) |
+    | `clonal_steps` | Paso neto clonal escrito: entero con signo; 0 sin PCR o si no cupo |
+
+    *Alternativa descartada:* columnas que solo aparecen con su fenómeno (`family`
+    con PCR, `piece` con quimeras), como los campos del nombre de lectura;
+    obliga a leer la cabecera para saber cuántas hay.
+  - **Las dos columnas nuevas** (`repeat_sequence` y el sentido exacto de
+    `repeat_position`). *Decidido por el responsable el 14/11/2026.* El
+    planteamiento pedía «la posición del registro del microsatélite en la
+    verdad», que es la clave para unir con el VCF. Tal cual no basta: (a)
+    el tracto de una repetición añadida por una duplicación dispersa puede
+    estar en otra secuencia que su microsatélite, así que hace falta la
+    secuencia; (b) un microsatélite que ninguna copia lleva distinto de la
+    referencia **no tiene registro**, y sus tractos tartamudean igual; (c)
+    un registro de microsatélite fundido con un cambio que empieza más a la
+    izquierda (caso límite 114) empieza antes de su ancla. Se publica
+    siempre la base de anclaje del microsatélite (la base anterior
+    al tracto en la referencia), que es la `POS` de su registro en todos los
+    demás casos y lo identifica aunque no tenga registro; para unir con el
+    VCF, el registro que lo contiene es el que cubre esa posición.
+    *Alternativa descartada:* la `POS` exacta del registro que lo contiene, o `.` si no
+    hay registro; exige pasar al escritor de las lecturas lo que decidió el
+    escritor de la verdad.
+  - **El motivo.** *Decidido por el responsable el 14/11/2026.* Un tracto
+    dentro de una inversión o de una duplicación invertida se lee con el
+    motivo invertido y complementado (F1-EST-05, F1-EST-07). Se publica el
+    motivo con que se leyó el tracto, el que explica la lectura; el del
+    registro (`RUS` en la verdad) se obtiene uniendo por la posición.
+    *Alternativa descartada:* el motivo del registro y una columna más con la
+    orientación (`+` o `-`).
+  - **Orden de las filas:** por número de pareja; dentro de una pareja, los
+    del primer trozo y después los del segundo; dentro de un trozo, en el
+    orden de los tractos en la molécula (el orden en que se evalúan).
+  - **Con PCR**, cada duplicado tiene sus filas: su paso sin PCR es suyo y
+    su paso clonal, el neto de su rama de la genealogía (F1-LEC-06).
+  - **Con quimeras**, las filas son las de la molécula quimérica que se
+    leyó: los tractos del primer trozo, en el haplotipo de la pareja (copia
+    y secuencia del nombre), y los del segundo, en el del segundo trozo (el
+    último campo del nombre); los pasos clonales, solo en el primero
+    (F1-LEC-08). La molécula sin quimera que se sortea para que avancen los
+    flujos compartidos y se descarta no da filas: su tartamudeo no se
+    escribe ni se cuenta. *Precisión:* el planteamiento decía que la
+    quimera tartamudea «su segundo trozo»; el código tartamudea la molécula
+    quimérica entera, con los tractos de los dos trozos
+    (`chimeric_molecule` en `src/reads.rs`).
+  - **Con salto de índice o contaminación**, las filas van en el TSV del
+    individuo de origen (el del nombre), acabe la pareja en el fichero que
+    acabe. El TSV describe las parejas que **sorteó** el individuo, las
+    mismas que cuentan `read_pairs` y `stutter_events`, no las que hay en
+    sus ficheros (`read_pairs_in_file`): una pareja copiada a otro individuo
+    por contaminación tiene sus filas una vez, en el de origen.
+    *Decidido por el responsable el 14/11/2026:* una pareja propia
+    **sustituida** por contaminación no está en ningún fichero (F1-LEC-09),
+    y sus filas se quedan, porque `stutter_events` la cuenta
+    (caso límite 112) y quien una por el nombre simplemente no la encuentra.
+    *Alternativa descartada:* quitarlas, con lo que el número de filas deja de ser
+    `stutter_events`.
+  - **Sin errores** (`errors = false`) el contenido no cambia de
+    significado; con las calidades variables, son las mismas filas que con
+    errores (las mismas parejas y el mismo tartamudeo, F1-LEC-02, punto 9).
+  - **Recuentos** (caso límite 112): en el TSV de un individuo, el número de
+    filas con `steps` distinto de 0 es su `stutter_events` y, con PCR, el de
+    filas con `clonal_steps` distinto de 0 es su
+    `clonal_net_steps_written`. *Corrección del planteamiento:* decía «la
+    suma de los pasos»; las dos claves cuentan sucesos (uno por pareja y
+    tracto), no unidades.
+  - **Cómo se comprueba** (caso límite 113): con `errors = false`, cada
+    molécula se rehace desde el FASTA de haplotipos, el nombre de la pareja
+    (también una quimera, F1-LEC-08) y sus filas: en cada tracto, en orden,
+    primero el paso clonal y después el sin PCR, cada uno sobre la **tirada
+    ininterrumpida más larga** del motivo (la de más a la izquierda si
+    empatan) en la parte del tracto que cae en la molécula tal como va
+    quedando; ganar unidades repite la unidad del principio de la tirada y
+    perderlas las quita desde ahí (caso límite 45). R1 y R2 han de ser los
+    extremos de esa molécula, con la hebra que dice el nombre. Además: los
+    FASTQ idénticos byte a byte con y sin la clave, y el TSV idéntico con 1
+    y 8 hilos.
+  - **Coste:** sin la clave, nada (no se guarda ningún paso); con ella, una
+    fila por suceso. La fila del banco de R0 y R1 lo comprueba (E10.4).
 
 ## 10. Lotes, paralelismo y reproducibilidad
 
@@ -1449,6 +1791,6 @@ simulación en R0 y R1; la velocidad sola no lo justificaba) y el tamaño de
 lo que obliga a decidir (sección 2.7 del planteamiento). Lo sustituye
 (PP-15) un **fichero chain** por individuo, haplotipo → referencia, que
 dice dónde está en la referencia el origen de cada lectura, con la receta
-de mapear con minimap2 en la guía: entrega 10, con su propia especificación
-(paso E10.0). Las translocaciones siguen fuera hasta que haya un uso
+de mapear con minimap2 en la guía: entrega 10, F1-VER-09 (especificado en
+el paso E10.0). Las translocaciones siguen fuera hasta que haya un uso
 concreto (PP-13).

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod batch;
+pub mod chain;
 pub mod config;
 pub mod detection;
 pub mod exchange;
@@ -81,6 +82,10 @@ Salida de un escenario:
   scenario.json                parámetros efectivos, semilla, versión, recuentos
   haplotypes/<individuo>.fa    con [output] haplotypes = true; un registro por
                                copia y secuencia, «individuo#copia#secuencia»
+  haplotypes/<individuo>.chain con [output] chain = true; formato chain de
+                               UCSC (base 0), de cada haplotipo
+                               («individuo#copia#secuencia») a la referencia,
+                               para llevar a ella el origen de cada lectura
   reads/<individuo>_R1.fastq.gz, _R2.fastq.gz   con [reads]; cada nombre es
       individuo:copia:secuencia:inicio_R1:hebra_R1:inicio_R2:hebra_R2:pareja,
       8 campos separados por «:», con los inicios en base 1 sobre el
@@ -94,6 +99,10 @@ Salida de un escenario:
       Sin PCR ni quimeras, 8 campos; con una de las dos, 9; con las dos, 10.
       Con salto de índice o contaminación, la pareja que llega a otro
       individuo conserva el nombre del individuo del que salió.
+  reads/<individuo>_stutter.tsv   con write_events = true en [reads.stutter];
+      una fila por pareja y tracto que tartamudeó: pair, family, piece, copy,
+      sequence, tract_start, repeat_sequence, repeat_position, motif, steps,
+      clonal_steps. Van en la tabla del individuo del nombre, salte o no.
 
 Tartamudeo: sin [reads.stutter] no hay tartamudeo de ninguna clase, tampoco
 con [reads.pcr]; con los dos, el de base y el clonal heredado en la familia.

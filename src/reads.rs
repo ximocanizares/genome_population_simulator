@@ -78,7 +78,8 @@ use crate::pcr::{
 };
 use crate::rng::{WordSource, bernoulli, categorical, open_unit, uniform_below};
 use crate::stutter::{
-    InheritedSteps, StutterModel, StutterStats, TractSpan, longest_run, stutter_fragment,
+    InheritedSteps, StutterEvent, StutterModel, StutterStats, TractSpan, longest_run,
+    stutter_fragment_recording,
 };
 
 const PROFILE_JSON: &str = include_str!("../resources/f4/gps-hiseqx-pcrfree-pe150-v1.json");
@@ -294,6 +295,31 @@ pub struct Template<'a> {
     pub sequence: &'a str,
     pub bases: &'a [u8],
     pub tracts: &'a [TractSpan<'a>],
+}
+
+/// **La tabla de tartamudeo** de un individuo (F1-LEC-11): por plantilla y
+/// por tracto suyo (en el orden de [`Template::tracts`]), la secuencia de la
+/// referencia y la base de anclaje, en base 1, de su microsatélite; y dónde
+/// se escriben las filas.
+pub struct StutterTable<'a> {
+    pub anchors: &'a [Vec<(&'a str, usize)>],
+    pub out: &'a mut dyn Write,
+}
+
+/// La cabecera de la tabla de tartamudeo (F1-LEC-11).
+pub const STUTTER_TABLE_HEADER: &str = "pair\tfamily\tpiece\tcopy\tsequence\ttract_start\t\
+                                        repeat_sequence\trepeat_position\tmotif\tsteps\t\
+                                        clonal_steps\n";
+
+/// Una fila de la tabla antes de escribirla: el trozo (1 o 2), la plantilla
+/// y el tracto de esa plantilla, y los pasos.
+#[derive(Clone, Copy, Debug)]
+struct StutterRow {
+    piece: u8,
+    template: usize,
+    tract: usize,
+    steps: i64,
+    clonal: i64,
 }
 
 /// Tablas de un individuo para sortear parejas sin rechazo.
@@ -683,13 +709,16 @@ impl<'a> PairSampler<'a> {
             name,
             pairs,
             &mut MateFiles { r1, r2 },
+            None,
         )
     }
 
     /// Como [`Self::write_pairs`], pero cada pareja terminada va a `sink`,
     /// en orden de pareja, con sus dos registros FASTQ completos (el salto
     /// de índice y la contaminación deciden allí a qué fichero va,
-    /// F1-LEC-09).
+    /// F1-LEC-09). Con `table`, escribe además una fila por pareja y tracto
+    /// que tartamudeó en la molécula que se leyó (F1-LEC-11), sin gastar azar:
+    /// las lecturas salen idénticas con tabla y sin ella.
     #[allow(clippy::too_many_arguments)]
     pub fn write_pairs_to(
         &self,
@@ -700,6 +729,7 @@ impl<'a> PairSampler<'a> {
         name: &str,
         pairs: u64,
         sink: &mut impl PairSink,
+        mut table: Option<&mut StutterTable<'_>>,
     ) -> io::Result<ReadStats> {
         let mut stats = ReadStats::default();
         if pairs == 0 || !self.can_sample() {
@@ -715,6 +745,9 @@ impl<'a> PairSampler<'a> {
         let mut discarded = [Vec::with_capacity(length), Vec::with_capacity(length)];
         let mut header = String::with_capacity(128);
         let mut family: Option<Family> = None;
+        let mut events: Vec<StutterEvent> = Vec::new();
+        let mut rows: Vec<StutterRow> = Vec::new();
+        let mut line = String::new();
         stats.pairs_by_template = vec![0; self.templates.len()];
         for pair in 1..=pairs {
             let (index, start, insert, member, chimera) = match self.pcr {
@@ -763,8 +796,13 @@ impl<'a> PairSampler<'a> {
             // La molécula que habría salido sin quimera. Con quimera se sortea
             // igual, con los flujos compartidos, y se descarta.
             let mut plain_stutter = StutterStats::default();
+            // Solo se anota lo de la molécula que se lee: la descartada de
+            // una quimera no da filas.
+            let recording = table.is_some() && chimera.is_none();
+            events.clear();
+            rows.clear();
             let stuttered = self.stutter.and_then(|model| {
-                stutter_fragment(
+                stutter_fragment_recording(
                     model,
                     stutter_rng,
                     fragment,
@@ -777,8 +815,16 @@ impl<'a> PairSampler<'a> {
                         &mut stats.stutter
                     },
                     inherited,
+                    recording.then_some(&mut events),
                 )
             });
+            rows.extend(events.iter().map(|event| StutterRow {
+                piece: 1,
+                template: index,
+                tract: event.tract,
+                steps: event.steps,
+                clonal: event.clonal,
+            }));
             let plain: &[u8] = stuttered.as_deref().unwrap_or(fragment);
             let chimeric = chimera.map(|chimera| {
                 self.chimeric_molecule(
@@ -787,6 +833,7 @@ impl<'a> PairSampler<'a> {
                     chimera,
                     family.as_ref().zip(member),
                     &mut stats.stutter,
+                    table.is_some().then_some(&mut rows),
                 )
             });
             let forward = uniform_below(rng, 2) == 0;
@@ -851,6 +898,33 @@ impl<'a> PairSampler<'a> {
                 record.push(b'\n');
             }
             sink.pair(&records[0], &records[1])?;
+            if let Some(table) = table.as_deref_mut() {
+                for row in &rows {
+                    let template = &self.templates[row.template];
+                    let tract = &template.tracts[row.tract];
+                    let (repeat_sequence, repeat_position) = table.anchors[row.template][row.tract];
+                    line.clear();
+                    write!(line, "{pair}\t").expect("writing to a String");
+                    match &family {
+                        Some(current) => write!(line, "{}", current.first_pair),
+                        None => write!(line, "."),
+                    }
+                    .expect("writing to a String");
+                    writeln!(
+                        line,
+                        "\t{}\t{}\t{}\t{}\t{repeat_sequence}\t{repeat_position}\t{}\t{}\t{}",
+                        row.piece,
+                        template.copy,
+                        template.sequence,
+                        tract.start + 1,
+                        String::from_utf8_lossy(tract.motif),
+                        row.steps,
+                        row.clonal
+                    )
+                    .expect("writing to a String");
+                    table.out.write_all(line.as_bytes())?;
+                }
+            }
             stats.pairs += 1;
             stats.pairs_by_template[index] += 1;
             stats.bases += 2 * length as u64;
@@ -864,6 +938,9 @@ impl<'a> PairSampler<'a> {
     /// de su propia plantilla, recortados al trozo (caso límite 48); con PCR,
     /// los pasos heredados del linaje de la familia se aplican solo a los
     /// tractos del primer trozo.
+    ///
+    /// Con `rows`, añade una fila por tracto que tartamudeó, con su trozo, su
+    /// plantilla y su índice en ella (F1-LEC-11).
     fn chimeric_molecule(
         &self,
         rng: &mut impl WordSource,
@@ -871,6 +948,7 @@ impl<'a> PairSampler<'a> {
         chimera: Chimera,
         family: Option<(&Family, usize)>,
         stats: &mut StutterStats,
+        rows: Option<&mut Vec<StutterRow>>,
     ) -> Vec<u8> {
         let first = &self.templates[index];
         let second = &self.templates[chimera.index];
@@ -890,7 +968,7 @@ impl<'a> PairSampler<'a> {
             &mut tracts,
         );
         let in_first = tracts.len();
-        piece_tracts(
+        let second_tract = piece_tracts(
             second.tracts,
             chimera.start,
             chimera.start + suffix,
@@ -918,7 +996,9 @@ impl<'a> PairSampler<'a> {
             tracts: &indices,
             net: &net,
         });
-        stutter_fragment(
+        let mut events = Vec::new();
+        let recording = rows.is_some();
+        let stuttered = stutter_fragment_recording(
             model,
             rng,
             &molecule,
@@ -927,8 +1007,25 @@ impl<'a> PairSampler<'a> {
             self.read_length,
             stats,
             inherited,
-        )
-        .unwrap_or(molecule)
+            recording.then_some(&mut events),
+        );
+        if let Some(rows) = rows {
+            rows.extend(events.iter().map(|event| {
+                let (piece, template, tract) = if event.tract < in_first {
+                    (1, index, first_tract + event.tract)
+                } else {
+                    (2, chimera.index, second_tract + event.tract - in_first)
+                };
+                StutterRow {
+                    piece,
+                    template,
+                    tract,
+                    steps: event.steps,
+                    clonal: event.clonal,
+                }
+            }));
+        }
+        stuttered.unwrap_or(molecule)
     }
 
     /// **Calidades y errores de una compañera**: deja en `quality` la

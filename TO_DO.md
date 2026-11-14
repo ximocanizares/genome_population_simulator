@@ -64,11 +64,19 @@ función 1 por publicable.
   estructurales; el estándar los declara obsoletos. No impide nada hoy.
   Anotado el 14 de noviembre de 2026 al comprobar `INVDUP` contra el
   estándar.
-- **Publicar el tartamudeo lectura a lectura** (F1-LEC-02, punto 10; opción
-  (c) del hallazgo C-3 de la revisión de cierre): un campo más en el nombre
-  de lectura o un TSV por individuo con la pareja, el locus y los pasos, para
-  saber qué lecturas tartamudean también en un escenario con errores. Hoy
-  hay que repetirlo con `errors = false` (vale con las calidades variables)
-  o alinear cada lectura con su haplotipo. Aplazado por el responsable el
-  13 de noviembre de 2026. Planificado para la entrega 10 (planteamiento de
-  los pendientes, PP-11).
+
+## Deuda menor de la entrega 10
+
+Anotada por el agente raíz al cerrar la entrega 10 (14/11/2026). Ninguna
+escribe nada falso.
+
+- **El chain alinea por separado los cambios de una copia que se
+  combinan.** Cuando varios cambios de una misma copia se combinan (por
+  ejemplo, con la forma 2, `58 TTT>T` y `62 T>TT`, que la verdad funde en
+  `54 GT>G`), la verdad escribe su combinación normalizada y el chain los
+  muestra uno a uno. Los dos describen el mismo haplotipo; solo cambia
+  dónde caen los huecos. Está dicho en F1-VER-09 y en la guía. Alinearlos
+  juntos es una alternativa no hecha; si se quiere, decide el responsable.
+- **Tractos impuros copiados invertidos por una duplicación dispersa.** En
+  11 de 275 000 parejas, el juez propio del revisor no pudo deducir dónde
+  acaba el tracto; no se reprodujo como defecto.

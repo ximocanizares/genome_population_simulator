@@ -295,24 +295,26 @@ pub struct Divergence {
 
 /// Lo que inserta una duplicación en su copia: las bases, dónde quedan en
 /// ellas los tractos de microsatélite que siguen intactos (para el
-/// tartamudeo) y cuántos cambios de base e *indels* de la divergencia se
-/// aplicaron.
+/// tartamudeo), cuántos cambios de base e *indels* de la divergencia se
+/// aplicaron y, por repetición añadida, esos cambios (para el fichero chain,
+/// F1-VER-09).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Added {
     pub bases: Vec<u8>,
     pub tracts: Vec<PlacedRepeat>,
     pub base_changes: u64,
     pub indels: u64,
+    pub changes: Vec<Vec<Change>>,
 }
 
 /// Un cambio aplicado de la divergencia, en coordenadas de la repetición: las
 /// bases `[start, end)` pasan a ser `inserted` bases (una inserción tiene
 /// `start == end`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Change {
-    start: usize,
-    end: usize,
-    inserted: usize,
+pub struct Change {
+    pub start: usize,
+    pub end: usize,
+    pub inserted: usize,
 }
 
 /// Un cambio sorteado de la divergencia, antes de aplicarlo.
@@ -711,6 +713,7 @@ impl Structural {
                     });
                 }
             }
+            added.changes.push(changes);
         }
         Ok(added)
     }
