@@ -318,6 +318,21 @@ pub struct GeneratedSnvs {
     pub regions: Vec<NamedRegion>,
 }
 
+impl GeneratedSnvs {
+    /// Si pide algún sitio. Con todos los recuentos a 0 (`snps = 0`, una
+    /// sección `[snvs]` vacía o solo con parámetros de los *indels*) no se
+    /// sortea nada y el espectro de frecuencias no hace falta (menor m4 de
+    /// la revisión de la versión 0.5.0).
+    #[must_use]
+    pub fn draws_sites(&self) -> bool {
+        let some = |count: Count| match count {
+            Count::Exact(count) => count > 0,
+            Count::Mean(value) | Count::Density(value) => value > 0.0,
+        };
+        some(self.snps) || self.indels.is_some_and(some)
+    }
+}
+
 /// Un fichero de sitios con frecuencia (formas 1 y 1 bis).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FrequencyFile {
@@ -481,13 +496,17 @@ impl Scenario {
             Some(snvs) => parse_snvs(snvs, base)?,
         };
         let generated = snvs.generated.is_some();
+        let draws = snvs
+            .generated
+            .as_ref()
+            .is_some_and(GeneratedSnvs::draws_sites);
         if raw.populations.is_empty() {
             return error("hace falta al menos una población en [[populations]]");
         }
         let mut populations = Vec::with_capacity(raw.populations.len());
         let mut all_ids: HashSet<String> = HashSet::new();
         for population in raw.populations {
-            let population = parse_population(population, ploidy, generated)?;
+            let population = parse_population(population, ploidy, generated, draws)?;
             if populations
                 .iter()
                 .any(|p: &Population| p.id == population.id)
@@ -1232,7 +1251,14 @@ fn parse_generated(raw: RawSnvs) -> Result<GeneratedSnvs, String> {
     })
 }
 
-fn parse_population(raw: RawPopulation, ploidy: u8, generated: bool) -> Result<Population, String> {
+/// `generated`: hay matriz generada (el espectro se admite); `draws`: además
+/// pide algún sitio (el espectro es obligatorio).
+fn parse_population(
+    raw: RawPopulation,
+    ploidy: u8,
+    generated: bool,
+    draws: bool,
+) -> Result<Population, String> {
     check_identifier("el identificador de población", &raw.id)?;
     let individuals = match (raw.size, raw.individual_ids) {
         (Some(size), None) => {
@@ -1316,12 +1342,13 @@ fn parse_population(raw: RawPopulation, ploidy: u8, generated: bool) -> Result<P
             spectrum.check(&raw.id)?;
             (Some(spectrum), Some(model))
         }
-        (None, true) => {
+        (None, true) if draws => {
             return error(format!(
                 "la población «{}» necesita `frequencies` porque la matriz se genera",
                 raw.id
             ));
         }
+        (None, true) => (None, None),
         (Some(_), false) => {
             return error(format!(
                 "la población «{}»: `frequencies` solo se usa con la matriz generada",
@@ -1809,6 +1836,43 @@ mod tests {
         frequencies = { model = "uniform", min = 0.05, max = 0.5 }
     "#;
 
+    /// Menor m4 de la revisión de la versión 0.5.0: el espectro es
+    /// obligatorio solo si se pide algún sitio generado. Sin `frequencies`,
+    /// `snps = 0`, `snp_mean = 0.0` con `indels = 0` y una sección vacía
+    /// valen; `snps = 1` o `indels = 1` no. Con la matriz generada y nada que
+    /// sortear, el espectro se sigue admitiendo (una plantilla de lote con
+    /// `snps` en la tabla puede llevar una fila con 0); sin matriz generada
+    /// sigue prohibido.
+    #[test]
+    fn the_frequency_spectrum_is_required_only_when_sites_are_drawn() {
+        let parse = |snvs: &str, frequencies: bool| {
+            let text = MINIMAL.replace("snps = 10\n        indels = 2", snvs);
+            let text = if frequencies {
+                text
+            } else {
+                text.replace(
+                    "frequencies = { model = \"uniform\", min = 0.05, max = 0.5 }",
+                    "",
+                )
+            };
+            Scenario::parse(&text, Path::new("/x"))
+        };
+        for snvs in ["snps = 0", "snp_mean = 0.0\nindels = 0", ""] {
+            let scenario = parse(snvs, false).unwrap();
+            assert!(scenario.populations[0].spectrum.is_none(), "{snvs}");
+            assert!(parse(snvs, true).is_ok(), "{snvs}");
+        }
+        for snvs in ["snps = 1", "snps = 0\nindels = 1", "snp_density = 0.5"] {
+            let error = parse(snvs, false).unwrap_err();
+            assert!(error.contains("necesita `frequencies`"), "{snvs}: {error}");
+        }
+        let error = parse("genotypes = \"g.vcf\"", true).unwrap_err();
+        assert!(
+            error.contains("solo se usa con la matriz generada"),
+            "{error}"
+        );
+    }
+
     /// **Topes de `length` y `size`** (C-2 de la revisión de cierre): una
     /// longitud o un tamaño desmesurados son un error de configuración, antes
     /// de reservar nada, y no un aborto por memoria o un pánico. El tope de
@@ -1921,6 +1985,166 @@ mod tests {
                 .unwrap_err()
                 .contains("diploides")
         );
+    }
+
+    /// **Caso límite 137: las comprobaciones de la configuración que ninguna
+    /// prueba vigilaba** (hallazgo C-4 de la revisión de la versión 0.5.0:
+    /// quitadas a la vez, pasaba la batería entera). Cada fila es una
+    /// configuración que solo esa comprobación rechaza, con el trozo de su
+    /// mensaje. Las primeras, los identificadores de población y de
+    /// individuo, son las que impiden escribir fuera de la salida
+    /// (`../../fuera`) o romper el nombre de lectura (`a:b`); la de
+    /// población importa también con `size`, porque los nombres generados
+    /// (`<población>_<n>`) no se vuelven a comprobar. Muere si desaparece
+    /// cualquiera de ellas: o la configuración pasa, o falla después con otro
+    /// mensaje (una población repetida, con el de sus individuos repetidos).
+    #[test]
+    fn every_remaining_guard_rejects_with_its_message() {
+        let population = |id: &str, members: &str| {
+            format!(
+                "[[populations]]\nid = \"{id}\"\n{members}\n\
+                 frequencies = {{ model = \"uniform\", min = 0.05, max = 0.5 }}\n"
+            )
+        };
+        let region = |start: u64, end: u64, weight: &str| {
+            format!(
+                "[[snvs.regions]]\nsequence = \"chr1\"\nstart = {start}\nend = {end}\n\
+                 weight = {weight}\n"
+            )
+        };
+        let snvs = |extra: &str| MINIMAL.replace("indels = 2", &format!("indels = 2\n{extra}"));
+        let ms = |extra: &str| format!("{MINIMAL}[microsatellites]\nmean_steps = 1.0\n{extra}\n");
+        let cases = [
+            (
+                MINIMAL.replace("\"P1\"", "\"../x\""),
+                "el identificador de población «../x»",
+            ),
+            (
+                MINIMAL.replace("\"P1\"", "\"a:b\""),
+                "el identificador de población «a:b»",
+            ),
+            (
+                MINIMAL.replace("size = 3", "individual_ids = [\"../../fuera\"]"),
+                "el identificador de individuo «../../fuera»",
+            ),
+            (
+                MINIMAL.replace("size = 3", "individual_ids = [\"a:b\"]"),
+                "el identificador de individuo «a:b»",
+            ),
+            (
+                format!("{MINIMAL}{}", population("P1", "size = 1")),
+                "la población «P1» está repetida",
+            ),
+            (
+                format!(
+                    "{MINIMAL}{}",
+                    population("P2", "individual_ids = [\"x\", \"x\"]")
+                ),
+                "el individuo «x» está repetido",
+            ),
+            (
+                MINIMAL.replace("size = 3", "individual_ids = []"),
+                "individual_ids no puede estar vacío",
+            ),
+            (
+                MINIMAL.replace("size = 3", "size = 3\nindividual_ids = [\"a\", \"b\"]"),
+                "debe tener `size` elementos",
+            ),
+            (
+                MINIMAL.replace(
+                    "sequences = [{ id = \"chr1\", length = 1000 }]",
+                    "fasta = \"r.fa\"\ncomposition = { A = 0.25, C = 0.25, G = 0.25, T = 0.25 }",
+                ),
+                "con `fasta` no admite `composition`",
+            ),
+            (
+                MINIMAL.replace("length = 1000", "length = 0"),
+                "la secuencia «chr1» tiene longitud 0",
+            ),
+            (
+                MINIMAL.replace(
+                    "{ id = \"chr1\", length = 1000 }",
+                    "{ id = \"chr1\", length = 1000 }, { id = \"chr1\", length = 10 }",
+                ),
+                "la secuencia «chr1» está repetida",
+            ),
+            (
+                MINIMAL.replace("[{ id = \"chr1\", length = 1000 }]", "[]"),
+                "necesita al menos una secuencia",
+            ),
+            (
+                format!(
+                    "populations = []\n{}",
+                    MINIMAL
+                        .split("[[populations]]")
+                        .next()
+                        .unwrap()
+                        .replace("snps = 10\n        indels = 2", "")
+                ),
+                "hace falta al menos una población",
+            ),
+            (
+                format!("{MINIMAL}{}", region(0, 10, "1")),
+                "hace falta 1 ≤ start ≤ end",
+            ),
+            (
+                format!("{MINIMAL}{}", region(20, 10, "1")),
+                "hace falta 1 ≤ start ≤ end",
+            ),
+            (
+                format!("{MINIMAL}{}{}", region(1, 10, "1"), region(10, 20, "1")),
+                "se solapan",
+            ),
+            (
+                format!("{MINIMAL}{}", region(1, 10, "-1")),
+                "weight debe ser finito y no negativo",
+            ),
+            (
+                snvs("outside_weight = -1"),
+                "outside_weight debe ser finito y no negativo",
+            ),
+            (
+                snvs("insertion_fraction = 1.5"),
+                "insertion_fraction debe estar en [0, 1]",
+            ),
+            (
+                snvs("length_geometric_p = 0.0"),
+                "length_geometric_p debe estar en (0, 1]",
+            ),
+            (
+                MINIMAL.replace("size = 3", "size = 3\ninbreeding = 2.0"),
+                "inbreeding debe estar en [0, 1]",
+            ),
+            (
+                MINIMAL.replace("[reference]", "ploidy = 0\n[reference]"),
+                "ploidy debe estar entre 1 y 10; vale 0",
+            ),
+            (
+                ms("expansion_bias = 2.0"),
+                "expansion_bias debe estar en [0, 1]",
+            ),
+            (ms("max_units = 1"), "max_units debe ser al menos 2"),
+            (
+                ms("min_copies = [1, 6, 6, 6, 5, 4]"),
+                "cada valor de min_copies debe ser al menos 2",
+            ),
+            (
+                format!("{MINIMAL}[roh]\nmean = -1\nmin_length = 10\nmax_length = 20\n"),
+                "[roh] mean debe ser finita y estar en [0, 10^6]",
+            ),
+            (
+                format!("{MINIMAL}[roh]\nmean = 1\nmin_length = 10\nmax_length = 10000000000\n"),
+                "[roh] hace falta 1 ≤ min_length ≤ max_length ≤ 10^9",
+            ),
+            (
+                format!("{MINIMAL}[structural.deletions]\nmean = 2000000\n"),
+                "mean debe ser finita y estar en [0, 10^6]",
+            ),
+        ];
+        for (text, expected) in cases {
+            let error = Scenario::parse(&text, Path::new("/x")).unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
     }
 
     #[test]

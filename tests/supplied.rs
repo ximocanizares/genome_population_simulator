@@ -846,6 +846,85 @@ fn an_n_inside_a_repeat_keeps_the_truth_readable_as_genotypes() {
     );
 }
 
+/// **Caso límite 129, la verdad anclada en una N se relee** (hallazgo M1 de
+/// la revisión de la versión 0.5.0; decisión del responsable del 15/11/2026:
+/// la lectura de genotipos admite una N en la primera base de `REF` si todos
+/// los `ALT` la conservan, y la verdad no cambia). En `s1`
+/// (`GNAATCG…`), el genotipo sin normalizar `3 AA>A` en una copia y
+/// `3 A>AA` en otra: la verdad los alinea hasta la N y escribe
+/// `2 NA>N,NAA`. En `s2` (`NAAGTC…`), la reproducción 2 del revisor: dos
+/// cambios normalizados de una copia, `3 A>G` y `3 AG>A`, que juntos son una
+/// `A` menos de la tirada y salen `1 NA>N`; por la forma 2 en una copia y
+/// por la forma 3 en otra. Los dos registros, escritos a mano, comprueban
+/// que el escenario sí ancla en la N. Releída esa verdad como genotipos, el
+/// escenario termina, da los mismos haplotipos byte a byte y la misma
+/// verdad. Muere si la lectura de genotipos rechaza la N de ancla (hasta la
+/// versión 0.5.0: «REF «NA» debe ser A, C, G o T»).
+#[test]
+fn a_truth_anchored_on_an_n_is_read_back_as_genotypes() {
+    let dir = workdir("supplied_truth_anchored_on_an_n");
+    write_fasta(
+        &dir.join("ref.fa"),
+        &[
+            ("s1", b"GNAATCGTACGTNNACACACACACACTTGA"),
+            ("s2", b"NAAGTCGTACGTACGATCGATTGA"),
+        ],
+    );
+    fs::write(
+        dir.join("genotypes.vcf"),
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tI1\tI2\n\
+         s1\t3\t.\tAA\tA\t.\t.\t.\tGT\t1|0\t0|0\n\
+         s1\t3\t.\tA\tAA\t.\t.\t.\tGT\t0|0\t1|0\n\
+         s2\t3\t.\tA\tG\t.\t.\t.\tGT\t0|0\t0|1\n\
+         s2\t3\t.\tAG\tA\t.\t.\t.\tGT\t0|0\t0|1\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("changes.tsv"),
+        "individual\tcopy\tcontig\tposition\tref\talt\n\
+         I1\t2\ts2\t3\tA\tG\n\
+         I1\t2\ts2\t3\tAG\tA\n",
+    )
+    .unwrap();
+    let config = |reference: &str, snvs: &str| {
+        format!(
+            "seed = \"{SEED}\"\n[reference]\nfasta = \"{reference}\"\n[snvs]\n{snvs}\n\
+             [[populations]]\nid = \"P\"\nindividual_ids = [\"I1\", \"I2\"]\n\
+             [output]\nhaplotypes = true\n"
+        )
+    };
+    fs::write(
+        dir.join("first.toml"),
+        config(
+            "ref.fa",
+            "genotypes = \"genotypes.vcf\"\nchanges = \"changes.tsv\"",
+        ),
+    )
+    .unwrap();
+    let first = dir.join("first");
+    run_ok(&dir.join("first.toml"), &first, 2);
+    let truth = vcf_records(&read_gz(&first.join("truth.vcf.gz")));
+    assert_eq!(
+        truth,
+        [
+            "s1\t2\t.\tNA\tN,NAA\t.\tPASS\t.\tGT\t1|0\t2|0",
+            "s2\t1\t.\tNA\tN\t.\tPASS\t.\tGT\t0|1\t0|1",
+        ]
+    );
+    fs::write(
+        dir.join("second.toml"),
+        config("first/reference.fa", "genotypes = \"first/truth.vcf.gz\""),
+    )
+    .unwrap();
+    let second = dir.join("second");
+    run_ok(&dir.join("second.toml"), &second, 1);
+    assert_eq!(
+        tree(&first.join("haplotypes")),
+        tree(&second.join("haplotypes"))
+    );
+    assert_eq!(vcf_records(&read_gz(&second.join("truth.vcf.gz"))), truth);
+}
+
 /// Escribe y ejecuta un escenario con la referencia de los recuentos nulos
 /// entre loci (`…ATGTG…` en 11-15) y las filas de genotipos `rows` para
 /// `A` y `B`; devuelve los registros de la verdad y `scenario.json`.

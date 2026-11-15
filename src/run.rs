@@ -175,9 +175,18 @@ pub fn run_scenario(
     seed: RootSeed,
     options: &RunOptions,
 ) -> Result<RunSummary, String> {
-    if options.output.exists() {
+    // Sin seguir los enlaces, como la comprobación final: un enlace simbólico
+    // colgante también es una salida que existe. Con `exists()`, que los
+    // sigue, se simulaba el escenario entero y fallaba al renombrar
+    // (hallazgo C-2 de la revisión de la versión 0.5.0; caso límite 135).
+    if let Ok(metadata) = fs::symlink_metadata(&options.output) {
+        let link = if metadata.file_type().is_symlink() {
+            " (es un enlace simbólico, apunte o no a algo que existe)"
+        } else {
+            ""
+        };
         return Err(format!(
-            "la salida {} ya existe; no se sobrescribe",
+            "la salida {} ya existe{link}; no se sobrescribe",
             options.output.display()
         ));
     }
@@ -380,10 +389,18 @@ fn load_matrix(
             regions,
             outside_weight: generated.outside_weight,
             substitution: generated.substitution,
+            // Una población sin espectro solo si no se sortea ningún sitio
+            // (lo comprueba la configuración): sin sitios, no se usa.
             spectra: scenario
                 .populations
                 .iter()
-                .map(|p| (p.id.clone(), p.spectrum.clone().expect("checked by config")))
+                .filter_map(|p| {
+                    assert!(
+                        p.spectrum.is_some() || !generated.draws_sites(),
+                        "checked by config"
+                    );
+                    p.spectrum.clone().map(|s| (p.id.clone(), s))
+                })
                 .collect(),
             tracts: tracts.iter().map(|t| (t.seq, t.start, t.end)).collect(),
             occupied: occupied_spans(&supplied_matrix, tracts, reference),
@@ -426,6 +443,14 @@ fn file_label(path: &Path) -> String {
 /// la verdad ([`structural::locus_spans`]): un genotipo sin normalizar se
 /// escribe alineado a la izquierda, y lo generado que cayera en ese hueco
 /// saldría fundido con él en un registro, o pisaría el ya escrito.
+///
+/// Los tramos no tienen por qué ser disjuntos (el inicio alineado de un
+/// locus, o el de la combinación de los cambios de una copia, puede quedar
+/// a la izquierda de loci anteriores): un tracto lo alcanza cualquier tramo
+/// fijado que acaba después de su inicio y empieza antes de su fin, no solo
+/// el primero en orden de fin (verificación de la raíz de la revisión de la
+/// versión 0.5.0). Van en orden de fin; se mira el menor inicio de los que
+/// acaban después.
 fn occupied_spans(
     supplied: &Matrix,
     tracts: &[Tract],
@@ -438,14 +463,16 @@ fn occupied_spans(
         .filter(|(_, locus)| matches!(locus.draw, Draw::Fixed(_)))
         .map(|(span, _)| *span)
         .collect();
+    // `lowest[i]`: el menor `(secuencia, inicio)` de `fixed[i..]`.
+    let mut lowest = vec![(usize::MAX, usize::MAX); fixed.len() + 1];
+    for (index, span) in fixed.iter().enumerate().rev() {
+        lowest[index] = lowest[index + 1].min((span.0, span.1));
+    }
     let mut occupied = spans;
     for tract in tracts {
         let (seq, start, end) = (tract.seq, tract.start - 1, tract.end + 1);
         let first = fixed.partition_point(|span| (span.0, span.2) <= (seq, start));
-        if fixed
-            .get(first)
-            .is_some_and(|span| span.0 == seq && span.1 < end)
-        {
+        if fixed.get(first).is_some_and(|span| span.0 == seq) && lowest[first] < (seq, end) {
             occupied.push((seq, start, end));
         }
     }
@@ -573,7 +600,10 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         .into_iter()
         .chain(read_volume_warning(coverage, length, individuals))
     {
-        eprintln!("gps: aviso: {warning}");
+        // Sin pánico si `stderr` está cerrado: el aviso no cambia nada y el
+        // escenario sigue (hallazgo C-1 de la revisión de la versión 0.5.0;
+        // con `eprintln!`, el pánico dejaba además el temporal).
+        let _ = writeln!(std::io::stderr(), "gps: aviso: {warning}");
     }
     let microsatellites = scenario.microsatellites.as_ref();
     let planted = match microsatellites {
@@ -828,7 +858,9 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
 }
 
 /// **Las secuencias de cobertura cero** (caso límite 40): aquellas de las
-/// que no salió ninguna pareja sorteada en ningún individuo. Se decide por
+/// que no salió ninguna pareja sorteada en ningún individuo, ni como primer
+/// trozo ni como segundo trozo de una quimera (desde la versión 0.5.1,
+/// decisión del responsable del 15/11/2026; caso límite 132). Se decide por
 /// lo realizado y no por la longitud de la referencia, porque las lecturas
 /// se sortean sobre cada haplotipo, que los *indels* y los estructurales
 /// alargan o acortan: una copia puede alcanzar el inserto mínimo aunque la
@@ -1187,16 +1219,17 @@ fn small_edits<'a>(
 /// no se copia: queda solo en su sitio. En la de tándem, la primera la anula
 /// ya su ancla; en el origen de una dispersa no la anula nada, y copiada
 /// podría dejar la última base insertada de la invertida igual al ancla
-/// (hallado al revisar la entrega 6b). `bases` y `edits` son los de la
-/// secuencia del cuerpo. Devuelve también dónde quedan en él sus tractos de
-/// microsatélite.
+/// (hallado al revisar la entrega 6b). «Anclada en su última base» es como
+/// la escribe la verdad, alineada a la izquierda ([`body_edits`]). `bases` y
+/// `edits` son los de la secuencia del cuerpo. Devuelve también dónde quedan
+/// en él sus tractos de microsatélite.
 fn duplicated_body(
     bases: &[u8],
     edits: &[Edit<'_>],
     structural: &Structural,
 ) -> Result<(Vec<u8>, Vec<PlacedRepeat>), String> {
     let (_, start, end) = structural.body();
-    let mut inside = body_edits(edits, structural);
+    let mut inside = body_edits(bases, edits, structural);
     let mut tracts = Vec::new();
     let body = apply_edits(&bases[start..end], &mut inside, &mut tracts)?;
     Ok((body, tracts))
@@ -1204,12 +1237,48 @@ fn duplicated_body(
 
 /// Los cambios pequeños de la copia que se copian con el cuerpo (u origen)
 /// de una duplicación, en coordenadas del cuerpo ([`duplicated_body`]).
-fn body_edits<'a>(edits: &[Edit<'a>], structural: &Structural) -> Vec<Edit<'a>> {
+/// `bases` es la secuencia del cuerpo.
+///
+/// **Se decide sobre el cambio como lo escribe la verdad** (hallazgo medio
+/// de la revisión de la versión 0.5.0, contra el caso límite 111): un
+/// genotipo de la forma 2 sin normalizar puede poner una inserción justo
+/// detrás de la última base del cuerpo (`1699 GG>GGG` sobre un cuerpo que
+/// acaba en la 1700) que la verdad alinea a la izquierda, anclada **dentro**
+/// del cuerpo. Si la inserción en bruto, corrida a la izquierda como la
+/// corre `bcftools norm`, queda anclada en una base del cuerpo que no es la
+/// última, se copia: insertar en bruto al final del cuerpo da la misma
+/// secuencia que insertar donde la alinea la verdad. Si se queda en la
+/// última base, o se corre hasta delante del cuerpo, no se copia, como
+/// cualquier inserción anclada ahí. En la duplicación no invertida el caso no
+/// llega aquí: lo que toca la última base del cuerpo lo anula el plan.
+fn body_edits<'a>(bases: &[u8], edits: &[Edit<'a>], structural: &Structural) -> Vec<Edit<'a>> {
     let (_, start, end) = structural.body();
+    let slides_inside = |edit: &Edit<'_>| {
+        if edit.start != end || edit.end != end || edit.bases.is_empty() {
+            return false;
+        }
+        // Dónde queda el hueco de la inserción alineada a la izquierda: se
+        // corre una base mientras la de delante repite la última insertada
+        // (que rota al principio).
+        let mut inserted = edit.bases.to_vec();
+        let mut at = end;
+        while at > start && inserted.last() == Some(&bases[at - 1]) {
+            inserted.rotate_right(1);
+            at -= 1;
+        }
+        // **Ninguna prueba puede ejercitar la cota de abajo** (`start <
+        // at`): una inserción que se corre hasta la primera base del cuerpo
+        // o más allá tiene un envoltorio que sale de lo que conserva la
+        // duplicación, y el plan ya la anuló en esta copia. Queda como red.
+        start < at && at < end
+    };
     edits
         .iter()
         .filter(|edit| {
-            edit.start >= start && edit.end > start && edit.end <= end && edit.start < end
+            edit.start >= start
+                && edit.end > start
+                && edit.end <= end
+                && (edit.start < end || slides_inside(edit))
         })
         .map(|edit| Edit {
             start: edit.start - start,
@@ -1231,14 +1300,10 @@ fn duplication_map(
     added: &Added,
 ) -> chain::StructuralMap {
     let (seq, start, end) = structural.body();
-    let mut inside = body_edits(edits, structural);
+    let bases = &reference.sequences[seq].bases;
+    let mut inside = body_edits(bases, edits, structural);
     inside.sort_by_key(|edit| (edit.start, edit.end));
-    let mut body = chain::mapped_bases(
-        &reference.sequences[seq].bases[start..end],
-        0,
-        end - start,
-        &inside,
-    );
+    let mut body = chain::mapped_bases(&bases[start..end], 0, end - start, &inside);
     for base in body.iter_mut().flatten() {
         *base += start;
     }
@@ -2178,6 +2243,57 @@ fn scenario_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Un tracto lo alcanza cualquier tramo fijado, no solo el primero en
+    /// orden de fin** (verificación de la raíz de la revisión de la versión
+    /// 0.5.0). Sobre `G` y dieciséis `A`, la copia 0 lleva el SNP `11 A>G`
+    /// (tramo 10..11, base 0) y la copia 1 el genotipo sin normalizar `16
+    /// AA>A`, cuyo tramo empieza donde lo alinea la verdad, en la base 0. El
+    /// tracto está puesto a mano en 2..4 (base 0): el primer tramo que acaba
+    /// después de su inicio es el del SNP, que no llega; el de la deleción,
+    /// que acaba más tarde, sí. Con los tractos que detecta el programa no se
+    /// ha construido un caso así (el tracto sería la tirada entera, y el SNP
+    /// ya la tocaría). Muere si solo se mira el primer tramo.
+    #[test]
+    fn a_tract_is_reached_by_any_fixed_span_not_only_the_first() {
+        let reference = Reference {
+            sequences: vec![crate::reference::Sequence {
+                id: "c".to_owned(),
+                bases: b"GAAAAAAAAAAAAAAAATCG".to_vec(),
+            }],
+        };
+        let site = |pos: usize, reference: &[u8], alternate: &[u8]| crate::matrix::Site {
+            seq: 0,
+            pos,
+            reference: reference.to_vec(),
+            alternate: alternate.to_vec(),
+            frequencies: Vec::new(),
+        };
+        let supplied = Matrix {
+            sites: vec![site(10, b"A", b"G"), site(15, b"AA", b"A")],
+            loci: vec![
+                crate::matrix::Locus {
+                    first: 0,
+                    last: 1,
+                    draw: Draw::Fixed(vec![1, 0]),
+                },
+                crate::matrix::Locus {
+                    first: 1,
+                    last: 2,
+                    draw: Draw::Fixed(vec![0, 1]),
+                },
+            ],
+            dropped_all_zero: 0,
+        };
+        let tract = Tract {
+            seq: 0,
+            start: 2,
+            end: 4,
+            motif: b"A".to_vec(),
+        };
+        let occupied = occupied_spans(&supplied, &[tract], &reference);
+        assert_eq!(occupied, [(0, 0, 17), (0, 1, 5), (0, 10, 11)]);
+    }
 
     /// **Caso límite 104, el aviso por volumen** (F1-LEC-01): exactamente en
     /// 3·10^10 bases estimadas no avisa y una base más, sí; sin lecturas,

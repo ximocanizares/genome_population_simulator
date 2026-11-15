@@ -1239,6 +1239,11 @@ pub struct Plan {
     max_deletion: usize,
     /// La divergencia de cada clase de duplicación que la tiene.
     divergences: Vec<(Class, Divergence)>,
+    /// Las zonas de todos los estructurales con su copia y su índice en
+    /// `svs`, en orden de secuencia e inicio ([`Plan::touching`]).
+    zones: Vec<(Zone, u32, usize)>,
+    /// La zona más larga, para buscar hacia atrás.
+    max_zone: usize,
 }
 
 /// Lo que inserta una duplicación, para su registro: las bases, si el
@@ -1257,6 +1262,7 @@ pub enum Inserted {
 /// `[start, end)` de `seq`; `keep`, el tramo de un cuerpo cuyo contenido se
 /// conserva (lo que cae del todo en él); `anchor`, la base de anclaje cuyo
 /// SNP se conserva.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Zone {
     seq: usize,
     start: usize,
@@ -1306,30 +1312,138 @@ impl Structural {
 /// empezaría el más a la izquierda alineado como lo alinea el escritor de la
 /// verdad. Lo suministrado con genotipos por copia (la forma 2) no tiene que
 /// venir normalizado, y un `1009 TT>T` en una tira de T sale en el ancla de
-/// la tira (hallazgo de la revisión de la entrega 6). Lo usan el envoltorio
-/// de los estructurales y lo que no pueden pisar las variantes privadas.
+/// la tira (hallazgo de la revisión de la entrega 6). Alinear cada sitio por
+/// separado no basta con lo suministrado por copia: dos cambios de una copia
+/// en loci distintos pueden combinarse en uno que se alinea más a la
+/// izquierda que cada uno (casos límite 105 y 115); por eso el tramo de cada
+/// locus de las formas 2 y 3 empieza también donde empieza la combinación
+/// ([`combined_starts`]; hallazgo grave de la revisión de la versión 0.5.0).
+/// Lo usan el envoltorio de los estructurales, lo que no puede pisar lo
+/// generado, lo que no pueden pisar las variantes privadas y el suelo del
+/// escritor de la verdad.
 pub(crate) fn locus_spans(matrix: &Matrix, reference: &Reference) -> Vec<(usize, usize, usize)> {
-    matrix
+    let mut spans: Vec<(usize, usize, usize)> = matrix
         .spans()
         .into_iter()
         .zip(&matrix.loci)
         .map(|((seq, start, end), locus)| {
-            let bases = &reference.sequences[seq].bases;
             let leftmost = matrix.sites[locus.first..locus.last]
                 .iter()
-                .map(|site| {
-                    normalize(
-                        bases,
-                        site.pos,
-                        vec![site.reference.clone(), site.alternate.clone()],
-                    )
-                    .0
-                })
+                .map(|site| aligned_start(site, reference))
                 .min()
                 .unwrap_or(start);
             (seq, start.min(leftmost), end)
         })
-        .collect()
+        .collect();
+    combined_starts(matrix, reference, &mut spans);
+    spans
+}
+
+/// Dónde empieza el registro de `site` solo, alineado como lo alinea el
+/// escritor de la verdad.
+fn aligned_start(site: &Site, reference: &Reference) -> usize {
+    normalize(
+        &reference.sequences[site.seq].bases,
+        site.pos,
+        vec![site.reference.clone(), site.alternate.clone()],
+    )
+    .0
+}
+
+/// **Los cambios suministrados de una copia que se combinan** (hallazgo
+/// grave de la revisión de la versión 0.5.0, el mismo supuesto que la
+/// entrega 9 corrigió en el escritor de la verdad). Lo fijado por copia (las
+/// formas 2 y 3, [`Draw::Fixed`]) no tiene que venir normalizado en
+/// conjunto: `210 A>C` y `211 CC>C` en una copia, sobre una tirada de diez
+/// `A` seguida de `CC`, son juntos una `A` menos, que la verdad escribe en el
+/// ancla de la tirada, diez bases a la izquierda de los dos. Un registro de
+/// la verdad lleva, de cada copia, los cambios suyos que caen en su tramo,
+/// que son seguidos en el orden de la copia; y un registro multialélico no
+/// empieza más a la izquierda que el de alguno de sus alelos solo. Así que
+/// basta con mirar, en cada copia, cada tanda seguida de cambios suyos
+/// `i..=j` alineada sola, y llevar el inicio de cada uno de sus loci hasta
+/// el de la tanda. La tanda solo crece hacia la izquierda mientras su
+/// registro empiece antes del primer cambio de la tanda y el cambio de
+/// delante llegue a él: si no, la comparación por la derecha que alinea el
+/// registro se detiene antes de ese cambio, y añadirlo no lleva el registro
+/// más allá de su propio tramo, que ya está en el de su locus. Una tanda que
+/// deja la copia como la referencia no da registro y se detiene. Cuando el
+/// cambio de delante acaba justo donde empieza el registro, la tanda crece
+/// sin necesidad (el registro se detiene en su ancla, que ese cambio no
+/// toca): por eso cambiar `<` por `<=` en esa comparación no hace fallar
+/// ninguna prueba; se deja `<` por prudencia.
+///
+/// Se lleva el inicio a **todos** los loci de la tanda, aunque llevarlo
+/// solo al último (`j`) daría lo mismo, y por eso esa mutación no hace
+/// fallar ninguna prueba: el tramo del último ya cubre los de los demás
+/// (empieza en el inicio de la tanda y acaba después de ellos), y cada uso
+/// de estos tramos toma su unión o su mínimo: el envoltorio une lo que se
+/// pisa, el suelo del escritor y lo que no pueden pisar las privadas toman
+/// el menor inicio de lo que falta o la unión, y el tracto que alcanza lo
+/// suministrado busca el menor inicio de los tramos que acaban después
+/// (`occupied_spans` en `run.rs`, que antes miraba solo el primero y no lo
+/// habría sido). Se deja en todos porque así cada locus dice por sí solo
+/// dónde puede empezar su registro.
+///
+/// Lo generado y las privadas no entran (vienen normalizados, uno por locus
+/// y copia, y no pisan el tramo de lo suministrado); si alguna vez un
+/// registro saliera del envoltorio, el escritor de la verdad se detiene en
+/// vez de escribirlo ([`Plan::touching`]).
+fn combined_starts(matrix: &Matrix, reference: &Reference, spans: &mut [(usize, usize, usize)]) {
+    // `(copia, locus, sitio)` de cada alelo de lo fijado por copia.
+    let mut carried: Vec<(u32, u32, u32)> = Vec::new();
+    for (index, locus) in matrix.loci.iter().enumerate() {
+        if let Draw::Fixed(row) = &locus.draw {
+            for (copy, allele) in row.iter().enumerate() {
+                if *allele > 0 {
+                    carried.push((
+                        copy as u32,
+                        index as u32,
+                        (locus.first + usize::from(*allele) - 1) as u32,
+                    ));
+                }
+            }
+        }
+    }
+    if carried.len() < 2 {
+        return;
+    }
+    carried.sort_unstable();
+    let mut allele: Vec<u8> = Vec::new();
+    for copy in carried.chunk_by(|a, b| a.0 == b.0) {
+        for j in 1..copy.len() {
+            let last = &matrix.sites[copy[j].2 as usize];
+            let bases = &reference.sequences[last.seq].bases;
+            let mut start = aligned_start(last, reference);
+            let mut i = j;
+            while i > 0 {
+                let first = &matrix.sites[copy[i].2 as usize];
+                let previous = &matrix.sites[copy[i - 1].2 as usize];
+                if start >= first.pos || previous.seq != last.seq || previous.end() < start {
+                    break;
+                }
+                i -= 1;
+                let (low, high) = (previous.pos, last.end());
+                allele.clear();
+                let mut cursor = low;
+                for &(_, _, site) in &copy[i..=j] {
+                    let (from, to, new) = matrix.sites[site as usize].edit();
+                    allele.extend_from_slice(&bases[cursor..from]);
+                    allele.extend_from_slice(new);
+                    cursor = to;
+                }
+                allele.extend_from_slice(&bases[cursor..high]);
+                if allele == bases[low..high] {
+                    break;
+                }
+                start = normalize(bases, low, vec![bases[low..high].to_vec(), allele.clone()]).0;
+                for &(_, locus, _) in &copy[i..=j] {
+                    let span = &mut spans[locus as usize];
+                    span.1 = span.1.min(start);
+                }
+            }
+        }
+    }
 }
 
 /// Las copias que pueden llevar en `locus` un sitio que cumple `wanted`:
@@ -1513,6 +1627,17 @@ impl Plan {
         let max_deletion = deletions.iter().map(|d| d.2 - d.1).max().unwrap_or(0);
         let mut by_copy_svs: Vec<usize> = (0..svs.len()).collect();
         by_copy_svs.sort_by_key(|&i| (svs[i].copy, svs[i].seq, svs[i].anchor));
+        let mut zones: Vec<(Zone, u32, usize)> = svs
+            .iter()
+            .enumerate()
+            .flat_map(|(index, s)| s.zones().into_iter().map(move |z| (z, s.copy, index)))
+            .collect();
+        zones.sort_unstable();
+        let max_zone = zones
+            .iter()
+            .map(|(z, ..)| z.end - z.start)
+            .max()
+            .unwrap_or(0);
         Self {
             svs,
             by_copy_svs,
@@ -1521,7 +1646,46 @@ impl Plan {
             deletions,
             max_deletion,
             divergences: Vec::new(),
+            zones,
+            max_zone,
         }
+    }
+
+    /// **Los estructurales cuya huella pisa un registro pequeño** de la
+    /// verdad, `[start, end)` de `seq`, sin que su copia pueda llevar alelo
+    /// en él: devuelve, por cada uno, su copia, el estructural y si la copia
+    /// podría llevar en el registro un SNP (el registro es solo su base de
+    /// anclaje, F1-EST-06). Lo que cae del todo en lo que conserva el cuerpo
+    /// de una duplicación no lo pisa. Es la red del escritor de la verdad
+    /// (hallazgo grave de la revisión de la versión 0.5.0): el plan anula en
+    /// cada copia lo que su envoltorio deja en la huella, así que en un
+    /// estado correcto ninguna copia lleva alelo en un registro que devuelva
+    /// esta función, y si lo llevara la verdad no describiría la copia.
+    pub fn touching(
+        &self,
+        seq: usize,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = (u32, &Structural, bool)> + '_ {
+        let low = start.saturating_sub(self.max_zone);
+        let first = self
+            .zones
+            .partition_point(|(z, ..)| (z.seq, z.start) < (seq, low));
+        self.zones[first..]
+            .iter()
+            .take_while(move |(z, ..)| (z.seq, z.start) < (seq, end))
+            .filter(move |(z, ..)| {
+                z.seq == seq
+                    && z.start < end
+                    && start < z.end
+                    && !z
+                        .keep
+                        .is_some_and(|(low, high)| start >= low && end <= high)
+            })
+            .map(move |(z, copy, index)| {
+                let snp_allowed = z.anchor == Some(start) && end == start + 1;
+                (*copy, &self.svs[*index], snp_allowed)
+            })
     }
 
     /// Añade la divergencia de las clases de duplicación de `config` que la
@@ -2772,6 +2936,22 @@ mod tests {
         assert_eq!(dispersed(98, 99, false).fits(&reference), Ok(()));
         let error = dispersed(120, 99, false).fits(&reference).unwrap_err();
         assert!(error.contains("dentro del origen"), "{error}");
+        // Los bordes del origen (revisión de la versión 0.5.0): el destino en
+        // su primera base o en la última cae dentro; justo detrás, no. Sin
+        // invertir, un destino en la última base del origen repetiría
+        // siempre el ancla (la última insertada es esa misma base), así que
+        // los bordes se prueban invertidos, con la última del origen (A)
+        // distinta de la complementaria de la primera (G → C), y la de
+        // detrás (T) también.
+        let mut edges = bases.clone();
+        edges[158] = b'A';
+        edges[159] = b'T';
+        let edges = reference_of(&edges);
+        for anchor in [99, 158] {
+            let error = dispersed(anchor, 99, true).fits(&edges).unwrap_err();
+            assert!(error.contains("dentro del origen"), "{anchor}: {error}");
+        }
+        assert_eq!(dispersed(159, 99, true).fits(&edges), Ok(()));
         let error = dispersed(199, 341, false).fits(&reference).unwrap_err();
         assert!(error.contains("pasa del final"), "{error}");
         assert_eq!(dispersed(199, 340, false).fits(&reference), Ok(()));
@@ -2809,6 +2989,10 @@ mod tests {
         let deletion = sv(Class::Deletion, 140, 50, 0);
         assert!(deletion.touches(&dispersed(250, 99, false)));
         assert!(dispersed(250, 99, false).touches(&deletion));
+        // Su última base también (revisión de la versión 0.5.0): una deleción
+        // anclada en ella lo toca; la anclada justo detrás, no.
+        assert!(sv(Class::Deletion, 158, 50, 0).touches(&dispersed(250, 99, false)));
+        assert!(dispersed(250, 99, false).touches(&sv(Class::Deletion, 158, 50, 0)));
         assert!(!sv(Class::Deletion, 159, 50, 0).touches(&dispersed(250, 99, false)));
         assert!(!sv(Class::Deletion, 159, 50, 1).touches(&dispersed(140, 30, false)));
     }

@@ -181,6 +181,8 @@ pub struct TruthWriter<'a, W: Write> {
     reference: &'a Reference,
     ploidy: usize,
     copies: usize,
+    /// Los nombres de las muestras, para los mensajes.
+    samples: Vec<String>,
     open: Option<Group>,
     /// Registros normalizados sin escribir, en orden y sin pisarse.
     pending: VecDeque<Built>,
@@ -323,6 +325,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             reference,
             ploidy,
             copies: samples.len() * ploidy,
+            samples: samples.to_vec(),
             open: None,
             pending: VecDeque::new(),
             last_written: None,
@@ -702,18 +705,9 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         };
         stars.sort_unstable();
         stars.dedup();
-        if let Some(copy) = stars
-            .iter()
-            .find(|copy| per_copy.iter().any(|(other, _)| other == *copy))
-        {
-            return Err(format!(
-                "defecto interno: la copia {} lleva un alelo en {}:{} y una deleción suya borró \
-                 esa base",
-                copy + 1,
-                self.reference.sequences[group.seq].id,
-                pos + 1
-            ));
-        }
+        // Una copia que lleva alelo y además `*` (una deleción estructural
+        // suya borró la `POS`) no llega a escribirse: la detiene
+        // [`Self::check_structural`] al escribir el registro final.
         let info = (!group.repeats.is_empty())
             .then(|| self.repeat_info(&group, &alternates, &per_copy, !stars.is_empty()));
         Ok(Some(Built {
@@ -859,7 +853,53 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         }
     }
 
+    /// **La red de los estructurales** (hallazgo grave de la revisión de la
+    /// versión 0.5.0): ninguna copia lleva alelo en un registro pequeño que
+    /// pisa la huella de un estructural suyo, salvo un SNP en su base de
+    /// anclaje o lo que cae del todo en lo que conserva el cuerpo de una
+    /// duplicación ([`Plan::touching`]). El plan lo anula de antemano con el
+    /// envoltorio de cada variante; si un registro saliera de él (como
+    /// salían los cambios suministrados de una copia que se combinan más a la
+    /// izquierda que cada uno), `bcftools consensus` no rehará la copia, y
+    /// la escritura se detiene en vez de escribir una verdad falsa. Se
+    /// comprueba sobre el registro que se escribe, el definitivo: los
+    /// intermedios de una fusión pueden quedar en otro sitio. Cubre también
+    /// la copia cuya deleción estructural borró la `POS` del registro.
+    fn check_structural(&self, built: &Built) -> Result<(), String> {
+        let Some(plan) = self.structural else {
+            return Ok(());
+        };
+        for (copy, structural, snp_allowed) in
+            plan.touching(built.group.seq, built.pos, built.end())
+        {
+            let Ok(found) = built.alleles.binary_search_by_key(&copy, |(c, _)| *c) else {
+                continue;
+            };
+            let allele = &built.alternates[built.alleles[found].1 as usize - 1];
+            if snp_allowed && allele.len() == 1 {
+                continue;
+            }
+            let sequence = &self.reference.sequences[built.group.seq].id;
+            let ploidy = self.ploidy as u32;
+            return Err(format!(
+                "defecto interno: la verdad no describiría la copia {} de {}: su registro en \
+                 {sequence}:{} pisa la huella del estructural {} anclado en {}:{} de esa misma \
+                 copia, que debía haberlo anulado; no se escribe una verdad falsa. Suele venir \
+                 de cambios suministrados de esa copia que juntos se alinean más a la izquierda \
+                 que cada uno: revise los de esa copia cerca de esa posición",
+                copy % ploidy + 1,
+                self.samples[(copy / ploidy) as usize],
+                built.pos + 1,
+                structural.class.code(),
+                self.reference.sequences[structural.seq].id,
+                structural.anchor + 1
+            ));
+        }
+        Ok(())
+    }
+
     fn write(&mut self, built: &Built) -> Result<(), String> {
+        self.check_structural(built)?;
         self.count_null(&built.group, &built.alleles);
         self.flush_structural_before(built.group.seq, built.pos)?;
         // Un registro de microsatélite no da `*` (qué unidad se pierde es
@@ -984,7 +1024,25 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         stars.extend(&self.sv_lost[index]);
         stars.sort_unstable();
         stars.dedup();
-        stars.retain(|copy| record.carriers.binary_search(copy).is_err());
+        // La copia que lleva el estructural no puede perder su posición:
+        // otro estructural suyo no la pisa (se rechaza al leerlo o sortearlo)
+        // y una deleción pequeña suya que la borrara pisa su huella, y la
+        // detiene antes [`Self::check_structural`]. **Ninguna prueba puede
+        // ejercitar esta guarda**: es una red, y antes, en vez de detenerse,
+        // callaba la incoherencia quitando el `*` (revisión de la versión
+        // 0.5.0).
+        if let Some(copy) = stars
+            .iter()
+            .find(|copy| record.carriers.binary_search(copy).is_ok())
+        {
+            return Err(format!(
+                "defecto interno: la copia {} lleva el estructural de {}:{} y también perdió esa \
+                 base",
+                copy + 1,
+                self.reference.sequences[record.seq].id,
+                record.pos + 1
+            ));
+        }
         let star = !stars.is_empty();
         let sequence = &self.reference.sequences[record.seq];
         let line = &mut self.line;
@@ -1694,6 +1752,148 @@ pub(crate) mod tests {
         assert_eq!(&fields[8..], ["2", "1"]);
     }
 
+    /// **La red de los estructurales** (hallazgo grave de la revisión de la
+    /// versión 0.5.0): si un registro pequeño que lleva una copia pisa la
+    /// huella de un estructural suyo que no lo anuló, la escritura se detiene
+    /// en vez de escribir una verdad que `consensus` no rehace. Para
+    /// llegar ahí sin el defecto del envoltorio, el plan se prepara sobre una
+    /// matriz vacía (no anula nada) y el escritor recibe otra. La inserción
+    /// de la copia 1 está anclada en la base 3 (base 0): su deleción `TC>T`
+    /// en la 2 la pisa y se detiene; un SNP en el ancla (`C>A` en la 3) es lo
+    /// único que admite su huella, y se escribe; la misma deleción en la
+    /// copia 0, sin estructural, también. Muere sin la comprobación y si
+    /// admite en el ancla algo que no es un SNP.
+    #[test]
+    fn the_writer_stops_when_a_copy_record_touches_its_own_structural() {
+        use crate::structural::{Class, Inserted, Plan, Structural};
+        let bases = b"GATCCAGGTACCAGT";
+        let reference = reference_of(bases);
+        let empty = Matrix {
+            sites: Vec::new(),
+            loci: Vec::new(),
+            dropped_all_zero: 0,
+        };
+        let insertion = Structural {
+            class: Class::Insertion,
+            seq: 0,
+            anchor: 3,
+            length: 50,
+            copies: 1,
+            inserted: b"A".repeat(50),
+            copy: 1,
+            inverted: false,
+            source: None,
+        };
+        let plan = Plan::new(vec![insertion], &empty, &[], &reference);
+        let samples = vec!["S0".to_owned(), "S1".to_owned()];
+        let write = |site: Site, column: &[u8]| {
+            let matrix = build(vec![site], &reference, false).unwrap();
+            let mut writer = TruthWriter::with_structural(
+                Vec::new(),
+                &matrix,
+                &[],
+                &reference,
+                &samples,
+                1,
+                Some(&plan),
+                plan.records(&reference, &[Inserted::FromReference]),
+            )
+            .unwrap();
+            writer.push_locus(0, column)?;
+            writer.finish().map(|(out, _)| {
+                String::from_utf8(out)
+                    .unwrap()
+                    .lines()
+                    .filter(|line| !line.starts_with('#'))
+                    .count()
+            })
+        };
+        let error = write(site(4, "CC", "C", 0.3), &[0, 1]).unwrap_err();
+        assert!(
+            error.contains("la copia 1 de S1") && error.contains("estructural INS anclado en"),
+            "{error}"
+        );
+        assert_eq!(write(site(4, "CC", "C", 0.3), &[1, 0]), Ok(2));
+        assert_eq!(write(site(4, "C", "A", 0.3), &[0, 1]), Ok(2));
+        let error = write(site(4, "C", "CT", 0.3), &[0, 1]).unwrap_err();
+        assert!(error.contains("la copia 1 de S1"), "{error}");
+    }
+
+    /// **La red, con huellas que empiezan antes del registro** (verificación
+    /// de la raíz de la revisión de la versión 0.5.0: buscar las zonas solo
+    /// desde el inicio del registro sobrevivía a todas las pruebas, y es el
+    /// caso más corriente). Sobre `GATCCAGGTACCAGT`, la copia 1 lleva una
+    /// deleción anclada en la base 1 (base 0) que borra 2..=11, y la copia 0
+    /// una duplicación en tándem con el mismo cuerpo, que conserva lo de
+    /// 2..=10. Un SNP en la 6 detiene la escritura en la copia 1 (cae en lo
+    /// borrado) y se escribe en la copia 0 (dentro de lo que conserva); un
+    /// SNP en la 11, la última base del cuerpo, la detiene en la copia 0. Las
+    /// dos zonas empiezan en la 1, antes de cada registro. Muere si las
+    /// zonas se buscan desde el inicio del registro y no desde el inicio
+    /// menos la zona más larga.
+    #[test]
+    fn the_writer_guard_sees_structurals_that_start_before_the_record() {
+        use crate::structural::{Class, Inserted, Plan, Structural};
+        let bases = b"GATCCAGGTACCAGT";
+        let reference = reference_of(bases);
+        let empty = Matrix {
+            sites: Vec::new(),
+            loci: Vec::new(),
+            dropped_all_zero: 0,
+        };
+        let structural = |class: Class, copies: u8, copy: u32| Structural {
+            class,
+            seq: 0,
+            anchor: 1,
+            length: 10,
+            copies,
+            inserted: Vec::new(),
+            copy,
+            inverted: false,
+            source: None,
+        };
+        let plan = Plan::new(
+            vec![
+                structural(Class::Deletion, 1, 1),
+                structural(Class::TandemDuplication, 2, 0),
+            ],
+            &empty,
+            &[],
+            &reference,
+        );
+        let samples = vec!["S0".to_owned(), "S1".to_owned()];
+        let write = |site: Site, column: &[u8]| {
+            let matrix = build(vec![site], &reference, false).unwrap();
+            let mut writer = TruthWriter::with_structural(
+                Vec::new(),
+                &matrix,
+                &[],
+                &reference,
+                &samples,
+                1,
+                Some(&plan),
+                plan.records(
+                    &reference,
+                    &[Inserted::FromReference, Inserted::FromReference],
+                ),
+            )
+            .unwrap();
+            writer.push_locus(0, column)?;
+            writer.finish().map(|_| ())
+        };
+        let error = write(site(7, "G", "T", 0.3), &[0, 1]).unwrap_err();
+        assert!(
+            error.contains("la copia 1 de S1") && error.contains("estructural DEL anclado en"),
+            "{error}"
+        );
+        assert_eq!(write(site(7, "G", "T", 0.3), &[1, 0]), Ok(()));
+        let error = write(site(12, "C", "A", 0.3), &[1, 0]).unwrap_err();
+        assert!(
+            error.contains("la copia 1 de S0") && error.contains("estructural DUP anclado en"),
+            "{error}"
+        );
+    }
+
     /// **Un microsatélite contraído no da `*`** (F1-VER-04), ni aunque la
     /// contracción sea tan grande que se sepa qué bases borra: la copia 0
     /// lleva el `(CA)×10` de 6..25 (base 1) contraído a una unidad, que borra
@@ -1798,6 +1998,10 @@ pub(crate) mod tests {
         /// Casos en que el escritor sin retención se detiene con «defecto
         /// interno».
         needed_hold: u64,
+        /// Casos en que la combinación de los cambios de una copia lleva el
+        /// tramo de algún locus más a la izquierda que alinear cada sitio por
+        /// separado (revisión de la versión 0.5.0).
+        combined: u64,
     }
 
     /// Un registro leído: posición base 0, `REF`, `ALT` y `GT` como texto.
@@ -2044,6 +2248,28 @@ pub(crate) mod tests {
                 String::from_utf8_lossy(&bases)
             )
         };
+        let per_site = matrix.loci.iter().map(|locus| {
+            matrix.sites[locus.first..locus.last]
+                .iter()
+                .map(|site| {
+                    normalize(
+                        &bases,
+                        site.pos,
+                        vec![site.reference.clone(), site.alternate.clone()],
+                    )
+                    .0
+                })
+                .chain(std::iter::once(matrix.sites[locus.first].pos))
+                .min()
+                .expect("a locus has sites")
+        });
+        if crate::structural::locus_spans(&matrix, &reference)
+            .iter()
+            .zip(per_site)
+            .any(|((_, start, _), alone)| *start < alone)
+        {
+            stats.combined += 1;
+        }
         let text = write_search_truth(&matrix, &reference, &names, Some(&held))
             .unwrap_or_else(|error| panic!("{error}; {}", describe()));
         match write_search_truth(&matrix, &reference, &names, None) {
@@ -2139,11 +2365,20 @@ pub(crate) mod tests {
         println!("{stats:?}");
         // Medido el 14/11/2026: 9994 aceptados, 25 219 cambios sin
         // normalizar, 6072 copias con dos o más en loci distintos y 114 casos
-        // que sin retención se detenían.
+        // que sin retención se detenían. Desde la revisión de la versión
+        // 0.5.0 el tramo de cada locus empieza también donde empieza la
+        // combinación de los cambios de una copia
+        // ([`crate::structural::locus_spans`]), y el suelo del escritor sin
+        // retención ya los ve casi todos: queda uno (el caso 10800, un locus
+        // que llega y se funde con un registro pendiente cuyo tramo ya no
+        // cuenta en el suelo). La retención sigue haciendo falta; los casos
+        // en que la combinación mueve un tramo se cuentan aparte (medido:
+        // 2036).
         assert!(stats.accepted >= 8000, "{stats:?}");
         assert!(stats.unnormalized >= 20_000, "{stats:?}");
         assert!(stats.split_copies >= 5000, "{stats:?}");
-        assert!(stats.needed_hold >= 80, "{stats:?}");
+        assert!(stats.needed_hold >= 1, "{stats:?}");
+        assert!(stats.combined >= 1000, "{stats:?}");
     }
 
     /// La pasada larga, fuera de la integración continua:

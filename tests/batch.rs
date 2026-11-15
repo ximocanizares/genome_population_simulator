@@ -767,16 +767,19 @@ fn template_and_table_errors_name_the_file_and_the_line() {
 }
 
 /// Sin `--seed` o con argumentos de más, `gps batch` sale con el texto de uso
-/// y código 2.
+/// y código 2, con un mensaje que dice qué falla. Las opciones de una orden
+/// no valen en la otra: `--after` y `--jobs` en `gps run`, `--config-base`
+/// en `gps batch` (las dos últimas, añadidas tras la revisión de la versión
+/// 0.5.0, hallazgo C-4: ninguna prueba las vigilaba). Muere si desaparece
+/// cualquiera de esas comprobaciones: sin ellas, `gps run` falla con
+/// código 1 (la plantilla no es TOML) y `gps batch` termina y crea el lote.
 #[test]
 fn batch_arguments_are_checked() {
     let dir = workdir("batch_usage");
     let (template, table_path) = inputs(&dir, &[("a", 30)]);
     let out = dir.join("lote");
-    for args in [
-        vec!["batch", s(&template), s(&table_path), "--output", s(&out)],
-        vec!["batch", s(&template), "--output", s(&out), "--seed", SEED],
-        vec![
+    let full = |extra: &[&'static str]| {
+        let mut args = vec![
             "batch",
             s(&template),
             s(&table_path),
@@ -784,19 +787,100 @@ fn batch_arguments_are_checked() {
             s(&out),
             "--seed",
             SEED,
-            "--jobs",
-            "0",
-        ],
-        vec!["run", s(&template), "--output", s(&out), "--after", "true"],
+        ];
+        args.extend_from_slice(extra);
+        args
+    };
+    for (args, message) in [
+        (
+            vec!["batch", s(&template), s(&table_path), "--output", s(&out)],
+            "falta --seed",
+        ),
+        (
+            vec!["batch", s(&template), "--output", s(&out), "--seed", SEED],
+            "lleva una plantilla y una tabla",
+        ),
+        (full(&["--jobs", "0"]), "--jobs necesita un entero"),
+        (
+            full(&["--config-base", "."]),
+            "--config-base es de `gps run`",
+        ),
+        (
+            vec!["run", s(&template), "--output", s(&out), "--after", "true"],
+            "--jobs y --after son de `gps batch`",
+        ),
+        (
+            vec!["run", s(&template), "--output", s(&out), "--jobs", "2"],
+            "--jobs y --after son de `gps batch`",
+        ),
     ] {
         let result = gps(&args);
         assert_eq!(result.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
         assert!(
-            String::from_utf8(result.stderr).unwrap().contains("--help"),
-            "{args:?}"
+            stderr.contains("--help") && stderr.contains(message),
+            "{args:?}: {stderr}"
         );
     }
     assert!(!out.exists());
+}
+
+/// **Un `batch.tsv` con otra cabecera** no es de un lote de `gps`: el lote
+/// sale con un error que lo dice, sin tocar nada. Añadido tras la revisión
+/// de la versión 0.5.0 (hallazgo C-4): muere si desaparece la comprobación
+/// de la cabecera (el lote lo trataría como vacío, lo reescribiría y
+/// simularía).
+#[test]
+fn a_summary_with_another_header_is_refused() {
+    let dir = workdir("batch_foreign_summary");
+    let (template, table_path) = inputs(&dir, &[("a", 30)]);
+    let out = dir.join("lote");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("batch.tsv"), "id\tvalue\n").unwrap();
+    let result = gps(&batch_args(&template, &table_path, &out));
+    assert_eq!(result.status.code(), Some(1));
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        stderr.contains("la cabecera no es la de un lote de gps"),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("batch.tsv")).unwrap(),
+        "id\tvalue\n"
+    );
+    assert!(!out.join("a").exists());
+}
+
+/// **Un directorio de escenario que aparece durante el lote no se toca**: el
+/// `--after` del escenario `a` crea `lote/a` (vacío, como un `mkdir` del
+/// usuario) antes de que el lote lleve allí su trabajo. El escenario queda
+/// `failed` con un error que lo dice, `lote/a` sigue vacío y el lote sale con
+/// código 1. Añadido tras la revisión de la versión 0.5.0 (hallazgo C-4):
+/// muere si desaparece la comprobación, porque en Linux renombrar sobre un
+/// directorio vacío lo sustituye sin error.
+#[test]
+fn a_scenario_directory_that_appears_during_the_batch_is_left_alone() {
+    let dir = workdir("batch_appears");
+    let (template, table_path) = inputs(&dir, &[("a", 30)]);
+    let out = dir.join("lote");
+    let mut args = batch_args(&template, &table_path, &out);
+    let after = format!("mkdir {}/\"$GPS_SCENARIO_ID\"", s(&out));
+    args.extend_from_slice(&["--after", &after]);
+    let result = gps(&args);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let rows = summary(&out);
+    assert_eq!(rows["a"]["status"], "failed");
+    assert!(
+        rows["a"]["error"].contains("apareció durante el lote y no es de este lote"),
+        "{:?}",
+        rows["a"]
+    );
+    assert_eq!(fs::read_dir(out.join("a")).unwrap().count(), 0);
 }
 
 /// Dos lotes sobre la misma salida: el segundo sale con un error claro,

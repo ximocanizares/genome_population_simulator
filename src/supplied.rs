@@ -158,8 +158,18 @@ fn is_acgt(base: u8) -> bool {
 
 /// Comprueba las ocho primeras columnas de un registro: secuencia conocida,
 /// posición, `REF` de A/C/G/T igual a la referencia y `ALT` explícitos de
-/// A/C/G/T (ni simbólicos, ni `*`, ni rupturas).
-fn fixed_columns<'a>(fields: &[&'a str], reference: &Reference) -> Result<Fixed<'a>, String> {
+/// A/C/G/T (ni simbólicos, ni `*`, ni rupturas), distintos de `REF`.
+///
+/// Con `n_anchor` (solo la forma 2, decidido por el responsable el
+/// 15/11/2026), la primera base de `REF` puede ser una N si todos los `ALT`
+/// empiezan por esa misma N: es el ancla común de un *indel* que la verdad
+/// del propio programa alinea hasta una N, y no cambia en ningún alelo. Una
+/// N en otra base de `REF`, o que algún `ALT` cambia, sigue rechazándose.
+fn fixed_columns<'a>(
+    fields: &[&'a str],
+    reference: &Reference,
+    n_anchor: bool,
+) -> Result<Fixed<'a>, String> {
     if fields.len() < 8 {
         return Err(format!(
             "se esperan al menos 8 columnas y hay {}",
@@ -176,11 +186,46 @@ fn fixed_columns<'a>(fields: &[&'a str], reference: &Reference) -> Result<Fixed<
         .ok_or_else(|| format!("posición «{}» inválida", fields[1]))?;
     let pos = position - 1;
     let reference_allele = fields[3].to_ascii_uppercase().into_bytes();
-    if reference_allele.is_empty() || !reference_allele.iter().all(|b| is_acgt(*b)) {
+    // 1 si la primera base de `REF` es una N que puede hacer de ancla común.
+    let skip = usize::from(n_anchor && reference_allele.first() == Some(&b'N'));
+    let n_rule = if n_anchor {
+        "una N no puede ser ancla ni SNP, salvo como primera base de REF que todos los ALT \
+         conservan"
+    } else {
+        "una N no puede ser ancla ni SNP"
+    };
+    if reference_allele.is_empty() || !reference_allele[skip..].iter().all(|b| is_acgt(*b)) {
         return Err(format!(
-            "REF «{}» debe ser A, C, G o T (una N no puede ser ancla ni SNP)",
+            "REF «{}» debe ser A, C, G o T ({n_rule})",
             fields[3]
         ));
+    }
+    // Los `ALT`, antes de comparar `REF` con la referencia: una N de `REF`
+    // que algún `ALT` cambia se rechaza por eso, esté o no en la referencia.
+    let mut alternates = Vec::new();
+    if fields[4] != "." {
+        for alternate in fields[4].split(',') {
+            let upper = alternate.to_ascii_uppercase().into_bytes();
+            if skip == 1 && upper.first() != Some(&b'N') {
+                return Err(format!(
+                    "ALT «{alternate}» cambia la N de REF «{}» ({n_rule})",
+                    fields[3]
+                ));
+            }
+            if upper.is_empty() || !upper[skip..].iter().all(|b| is_acgt(*b)) {
+                return Err(format!(
+                    "ALT «{alternate}» no admitido: solo alelos explícitos de A, C, G y T (ni \
+                     simbólicos, ni «*», ni rupturas)"
+                ));
+            }
+            if upper == reference_allele {
+                return Err(format!("ALT «{alternate}» es igual a REF"));
+            }
+            alternates.push(upper);
+        }
+    }
+    if skip == 1 && alternates.is_empty() {
+        return Err(format!("REF «{}» sin ALT: {n_rule}", fields[3]));
     }
     let bases = &reference.sequences[seq].bases;
     let observed = bases.get(pos..pos + reference_allele.len());
@@ -194,19 +239,6 @@ fn fixed_columns<'a>(fields: &[&'a str], reference: &Reference) -> Result<Fixed<
                 |b| String::from_utf8_lossy(b).into_owned()
             )
         ));
-    }
-    let mut alternates = Vec::new();
-    if fields[4] != "." {
-        for alternate in fields[4].split(',') {
-            let upper = alternate.to_ascii_uppercase().into_bytes();
-            if upper.is_empty() || !upper.iter().all(|b| is_acgt(*b)) {
-                return Err(format!(
-                    "ALT «{alternate}» no admitido: solo alelos explícitos de A, C, G y T (ni \
-                     simbólicos, ni «*», ni rupturas)"
-                ));
-            }
-            alternates.push(upper);
-        }
     }
     Ok(Fixed {
         seq,
@@ -248,7 +280,7 @@ pub fn parse_frequency_vcf(
     for (line, record) in &vcf.body {
         let at = |detail: String| format!("línea {line} del VCF: {detail}");
         let fields: Vec<&str> = record.splitn(9, '\t').collect();
-        let fixed = fixed_columns(&fields, reference).map_err(at)?;
+        let fixed = fixed_columns(&fields, reference, false).map_err(at)?;
         if fixed.alternates.is_empty() {
             continue;
         }
@@ -409,7 +441,7 @@ pub fn parse_genotype_vcf(
                 fields.len()
             )));
         }
-        let fixed = fixed_columns(&fields, reference).map_err(at)?;
+        let fixed = fixed_columns(&fields, reference, true).map_err(at)?;
         report.records += 1;
         let gt = fields[8]
             .split(':')
@@ -1154,6 +1186,19 @@ mod tests {
                 "chr1\t3\t.\tN\tA\t.\t.\t.\tGT\t0|1\t0|0\n".to_owned(),
                 "una N no puede",
             ),
+            // Menor m5 de la revisión de la versión 0.5.0: un `ALT` igual a
+            // `REF` se rechaza, como en el TSV de sitios y el de cambios
+            // (antes entraba y contaba como copia nula).
+            (
+                "A\tB",
+                "chr1\t3\t.\tC\tC\t.\t.\t.\tGT\t0|1\t0|0\n".to_owned(),
+                "ALT «C» es igual a REF",
+            ),
+            (
+                "A\tB",
+                "chr1\t3\t.\tCG\tC,cg\t.\t.\t.\tGT\t0|2\t0|0\n".to_owned(),
+                "ALT «cg» es igual a REF",
+            ),
         ];
         for (samples, records, expected) in cases {
             let error = genotype_vcf(samples, &records).unwrap_err();
@@ -1162,6 +1207,108 @@ mod tests {
         let error =
             parse_genotype_vcf("##x\n", &reference_of(BASES), &names(&["A"]), 2, 0).unwrap_err();
         assert!(error.contains("falta la cabecera"), "{error}");
+    }
+
+    /// **Caso límite 13 con la decisión del 15/11/2026** (hallazgo M1 de la
+    /// revisión de la versión 0.5.0): en la forma 2, una N en la primera
+    /// base de `REF` se admite si coincide con la referencia y todos los
+    /// `ALT` la conservan, porque solo hace de ancla común (es lo que escribe
+    /// la verdad al alinear un *indel* hasta una N). Una N que algún `ALT`
+    /// cambia (un SNP, `NA>CA`, o la deleción de la propia N, `NA>A`), una N
+    /// que no es la primera base y una N sin `ALT` se rechazan; el VCF de
+    /// frecuencias, que exige filas normalizadas, sigue sin admitir ninguna.
+    /// La de ida y vuelta es `tests/supplied.rs::a_truth_anchored_on_an_n_is_read_back_as_genotypes`.
+    #[test]
+    fn a_genotype_vcf_admits_an_n_only_as_the_shared_anchor() {
+        const WITH_N: &[u8] = b"GNAATCGTACGTNNACACAC";
+        let read = |records: &str| {
+            parse_genotype_vcf(
+                &format!("{HEADER}\tFORMAT\tA\tB\n{records}"),
+                &reference_of(WITH_N),
+                &names(&["A", "B"]),
+                2,
+                0,
+            )
+            .map(|(alleles, _)| alleles)
+        };
+        let alleles = read(
+            "chr1\t2\t.\tNA\tN,NAA\t.\t.\t.\tGT\t1|0\t2|0\n\
+             chr1\t14\t.\tn\tnA\t.\t.\t.\tGT\t0|1\t0|0\n",
+        )
+        .unwrap();
+        let got: Vec<Row<'_, u32>> = alleles
+            .iter()
+            .map(|a| {
+                (
+                    a.site.pos + 1,
+                    a.site.reference.as_slice(),
+                    a.site.alternate.as_slice(),
+                    a.carriers.as_slice(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (2, &b"NA"[..], &b"N"[..], &[0][..]),
+                (2, b"NA", b"NAA", &[2]),
+                (14, b"N", b"NA", &[1]),
+            ]
+        );
+        for (record, expected) in [
+            ("chr1\t2\t.\tN\tA", "ALT «A» cambia la N de REF «N»"),
+            ("chr1\t2\t.\tNA\tCA", "ALT «CA» cambia la N"),
+            ("chr1\t2\t.\tNA\tA", "ALT «A» cambia la N"),
+            ("chr1\t2\t.\tNA\tN,A", "ALT «A» cambia la N"),
+            ("chr1\t1\t.\tGN\tG", "REF «GN» debe ser A, C, G o T"),
+            ("chr1\t2\t.\tNA\tNN", "ALT «NN» no admitido"),
+            ("chr1\t2\t.\tN\t.", "REF «N» sin ALT"),
+            ("chr1\t3\t.\tNA\tN", "REF «NA» no coincide"),
+        ] {
+            let error = read(&format!("{record}\t.\t.\t.\tGT\t1|0\t0|0\n")).unwrap_err();
+            assert!(error.contains(expected), "{record}: {error}");
+            assert!(error.contains("línea 3 del VCF"), "{record}: {error}");
+        }
+        let error = parse_frequency_vcf(
+            &format!("{HEADER}\nchr1\t2\t.\tNA\tN\t.\t.\tAF=0.1\n"),
+            &reference_of(WITH_N),
+            &names(&["P1"]),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("REF «NA» debe ser A, C, G o T (una N no puede ser ancla ni SNP)"),
+            "{error}"
+        );
+    }
+
+    /// **Caso límite 128** en el VCF de frecuencias y en los cambios por
+    /// copia (hallazgo M2 de la revisión de la versión 0.5.0): sobre
+    /// `AAAACG…`, `1 AA>A` y `1 A>AA` están normalizados y se aceptan; `3
+    /// AA>A` se rechaza mostrando su forma normal, `1 AA>A`. La del TSV de
+    /// sitios es `matrix::tests::an_indel_aligned_to_the_first_base_of_a_sequence_is_normalized`.
+    #[test]
+    fn indels_at_the_first_base_are_normalized_in_the_frequency_vcf_and_the_changes() {
+        const RUN_FIRST: &[u8] = b"AAAACGTTTTGCAGCAG";
+        let frequencies = |records: &str| {
+            parse_frequency_vcf(
+                &format!("{HEADER}\n{records}"),
+                &reference_of(RUN_FIRST),
+                &names(&["P1"]),
+            )
+        };
+        let sites = frequencies("chr1\t1\t.\tAA\tA,AAA\t.\t.\tAF=0.1,0.2\n").unwrap();
+        assert_eq!(sites.len(), 2);
+        let error = frequencies("chr1\t3\t.\tAA\tA\t.\t.\tAF=0.1\n").unwrap_err();
+        assert!(error.contains("su forma normal es chr1:1 AA>A"), "{error}");
+        let accepted = changes("A\t1\tchr1\t1\tAA\tA\nB\t2\tchr1\t1\tA\tAA\n", RUN_FIRST).unwrap();
+        assert_eq!(accepted.len(), 2);
+        for (row, normal) in [
+            ("A\t1\tchr1\t3\tAA\tA\n", "su forma normal es chr1:1 AA>A"),
+            ("A\t1\tchr1\t4\tA\tAA\n", "su forma normal es chr1:1 A>AA"),
+        ] {
+            let error = changes(row, RUN_FIRST).unwrap_err();
+            assert!(error.contains(normal), "{error}");
+        }
     }
 
     fn changes(rows: &str, bases: &[u8]) -> Result<Vec<FixedAllele>, String> {

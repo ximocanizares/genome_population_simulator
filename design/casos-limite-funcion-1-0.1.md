@@ -37,7 +37,7 @@
 | 10 | Cambios de base aplicados fuera de orden de posición en la misma copia (abortaba la ejecución) | D:2624 (DT-018) |
 | 11 | **(E4)** Una inserción de 60 pb o una deleción de 80 escritas a mano pasaban como *indel* pequeño: la frontera es 49/50 | D:5813 (DT-065) |
 | 12 | **(E4)** Coordenadas de cambios escritos a mano tras una inserción previa: deben juzgarse sobre la secuencia resultante | P:781 (S-32) |
-| 13 | N en el alelo de referencia: nunca un SNP con `REF=N`; un ancla de *indel* necesita base concreta | E:5265 (REQ-VER-47); E:2452 |
+| 13 | N en el alelo de referencia: nunca un SNP con `REF=N`; un ancla de *indel* necesita base concreta. **Excepción decidida por el responsable el 15/11/2026** (caso 129): al leer genotipos (forma 2), una N en la primera base de `REF` que todos los `ALT` conservan, como la que escribe la verdad al alinear un *indel* hasta una N | E:5265 (REQ-VER-47); E:2452 |
 
 ## VCF de verdad (pruebas en la entrega 1, salvo la 19)
 
@@ -368,7 +368,7 @@ variante defectuosa en una copia aislada (informe de la entrega).
 | 9 | Con lo suministrado por copia: `supplied::a_fixed_locus_with_more_than_255_alternates_is_rejected` (255 pasan, 256 no); en un microsatélite fijado, más de 256 alelos retiran el tracto y cada copia conserva su alelo (D3 del responsable), `microsatellite::a_fixed_tract_with_more_than_256_alleles_is_retired` |
 | 11 | `supplied::hand_written_changes_stop_at_the_small_indel_boundary` (inserción y deleción de 49 aceptadas; de 50, una inserción de 60 y una deleción de 80, rechazadas) |
 | 12 | `tests/supplied.rs::changes_after_an_insertion_use_reference_coordinates` (tras una inserción de 40 pb de la misma copia, el SNP `155 C>T` cae en el `(CA)×10` de 151..170, se absorbe en su registro de microsatélite y en el haplotipo aparece 40 bases más allá; el SNP de la otra copia, fuera del tracto, no se absorbe) |
-| 13 | `REF` con N rechazada en la forma 2: `supplied::a_genotype_vcf_is_rejected_with_a_clear_message` |
+| 13 | `REF` con N rechazada en la forma 2: `supplied::a_genotype_vcf_is_rejected_with_a_clear_message`; desde el 15/11/2026, la N de ancla admitida y lo demás rechazado, `supplied::tests::a_genotype_vcf_admits_an_n_only_as_the_shared_anchor` (caso 129) |
 | 14, 15 | Registros de la forma 2 que se pisan en copias distintas (una deleción y un SNP dentro): un registro, `tests/external_gate.rs::supplied_variants_pass_the_external_gate`; un locus con un alelo por copia, `supplied::touching_changes_of_one_copy_make_one_allele_and_overlapping_ones_are_rejected` |
 | 18 | Con cambios por copia: `supplied_variants_pass_the_external_gate` (`3399 G>GCCA` y `3400 TACGGA>T` en la misma copia salen en `3400 TACGGA>CCAT`); con el alelo de una copia más ancho que su inserción, `vcf::an_insertion_at_the_end_of_a_wider_allele_joins_the_next_record` |
 | 19 | `supplied::cancelling_changes_leave_the_copy_as_the_reference` (`25 A>ATG` y `25 ATG>A` en una copia: sin alelo; la otra copia, con la inserción); de punta a punta, `supplied_variants_pass_the_external_gate` |
@@ -636,7 +636,7 @@ lector de las pruebas dan lo mismo), la prueba del caso 94.
 | 102 | `tests/supplied.rs::a_copy_whose_changes_cancel_across_loci_carries_nothing_when_the_record_is_dropped` (el registro fundido se descarta) y `tests/supplied.rs::a_copy_whose_changes_cancel_across_loci_carries_nothing_in_a_written_record` (se escribe porque otra copia lleva un SNP en él). Matan: no contar en la rama del descartado, no contar en la del escrito, no restar en `run.rs`, contar también la copia que sigue llevando alelo y saltarse siempre la cuenta |
 | 103 | `tests/cli.rs::a_read_name_of_254_characters_is_written_and_one_of_255_is_refused` (con PCR y quimeras) y `tests/cli.rs::without_chimeras_the_read_name_limit_is_exact_too` (con PCR), las dos con el nombre más largo escrito igual a 254 (fixture saturado), y `tests/cli.rs::the_read_name_bound_takes_each_sequence_with_its_own_length` (cota por haplotipo, hallazgo de la revisión: secuencia de identificador largo y 600 bases junto a otra corta de 99 999, y una de 200 bases sin parejas). Matan: `>=` en la comparación, sin el término de la quimera, sin la familia de PCR, la unión con una cifra de menos, la suma por separado del identificador más largo y las cifras del haplotipo más largo, y contar los haplotipos que no dan parejas |
 | 104 | `tests/cli.rs::threads_and_jobs_go_up_to_1024` (`gps run --threads`, `gps batch --threads` y `--jobs`), `run::tests::the_read_volume_warning_starts_just_above_the_threshold` (el borde exacto) y `tests/cli.rs::a_read_volume_over_the_threshold_warns_and_runs_anyway` (justo en el umbral, por encima y con `--no-reads`). Matan: tope en 1023 o 1025, `--jobs` sin tope, umbral una base más o menos, `>=` y el aviso sin emitir |
-| 105 | `tests/external_gate.rs::unnormalized_changes_of_one_copy_that_align_left_of_a_written_record_pass_the_gate` (las dos reproducciones, con la puerta externa) y la búsqueda adversarial `vcf::tests::the_writer_holds_unnormalized_supplied_changes_in_a_search` (20 000 casos; exige, contados dentro, al menos 8000 aceptados, 20 000 cambios sin normalizar, 5000 copias con dos o más en loci distintos y 80 casos que sin retención se detenían; medido: 9994, 25 219, 6072 y 114). Pasada larga a mano, `vcf::tests::long_writer_search` con `GPS_WRITER_SEARCH_CASES=1000000`: ningún contraejemplo, 5033 casos que sin retención se detenían (14/11/2026). Matan: quitar la retención, no pasarla desde `run.rs` y retener solo hasta el primer cambio de la forma 2 |
+| 105 | `tests/external_gate.rs::unnormalized_changes_of_one_copy_that_align_left_of_a_written_record_pass_the_gate` (las dos reproducciones, con la puerta externa) y la búsqueda adversarial `vcf::tests::the_writer_holds_unnormalized_supplied_changes_in_a_search` (20 000 casos; exige, contados dentro, al menos 8000 aceptados, 20 000 cambios sin normalizar, 5000 copias con dos o más en loci distintos y 80 casos que sin retención se detenían; medido: 9994, 25 219, 6072 y 114). Pasada larga a mano, `vcf::tests::long_writer_search` con `GPS_WRITER_SEARCH_CASES=1000000`: ningún contraejemplo, 5033 casos que sin retención se detenían (14/11/2026). Matan: quitar la retención, no pasarla desde `run.rs` y retener solo hasta el primer cambio de la forma 2. *Desde la revisión de la versión 0.5.0* el tramo de cada locus empieza también donde empieza la combinación de los cambios de una copia (caso 124), y el suelo sin retención ya ve casi todo: la búsqueda exige ahora 1 caso que sin retención se detiene y 1000 en que la combinación mueve un tramo (medido: 1 y 2036; en la pasada larga de un millón, 15/11/2026: ningún contraejemplo, 60 y 101 875). Las dos reproducciones salen bien sin retención; quitarla solo lo mata la búsqueda, por su caso 10800 (un locus que llega y se funde con un registro pendiente) |
 | 114 | `tests/external_gate.rs::a_supplied_genotype_fused_with_a_repeat_does_not_overwrite_a_written_record` (forma 2) y `tests/external_gate.rs::compound_supplied_changes_fused_with_a_repeat_do_not_overwrite_a_written_record` (forma 3, tres semillas), con la puerta externa; y la búsqueda con microsatélites `vcf::tests::the_writer_never_overwrites_a_record_when_a_repeat_fuses_a_site` (20 000 casos; exige, contados dentro, 11 000 aceptados, 7500 con microsatélites, 4000 registros de microsatélite fundidos, 300 de ellos antes del ancla, y 15 casos que sin el alcance de los pendientes se detenían; medido con la forma 3 retenida: 12 932, 8790, 4658, 406 y 22). Matan: quitar el alcance de los pendientes (las tres pruebas). No mata nada quitar el inicio en bruto del locus que llega: queda como cota de seguridad, sin un caso que lo necesite |
 | 115 | `tests/external_gate.rs::normalized_changes_that_combine_unnormalized_pass_the_gate`, con la puerta externa; además, las dos búsquedas del escritor retienen la forma 3 como `run.rs`. Mata: no retener la forma 3 |
 | 116 | `tests/supplied.rs::supplied_changes_that_cancel_inside_an_absorbing_repeat_count_as_a_null_copy` (con y sin `[microsatellites]`). Matan: que la absorción no detecte la copia nula y que `run.rs` no la sume |
@@ -682,3 +682,134 @@ Correcciones tras la revisión de cierre de la función 1 (13 de noviembre de
 - **Caso 9, el mensaje**: en la matriz generada, el rechazo por más de 255
   alelos alternativos dice qué bajar;
   `matrix::composite_locus_bounds_are_enforced`.
+
+## Revisión de la versión 0.5.0: estructurales, verdad y chain
+
+Casos deducidos de la revisión adversarial del programa completo (15 de
+noviembre de 2026), área de estructurales, VCF de la verdad y fichero chain.
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 124 | **Cambios suministrados de una copia que se combinan a través de un estructural suyo.** Una `T` y diez `A` seguidas de `CCGT`; la copia lleva el SNP en la última `A` y una `C` menos en el locus de al lado (en la forma 3, una deleción y una inserción en la misma ancla; en la forma 2, un genotipo sin normalizar), que juntos son una `A` menos, escrita en el ancla de la tirada; y un estructural de la lista en el tramo que cruza la combinación (inserción en mitad de la tirada o en la base que borra la combinación, duplicación con el ancla en la tirada, deleción que acaba dentro). El estructural anula en su copia los dos cambios; otra copia con los mismos cambios y sin estructural conserva su registro combinado; la verdad pasa la puerta externa. Si alguna vez un registro pequeño de una copia pisa la huella de un estructural suyo fuera de lo que admite F1-EST-06, `gps run` se detiene con un error que lo dice, en vez de escribir una verdad que `consensus` no rehace | Revisión 0.5.0 | F1-EST-06; F1-VER-06; casos 105 y 115 |
+| 125 | **Inserción sin normalizar al final del cuerpo de una duplicación invertida que la verdad ancla dentro.** El genotipo `1699 GG>GGG` sobre un cuerpo que acaba en `TGG`: la verdad lo escribe `1698 T>TG` y la repetición añadida lo lleva (en la simbólica, su hueco es el complementario inverso del cuerpo de la copia, como pide el caso 111; en la explícita, el `ALT`) | Revisión 0.5.0 | F1-EST-08; caso 111 |
+| 126 | **Bordes del origen de una dispersa.** El destino en la primera o en la última base de su origen cae dentro y se rechaza; justo detrás, cabe. Otro estructural de la copia anclado en la última base del origen lo toca; anclado justo detrás, no | Revisión 0.5.0 | F1-EST-08 |
+| 127 | **Ningún bloque de longitud 0 en el chain.** Una inserción seguida, sin ninguna base entre medias, de una deleción de la misma copia (los genotipos `30 T>TCC` y `31 TA>A`) da un solo hueco con las dos cosas (`30 2 1`) | Revisión 0.5.0 | F1-VER-09 |
+
+## Dónde está la prueba de cada caso de la revisión de la versión 0.5.0
+
+Cada mutación se hizo sobre una copia del árbol fuera de git, con su propio
+directorio de compilación, y la huella SHA-256 (12 primeros caracteres) del
+fichero antes, mutado y restaurado.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 124 | `tests/external_gate.rs::supplied_changes_combining_across_a_structural_of_their_copy_pass_the_gate` (cuatro estructurales por las dos formas, con la puerta externa; exige el registro combinado en la otra copia y dos alelos anulados), `vcf::tests::the_writer_stops_when_a_copy_record_touches_its_own_structural` (la red del escritor, con un plan que no anuló nada), `vcf::tests::the_writer_guard_sees_structurals_that_start_before_the_record` (deleción y duplicación cuya huella empieza antes del registro; *añadida en la verificación de la raíz*), `run::tests::a_tract_is_reached_by_any_fixed_span_not_only_the_first` (el tracto que alcanza lo suministrado mira todos los tramos que acaban después, no solo el primero: con los tramos que se corren a la izquierda ya no son disjuntos; con un tracto puesto a mano) y el recuento `combined` de `vcf::tests::the_writer_holds_unnormalized_supplied_changes_in_a_search` | Mueren: sin la combinación en el tramo de cada locus (la de integración, que `gps run` detiene con la red, y la búsqueda; `src/structural.rs` 5ed467159031 → 56fe172c7cfd → 5ed467159031); sin la red (`src/vcf.rs` fa713a9e5d71 → e5efd98cc312 → fa713a9e5d71); la red admite en el ancla cualquier alelo y no solo un SNP (→ 8156a150621f); la red no admite lo de dentro del cuerpo de una duplicación (24 pruebas de la puerta externa y de estructurales; `src/structural.rs` → 0ab845da8441); la red no admite el SNP del ancla (11 pruebas; → f6821f779084). Sobrevive, equivalente: la tanda que no crece cuando el cambio de delante acaba justo donde empieza el registro (`<` por `<=`; → 1db6dfa17699), explicado en `combined_starts`. *Verificación de la raíz:* mueren la red que busca zonas solo desde el inicio del registro (`src/structural.rs` 263da5ad4515 → f81bcbc7c04c → 263da5ad4515) y el tracto que mira solo el primer tramo (`src/run.rs` ec925e4847de → 0046cf99c82d → ec925e4847de); sobrevive, equivalente y explicado en `combined_starts`, llevar el inicio de la combinación solo al último locus de la tanda (→ 8245780fd3cb): su tramo cubre los de los demás y todos los usos toman la unión o el mínimo |
+| 125 | `tests/external_gate.rs::an_unnormalized_insertion_aligned_inside_an_inverted_body_is_copied` (simbólica y explícita; el haplotipo entero y el `ALT`) | Muere: decidir sobre el cambio en bruto (`src/run.rs` 62a3e2df34ed → 337390d1f98c → 62a3e2df34ed). Sobrevive, sin poder ejercitarse: quitar la cota de abajo del corrimiento (→ 77483fbcfb01; lo que se corre hasta el principio del cuerpo ya lo anula el plan), dicho en su comentario |
+| 126 | `structural::tests::dispersed_and_inverted_duplications_fit_only_where_they_can` (destino en la primera y la última base del origen, y justo detrás; deleción anclada en la última base del origen) | Mueren: el destino en la primera base del origen (`src/structural.rs` → 297ad6dfe37e), en la última (→ 65f293c84a8a) y la huella del origen sin su última base (→ 35f5b97c664c) |
+| 127 | `tests/chain.rs::an_insertion_right_before_a_deletion_gives_no_empty_block` (el fichero entero y la verdad) | Muere: sin la guarda del bloque de longitud 0 (`src/chain.rs` 13ae01fc975d → 9b2364fa2224 → 13ae01fc975d) |
+
+La guarda que deja a la copia portadora de un estructural sin `*` en él ya
+no calla la incoherencia: detiene la escritura. No puede ejercitarse (la
+red del caso 124 detiene antes el registro pequeño que la provocaría), y
+quitarla no hace fallar ninguna prueba (`src/vcf.rs` fa713a9e5d71 →
+99b77ca8505e → fa713a9e5d71); lo dice su comentario.
+
+## Revisión de la versión 0.5.0: variantes pequeñas y microsatélites
+
+Casos deducidos de la revisión adversarial del área de variantes pequeñas y
+microsatélites (15 de noviembre de 2026).
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 128 | **Un *indel* en la primera tirada de una secuencia.** Sobre `AAAAC…`, `1 AA>A` y `1 A>AA` están normalizados (delante de la base 1 no hay adonde ir; así los deja `bcftools norm` y los escribe la verdad) y se aceptan en el TSV de sitios, el VCF de frecuencias y los cambios por copia; `3 AA>A` se rechaza mostrando `1 AA>A`, también con motivos de dos bases (`5 C>CAC` → `1 C>CAC`). Si la primera base es una N, sigue sin haber ancla | Revisión 0.5.0 | F1-SNV-05; caso 4 |
+| 129 | **La verdad anclada en una N se relee como genotipos.** Con `GNAATCG…`, el genotipo `3 AA>A` (y `3 A>AA` en otra copia) sale en la verdad `2 NA>N,NAA`; dos cambios normalizados de una copia que juntos quitan una `A` de la tirada tras una N (`3 A>G` y `3 AG>A` sobre `NAAG…`) salen `1 NA>N`. Esa verdad, releída con `[snvs] genotypes`, da los mismos haplotipos y la misma verdad. Una N que algún `ALT` cambia, en otra base de `REF` o sin `ALT` se rechaza (decisión del responsable del 15/11/2026) | Revisión 0.5.0 | F1-SNV-07; caso 13; F1-SSR-02 |
+| 130 | **El tramo de homocigosis mide un locus compuesto con todos sus sitios.** El locus de `12 A>G` y `12 ATG>A` ocupa las bases 12 a 14: un tramo de 1 a 12 o de 1 a 13 no lo iguala; uno de 1 a 14, sí | Revisión 0.5.0 | F1-IND-07 |
+| 131 | **Un genotipo con `ALT` igual a `REF` se rechaza**, como en el TSV de sitios y el de cambios (antes entraba y contaba como copia nula) | Revisión 0.5.0 | F1-SNV-07 |
+
+## Dónde está la prueba de cada caso de esta revisión
+
+Cada mutación se hizo sobre una copia del árbol fuera de git, con su propio
+directorio de compilación, y la huella SHA-256 (12 primeros caracteres) del
+fichero antes, mutado y restaurado; se pasaron las pruebas de la biblioteca
+y las de integración `supplied`, `cli` y `microsatellites`.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 128 | `matrix::tests::an_indel_aligned_to_the_first_base_of_a_sequence_is_normalized` (TSV de sitios, con la N en la primera base) y `supplied::tests::indels_at_the_first_base_are_normalized_in_the_frequency_vcf_and_the_changes` | Mueren las dos: la deleción como en 0.5.0 (`src/matrix.rs` 54e207b3c56a → bb637e4ed168 → 54e207b3c56a) y la inserción como en 0.5.0 (→ 80097d32e6fe). Muere la del TSV de sitios: la primera base vale de ancla aunque sea una N (→ 8321fcb78028) |
+| 129 | `tests/supplied.rs::a_truth_anchored_on_an_n_is_read_back_as_genotypes` (los dos registros escritos a mano, por la forma 2 y la 3; ida y vuelta) y `supplied::tests::a_genotype_vcf_admits_an_n_only_as_the_shared_anchor` | Mueren: la forma 2 sin la N de ancla, como en 0.5.0 (las dos; `src/supplied.rs` 60483b7d255e → 64e3da4c4dee → 60483b7d255e); un `ALT` puede cambiar la N (→ e2ae4c6f32e0); una N sin `ALT` (→ 42446882a82b); la N de ancla también en el VCF de frecuencias (→ c4cd3ffca003) |
+| 130 | `inbreeding::tests::a_composite_locus_is_covered_with_all_its_sites` | Muere: el locus medido solo con su primer sitio, la mutación que sobrevivía en la revisión (`src/inbreeding.rs` 09065f515693 → 35e05b5fc79b → 09065f515693) |
+| 131 | `supplied::tests::a_genotype_vcf_is_rejected_with_a_clear_message` (`C>C` y `CG>C,cg`) | Muere: sin el rechazo (`src/supplied.rs` 60483b7d255e → a84d4e0e83ce → 60483b7d255e) |
+
+Además, sin caso límite propio:
+
+- **Sin nada que generar no hace falta espectro** (`snps = 0`, `[snvs]`
+  vacía o solo con `insertion_fraction`): `config::tests::the_frequency_spectrum_is_required_only_when_sites_are_drawn`
+  y `tests/cli.rs::nothing_to_generate_needs_no_frequency_spectrum`. Mueren
+  las dos con el espectro siempre obligatorio (`src/config.rs`
+  f1dbc7035415 → e4f1c6374b46 → f1dbc7035415) y nunca obligatorio
+  (→ e49964470e78).
+- **`RUC` de los alelos de la referencia**: en
+  `tests/microsatellites.rs::motif_copies_in_the_haplotype_equal_ruc`, la
+  comparación de las copias con `GT = 0` era una identidad y se ha quitado
+  (lo dice su comentario); la prueba cuenta ya solo alelos alternativos
+  (675, 119 impuros) y sigue matando un `RUC` que cuenta solo las unidades
+  puras (`src/vcf.rs` 38856b7aa574 → 782c31139858 → 38856b7aa574).
+
+## Revisión de la versión 0.5.0: lecturas, orquestación y configuración
+
+Casos deducidos de la revisión adversarial de las áreas de lecturas y ruido
+técnico y de orquestación, configuración, lote y guía (15 de noviembre de
+2026).
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 132 | **El segundo trozo de una quimera cuenta para la cobertura.** Con secuencias de 250, 249 y 251 pb, cobertura 200 y quimeras a tasa 1, de la de 249 no sale ningún primer trozo pero sí segundos trozos, que son el final de la molécula y salen en una lectura: no está en `zero_coverage_sequences` (antes sí). Decisión del responsable del 15/11/2026, opción (a) | Revisión 0.5.0 | F1-LEC-01 |
+| 133 | **El final del tracto en la tabla de tartamudeo.** Un tracto impuro (`A×13 CC A×40`) cuyo microsatélite no tiene registro propio en la verdad: con `tract_end` la lectura se rehace (el paso cae en la tirada más larga dentro de `[tract_start, tract_end]`); con el final de la primera tirada, no. En tractos puros, `tract_end` es el final de la tirada. Decisión del responsable del 15/11/2026, opción (a) | Revisión 0.5.0 | F1-LEC-11 |
+| 134 | **`gps run` con la salida estándar o la de errores cerradas.** Con cualquiera de las dos, o las dos, un escenario que avisa (1001 individuos) termina con código 0, completo y sin temporal; uno que falla, con código 1. Antes, pánico (código 101) y, con `stderr` cerrada, el temporal se quedaba | Revisión 0.5.0 | F1-LOT-01 |
+| 135 | **Un enlace simbólico colgante como `--output`** es una salida que existe: error antes de simular, que dice que es un enlace, sin tocar el enlace ni su destino | Revisión 0.5.0 | F1-LOT-01 |
+| 136 | **Un FASTA con marca de orden de bytes o con finales de línea solo CR** se rechaza con un mensaje que nombra el problema; una secuencia vacía de verdad, con LF o CRLF, no da la pista de los CR | Revisión 0.5.0 | F1-REF-02 |
+| 137 | **Las comprobaciones de la configuración, del lote y de la línea de órdenes que ninguna prueba vigilaba** (29): identificadores de población y de individuo (`../x`, `a:b`), repeticiones, listas vacías, regiones, dominios de `[snvs]`, endogamia, ploidía 0, `[microsatellites]`, `[roh]`, la media de `[structural]`, una región que pasa del final de su secuencia, `--jobs` en `gps run`, `--config-base` en `gps batch`, un `batch.tsv` con otra cabecera y un directorio de escenario que aparece durante el lote | Revisión 0.5.0 | F1-LOT-01, F1-LOT-03 y la validación de cada sección |
+
+## Dónde está la prueba de cada caso de esta revisión
+
+Cada mutación se hizo sobre una copia del árbol fuera de git, con su propio
+directorio de compilación, y la huella SHA-256 (12 primeros caracteres) del
+fichero antes, mutado y restaurado; se pasaron las pruebas que dice cada
+fila.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 132 | `tests/reads_origin.rs::a_sequence_read_only_as_a_second_chimeric_piece_has_coverage` (exige una secuencia que solo sale como segundo trozo; medido: 276 parejas) | Muere: el segundo trozo no cuenta (`src/reads.rs` ccf77f060a47 → f6df1a544f7f → ccf77f060a47) |
+| 133 | `tests/stutter_events.rs::the_tract_end_rebuilds_the_reads_of_impure_tracts_without_a_record` (la referencia de estrés del revisor, con su generador portado; la verdad sin registros; exige 50 parejas que no se rehacen con el final de la primera tirada; medido: 95 de 6248 con filas) y `tests/stutter_events.rs::without_errors_every_read_is_its_haplotype_with_the_published_steps` (`tract_end` igual al final de la tirada pura) | Mueren: `tract_end` con el final de la primera tirada (ccf77f060a47 → 4c6f70e34dac → ccf77f060a47), una base de más (→ 2ac37ef1b27f) y una de menos (→ f8447b7f1383), todas en `src/reads.rs` |
+| 134 | `tests/cli.rs::a_closed_stdout_or_stderr_does_not_abort_a_run` | Mueren: la línea final con `print!` (`src/main.rs` 1a5ab93e9e58 → 81a1d120c17e → 1a5ab93e9e58), el aviso con `eprintln!` (`src/run.rs` 19ab9a14f3d7 → ca46e90bc2f8 → 19ab9a14f3d7) y el error con `eprint!` (`src/main.rs` → 26e2045cdac6) |
+| 135 | `tests/cli.rs::a_dangling_symlink_as_output_is_refused_before_simulating` | Muere: la comprobación inicial siguiendo los enlaces (`src/run.rs` 19ab9a14f3d7 → c67a5e0cccfd → 19ab9a14f3d7) |
+| 136 | `reference::tests::a_byte_order_mark_and_cr_only_line_ends_are_named` | Mueren: sin el mensaje de la marca (`src/reference.rs` 895fc76c111d → 460aa66390fe → 895fc76c111d), sin la pista de los CR (→ 28d4ba782891) y con la pista siempre (→ 27b7c59e760a) |
+| 137 | `config::tests::every_remaining_guard_rejects_with_its_message` (24 filas), `tests/cli.rs::a_region_past_the_end_of_its_sequence_is_refused`, `tests/batch.rs::batch_arguments_are_checked`, `tests/batch.rs::a_summary_with_another_header_is_refused` y `tests/batch.rs::a_scenario_directory_that_appears_during_the_batch_is_left_alone` | Mueren las 29, una a una, con las mismas ediciones que la mutación conjunta del revisor: las 24 de `src/config.rs` (f73b75c1c870 → … → f73b75c1c870), la de `src/run.rs` (19ab9a14f3d7 → 5b36c101123f), las dos de `src/main.rs` (1a5ab93e9e58 → 91c9e7575165 y → 55459680f980) y las dos de `src/batch.rs` (a15c91228f0c → ecc222e20078 y → 52a549922d13) |
+
+Además, sin caso límite propio:
+
+- **Una N de la plantilla no gasta azar**, por los dos caminos de las
+  calidades: una aserción más en
+  `reads::tests::template_n_is_emitted_with_quality_zero_and_errors_never_create_n`.
+  Mueren las dos mutaciones que sobrevivían en la revisión (`src/reads.rs`
+  ccf77f060a47 → 4c1d70425eb6 y → d78be2d4841c).
+- **El inserto sin masa representable va a la cota más cercana a la
+  media**, por debajo y por encima del intervalo:
+  `reads::tests::a_truncated_insert_far_in_the_tail_is_sampled_without_rejection`.
+  Muere la cota más lejana (→ 4273000bc01a).
+- **La cota del nombre de lectura con el inserto máximo en 1000 y
+  quimeras**: `tests/cli.rs::with_the_maximum_insert_of_1000_the_junction_has_three_digits`.
+  Muere la unión contada con las cifras del inserto máximo (→ 353b0d128b69).
+- **El número de parejas solo cuenta las secuencias que alcanzan el inserto
+  mínimo**: una aserción más en
+  `tests/reads_origin.rs::zero_coverage_follows_the_pairs_that_came_out_and_not_the_reference_length`.
+  Muere sumando todas (`src/run.rs` 19ab9a14f3d7 → d513c6006987).
+- **`--output` repetida es un error de argumentos**:
+  `tests/cli.rs::a_repeated_output_is_refused`. Muere con la última valiendo
+  (`src/main.rs` 1a5ab93e9e58 → 6f6b10f531eb).
+- **El sorteo de la longitud de inserto no pasa de la última con peso**
+  (sospecha de la revisión). No se puede ejercitar: `open_unit` nunca da un
+  sorteo igual al peso total, como explica el comentario de
+  `draw_molecule`. `reads::tests::the_highest_word_draws_the_last_insert_length_that_fits`
+  vigila el extremo, pero también pasa sin el tope (`src/reads.rs`
+  ccf77f060a47 → 2ab475a2be59, sobrevive), y lo dice su comentario.

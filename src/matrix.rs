@@ -1096,7 +1096,12 @@ fn is_base(base: u8) -> bool {
 /// (trasplante de `left_aligned_form`). La deleción de `D` tras el ancla `a`
 /// está alineada si `a ≠ último(D)`, y la inserción de `I`, si
 /// `último(I) ≠ a`. El alineamiento no cruza una N: si el ancla llega a una,
-/// no hay forma normal con ancla.
+/// no hay forma normal con ancla. En la primera base de la secuencia no hay
+/// más izquierda adonde ir: un *indel* anclado ahí está normalizado aunque
+/// la condición no se cumpla (`1 AA>A` sobre `AAAAC…`, como lo deja
+/// `bcftools norm` y lo escribe la verdad), y es la forma normal de los que
+/// se alinean hasta ella (revisión de la versión 0.5.0, caso límite 128).
+/// Si esa primera base es una N, tampoco hay forma normal con ancla.
 #[allow(clippy::type_complexity)]
 fn left_aligned_form(
     bases: &[u8],
@@ -1110,14 +1115,14 @@ fn left_aligned_form(
         SiteKind::Snp | SiteKind::Complex => None,
         SiteKind::Deletion => {
             let length = reference.len() - 1;
-            let aligned = |anchor: usize| bases[anchor] != bases[anchor + length];
+            let aligned = |anchor: usize| anchor == 0 || bases[anchor] != bases[anchor + length];
             if aligned(anchor) {
                 return None;
             }
-            while anchor > 0 && !aligned(anchor) {
+            while !aligned(anchor) {
                 anchor -= 1;
             }
-            Some((aligned(anchor) && is_base(bases[anchor])).then(|| {
+            Some(is_base(bases[anchor]).then(|| {
                 (
                     anchor,
                     bases[anchor..=anchor + length].to_vec(),
@@ -1127,21 +1132,21 @@ fn left_aligned_form(
         }
         SiteKind::Insertion => {
             let mut inserted = alternate[1..].to_vec();
-            let aligned = |anchor: usize, inserted: &[u8]| inserted.last() != Some(&bases[anchor]);
+            let aligned = |anchor: usize, inserted: &[u8]| {
+                anchor == 0 || inserted.last() != Some(&bases[anchor])
+            };
             if aligned(anchor, &inserted) {
                 return None;
             }
-            while anchor > 0 && !aligned(anchor, &inserted) {
+            while !aligned(anchor, &inserted) {
                 inserted.rotate_right(1);
                 anchor -= 1;
             }
-            Some(
-                (aligned(anchor, &inserted) && is_base(bases[anchor])).then(|| {
-                    let mut alternate = vec![bases[anchor]];
-                    alternate.extend_from_slice(&inserted);
-                    (anchor, vec![bases[anchor]], alternate)
-                }),
-            )
+            Some(is_base(bases[anchor]).then(|| {
+                let mut alternate = vec![bases[anchor]];
+                alternate.extend_from_slice(&inserted);
+                (anchor, vec![bases[anchor]], alternate)
+            }))
         }
     }
 }
@@ -1708,6 +1713,73 @@ pub(crate) mod tests {
                 "{error}"
             );
             assert!(!error.contains("su forma normal es"), "{error}");
+        }
+    }
+
+    /// **Caso límite 128**, la primera base de la secuencia (hallazgo M2 de
+    /// la revisión de la versión 0.5.0). Sobre `AAAACG…`, `1 AA>A` y
+    /// `1 A>AA` son la forma normal (la de `bcftools norm` y la de la verdad,
+    /// comprobado con `bcftools` 1.24): delante de la base 1 no hay adonde
+    /// ir. Se aceptan, y las filas sin normalizar de la misma tirada se
+    /// rechazan mostrando esa forma, también con un motivo de dos bases
+    /// (`CACAC…`: `5 C>CAC` es `1 C>CAC` y `3 CAC>C`, `1 CAC>C`). Hasta la
+    /// versión 0.5.0 todas se rechazaban con «no deja una base de anclaje
+    /// delante», que no es verdad. Lo mismo para el VCF de frecuencias y los
+    /// cambios por copia en `supplied::tests`.
+    #[test]
+    fn an_indel_aligned_to_the_first_base_of_a_sequence_is_normalized() {
+        let reference = reference_of(b"AAAACGTTTTGCAGCAG");
+        let populations = ["P1".to_owned()];
+        let rows = |rows: &str| {
+            parse_supplied(
+                &format!("{SUPPLIED_HEADER}\n{rows}"),
+                &reference,
+                &populations,
+            )
+        };
+        let sites = rows("chr1\t1\tAA\tA\tP1\t0.1\nchr1\t1\tA\tAA\tP1\t0.2\n").unwrap();
+        assert_eq!(sites.len(), 2);
+        for (row, normal) in [
+            ("chr1\t3\tAA\tA", "su forma normal es chr1:1 AA>A"),
+            ("chr1\t2\tAAA\tA", "su forma normal es chr1:1 AAA>A"),
+            ("chr1\t4\tA\tAA", "su forma normal es chr1:1 A>AA"),
+        ] {
+            let error = rows(&format!("{row}\tP1\t0.1\n")).unwrap_err();
+            assert!(error.contains(normal), "{error}");
+        }
+        let reference = reference_of(b"CACACGTTGCAGTCAGT");
+        for (row, normal) in [
+            ("chr1\t5\tC\tCAC", "su forma normal es chr1:1 C>CAC"),
+            ("chr1\t3\tCAC\tC", "su forma normal es chr1:1 CAC>C"),
+        ] {
+            let error = parse_supplied(
+                &format!("{SUPPLIED_HEADER}\n{row}\tP1\t0.1\n"),
+                &reference,
+                &populations,
+            )
+            .unwrap_err();
+            assert!(error.contains(normal), "{error}");
+        }
+        let sites = parse_supplied(
+            &format!("{SUPPLIED_HEADER}\nchr1\t1\tC\tCAC\tP1\t0.1\n"),
+            &reference,
+            &populations,
+        )
+        .unwrap();
+        assert_eq!(sites.len(), 1);
+        // Con una N en la primera base, sigue sin haber ancla.
+        let reference = reference_of(b"NAAACGTTGCAGTCAGT");
+        for row in ["chr1\t3\tAA\tA", "chr1\t3\tA\tAA"] {
+            let error = parse_supplied(
+                &format!("{SUPPLIED_HEADER}\n{row}\tP1\t0.1\n"),
+                &reference,
+                &populations,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("no deja una base de anclaje delante"),
+                "{error}"
+            );
         }
     }
 

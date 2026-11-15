@@ -257,10 +257,17 @@ pub struct ReadStats {
     pub stutter: StutterStats,
     pub pcr: PcrStats,
     pub chimera: ChimeraStats,
-    /// Parejas sorteadas de cada plantilla, en el orden de las plantillas
-    /// (la del nombre de la pareja; en una quimera, la del primer trozo).
-    /// Vacío si no se sorteó ninguna. De aquí sale la lista de secuencias
-    /// de cobertura cero de `scenario.json` (caso límite 40).
+    /// Parejas sorteadas con bases de cada plantilla, en el orden de las
+    /// plantillas: la del nombre de la pareja y, en una quimera, también la
+    /// de su segundo trozo (una vez si es la misma). El segundo trozo es el
+    /// final de la molécula, así que siempre sale en una lectura. Vacío si no
+    /// se sorteó ninguna. De aquí sale la lista de secuencias de cobertura
+    /// cero de `scenario.json` (caso límite 40). *Corregido por decisión del
+    /// responsable del 15/11/2026* (opción (a) del hallazgo B-1 de la
+    /// revisión de la versión 0.5.0; caso límite 132): antes solo contaba la
+    /// plantilla del primer trozo, y una secuencia que solo salía en segundos
+    /// trozos figuraba como sin cobertura aunque hubiera lecturas con sus
+    /// bases.
     pub pairs_by_template: Vec<u64>,
 }
 
@@ -306,10 +313,13 @@ pub struct StutterTable<'a> {
     pub out: &'a mut dyn Write,
 }
 
-/// La cabecera de la tabla de tartamudeo (F1-LEC-11).
+/// La cabecera de la tabla de tartamudeo (F1-LEC-11). `tract_end`, la última
+/// base del tracto en base 1, desde la versión 0.5.1 (decisión del
+/// responsable del 15/11/2026, opción (a) del hallazgo B-2 de la revisión de
+/// la versión 0.5.0; caso límite 133).
 pub const STUTTER_TABLE_HEADER: &str = "pair\tfamily\tpiece\tcopy\tsequence\ttract_start\t\
-                                        repeat_sequence\trepeat_position\tmotif\tsteps\t\
-                                        clonal_steps\n";
+                                        tract_end\trepeat_sequence\trepeat_position\tmotif\t\
+                                        steps\tclonal_steps\n";
 
 /// Una fila de la tabla antes de escribirla: el trozo (1 o 2), la plantilla
 /// y el tracto de esa plantilla, y los pasos.
@@ -329,6 +339,9 @@ pub struct PairSampler<'a> {
     min_insert: usize,
     /// Peso acumulado de cada longitud de inserto: probabilidad × posiciones.
     cumulative: Vec<f64>,
+    /// Índice en `cumulative` de la última longitud con peso: la primera
+    /// cuyo acumulado llega al total (0 si no hay ninguna).
+    last_weighted: usize,
     /// Por longitud, posiciones de inicio acumuladas por plantilla.
     starts: Vec<Vec<u64>>,
     /// Calidad de la curva en cada ciclo de cada compañera.
@@ -440,11 +453,13 @@ impl<'a> PairSampler<'a> {
             .quality_spread
             .varies()
             .then(|| VariableQuality::new(profile.quality_spread, &qualities));
+        let last_weighted = cumulative.partition_point(|weight| *weight < running);
         Self {
             templates,
             read_length: profile.read_length,
             min_insert: insert.min,
             cumulative,
+            last_weighted,
             starts,
             qualities,
             thresholds,
@@ -585,13 +600,25 @@ impl<'a> PairSampler<'a> {
     }
 
     /// Sortea una molécula: plantilla, inicio e inserto.
+    ///
+    /// La longitud es la primera cuyo peso acumulado pasa de `target`, y como
+    /// mucho la **última con peso** (`last_weighted`), nunca una de las
+    /// longitudes finales que no caben en ninguna plantilla: con una de ellas
+    /// se pediría un uniforme entre cero posiciones (sospecha de la revisión
+    /// de la versión 0.5.0). Hoy no se puede ejercitar: `open_unit` es como
+    /// mucho `1 − 2^−53`, y `(1 − 2^−53) × total`, redondeado, queda siempre
+    /// por debajo de `total` (la resta, `total × 2^−53`, es al menos media
+    /// unidad del último lugar de `total`, y si es justo media, `total` es una
+    /// potencia de 2 y la diferencia es exacta). Con `target < total`, la
+    /// longitud elegida tiene peso y el tope no cambia nada: ningún byte de
+    /// la salida cambia. Queda como defensa por si cambia el uniforme.
     fn draw_molecule(&self, rng: &mut impl WordSource) -> (usize, usize, usize) {
         let total = *self.cumulative.last().expect("non-empty");
         let target = open_unit(rng) * total;
         let slot = self
             .cumulative
             .partition_point(|cumulative| *cumulative <= target)
-            .min(self.cumulative.len() - 1);
+            .min(self.last_weighted);
         let insert = self.min_insert + slot;
         let prefix = &self.starts[slot];
         let drawn = uniform_below(rng, *prefix.last().expect("templates"));
@@ -910,13 +937,16 @@ impl<'a> PairSampler<'a> {
                         None => write!(line, "."),
                     }
                     .expect("writing to a String");
+                    // El tracto entero en su haplotipo, en base 1 y cerrado:
+                    // `[start, end)` en base 0 es `start + 1 ..= end`.
                     writeln!(
                         line,
-                        "\t{}\t{}\t{}\t{}\t{repeat_sequence}\t{repeat_position}\t{}\t{}\t{}",
+                        "\t{}\t{}\t{}\t{}\t{}\t{repeat_sequence}\t{repeat_position}\t{}\t{}\t{}",
                         row.piece,
                         template.copy,
                         template.sequence,
                         tract.start + 1,
+                        tract.end,
                         String::from_utf8_lossy(tract.motif),
                         row.steps,
                         row.clonal
@@ -927,6 +957,9 @@ impl<'a> PairSampler<'a> {
             }
             stats.pairs += 1;
             stats.pairs_by_template[index] += 1;
+            if let Some(chimera) = chimera.filter(|chimera| chimera.index != index) {
+                stats.pairs_by_template[chimera.index] += 1;
+            }
             stats.bases += 2 * length as u64;
         }
         Ok(stats)
@@ -1773,6 +1806,21 @@ mod tests {
             }
         }
         assert!(n_seen > 1000);
+        // Una N de la plantilla no gasta azar (F1-LEC-02, punto 4): una
+        // lectura toda de N gasta lo mismo que una vacía (con las calidades
+        // variables, la palabra del desplazamiento de la lectura; con la
+        // curva fija, nada), y una toda de A, al menos una palabra por base
+        // (lo que muestra que la cuenta mide algo). Añadido tras la revisión
+        // de la versión 0.5.0 (hallazgo B-3): muere si una N gasta una
+        // palabra por cualquiera de los dos caminos.
+        let words = |read: &mut [u8]| {
+            let mut rng = Scripted::new(&[1 << 63; 1000]);
+            sampler.observe(&mut rng, 0, read, &mut Vec::new());
+            rng.consumed
+        };
+        let empty = words(&mut []);
+        assert_eq!(words(&mut [b'N'; 150]), empty, "{spread:?}");
+        assert!(words(&mut [b'A'; 150]) >= empty + 150, "{spread:?}");
         // Las N de las lecturas son exactamente las de la plantilla: con
         // errores en la mitad de las bases A, ninguna se vuelve N.
         let only_a = [b'A'; 800];
@@ -1840,6 +1888,12 @@ mod tests {
     /// tres con estos tamaños, sin errores). Con la curva fija de calidad
     /// (desde E8b, con las desviaciones en 0), porque las calidades
     /// variables gastan además una palabra por compañera y otra por base.
+    ///
+    /// Con la media tan lejos que ninguna longitud tiene masa representable,
+    /// toda va a la **cota más cercana a la media**: 300 con la media 250 por
+    /// debajo del intervalo y 310 con la media 400 por encima (añadido tras
+    /// la revisión de la versión 0.5.0, hallazgo B-4: muere si va a la cota
+    /// más lejana).
     #[test]
     fn a_truncated_insert_far_in_the_tail_is_sampled_without_rejection() {
         let bases = [b'C'; 1000];
@@ -1849,14 +1903,6 @@ mod tests {
             bases: &bases,
             tracts: &[],
         }];
-        let mut profile = ReadProfile::pe150();
-        profile.insert = InsertModel {
-            mean: 250.0,
-            sd: 1.0,
-            min: 300,
-            max: 310,
-        };
-        profile.quality_spread = QualitySpread::NONE;
         struct Counting<'a>(crate::rng::LocalRng, &'a mut u64);
         impl WordSource for Counting<'_> {
             fn next_word(&mut self) -> u64 {
@@ -1864,33 +1910,74 @@ mod tests {
                 self.0.next_word()
             }
         }
-        let mut consumed = 0;
-        let sampler = PairSampler::new(&profile, false, None, &templates);
-        let mut r1 = Vec::new();
-        let mut rng = Counting(
-            RootSeed::from_bytes([3; 32]).stream("r", &[]),
-            &mut consumed,
-        );
-        let stats = sampler
-            .write_pairs(
-                &mut rng,
-                &mut Scripted::new(&[]),
-                &mut Scripted::new(&[]),
-                &mut Scripted::new(&[]),
-                "I",
-                100,
-                &mut r1,
-                &mut io::sink(),
-            )
-            .unwrap();
-        assert_eq!(stats.pairs, 100);
-        assert!(consumed <= 100 * 3 + 5, "{consumed}");
-        let text = String::from_utf8(r1).unwrap();
-        for name in text.lines().step_by(4) {
-            let (_, s1, _, s2, _) = parse_name(name);
-            let insert = s1.max(s2) + 150 - s1.min(s2);
-            assert!((300..=310).contains(&insert), "{insert}");
+        for (mean, nearest) in [(250.0, 300), (400.0, 310)] {
+            let mut profile = ReadProfile::pe150();
+            profile.insert = InsertModel {
+                mean,
+                sd: 1.0,
+                min: 300,
+                max: 310,
+            };
+            profile.quality_spread = QualitySpread::NONE;
+            let mut consumed = 0;
+            let sampler = PairSampler::new(&profile, false, None, &templates);
+            let mut r1 = Vec::new();
+            let mut rng = Counting(
+                RootSeed::from_bytes([3; 32]).stream("r", &[]),
+                &mut consumed,
+            );
+            let stats = sampler
+                .write_pairs(
+                    &mut rng,
+                    &mut Scripted::new(&[]),
+                    &mut Scripted::new(&[]),
+                    &mut Scripted::new(&[]),
+                    "I",
+                    100,
+                    &mut r1,
+                    &mut io::sink(),
+                )
+                .unwrap();
+            assert_eq!(stats.pairs, 100);
+            assert!(consumed <= 100 * 3 + 5, "{consumed}");
+            let text = String::from_utf8(r1).unwrap();
+            for name in text.lines().step_by(4) {
+                let (_, s1, _, s2, _) = parse_name(name);
+                let insert = s1.max(s2) + 150 - s1.min(s2);
+                assert_eq!(insert, nearest, "mean {mean}");
+            }
         }
+    }
+
+    /// La palabra más alta posible sortea la **última longitud de inserto
+    /// con peso**, aunque detrás haya longitudes que no caben en ninguna
+    /// plantilla (aquí, de 306 a 310 en una plantilla de 305). Sospecha de
+    /// la revisión de la versión 0.5.0: con un sorteo igual al peso total, la
+    /// última longitud de la tabla no tendría posiciones y el uniforme entre
+    /// cero posiciones detendría el programa. **No discrimina el tope de
+    /// `draw_molecule`**: como explica su comentario, `open_unit` nunca da un
+    /// sorteo igual al total, y esta prueba también pasa sin el tope. Queda
+    /// para vigilar el extremo.
+    #[test]
+    fn the_highest_word_draws_the_last_insert_length_that_fits() {
+        let bases = [b'C'; 305];
+        let templates = [Template {
+            copy: 1,
+            sequence: "s",
+            bases: &bases,
+            tracts: &[],
+        }];
+        let mut profile = ReadProfile::pe150();
+        profile.insert = InsertModel {
+            mean: 305.0,
+            sd: 3.0,
+            min: 300,
+            max: 310,
+        };
+        let sampler = PairSampler::new(&profile, false, None, &templates);
+        assert_eq!(sampler.last_weighted, 5);
+        let mut rng = Scripted::new(&[u64::MAX, 0]);
+        assert_eq!(sampler.draw_molecule(&mut rng), (0, 0, 305));
     }
 
     /// Con la curva fija (las dos desviaciones en 0, el modelo de antes de

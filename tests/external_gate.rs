@@ -3218,3 +3218,251 @@ fn normalized_changes_that_combine_unnormalized_pass_the_gate() {
         ["chr1\t4\t.\tGA\tAA,G\t.\tPASS\t.\tGT\t0|0\t0|1\t2|0"]
     );
 }
+
+/// **Cambios suministrados de una copia que se combinan a través de un
+/// estructural suyo** (hallazgo grave de la revisión de la versión 0.5.0;
+/// los casos de su guion de reproducción, en las dos formas). Una `T` en la
+/// 200, diez `A` (201..210) y `CCGT`. La copia 1 de `I1` y la de `I2` llevan
+/// el SNP `210 A>C` y, en el locus de al lado, una `C` menos: en la forma 3,
+/// normalizados, `211 CCG>C` y `211 C>CG` (una deleción y una inserción en
+/// la misma ancla, el patrón del caso límite 115); en la forma 2, el
+/// genotipo `211 CC>C` sin normalizar. Juntos son una `A` menos de la
+/// tirada, que la verdad escribe `200 TA>T`, diez bases a la izquierda de
+/// los dos. La copia 1 de `I1` lleva además un estructural de la lista en el
+/// tramo que cruza la combinación: una inserción anclada en mitad de la
+/// tirada o en la base que borra la combinación, una duplicación con el
+/// ancla en la tirada o una deleción que acaba dentro de ella.
+///
+/// El envoltorio alineaba cada sitio por separado (210..213) y no veía el
+/// registro combinado: la verdad salía con `200 TA>T` y el estructural en
+/// la misma copia, y `bcftools consensus` no rehacía su haplotipo (la
+/// deleción, en vez de eso, detenía `gps run` con un defecto interno). Ahora
+/// el estructural anula en su copia los dos cambios (dos alelos anulados),
+/// y la de `I2`, sin estructural, sigue con su registro combinado. Muere si
+/// el tramo de cada locus no empieza donde empieza la combinación: con la
+/// red del escritor, `gps run` se detiene; sin ella, falla la puerta externa.
+#[test]
+fn supplied_changes_combining_across_a_structural_of_their_copy_pass_the_gate() {
+    check_versions();
+    let dir = workdir("gate_combined_across_structural");
+    let mut bases = random_bases(520, 71);
+    bases[139] = b'C'; // ancla de la deleción, distinta de su última base (A)
+    bases[199] = b'T';
+    bases[200..210].fill(b'A');
+    bases[210..214].copy_from_slice(b"CCGT");
+    bases[272] = b'G'; // última base del cuerpo de la duplicación, no A
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">chr1\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    let mut changes = String::from("individual\tcopy\tcontig\tposition\tref\talt\n");
+    for individual in ["I1", "I2"] {
+        changes.push_str(&format!(
+            "{individual}\t1\tchr1\t210\tA\tC\n\
+             {individual}\t1\tchr1\t211\tCCG\tC\n\
+             {individual}\t1\tchr1\t211\tC\tCG\n"
+        ));
+    }
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+    fs::write(
+        dir.join("gt.vcf"),
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1>\n\
+         ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n\
+         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tI1\tI2\n\
+         chr1\t210\t.\tA\tC\t.\t.\t.\tGT\t1|0\t1|0\n\
+         chr1\t211\t.\tCC\tC\t.\t.\t.\tGT\t1|0\t1|0\n",
+    )
+    .unwrap();
+    let structurals = [
+        ("ins_middle", "205\tINS\t60\t."),
+        ("ins_deleted_base", "201\tINS\t60\t."),
+        ("dup", "203\tDUP\t70\t2"),
+        ("del", "140\tDEL\t64\t."),
+    ];
+    let mut runs = 0;
+    for (name, row) in structurals {
+        fs::write(
+            dir.join(format!("sv_{name}.tsv")),
+            format!(
+                "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\n\
+                 I1\t1\tchr1\t{row}\n"
+            ),
+        )
+        .unwrap();
+        for (form, key) in [
+            ("f3", "changes = \"changes.tsv\""),
+            ("f2", "genotypes = \"gt.vcf\""),
+        ] {
+            let config = dir.join(format!("{name}_{form}.toml"));
+            fs::write(
+                &config,
+                format!(
+                    r#"
+                    seed = "{SEED}"
+                    [reference]
+                    fasta = "ref.fa"
+                    [snvs]
+                    {key}
+                    [[populations]]
+                    id = "P"
+                    individual_ids = ["I1", "I2"]
+                    [structural]
+                    list = "sv_{name}.tsv"
+                    [output]
+                    haplotypes = true
+                    "#
+                ),
+            )
+            .unwrap();
+            let out = dir.join(format!("out_{name}_{form}"));
+            run_ok(&config, &out, 1);
+            let GateCounts {
+                records, compared, ..
+            } = gate(&out, 2);
+            assert_eq!((records, compared), (2, 4), "{name} {form}");
+            let truth = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+            // La deleción borra la 200 en la copia 1 de `I1`: lleva `*`.
+            let small = if name == "del" {
+                "chr1\t200\t.\tTA\tT,*\t.\tPASS\t.\tGT\t2|0\t1|0"
+            } else {
+                "chr1\t200\t.\tTA\tT\t.\tPASS\t.\tGT\t0|0\t1|0"
+            };
+            assert!(
+                truth.iter().any(|record| record == small),
+                "{name} {form}: {truth:#?}"
+            );
+            assert_eq!(
+                truth
+                    .iter()
+                    .filter(|record| record.contains("SVTYPE="))
+                    .count(),
+                1,
+                "{name} {form}: {truth:#?}"
+            );
+            let document: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                document["counts"]["structural"]["small_alleles_cancelled"], 2,
+                "{name} {form}"
+            );
+            runs += 1;
+        }
+    }
+    assert_eq!(runs, 8);
+}
+
+/// **Una inserción sin normalizar al final del cuerpo de una duplicación
+/// invertida, que la verdad ancla dentro, se copia** (hallazgo medio de la
+/// revisión de la versión 0.5.0, contra el caso límite 111). Cuerpo que
+/// acaba en `…TGG` (1698..1700, base 1) seguido de `C`, y el genotipo de la
+/// forma 2 `1699 GG>GGG` en la copia 1 de `I1`: en bruto pone la `G` nueva
+/// detrás de la última base del cuerpo, pero la verdad lo escribe `1698
+/// T>TG`, anclado dentro. Lo que se copia se decidía sobre el cambio en
+/// bruto, y la repetición añadida salía sin la `G`:
+///
+/// - **simbólica** (ancla 500, 1200 pb, invertida): el hueco de la verdad es
+///   el complementario inverso del cuerpo de la copia (caso límite 111), y
+///   el haplotipo medía una base menos (4201 en vez de 4202);
+/// - **explícita** (ancla 1620, 80 pb, invertida): `consensus` cuadraba igual,
+///   pero lo insertado no llevaba la `G` que la verdad pone dentro del
+///   cuerpo de la copia.
+///
+/// Ahora el haplotipo es `ancla, inv(cuerpo de la copia), cuerpo de la
+/// copia` y el `ALT` explícito lleva el complementario inverso del cuerpo con
+/// la `G`. Muere si se decide sobre el cambio en bruto.
+#[test]
+fn an_unnormalized_insertion_aligned_inside_an_inverted_body_is_copied() {
+    check_versions();
+    let mut bases = random_bases(3000, 73);
+    bases[499] = b'A'; // ancla de la simbólica
+    bases[500] = b'C'; // primera base de su cuerpo
+    bases[1619] = b'A'; // ancla de la explícita
+    bases[1620] = b'C'; // primera base de su cuerpo
+    bases[1697..1701].copy_from_slice(b"TGGC");
+    // El cuerpo de la copia: la `G` de más en la tirada de 1698..1699.
+    let copy_body = |start: usize| {
+        let mut body = bases[start..1700].to_vec();
+        body.push(b'G');
+        body
+    };
+    for (name, row, start) in [
+        ("symbolic", "500\tDUP\t1200", 500),
+        ("explicit", "1620\tDUP\t80", 1620),
+    ] {
+        let dir = workdir(&format!("gate_inverted_body_end_insertion_{name}"));
+        fs::write(
+            dir.join("ref.fa"),
+            format!(">chr1\n{}\n", String::from_utf8_lossy(&bases)),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("gt.vcf"),
+            "##fileformat=VCFv4.2\n##contig=<ID=chr1>\n\
+             ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n\
+             #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tI1\tI2\n\
+             chr1\t1699\t.\tGG\tGGG\t.\t.\t.\tGT\t1|0\t0|0\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("sv.tsv"),
+            format!(
+                "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\tsource_contig\t\
+                 source_position\torientation\n\
+                 I1\t1\tchr1\t{row}\t2\t.\t.\t-\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("config.toml"),
+            format!(
+                r#"
+                seed = "{SEED}"
+                [reference]
+                fasta = "ref.fa"
+                [snvs]
+                genotypes = "gt.vcf"
+                [[populations]]
+                id = "P"
+                individual_ids = ["I1", "I2"]
+                [structural]
+                list = "sv.tsv"
+                [output]
+                haplotypes = true
+                "#
+            ),
+        )
+        .unwrap();
+        let out = dir.join("out");
+        run_ok(&dir.join("config.toml"), &out, 1);
+        let GateCounts { records, .. } = gate_with(&out, 2, name == "symbolic");
+        assert_eq!(records, 2, "{name}");
+        let truth = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+        assert!(
+            truth.contains(&"chr1\t1698\t.\tT\tTG\t.\tPASS\t.\tGT\t1|0\t0|0".to_owned()),
+            "{name}: {truth:#?}"
+        );
+        let body = copy_body(start);
+        let mut expected = bases[..start].to_vec();
+        expected.extend(reverse_complement(&body));
+        expected.extend(&body);
+        expected.extend(&bases[1700..]);
+        let haplotypes = fasta_records(&fs::read_to_string(out.join("haplotypes/I1.fa")).unwrap());
+        assert_eq!(
+            haplotypes["I1#1#chr1"].concat().as_bytes(),
+            &expected[..],
+            "{name}"
+        );
+        if name == "explicit" {
+            let duplication = truth.iter().find(|r| r.contains("SVTYPE=DUP")).unwrap();
+            let mut alternate = vec![b'A'];
+            alternate.extend(reverse_complement(&body));
+            assert_eq!(
+                duplication.split('\t').nth(4).unwrap().as_bytes(),
+                &alternate[..],
+                "{duplication}"
+            );
+        }
+    }
+}

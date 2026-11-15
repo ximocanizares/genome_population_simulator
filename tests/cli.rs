@@ -109,6 +109,46 @@ size = 3
 frequencies = { model = "uniform", min = 0.1, max = 0.5 }
 "#;
 
+/// **Sin nada que generar no hace falta espectro** (menor m4 de la revisión
+/// de la versión 0.5.0): con `snps = 0` y una sección `[snvs]` vacía o solo
+/// con `insertion_fraction`, sin `frequencies`, el escenario termina sin
+/// registros; con `snps = 1` sigue haciendo falta. Hasta la versión 0.5.0
+/// las tres primeras se rechazaban («necesita `frequencies` porque la
+/// matriz se genera»).
+#[test]
+fn nothing_to_generate_needs_no_frequency_spectrum() {
+    let dir = workdir("cli_nothing_to_generate");
+    for (index, snvs) in ["snps = 0", "", "insertion_fraction = 0.3", "snps = 1"]
+        .into_iter()
+        .enumerate()
+    {
+        let config = dir.join(format!("config{index}.toml"));
+        fs::write(
+            &config,
+            format!(
+                "seed = \"{SEED}\"\n[reference]\nsequences = [{{ id = \"chr1\", length = 500 }}]\n\
+                 [snvs]\n{snvs}\n[[populations]]\nid = \"P1\"\nsize = 2\n"
+            ),
+        )
+        .unwrap();
+        let out = dir.join(format!("out{index}"));
+        if snvs == "snps = 1" {
+            let result = gps(&[
+                "run",
+                config.to_str().unwrap(),
+                "--output",
+                out.to_str().unwrap(),
+            ]);
+            assert_eq!(result.status.code(), Some(1));
+            let stderr = String::from_utf8(result.stderr).unwrap();
+            assert!(stderr.contains("necesita `frequencies`"), "{stderr}");
+        } else {
+            run_ok(&config, &out, 2);
+            assert!(vcf_records(&read_gz(&out.join("truth.vcf.gz"))).is_empty());
+        }
+    }
+}
+
 /// Un error sale en `stderr` con un mensaje claro y código distinto de cero,
 /// y no deja nada con el nombre de la salida (ni el directorio temporal).
 #[test]
@@ -196,6 +236,185 @@ fn an_existing_output_is_never_overwritten() {
             .contains("ya existe")
     );
     assert_eq!(fs::read_to_string(out.join("keep")).unwrap(), "x");
+}
+
+/// **Una región de `[[snvs.regions]]` que pasa del final de su secuencia** se
+/// rechaza con la región y la longitud, sin salida. Se comprueba al cargar
+/// la referencia (con un FASTA, la longitud no se sabe antes). Añadido tras
+/// la revisión de la versión 0.5.0 (hallazgo C-4): muere si desaparece la
+/// comprobación.
+#[test]
+fn a_region_past_the_end_of_its_sequence_is_refused() {
+    let dir = workdir("cli_region_past_end");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "seed = \"{SEED}\"\n{SMALL}[[snvs.regions]]\nsequence = \"chr1\"\nstart = 1\n\
+             end = 5001\nweight = 1\n"
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let result = gps(&[
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(result.status.code(), Some(1));
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        stderr.contains("chr1:1-5001 pasa del final de la secuencia (5000)"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
+
+/// **Caso límite 135: un enlace simbólico colgante como `--output`** (hallazgo
+/// C-2 de la revisión de la versión 0.5.0). Es una salida que existe: el
+/// error sale **antes de simular**, dice que es un enlace y no toca ni el
+/// enlace ni su destino. Antes, la comprobación inicial seguía el enlace
+/// (no veía nada), se simulaba el escenario entero y fallaba al renombrar
+/// diciendo «¿otro gps run con la misma --output?». Para saber que no se
+/// simuló, la configuración pide más SNP que posiciones: si se llegara a
+/// simular, el error sería ese. Muere si la comprobación inicial vuelve a
+/// seguir los enlaces.
+#[test]
+fn a_dangling_symlink_as_output_is_refused_before_simulating() {
+    let dir = workdir("cli_dangling_output");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "seed = \"{SEED}\"\n{}",
+            SMALL.replace("snps = 40", "snps = 5001")
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    let target = dir.join("missing");
+    std::os::unix::fs::symlink(&target, &out).unwrap();
+    let result = gps(&[
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(result.status.code(), Some(1));
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        stderr.contains("ya existe (es un enlace simbólico"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("5001"), "it simulated: {stderr}");
+    assert_eq!(fs::read_link(&out).unwrap(), target);
+    assert!(!target.exists());
+    assert!(partials(&dir).is_empty());
+}
+
+/// **Caso límite 134: `gps run` con la salida estándar o la de errores
+/// cerradas** (hallazgo C-1 de la revisión de la versión 0.5.0). Cada una
+/// va a una tubería cuyo lector ya se cerró, como en `gps run … | head -1`.
+/// El escenario (1001 individuos sobre 200 pb, sin lecturas) escribe un
+/// aviso de tamaño en `stderr` durante la simulación y la línea de
+/// «escenario terminado» en `stdout`. Con cualquiera de las dos cerradas, o
+/// las dos, termina con código 0, deja el escenario completo y ningún
+/// temporal; y un escenario que falla (sin semilla) sale con código 1, no
+/// con un pánico. Antes, `println!` y `eprintln!` daban un pánico (código
+/// 101) y, con `stderr` cerrada, el pánico del aviso dejaba el temporal.
+/// Muere si cualquiera de las escrituras de `gps run` vuelve a usar
+/// `println!` o `eprintln!`.
+#[test]
+fn a_closed_stdout_or_stderr_does_not_abort_a_run() {
+    let dir = workdir("cli_closed_streams");
+    let config = dir.join("config.toml");
+    let text = "[reference]\nsequences = [{ id = \"chr1\", length = 200 }]\n\
+                [[populations]]\nid = \"P\"\nsize = 1001\n";
+    fs::write(&config, format!("seed = \"{SEED}\"\n{text}")).unwrap();
+    let unseeded = dir.join("unseeded.toml");
+    fs::write(&unseeded, text).unwrap();
+    let closed = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        writer
+    };
+    for (case, close_stdout, close_stderr) in [
+        ("stdout", true, false),
+        ("stderr", false, true),
+        ("both", true, true),
+    ] {
+        let run = |config: &std::path::Path, out: &std::path::Path| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_gps"));
+            command.args([
+                "run",
+                config.to_str().unwrap(),
+                "--output",
+                out.to_str().unwrap(),
+                "--threads",
+                "2",
+            ]);
+            if close_stdout {
+                command.stdout(closed());
+            }
+            if close_stderr {
+                command.stderr(closed());
+            }
+            command.output().unwrap()
+        };
+        let out = dir.join(case);
+        let result = run(&config, &out);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{case}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if !close_stderr {
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("gps: aviso:"),
+                "{case}: the warning must be written"
+            );
+        }
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        assert_eq!(scenario["individuals"].as_array().unwrap().len(), 1001);
+        assert!(partials(&dir).is_empty(), "{case}: {:?}", partials(&dir));
+        let failed = dir.join(format!("{case}-failed"));
+        let result = run(&unseeded, &failed);
+        assert_eq!(result.status.code(), Some(1), "{case}");
+        assert!(!failed.exists());
+    }
+    assert!(partials(&dir).is_empty());
+}
+
+/// **`--output` repetida es un error de argumentos** (hallazgo C-5 de la
+/// revisión de la versión 0.5.0): código 2, con el texto de uso y un
+/// mensaje que lo dice, sin crear ninguna de las dos salidas. Antes valía
+/// la última sin avisar. En `gps run` y en `gps batch`.
+#[test]
+fn a_repeated_output_is_refused() {
+    let dir = workdir("cli_repeated_output");
+    let config = dir.join("config.toml");
+    fs::write(&config, format!("seed = \"{SEED}\"\n{SMALL}")).unwrap();
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    for command in ["run", "batch"] {
+        let result = gps(&[
+            command,
+            config.to_str().unwrap(),
+            "--output",
+            a.to_str().unwrap(),
+            "--output",
+            b.to_str().unwrap(),
+        ]);
+        assert_eq!(result.status.code(), Some(2), "{command}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            stderr.contains("--output aparece más de una vez"),
+            "{command}: {stderr}"
+        );
+        assert!(!a.exists() && !b.exists(), "{command}");
+    }
 }
 
 /// La referencia se publica siempre como `reference.fa`, en mayúsculas, con
@@ -712,13 +931,14 @@ fn a_size_warning_does_not_fail_a_batch_row() {
 /// Ejecuta un individuo de identificador de `individual` caracteres sobre
 /// una secuencia de 9999 bases de identificador de `sequence` caracteres,
 /// con PCR y, si `chimeras`, quimeras a tasa 1; 45× dan 1500 parejas.
-/// Devuelve la salida de `gps run` y la longitud del nombre más largo
-/// escrito (sin la `@`), si terminó.
+/// `reads` son claves más de `[reads]`. Devuelve la salida de `gps run` y la
+/// longitud del nombre más largo escrito (sin la `@`), si terminó.
 fn run_with_long_names(
     name: &str,
     individual: usize,
     sequence: usize,
     chimeras: bool,
+    reads: &str,
 ) -> (std::process::Output, Option<usize>) {
     let dir = workdir(name);
     let (individual, sequence) = ("I".repeat(individual), "S".repeat(sequence));
@@ -733,7 +953,7 @@ fn run_with_long_names(
         format!(
             "seed = \"{SEED}\"\n[reference]\nsequences = [{{ id = \"{sequence}\", length = 9999 }}]\n\
              [[populations]]\nid = \"P\"\nindividual_ids = [\"{individual}\"]\n\
-             [reads]\ncoverage = 45\n\
+             [reads]\ncoverage = 45\n{reads}\
              [reads.pcr]\nduplicate_fraction = 0.2\ncycles = 10\nefficiency = 0.9\n{chimeras}"
         ),
     )
@@ -778,14 +998,14 @@ fn run_with_long_names(
 /// la cota y lo escrito que tape un error de uno.
 #[test]
 fn a_read_name_of_254_characters_is_written_and_one_of_255_is_refused() {
-    let (output, longest) = run_with_long_names("cli_name_254_chimeras", 95, 60, true);
+    let (output, longest) = run_with_long_names("cli_name_254_chimeras", 95, 60, true, "");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(longest, Some(254));
-    let (output, longest) = run_with_long_names("cli_name_255_chimeras", 96, 60, true);
+    let (output, longest) = run_with_long_names("cli_name_255_chimeras", 96, 60, true, "");
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(longest, None);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -799,6 +1019,30 @@ fn a_read_name_of_254_characters_is_written_and_one_of_255_is_refused() {
     );
 }
 
+/// **Caso límite 103, con el inserto máximo en su tope** (1000 pb) y
+/// quimeras: la unión más larga es el inserto máximo menos uno, 999, de tres
+/// cifras como con 450, así que la cota es la misma, `I + 2·S + 39`: con
+/// `I = 95` y `S = 60` son 254 y se escribe (el más largo escrito mide 254).
+/// Añadido tras la revisión de la versión 0.5.0 (hallazgo B-6): muere si la
+/// unión se cuenta con las cifras del inserto máximo (1000, cuatro) y no
+/// con las del máximo menos uno, que con 450 dan lo mismo.
+#[test]
+fn with_the_maximum_insert_of_1000_the_junction_has_three_digits() {
+    let (output, longest) = run_with_long_names(
+        "cli_name_254_insert_1000",
+        95,
+        60,
+        true,
+        "insert_max = 1000\n",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(longest, Some(254));
+}
+
 /// **Caso límite 103, sin quimeras** (con PCR, 9 campos): el nombre más
 /// largo posible mide `I + S + 27`; con `I = 167` y `S = 60` son 254 y se
 /// escribe, también saturado (el más largo escrito mide 254); con `I = 168`,
@@ -806,14 +1050,14 @@ fn a_read_name_of_254_characters_is_written_and_one_of_255_is_refused() {
 /// olvida la familia de la PCR.
 #[test]
 fn without_chimeras_the_read_name_limit_is_exact_too() {
-    let (output, longest) = run_with_long_names("cli_name_254_plain", 167, 60, false);
+    let (output, longest) = run_with_long_names("cli_name_254_plain", 167, 60, false, "");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(longest, Some(254));
-    let (output, longest) = run_with_long_names("cli_name_255_plain", 168, 60, false);
+    let (output, longest) = run_with_long_names("cli_name_255_plain", 168, 60, false, "");
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(longest, None);
     assert!(

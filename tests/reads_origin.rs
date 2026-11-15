@@ -232,5 +232,83 @@ fn zero_coverage_follows_the_pairs_that_came_out_and_not_the_reference_length() 
             serde_json::json!(expected),
             "{case}"
         );
+        // El número de parejas sale de la longitud de la referencia de las
+        // secuencias que alcanzan el inserto mínimo (F1-LEC-01): `corta`
+        // cuenta con 251 pb y no con 249, sea cual sea lo realizado.
+        // Añadido tras la revisión de la versión 0.5.0 (hallazgo B-7): muere
+        // si se suman todas las secuencias (13 499 parejas en vez de 13 333
+        // con 249).
+        let counted = 20_000 + if length >= 250 { length } else { 0 };
+        let pairs = (200.0 * counted as f64 / 300.0).round() as u64;
+        for individual in scenario["individuals"].as_array().unwrap() {
+            assert_eq!(individual["read_pairs"], pairs, "{case}");
+        }
     }
+}
+
+/// **Caso límite 132: el segundo trozo de una quimera cuenta para la
+/// cobertura** (decisión del responsable del 15/11/2026, opción (a) del
+/// hallazgo B-1 de la revisión de la versión 0.5.0). El escenario del
+/// revisor: secuencias de 250, 249 y 251 pb, cobertura 200 y quimeras a
+/// tasa 1. De `b` (249 pb) no sale ninguna pareja como primer trozo, pero
+/// sí segundos trozos, que son el final de la molécula y salen en una
+/// lectura; hasta la corrección, `zero_coverage_sequences` decía `["b"]`.
+/// Ahora lista exactamente las secuencias que no aparecen en ningún campo
+/// de secuencia de ningún nombre. **Fixture saturado:** se exige que alguna
+/// secuencia salga solo como segundo trozo (medido: `b`, en 276 parejas
+/// entre los dos individuos). Muere si el segundo trozo deja de contar.
+#[test]
+fn a_sequence_read_only_as_a_second_chimeric_piece_has_coverage() {
+    let dir = workdir("zero_coverage_second_piece");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        r#"
+seed = "5eed00000000000000000000000000000000000000000000000000000000ed9e"
+[reference]
+sequences = [{ id = "a", length = 250 }, { id = "b", length = 249 }, { id = "c", length = 251 }]
+[snvs]
+snps = 3
+indels = 4
+[[populations]]
+id = "P"
+size = 2
+frequencies = { model = "uniform", min = 0.05, max = 0.5 }
+[reads]
+coverage = 200
+[reads.chimeras]
+rate = 1.0
+"#,
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&config, &out, 2);
+    let mut first = std::collections::BTreeSet::new();
+    let mut second = std::collections::BTreeMap::<String, usize>::new();
+    for individual in ["P_1", "P_2"] {
+        let text = read_gz(&out.join("reads").join(format!("{individual}_R1.fastq.gz")));
+        for header in text.lines().step_by(4) {
+            let fields: Vec<&str> = header.split(':').collect();
+            first.insert(fields[2].to_owned());
+            if let Some(piece) = fields[8].split(',').nth(1) {
+                *second.entry(piece.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    let only_second: Vec<&String> = second.keys().filter(|id| !first.contains(*id)).collect();
+    assert!(
+        !only_second.is_empty(),
+        "fixture not saturated: first pieces {first:?}, second pieces {second:?}"
+    );
+    let expected: Vec<&str> = ["a", "b", "c"]
+        .into_iter()
+        .filter(|id| !first.contains(*id) && !second.contains_key(*id))
+        .collect();
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    assert_eq!(
+        scenario["counts"]["zero_coverage_sequences"],
+        serde_json::json!(expected),
+        "only as second pieces: {only_second:?} {second:?}"
+    );
 }

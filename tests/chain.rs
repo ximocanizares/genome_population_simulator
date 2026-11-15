@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{
-    SEED, fasta_records, lcg_bases, read_gz, reverse_complement, run_ok, tree, with_divergence,
-    workdir, write_duplication_cases,
+    SEED, fasta_records, lcg_bases, read_gz, reverse_complement, run_ok, tree, vcf_records,
+    with_divergence, workdir, write_duplication_cases,
 };
 
 /// Una cadena leída del fichero.
@@ -1217,5 +1217,58 @@ chain = true
         crossed >= 300,
         "fixture not saturated: {crossed} of {}",
         checked.len()
+    );
+}
+
+/// **Ningún bloque de longitud 0** (revisión de la versión 0.5.0: la guarda
+/// que lo impide no la fijaba ninguna prueba). Los genotipos de la forma 2
+/// `30 T>TCC` y `31 TA>A` (una deleción escrita sin ancla) en la copia de
+/// `S2` ponen dos bases nuevas y borran la siguiente sin ninguna base entre
+/// medias: un solo hueco con las dos cosas, `30 2 1`. Sin la guarda, la
+/// cadena llevaba un bloque de tamaño 0 entre los dos huecos (`30 2 0`,
+/// `0 0 1`), que el formato no admite. No se pasa el juez entero: la verdad
+/// funde los dos cambios en `31 T>CC` y la cadena los muestra uno a uno (la
+/// deuda anotada en F1-VER-09), así que las bases nuevas quedan fuera del
+/// registro.
+#[test]
+fn an_insertion_right_before_a_deletion_gives_no_empty_block() {
+    let dir = workdir("chain_no_empty_block");
+    fs::write(
+        dir.join("ref.fa"),
+        ">chr1\nCGTCCAACAGGGCCTATTTTTCTATCAGTTTAGAATTAAGCATCCAATCCTTGGTCCAGGTCGCGGACGCAGG\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("gt.vcf"),
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1>\n\
+         ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n\
+         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\tS2\n\
+         chr1\t30\t.\tT\tTCC\t.\t.\t.\tGT\t0\t1\n\
+         chr1\t31\t.\tTA\tA\t.\t.\t.\tGT\t0\t1\n",
+    )
+    .unwrap();
+    let config = r#"
+ploidy = 1
+[reference]
+fasta = "ref.fa"
+[snvs]
+genotypes = "gt.vcf"
+[[populations]]
+id = "P"
+individual_ids = ["S1", "S2"]
+[output]
+haplotypes = true
+chain = true
+"#;
+    let out = run_named(&dir, "run", config, 1);
+    let text = fs::read_to_string(out.join("haplotypes/S2.chain")).unwrap();
+    parse_chains(&text);
+    assert_eq!(
+        text,
+        "chain 72 S2#1#chr1 74 + 0 74 chr1 73 + 0 73 1\n30 2 1\n42\n\n"
+    );
+    assert_eq!(
+        vcf_records(&read_gz(&out.join("truth.vcf.gz"))),
+        ["chr1\t31\t.\tT\tCC\t.\tPASS\t.\tGT\t0\t1"]
     );
 }

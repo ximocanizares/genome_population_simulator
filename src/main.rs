@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -20,8 +21,19 @@ struct Parsed {
     after: Option<String>,
 }
 
+/// Escribe en `stdout` o `stderr` sin detenerse si están cerrados (por
+/// ejemplo, `gps run … | head -1` o `2>&-`): `println!` y `eprintln!` dan un
+/// pánico si la escritura falla, y un escenario ya terminado salía con
+/// código 101 (hallazgo C-1 de la revisión de la versión 0.5.0). Lo que
+/// manda es la salida y el código; el lote hace lo mismo.
+macro_rules! say {
+    ($stream:expr, $($arg:tt)*) => {{
+        let _ = write!($stream, $($arg)*);
+    }};
+}
+
 fn usage_error() -> ExitCode {
-    eprint!("{USAGE}");
+    say!(std::io::stderr(), "{USAGE}");
     ExitCode::from(2)
 }
 
@@ -64,6 +76,11 @@ fn parse(args: &[String]) -> Result<Request, String> {
                 .ok_or_else(|| format!("{name} necesita un valor"))
         };
         match arg.as_str() {
+            // Repetida es un error: antes valía la última sin decirlo
+            // (hallazgo C-5 de la revisión de la versión 0.5.0).
+            "--output" if output.is_some() => {
+                return Err("--output aparece más de una vez; da una sola salida".to_owned());
+            }
             "--output" => output = Some(PathBuf::from(value("--output")?)),
             "--threads" => {
                 parsed.threads = Some(parallelism("--threads", &value("--threads")?)?);
@@ -95,22 +112,22 @@ fn main() -> ExitCode {
     };
     match command.as_str() {
         "--version" | "-V" if args.len() == 1 => {
-            println!("gps {VERSION}");
+            say!(std::io::stdout(), "gps {VERSION}\n");
             ExitCode::SUCCESS
         }
         "--help" | "-h" if args.len() == 1 => {
-            print!("{USAGE}");
+            say!(std::io::stdout(), "{USAGE}");
             ExitCode::SUCCESS
         }
         "run" | "batch" if args.len() > 1 => {
             let parsed = match parse(&args[1..]) {
                 Ok(Request::Execute(parsed)) => parsed,
                 Ok(Request::Help) => {
-                    print!("{USAGE}");
+                    say!(std::io::stdout(), "{USAGE}");
                     return ExitCode::SUCCESS;
                 }
                 Err(error) => {
-                    eprintln!("gps: {error}");
+                    say!(std::io::stderr(), "gps: {error}\n");
                     return usage_error();
                 }
             };
@@ -122,11 +139,11 @@ fn main() -> ExitCode {
             match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(Failure::Usage(error)) => {
-                    eprintln!("gps: {error}");
+                    say!(std::io::stderr(), "gps: {error}\n");
                     usage_error()
                 }
                 Err(Failure::Run(error)) => {
-                    eprintln!("gps: error: {error}");
+                    say!(std::io::stderr(), "gps: error: {error}\n");
                     ExitCode::FAILURE
                 }
             }
@@ -170,9 +187,11 @@ fn run_one(parsed: Parsed) -> Result<(), Failure> {
             no_reads: parsed.no_reads,
         },
     )?;
-    println!(
-        "gps: escenario terminado: {} registros en la verdad, {} parejas de lecturas",
-        summary.records, summary.read_pairs
+    say!(
+        std::io::stdout(),
+        "gps: escenario terminado: {} registros en la verdad, {} parejas de lecturas\n",
+        summary.records,
+        summary.read_pairs
     );
     Ok(())
 }

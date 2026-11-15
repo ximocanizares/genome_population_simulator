@@ -59,12 +59,19 @@ fn info(field: &str) -> BTreeMap<&str, Vec<&str>> {
 /// cada registro de un solo microsatélite y cada copia, se sitúa el alelo en
 /// el FASTA de haplotipo (desplazado por los registros anteriores de esa
 /// copia): las bases tras el ancla hasta el final del alelo, entre `RUL`, son
-/// su `RUC` (o el del tracto de la referencia, para `GT = 0`), decimal si no
-/// es entera. La única aserción por alelo es esa. Los alelos impuros (un
-/// SNV absorbido o una interrupción de la referencia: no todas sus bases
-/// siguen el motivo `RUS` en fase) se comprueban igual, y la prueba exige que
-/// haya más de 10: son los que la hacen morir contra un `RUC` que cuente solo
-/// las unidades puras; con un alelo puro las dos cuentas coinciden.
+/// su `RUC`, decimal si no es entera. La única aserción por alelo es esa. Los
+/// alelos impuros (un SNV absorbido o una interrupción de la referencia: no
+/// todas sus bases siguen el motivo `RUS` en fase) se comprueban igual, y la
+/// prueba exige que haya más de 50: son los que la hacen morir contra un
+/// `RUC` que cuente solo las unidades puras; con un alelo puro las dos
+/// cuentas coinciden.
+///
+/// Las copias con el alelo de la referencia (`GT = 0`) solo se usan para
+/// situar los alelos siguientes de la copia: el VCF no da `RUC` de `REF`, y
+/// medir su tracto contra la longitud del propio `REF` sería una identidad
+/// tras comprobar que el haplotipo lleva `REF` (menor m7 de la revisión de
+/// la versión 0.5.0; hasta entonces se contaban, también entre los
+/// impuros). Los recuentos del final son solo de alelos alternativos.
 #[test]
 fn motif_copies_in_the_haplotype_equal_ruc() {
     let dir = workdir("ms_units");
@@ -87,7 +94,6 @@ fn motif_copies_in_the_haplotype_equal_ruc() {
         .collect();
     let records = vcf_records(&text);
     let mut checked = 0;
-    let mut changed = 0;
     let mut impure = 0;
     for (index, sample) in samples.iter().enumerate() {
         let haplotypes = sequences(&out.join("haplotypes").join(format!("{sample}.fa")));
@@ -117,11 +123,10 @@ fn motif_copies_in_the_haplotype_equal_ruc() {
                     continue;
                 }
                 assert_eq!(&reference[f[0]][pos..pos + 1], &reference_allele[..1]);
-                let expected: f64 = if gt == 0 {
-                    (reference_allele.len() - 1) as f64 / motif.len() as f64
-                } else {
-                    fields["RUC"][gt - 1].parse().unwrap()
-                };
+                if gt == 0 {
+                    continue;
+                }
+                let expected: f64 = fields["RUC"][gt - 1].parse().unwrap();
                 let tract = &hap[at + 1..at + allele.len()];
                 assert_eq!(
                     tract.len() as f64 / motif.len() as f64,
@@ -136,14 +141,11 @@ fn motif_copies_in_the_haplotype_equal_ruc() {
                 // Solo cuenta los alelos impuros; no es una aserción.
                 impure += usize::from(run < tract.len());
                 checked += 1;
-                changed += usize::from(gt > 0);
             }
         }
     }
-    assert!(
-        checked > 300 && changed > 100 && impure > 10,
-        "{checked} {changed} {impure}"
-    );
+    // Con la semilla fija salen 675 alelos alternativos, 119 impuros.
+    assert!(checked > 300 && impure > 50, "{checked} {impure}");
 }
 
 /// Caso límite 38 de punta a punta: añadir un microsatélite antes (aquí, un

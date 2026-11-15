@@ -114,9 +114,11 @@ size = 3
 # Coeficiente de endogamia F de la población, en [0, 1]; distinto de 0 solo
 # en diploides. Por omisión, 0.
 inbreeding = 0.0
-# Espectro de frecuencias de los sitios generados: obligatorio si hay
-# generados y prohibido si no. Modelo "uniform": frecuencia uniforme entre
-# min y max (0 ≤ min < max ≤ 1), sin más claves.
+# Espectro de frecuencias de los sitios generados: obligatorio si se pide
+# algún sitio generado, optativo si la matriz generada no pide ninguno
+# (todos sus recuentos a 0, o [snvs] vacía) y prohibido si no hay matriz
+# generada. Modelo "uniform": frecuencia uniforme entre min y max
+# (0 ≤ min < max ≤ 1), sin más claves.
 frequencies = { model = "uniform", min = 0.05, max = 0.5 }
 
 [[populations]]
@@ -155,7 +157,10 @@ mean_steps = 1.0
 # Probabilidad de que un paso sea expansión, en [0, 1]. Por omisión, 0,5.
 expansion_bias = 0.5
 # Copias mínimas para detectar un tracto, para motivos de 1 a 6 pb; seis
-# valores, cada uno al menos 2. Por omisión, [8, 6, 6, 6, 5, 4].
+# valores, cada uno al menos 2. Por omisión, [8, 6, 6, 6, 5, 4]. Con 2, una
+# repetición de exactamente dos copias no se detecta: el recorte a fronteras
+# limpias de motivo, heredado de pvc (que lo toma de GangSTR), exige que el
+# tramo mida más de dos copias (AGAG no es microsatélite; AGAGA, sí).
 min_copies = [8, 6, 6, 6, 5, 4]
 # Tope de unidades de un tracto (por encima, se descarta), al menos 2. Por
 # omisión, 200.
@@ -214,7 +219,10 @@ errors = true
 # curva. Estas son sus desviaciones típicas, en Phred: cada una 0 exacto o
 # entre 0.01 y 10 (una positiva menor no deja corregir el error medio). Por
 # omisión, 1.5 y 2.5. Con las dos en 0, todas las lecturas llevan la curva
-# fija, sin niveles.
+# fija, sin niveles. Con desviaciones grandes, la corrección sube mucho el
+# centro: con las dos en 10, el 87 % de las bases sale con calidad 41 y el
+# error se concentra en unas pocas de calidad 2 (la tasa de cada nivel sigue
+# siendo la suya).
 quality_read_sd = 1.5
 quality_base_sd = 2.5
 
@@ -225,13 +233,19 @@ quality_base_sd = 2.5
 # Pesos de los pasos de −3, −2, −1 y +1 unidades: cuatro valores finitos, no
 # negativos y no todos 0. Obligatoria.
 step_weights = [0.05, 0.15, 0.6, 0.2]
-# Fracción de moléculas con tartamudeo por longitud de motivo (1 a 6 pb), sin
-# PCR; seis valores en [0, 1]. Por omisión, la columna sin PCR de Gymrek
-# (2016): [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010].
+# Tasa de tartamudeo sin PCR por longitud de motivo (1 a 6 pb); seis valores
+# en [0, 1]. Es el **techo** de una curva por longitud del tracto: la tasa de
+# un tracto cuya tirada pura más larga tiene 15 unidades o más en un
+# homopolímero, o 17 o más en un dinucleótido. Los más cortos tartamudean
+# mucho menos (un homopolímero de 8 unidades, unas 200 veces menos; uno de
+# 10, unas 20; un dinucleótido de 8, unas 25). Los motivos de 3 a 6 pb no
+# tienen curva: tasa tal cual. Lo realizado es stutter_events entre
+# stutter_evaluated, en scenario.json. Por omisión, la columna sin PCR de
+# Gymrek (2016): [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010].
 rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]
 # Escribir reads/<individuo>_stutter.tsv: una fila por pareja y tracto que
-# tartamudeó, con los pasos sin PCR y los clonales. No cambia ninguna
-# lectura. Por omisión, false.
+# tartamudeó, con el tracto (inicio y final), los pasos sin PCR y los
+# clonales. No cambia ninguna lectura. Por omisión, false.
 write_events = false
 
 # PCR (opcional): familias de duplicados y, con [reads.stutter], tartamudeo
@@ -303,11 +317,17 @@ fraction = 0.1
 # Cambios estructurales por individuo y copia (opcional): una lista explícita,
 # clases sorteadas, o las dos. Hace falta al menos una de las dos.
 [structural]
-# TSV con estructurales concretos por individuo y copia.
+# TSV con estructurales concretos por individuo y copia. Ojo: position es la
+# base de anclaje, la anterior a lo que cambia, como la POS de un VCF: para
+# borrar 1001-1100, position = 1000 y length = 100. orientation es «+» o «-»
+# en DUP y DISP («.» vale «+») y «.» en las demás. Ver la guía, sección 4.
 #list = "estructurales.tsv"
 
 # Cada clase sorteada lleva:
-# - mean: media de Poisson por copia, en [0, 10^6]. Obligatoria.
+# - mean: media de Poisson por copia, en [0, 10^6]. Obligatoria. No hay tope
+#   conjunto con las longitudes: con medias y longitudes muy altas en
+#   inserciones o duplicaciones, cada copia crece hasta agotar la memoria (ver
+#   la guía, sección 7).
 # - min_length y max_length: longitudes en pb, con 50 ≤ min_length ≤
 #   max_length ≤ 1 000 000. Por omisión, 50 y 2000 (o min_length, si es
 #   mayor). Hasta 1000 pb van explícitos en el VCF; por encima, simbólicos.

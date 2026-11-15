@@ -50,6 +50,23 @@ impl Reference {
     /// Lee un FASTA. Rechaza secuencias vacías, identificadores repetidos o
     /// inválidos y cualquier carácter que no sea A, C, G, T o N.
     pub fn parse_fasta(text: &[u8]) -> Result<Self, String> {
+        // Dos formas de un FASTA de texto que no se leen y cuyo error, sin
+        // esto, no orientaba (hallazgo C-5 de la revisión de la versión
+        // 0.5.0; caso límite 136): una marca de orden de bytes daba «bases
+        // antes de la primera cabecera», como un FASTA comprimido, y los
+        // finales de línea solo CR, «la secuencia está vacía». Solo cambia el
+        // mensaje: los dos se siguen rechazando.
+        if text.starts_with(b"\xEF\xBB\xBF") {
+            return Err(
+                "el FASTA empieza con una marca de orden de bytes (BOM, la que \
+                        añaden algunos editores de Windows): guárdalo sin ella"
+                    .to_owned(),
+            );
+        }
+        let cr_only = text
+            .iter()
+            .enumerate()
+            .any(|(at, byte)| *byte == b'\r' && text.get(at + 1) != Some(&b'\n'));
         let mut sequences: Vec<Sequence> = Vec::new();
         for (line_index, raw) in text.split(|byte| *byte == b'\n').enumerate() {
             let line = raw.strip_suffix(b"\r").unwrap_or(raw);
@@ -93,7 +110,16 @@ impl Reference {
             return Err("el FASTA no contiene ninguna secuencia".to_owned());
         }
         if let Some(empty) = sequences.iter().find(|sequence| sequence.bases.is_empty()) {
-            return Err(format!("la secuencia «{}» del FASTA está vacía", empty.id));
+            let hint = if cr_only {
+                "; el fichero tiene finales de línea solo CR (los de los Mac antiguos), que \
+                 no se admiten: conviértelos a LF"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "la secuencia «{}» del FASTA está vacía{hint}",
+                empty.id
+            ));
         }
         Ok(Self { sequences })
     }
@@ -198,6 +224,25 @@ mod tests {
         assert!(Reference::parse_fasta(b">a\n>b\nGT\n").is_err());
         assert!(Reference::parse_fasta(b"ACGT\n").is_err());
         assert!(Reference::parse_fasta(b">a:b\nACGT\n").is_err());
+    }
+
+    /// **Caso límite 136:** una marca de orden de bytes y los finales de
+    /// línea solo CR se rechazan con un mensaje que dice cuál es el problema
+    /// (antes, «bases antes de la primera cabecera» y «la secuencia está
+    /// vacía», que no orientaban). La pista de los CR no sale en un FASTA
+    /// con una secuencia vacía de verdad, con LF o CRLF. Muere si falta
+    /// cualquiera de los dos mensajes o si la pista sale siempre.
+    #[test]
+    fn a_byte_order_mark_and_cr_only_line_ends_are_named() {
+        let error = Reference::parse_fasta(b"\xEF\xBB\xBF>chr1\nACGT\n").unwrap_err();
+        assert!(error.contains("marca de orden de bytes"), "{error}");
+        let error = Reference::parse_fasta(b">chr1\rACGT\rACGT\r").unwrap_err();
+        assert!(error.contains("finales de línea solo CR"), "{error}");
+        for empty in [&b">a\nAC\n>b\n"[..], b">a\r\nAC\r\n>b\r\n"] {
+            let error = Reference::parse_fasta(empty).unwrap_err();
+            assert!(error.contains("«b» del FASTA está vacía"), "{error}");
+            assert!(!error.contains("CR"), "{error}");
+        }
     }
 
     #[test]

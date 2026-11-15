@@ -18,6 +18,9 @@
   decisiones del planteamiento de los pendientes: la lista explícita de
   tramos de homocigosis (PP-8, enmienda de F1-IND-06 y F1-IND-07) y el
   donante indicado por receptor (PP-7, F1-LEC-10).
+  **Corregida el 15 de noviembre de 2026** (versión 0.5.1) tras la revisión
+  adversarial de la versión 0.5.0, con las decisiones del responsable de
+  ese día; cada corrección lo dice en su requisito.
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -63,7 +66,11 @@
 - **F1-REF-02 (E1).** El FASTA admite A, C, G, T y N en mayúscula o
   minúscula; se lee en mayúsculas y la N se conserva, nunca se sustituye. Otro
   carácter se rechaza diciendo secuencia y posición. *Origen:* REQ-REF-14;
-  DTC-032.
+  DTC-032. Los finales de línea pueden ser LF o CRLF; un fichero con
+  finales solo CR, o que empieza con una marca de orden de bytes, se
+  rechaza con un mensaje que lo dice (*desde la versión 0.5.1*, tras la
+  revisión de la versión 0.5.0; caso límite 136: antes se rechazaba con
+  «la secuencia está vacía» y «bases antes de la primera cabecera»).
 - **F1-REF-03 (E1).** La referencia se publica siempre como `reference.fa`.
 - **F1-REF-04 (E2).** En una referencia simulada se pueden **plantar
   microsatélites al azar** desde una tabla de motivos con densidad por Mb y
@@ -95,6 +102,16 @@
 - **F1-SNV-05 (E1).** **Suministrada, forma 1:** sitios con frecuencia en el TSV
   `contig, position, ref, alt, population_id, alt_af` (base 1). Una fila sin
   normalizar se rechaza mostrando su forma normalizada. *Origen:* REQ-IND-60.
+  **La primera base de una secuencia** (*corregido tras la revisión de la
+  versión 0.5.0*, caso límite 128): delante de ella no hay adonde alinear,
+  así que un *indel* anclado ahí está normalizado aunque repita la base
+  (`1 AA>A` y `1 A>AA` sobre `AAAAC…`, como los deja `bcftools norm` y los
+  escribe la verdad), y es la forma normal que se muestra para los de la
+  misma tirada (`3 AA>A` → `1 AA>A`). Hasta la versión 0.5.0 se rechazaban
+  con «no deja una base de anclaje delante», que solo es cierto si esa
+  primera base es una N. Vale para las tres entradas que exigen filas
+  normalizadas (esta, la forma 1 bis y la forma 3). La matriz generada sigue
+  sin sortear esas deleciones (F1-SNV-03).
 - **F1-SNV-06 (E4).** Forma 1 bis: los mismos sitios en un VCF (`INFO/AF`).
   *Propuesto por el implementador de E4 y aceptado por el responsable el
   9/11/2026:* `[snvs] vcf = …`, que excluye `tsv`; texto o BGZF. `INFO/AF`
@@ -112,7 +129,21 @@
   por `|`; un homocigoto con `/` vale; un heterocigoto sin fase o un alelo
   `.` se rechazan. El registro no tiene que estar normalizado: la verdad del
   propio programa lleva microsatélites con ancla y tracto entero. `REF` es de
-  A/C/G/T e igual a la referencia; `INFO`, `FILTER` y `QUAL` no se leen. La
+  A/C/G/T e igual a la referencia; `INFO`, `FILTER` y `QUAL` no se leen.
+  Un `ALT` igual a `REF` se rechaza, como en las demás formas (*corregido
+  tras la revisión de la versión 0.5.0*; antes entraba y contaba como copia
+  nula). **Una N de ancla** (*decidido por el responsable el 15/11/2026*,
+  opción (a) del hallazgo M1 de la revisión de la versión 0.5.0; caso
+  límite 129): la primera base de `REF` puede ser una N si coincide con la
+  referencia y todos los `ALT` empiezan por esa misma N, porque entonces
+  solo es la base de anclaje común y no cambia en ningún alelo. Es lo que
+  escribe la verdad cuando alinea a la izquierda, como `bcftools norm`, un
+  *indel* de una tirada que empieza justo detrás de una N (el genotipo
+  `3 AA>A` sobre `GNAATCG…` sale `2 NA>N`), y sin esta regla esa verdad no
+  se podía releer. La verdad no cambia. Una N que algún `ALT` cambia (un
+  SNP sobre ella, `NA>CA`, o su deleción, `NA>A`), en otra base de `REF`, o
+  sin ningún `ALT`, se sigue rechazando; las formas que exigen filas
+  normalizadas (1, 1 bis y 3) no admiten ninguna N. La
   endogamia F de una población solo actúa en lo generado y en el
   deslizamiento. En memoria, un byte por copia y locus fijado (del tamaño de
   la entrada), más lo que retiene el escritor de la verdad (punto siguiente).
@@ -288,7 +319,11 @@
   - **Registro de un locus para el tramo:** el de la matriz, la unión de los
     `REF` con ancla de sus sitios; el de un microsatélite, su base de
     anclaje y el tracto. Un locus que se funde en la verdad con otro (un SNP
-    en el ancla de un microsatélite) se juzga por separado.
+    en el ancla de un microsatélite) se juzga por separado. Como el locus
+    cuenta todos sus sitios, también los que ninguna copia lleva, y su
+    ancla, en los bordes de un tramo publicado puede verse un registro
+    heterocigoto (lo avisa la guía; revisión de la versión 0.5.0, caso
+    límite 130).
   - **`scenario.json`:** `counts.roh` (`drawn`, `not_placed`,
     `runs_after_merging`, `genome_fraction_mean`) e `individuals[].roh`
     (`runs` con secuencia, inicio base 1 y fin de cada tramo, `bases` y
@@ -373,7 +408,11 @@
   registro salía con la N en `REF` y en cada `ALT`, y esa verdad no se podía
   releer como genotipos (F1-SNV-07 exige `REF` de A/C/G/T, que no cambia).
   Solo cambia la salida con referencias que tengan una N dentro de una
-  repetición o pegada a ella; la simulada no lleva N.
+  repetición o pegada a ella; la simulada no lleva N. Desde el 15/11/2026
+  (F1-SNV-07, «una N de ancla») la lectura de genotipos admite una N como
+  primera base de `REF` que todos los `ALT` conservan; esta regla no cambia
+  por ello: una N dentro del tracto seguiría sin poder releerse, porque no
+  sería la primera base.
 - **F1-SSR-03 (E2).** Los alelos de cada locus salen por **deslizamiento
   escalonado**: un linaje por copia con un número de pasos de Poisson, cada
   paso de una unidad, con sesgo de expansión; en el borde (una unidad o el
@@ -471,7 +510,18 @@
     un estructural le quitaba a su copia el SNP del ancla; cada locus empieza donde empezaría el más a la
     izquierda de sus sitios alineado como lo alinea la verdad, porque la
     forma 2 no tiene que venir normalizada (un `1009 TT>T` en una tira de T
-    sale en su ancla, 1000; corregido tras la revisión de la entrega 6). El SNP del ancla se conserva solo si su envoltorio
+    sale en su ancla, 1000; corregido tras la revisión de la entrega 6). *Corregido tras la revisión de la versión 0.5.0
+    (hallazgo grave), sin cambiar ninguna regla:* alinear cada sitio por
+    separado no basta con lo suministrado por copia (formas 2 y 3): dos
+    cambios de una copia en loci distintos pueden combinarse en uno que se
+    alinea más a la izquierda que cada uno (casos límite 105 y 115), y el
+    registro combinado cruzaba un estructural de la copia sin que nada se
+    anulara (la verdad no describía el haplotipo). Ahora el locus empieza
+    también donde empieza la combinación de los cambios seguidos de cada
+    copia, alineada sola; y el escritor de la verdad se detiene con un error
+    que dice qué revisar si un registro pequeño de una copia pisa la huella
+    de un estructural suyo fuera de lo que admite esta regla, en vez de
+    escribir una verdad falsa (caso límite 124). El SNP del ancla se conserva solo si su envoltorio
     es esa única base: si su registro pudiera pasar al cuerpo, `consensus`
     no reconstruiría la copia. Un alelo anulado no gasta azar: la copia
     lleva la referencia, y `scenario.json` cuenta los anulados.
@@ -589,7 +639,15 @@
     inserción pequeña de la copia anclada justo antes del cuerpo o del origen
     (o en su última base) no se copia: queda solo en su sitio (hallado al
     revisar la entrega 6b: copiada, la dispersa invertida podía acabar en
-    una base igual al ancla y salir sin normalizar).
+    una base igual al ancla y salir sin normalizar). *Precisado tras la
+    revisión de la versión 0.5.0 (hallazgo medio):* «anclada» es como la
+    escribe la verdad, alineada a la izquierda. Un genotipo de la forma 2
+    sin normalizar puede poner una inserción justo detrás de la última base
+    del cuerpo que la verdad ancla dentro (`1699 GG>GGG` sobre un cuerpo
+    que acaba en `TGG`, escrito `1698 T>TG`); entonces se copia, como
+    cualquier cambio de dentro del cuerpo, y la repetición añadida de una
+    invertida simbólica es de verdad el complementario inverso del cuerpo
+    de la copia (caso límite 111; caso límite 125).
     *Alternativas:* permitir que dos orígenes se solapen; permitir el destino
     dentro del origen.
   - **Duplicación en tándem invertida.** Todas las repeticiones añadidas van
@@ -781,6 +839,16 @@
   copia cuya deleción pequeña borró su posición; en un registro de
   microsatélite, el `*` lleva `RN=0` y nada en `RUS`, `RUL`, `RUC` ni `RB`;
   un microsatélite contraído no da `*` (qué unidad se pierde es ambiguo).
+  *Precisado por decisión del responsable el 15/11/2026* (hallazgo menor de
+  la revisión de la versión 0.5.0): la excepción es de **cualquier registro
+  fundido con un microsatélite**, no solo de la contracción. Lo que borra
+  una copia en un registro que lleva un microsatélite no le da `*` en los
+  registros estructurales, tampoco la parte que no es tracto (una deleción
+  corriente pegada al ancla que sale fundida con él si alguna copia realiza
+  el microsatélite): la copia lleva 0. `bcftools consensus` no se ve
+  afectado. Es lo que ya hacía el programa; cambia solo el texto.
+  *Alternativa descartada:* dar `*` por lo que borra con seguridad la parte
+  del registro que no es tracto.
   *Corregido tras la revisión de la entrega 6b (hallazgo grave) y aceptado
   por el responsable el 10/11/2026:* qué base perdió una copia por una deleción pequeña se
   decide sobre el registro que se escribe (fundido y normalizado), no sobre
@@ -909,6 +977,24 @@
   0.5.0,* con el mismo criterio que la 0.4.0: la entrega trae funciones
   nuevas (la lista de tramos, F1-IND-07, y el donante indicado, F1-LEC-10),
   no correcciones. Sin sus claves ningún byte cambia salvo la versión.
+  **Versión 0.5.1** (15/11/2026): las correcciones de la revisión de la
+  versión 0.5.0, con la regla de E8-9 (cambian la salida). Lo que cambia
+  en la salida, además de la versión: `counts.zero_coverage_sequences`
+  cuenta también los segundos trozos de las quimeras (F1-LEC-01; solo
+  cambia con quimeras y una secuencia de la que no sale ningún primer
+  trozo), la tabla de tartamudeo gana la columna `tract_end` (F1-LEC-11),
+  y las correcciones de las otras áreas de la misma revisión (verdad,
+  estructurales, chain y variantes pequeñas, cada una en su requisito).
+  En `gps run`: escribir en `stdout` o `stderr` cerradas ya no detiene el
+  programa, un enlace simbólico colgante como `--output` se rechaza antes
+  de simular, `--output` repetida es un error de argumentos, y un FASTA con
+  marca de orden de bytes o con finales de línea solo CR se rechaza con un
+  mensaje que lo dice (F1-LOT-01, F1-REF-02). En las pruebas de identidad
+  solo cambia la huella del índice `truth.vcf.gz.tbi` de
+  `tests/chimeras.rs`, por la versión, como prevé el párrafo anterior:
+  con el mismo código y la versión devuelta a 0.5.0 la prueba pasa, y con
+  0.5.1 todas las demás huellas quedan igual. Rehacerla queda para quien
+  cierra la entrega.
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 - **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
@@ -1046,7 +1132,16 @@
     absorbe cambios suministrados), la verdad escribe su combinación
     normalizada, que puede ser otro cambio en otro sitio, o ninguno si la
     copia queda como la referencia (una copia nula, F1-VER-07), y la cadena
-    sigue mostrando los cambios uno a uno. Ejemplos: los genotipos `58
+    sigue mostrando los cambios uno a uno. *Precisado tras la revisión de la
+    versión 0.5.0 (hallazgo menor):* pasa también **sin nada
+    suministrado**, con la regla de la inserción justo antes del ancla
+    (caso límite 18): una inserción y el sitio que empieza en la base
+    siguiente, si una copia lleva los dos, salen fundidos en un registro, y
+    lo fundido y normalizado puede ser otra cosa (los sitios de frecuencia 1
+    `102 A>AAT` y `103 ATG>A` son en la verdad el SNP `105 G>A`, y en la
+    cadena dos bases nuevas y dos borradas). Lo generado y las privadas lo
+    dan solos, aunque raramente (3 de 5200 escenarios al azar en esa
+    revisión). Ejemplos: los genotipos `58
     TTT>T` y `62 T>TT` de una copia, que la verdad funde en `54 GT>G`,
     salen en la cadena como un hueco de dos bases en la referencia y otro
     de una en el haplotipo; una copia nula en un compuesto que absorbió una
@@ -1079,7 +1174,9 @@
     una base nueva o borrada puede caer fuera de todo registro de la copia,
     y los escenarios del juez no los llevan, salvo dos microsatélites
     pegados cambiados en la misma copia, cuyo registro cubre las dos
-    tiradas; (4) **estructurales**: por cada inversión
+    tiradas (que no lleven una inserción fundida con el sitio de detrás, el
+    caso del punto anterior sin nada suministrado, no lo garantiza nada: hoy
+    no tropiezan con él); (4) **estructurales**: por cada inversión
     que lleva la copia, una cadena `-` sobre su cuerpo; por cada
     duplicación en tándem, `CN − 1` cadenas sobre su cuerpo, y por cada
     dispersa una sobre su `ORIGIN`, con la hebra que dice su secuencia (o
@@ -1111,7 +1208,16 @@
   *indels* y los estructurales alargan o acortan cada copia: una secuencia
   algo más corta que el inserto mínimo puede dar lecturas si alguna copia
   lo alcanza, y una algo más larga puede no darlas (con muy poca
-  cobertura, también por azar).
+  cobertura, también por azar). **El segundo trozo de una quimera cuenta**
+  (*decidido por el responsable el 15/11/2026*, opción (a) del hallazgo B-1
+  de la revisión de la versión 0.5.0; caso límite 132): una secuencia de la
+  que solo salen segundos trozos de quimeras (F1-LEC-08) tiene lecturas,
+  porque el segundo trozo es el final de la molécula y siempre sale en una,
+  así que no está en la lista. Hasta la versión 0.5.0 solo contaba la
+  secuencia del primer trozo, y con quimeras una secuencia más corta que el
+  inserto mínimo salía «sin cobertura» aunque hubiera lecturas enteras con
+  sus bases. *Alternativa descartada:* dejar el recuento y decir en la
+  guía que no cuenta los segundos trozos.
   **Aviso por volumen de lecturas** (*decidido por el responsable el
   14/11/2026*, PP-4 (c) del planteamiento de los pendientes). La cobertura
   no tiene tope: un panel muy profundo es un uso legítimo. Pero una errata
@@ -1609,6 +1715,7 @@
     | `copy` | Copia del haplotipo del tracto, de 1 en adelante (en el segundo trozo, la del último campo del nombre) |
     | `sequence` | Secuencia del haplotipo del tracto |
     | `tract_start` | Primera base del tracto en ese haplotipo, en base 1, como el nombre. Si solo una parte del tracto cae en la molécula, sigue siendo el inicio del tracto entero |
+    | `tract_end` | Última base del tracto en ese haplotipo, en base 1 e incluida (desde la versión 0.5.1; ver abajo). Como `tract_start`, la del tracto entero |
     | `repeat_sequence` | Secuencia de la referencia donde está el microsatélite |
     | `repeat_position` | Posición, en base 1, de su base de anclaje en la referencia (ver abajo) |
     | `motif` | El motivo con que se leyó el tracto (ver abajo) |
@@ -1618,6 +1725,21 @@
     *Alternativa descartada:* columnas que solo aparecen con su fenómeno (`family`
     con PCR, `piece` con quimeras), como los campos del nombre de lectura;
     obliga a leer la cabecera para saber cuántas hay.
+  - **`tract_end`** (*decidido por el responsable el 15/11/2026*, opción (a)
+    del hallazgo B-2 de la revisión de la versión 0.5.0; caso límite 133).
+    Hasta la versión 0.5.0 la tabla tenía once columnas y no decía dónde
+    acaba el tracto. En un tracto puro se deduce (acaba donde la tirada), y
+    si su microsatélite tiene registro propio, por la longitud del alelo de
+    esa copia; pero en un tracto **impuro** (`A×13 CC A×40`) cuyo
+    microsatélite no tiene registro propio (todas las copias como la
+    referencia, o un registro fundido que empieza antes) no se podía
+    deducir, y el paso cae en la tirada más larga, que puede estar decenas
+    de bases a la derecha de `tract_start`: en el escenario de estrés del
+    revisor, 134 de 5711 parejas con filas no se podían rehacer. La columna
+    va justo detrás de `tract_start`, en la misma base. Cambia un formato
+    público: quien lea la tabla por posición de columna debe correr las
+    siete siguientes. *Alternativa descartada:* no publicarla y decir en la
+    guía cómo obtener el final cuando hay registro.
   - **Las dos columnas nuevas** (`repeat_sequence` y el sentido exacto de
     `repeat_position`). *Decidido por el responsable el 14/11/2026.* El
     planteamiento pedía «la posición del registro del microsatélite en la
@@ -1683,9 +1805,9 @@
     (también una quimera, F1-LEC-08) y sus filas: en cada tracto, en orden,
     primero el paso clonal y después el sin PCR, cada uno sobre la **tirada
     ininterrumpida más larga** del motivo (la de más a la izquierda si
-    empatan) en la parte del tracto que cae en la molécula tal como va
-    quedando; ganar unidades repite la unidad del principio de la tirada y
-    perderlas las quita desde ahí (caso límite 45). R1 y R2 han de ser los
+    empatan) en la parte del tracto (de `tract_start` a `tract_end`) que cae
+    en la molécula tal como va quedando; ganar unidades repite la unidad del
+    principio de la tirada y perderlas las quita desde ahí (caso límite 45). R1 y R2 han de ser los
     extremos de esa molécula, con la hebra que dice el nombre. Además: los
     FASTQ idénticos byte a byte con y sin la clave, y el TSV idéntico con 1
     y 8 hilos.
@@ -1706,6 +1828,17 @@
   dejaba como terminado un escenario con ficheros de los dos. Un `gps run`
   que falla borra también los directorios padres de `<dir>` que creó, si
   siguen vacíos, y comprueba los hilos antes de crear nada.
+  *Correcciones de la revisión de la versión 0.5.0 (15/11/2026):* (1) con
+  `stdout` o `stderr` cerradas (`gps run … | head -1`, o un envoltorio que
+  las cierra), `gps run` sigue: lo que no puede escribir se pierde, y el
+  código y la salida son los de siempre; antes daba un pánico (código 101)
+  con el escenario ya completo, y con `stderr` cerrada y un aviso de
+  tamaño, dejaba el temporal (caso límite 134). (2) Un enlace simbólico en
+  `<dir>`, aunque apunte a algo que no existe, es una salida que existe: se
+  rechaza antes de simular, como la comprobación final, que tampoco sigue
+  los enlaces (caso límite 135). (3) `--output` repetida es un error de
+  argumentos (código 2), en `gps run` y en `gps batch`; antes valía la
+  última.
 - **F1-LOT-02 (E1).** `gps batch` mínimo: un escenario por semilla de una lista.
   *Sustituido en E5 por F1-LOT-03:* `--seeds` desaparece y la reproducibilidad
   entre `gps run` y `gps batch` se comprueba en `tests/batch.rs` (propuesto
@@ -1773,7 +1906,9 @@
     semilla y la huella, que junta el texto rellenado, `--no-reads`, la
     BLAKE3 del ejecutable (`std::env::current_exe`) y la BLAKE3 de cada
     fichero de entrada que usa el escenario (FASTA, TSV o VCF de
-    frecuencias, VCF de genotipos, TSV de cambios), y si su directorio
+    frecuencias, VCF de genotipos, TSV de cambios, lista de estructurales y
+    lista de tramos de homocigosis; las dos últimas, nombradas aquí tras la
+    revisión de la versión 0.5.0: el código ya las incluía), y si su directorio
     sigue en su sitio. Si algo cambia, se borra y se rehace. Por tanto
     **recompilar el programa rehace el lote entero**, aunque la versión sea
     la misma, y cambiar un comentario de la plantilla también (aceptado).

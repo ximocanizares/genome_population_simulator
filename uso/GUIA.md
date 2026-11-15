@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.5.0`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.5.1`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -166,10 +166,10 @@ directorio del TOML; las posiciones van en base 1.
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding`, `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
 | `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20) |
 | `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto, `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
-| `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
+| `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `rates` es el **techo** de una curva por longitud del tracto, no la fracción de moléculas que tartamudean (ver abajo). `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
 | `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`) |
 | `[reads.chimeras]`, `[reads.index_hopping]`, `[reads.contamination]` | Quimeras; salto de índice (dos individuos o más); contaminación: al azar (`min` y `max`, dos o más por población) y con donante indicado (`[[reads.contamination.donors]]`, ver abajo) |
-| `[structural]` | `list` y una subsección por clase (`deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications`) con `mean` por copia y longitudes |
+| `[structural]` | `list` (ver abajo) y una subsección por clase (`deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications`) con `mean` por copia y longitudes. Medias y longitudes muy altas juntas agotan la memoria (sección 7) |
 | `[private]` | Variantes privadas por copia y portadores extra |
 | `[roh]` | Tramos de homocigosis: sorteados (`mean`, `min_length`, `max_length`), de una lista (`list`) o las dos cosas |
 | `[output]` | `haplotypes = true` escribe el FASTA de cada copia; `chain = true`, su correspondencia con la referencia (sección 5.2) |
@@ -187,15 +187,63 @@ Ficheros de entrada, TSV con tabuladores y esta cabecera exacta:
 | `[snvs] vcf` | VCF con `INFO/AF` o `INFO/AF_<población>`; no lee genotipos |
 | `[snvs] genotypes` | VCF con `GT` faseado por individuo, buscado por su nombre |
 | `[snvs] changes` | `individual copy contig position ref alt`, cambios de 1 a 49 pb por copia |
-| `[structural] list` | `individual copy contig position class length copies source_contig source_position orientation`; `class` `DEL`, `INS`, `DUP`, `INV` o `DISP`; `.` donde no aplica |
+| `[structural] list` | `individual copy contig position class length copies source_contig source_position orientation`; `position` es la **base de anclaje** (ver abajo); `class` `DEL`, `INS`, `DUP`, `INV` o `DISP`; `.` donde no aplica |
 | `[roh] list` | `individual sequence start end`: un tramo de homocigosis por fila, en base 1 y **cerrado** (`1 1000` son las mil primeras bases) |
+
+**Tasas de tartamudeo.** `rates` en `[reads.stutter]` da, por longitud de
+motivo, la tasa de un tracto **largo**: uno cuya tirada pura más larga
+tiene 15 unidades o más en un homopolímero, o 17 o más en un dinucleótido.
+Por debajo, la tasa se multiplica por un factor que baja deprisa con la
+longitud (Fungtammasan y col., 2015): un homopolímero de 10 unidades
+tartamudea unas 20 veces menos y uno de 8, unas 200; un dinucleótido de 8,
+unas 25. Los motivos de 3 a 6 pb no tienen curva. Por eso, con los valores
+por omisión (2,7 % y 1,1 %) y tractos de 8 a 15 unidades, lo realizado puede
+quedar en torno al 0,4 % de los tractos evaluados, y no es un error. Lo
+realizado es `stutter_events` entre `stutter_evaluated` (en
+`scenario.json`); `parameters.reads.stutter.rates` publica las tasas sin el
+factor.
+
+**Estructurales de una lista.** `list = "estructurales.tsv"` en
+`[structural]` pone estructurales concretos en individuos y copias
+concretos. `position` es la **base de anclaje**: la base de la referencia
+**anterior** a lo que cambia, como la `POS` de un VCF, en todas las clases.
+Para borrar las bases 1001 a 1100 de `chr1` en la copia 1 de `P1_1`:
+
+```
+individual	copy	contig	position	class	length	copies	source_contig	source_position	orientation
+P1_1	1	chr1	1000	DEL	100	.	.	.	.
+```
+
+Con `position = 1001` se borrarían de 1002 a 1101, sin ningún aviso:
+cualquier posición vale, y la verdad sale coherente con lo escrito (su
+registro, en `POS = 1000`). Las demás columnas: `copy` va de 1 a la
+ploidía; `length` es lo borrado o invertido, lo insertado, el cuerpo que se
+duplica o, en `DISP`, el origen; `copies` es el número de copias del cuerpo
+**tras** duplicar en `DUP` (2 por omisión: una copia de más) y `.` en las
+demás; `source_contig` y `source_position` dan, solo en `DISP`, la
+secuencia y la **primera base** del origen (no su ancla), y `position` es
+entonces el ancla del destino; `orientation` es `+` o `-` (copia invertida
+y complementada) en `DUP` y `DISP`, donde `.` vale `+`, y `.` en las demás.
+En una `INS`, lo insertado son bases al azar con la composición de la
+referencia, iguales en todas las copias que lo lleven en la misma posición
+y con la misma longitud. La inversión explícita sale en la verdad sin
+ancla: su `POS` es `position + 1`, la primera base invertida (sección 5.1).
+Lo que no cabe o dos estructurales de una copia que se tocan son un error
+con el fichero y la línea.
 
 **Tramos de homocigosis de una lista.** Para poner un tramo concreto en un
 individuo concreto (por ejemplo, para probar un detector de tramos con
 verdad conocida), `list = "tramos.tsv"` en `[roh]`. Los tramos de la lista se
 suman a los sorteados del individuo y se funden con ellos (los que se
 solapan o se tocan, en uno); dentro, la segunda copia repite lo heredado de
-la primera, como en los sorteados. Con lista, `mean`, `min_length` y
+la primera, como en los sorteados. Un locus se iguala solo si cae **entero**
+dentro del tramo, medido con su base de anclaje y con todos los sitios de
+su locus compuesto, también los que ninguna copia lleva y por eso no salen
+en la verdad. Por eso, en los bordes de un tramo puede verse un registro
+heterocigoto: una inserción anclada en la base anterior al tramo, que el
+registro escribe ya dentro, o un *indel* cuyo locus empieza antes del tramo
+por un sitio que nadie lleva. Con *indels* densos pasa en uno de cada cien
+escenarios, más o menos. Con lista, `mean`, `min_length` y
 `max_length` van las tres o ninguna, y sin ellas no se sortea nada; los
 sorteados son los mismos con lista que sin ella. Un individuo o una
 secuencia que no existen, o un tramo fuera de su secuencia, son un error
@@ -294,6 +342,12 @@ se escribe.
   borró la base de `POS`. Si la conserva y solo pierde la cola, lleva 0;
   inversiones y duplicaciones no borran y dan 0. En un microsatélite el `*`
   lleva `RN=0`; en un estructural, `SVLEN` y `CN` llevan `.` para él.
+  **Excepción:** lo que borra una copia en un registro que lleva un
+  microsatélite no le da `*` en los registros estructurales que caen
+  dentro, tampoco la parte que no es tracto (una deleción corriente pegada
+  al ancla que salió fundida con él): la copia lleva 0 aunque haya perdido
+  esa base. `bcftools consensus` rehace la copia igual, porque el cambio
+  ya está aplicado.
 
 Comprobación opcional, con `[output] haplotypes = true`: `bcftools
 consensus` reproduce cada copia del FASTA de haplotipos. Solo cambia el
@@ -316,10 +370,14 @@ with another variant, skipping...` en el error estándar: es lo esperado
 y con muchas deleciones son cientos de avisos. Con `bcftools` 1.24,
 `consensus` **falla entero**, para todas las copias (`Todo: GT field
 represented with BCF_BT_INT8, too many alleles at …`), si algún registro
-lleva más de 62 alelos alternativos. `gps` admite hasta 255 y los escribe en
-escenarios muy densos (por ejemplo, ploidía 6 y miles de privadas por Mb):
-ahí esta comprobación no se puede hacer, y la copia es la del FASTA de
-haplotipos.
+lleva más de 62 alelos alternativos. `gps` admite hasta 255 por locus
+(un locus compuesto, o un microsatélite con su abanico) y escribe registros
+así en escenarios muy densos (por ejemplo, ploidía 6 y miles de privadas
+por Mb). Un registro que funde dos loci puede llevar más de 255: por
+ejemplo, un microsatélite muy variable y un SNP en su base de anclaje, con
+miles de individuos. Está bien escrito, pero `consensus` no puede con él.
+En todos esos casos esta comprobación no se puede hacer, y la copia es la
+del FASTA de haplotipos.
 
 ### 5.2. Haplotipos
 
@@ -401,6 +459,7 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
   | `piece` | `2` si el tracto está en el segundo trozo de una quimera; si no, `1` |
   | `copy`, `sequence` | El haplotipo del tracto (en el segundo trozo, el del último campo del nombre) |
   | `tract_start` | Primera base del tracto en ese haplotipo (base 1, como el nombre), aunque la molécula solo lleve una parte |
+  | `tract_end` | Última base del tracto en ese haplotipo (base 1, incluida), también del tracto entero. Desde la versión 0.5.1: hasta entonces la tabla tenía once columnas |
   | `repeat_sequence`, `repeat_position` | El microsatélite en la referencia: su secuencia y su base de anclaje, que es la `POS` de su registro en la verdad (salvo si se funde con un cambio que empieza antes: el registro que lo cubre). Un microsatélite que todos llevan como la referencia no tiene registro y tartamudea igual |
   | `motif` | El motivo con que se leyó el tracto: invertido y complementado dentro de una inversión o de una duplicación invertida |
   | `steps` | Paso sin PCR: −3, −2, −1, 1, o 0 si no hubo |
@@ -414,8 +473,20 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
   `clonal_steps`, su `clonal_net_steps_written`. Sin errores
   (`errors = false`), cada lectura es su haplotipo con esos pasos: en cada
   tracto, primero el clonal y después el otro, cada uno en la tirada pura
-  más larga del motivo (la de la izquierda si empatan), donde se añaden o
-  quitan unidades al principio.
+  más larga del motivo (la de la izquierda si empatan) dentro de la parte
+  de `tract_start` a `tract_end` que cae en la molécula, donde se añaden o
+  quitan unidades al principio. En un tracto impuro (`A×13 CC A×40`) esa
+  tirada puede estar lejos de `tract_start`: por eso hace falta `tract_end`.
+  **No toda fila se ve en una lectura:** la tabla lleva los pasos de la
+  molécula entera, también los que caen en el centro del inserto, entre las
+  dos lecturas. Un tracto se ve en R1 o R2 si alguna de sus bases cae en las
+  primeras o en las últimas `L` bases de la molécula (`L`, la longitud de
+  lectura). Sin quimera, y salvo las pocas bases que corren los pasos de
+  la propia molécula, eso es que `[tract_start, tract_end]` toque
+  `[mín, mín + L − 1]` o `[máx, máx + L − 1]`, con `mín` y `máx` los dos
+  inicios del nombre. Para contar «cuántos microsatélites tartamudean en lo
+  que se lee», filtra así antes de contar pares distintos de
+  `repeat_sequence` y `repeat_position`.
 - **Longitud del nombre:** lleva el identificador del individuo y el de la
   secuencia (dos veces en una quimera). SAM y BAM no admiten nombres de más
   de 254 caracteres, y `gps` no los escribe: antes de las lecturas de cada
@@ -489,7 +560,9 @@ hubo PCR, mira si `counts.pcr` es `null`, no si la clave existe. Solo
 aparecen con su sección `counts.private`, `roh`, `chimeras`,
 `index_hopping`, `contamination` y `read_pairs_in_files`, y en
 `individuals[i]`, `read_pairs_in_file`, `index_hopping`, `contamination`,
-`chimeras`, `inbreeding`, `private`, `roh` y, con PCR,
+`chimeras`, `private`, `roh`, `inbreeding` (solo si alguna población lleva
+`individual_inbreeding`; con `inbreeding` de población, la F está en los
+parámetros de la población y no en cada individuo) y, con PCR,
 `clonal_net_steps_written`. Con una lista de tramos de homocigosis,
 `counts.roh.listed` cuenta sus filas (aparte de `drawn`, los sorteados) y
 `parameters.roh.list` da su nombre; sin sorteo, `parameters.roh` tiene la
@@ -513,8 +586,8 @@ matriz, se escriban o no en el VCF (`vcf_records` cuenta los registros),
 en los ficheros (solo con salto de índice o contaminación; difieren con
 contaminación); y que en `individuals[i]`
 están, entre otros, `alternate_alleles_per_copy`, `pcr_duplicates`,
-`stutter_events`, la F usada (`inbreeding`) y los tramos de homocigosis
-(`roh.runs`, con secuencia, inicio y fin).
+`stutter_events`, la F usada (`inbreeding`, con `individual_inbreeding`) y
+los tramos de homocigosis (`roh.runs`, con secuencia, inicio y fin).
 
 `alternate_alleles_per_copy` cuenta, por copia, **loci** con un alelo
 distinto de la referencia (sitios de la matriz, también los suministrados y
@@ -544,10 +617,14 @@ lista y cada receptor lleva `contamination.donor`. Sin contaminación al azar,
 fracciones sorteadas (sin las indicadas).
 
 `zero_coverage_sequences` lista las secuencias de las que no salió ninguna
-pareja en ningún individuo: las que quedan por debajo del inserto mínimo
-en todas las copias (los *indels* y los estructurales cambian la longitud
-de cada copia, así que no basta con mirar la referencia) o, con muy poca
-cobertura, las que no recibieron ninguna por azar. El número de parejas
+pareja en ningún individuo, ni como primer trozo ni como segundo trozo de
+una quimera: las que quedan por debajo del inserto mínimo en todas las
+copias (los *indels* y los estructurales cambian la longitud de cada
+copia, así que no basta con mirar la referencia) o, con muy poca
+cobertura, las que no recibieron ninguna por azar. Con quimeras, una
+secuencia más corta que el inserto mínimo puede dar segundos trozos, que
+salen en las lecturas, y entonces no está en la lista (desde la versión
+0.5.1; antes salía en ella). El número de parejas
 de cada individuo se calcula con la longitud de la referencia de las
 secuencias que alcanzan el inserto mínimo.
 
@@ -675,6 +752,16 @@ Población y verdad:
   máximo admitido es 10⁶ por copia) y muchos individuos, la memoria se
   agota: a 50 kb y con `snp_mean` muy alto, 141 MB con 4 individuos y
   490 MB con 16.
+- Con los estructurales pasa lo mismo: cada clase admite `mean` hasta 10⁶
+  por copia y longitudes hasta 10⁶ pb, sin tope conjunto, y cada copia lleva
+  su haplotipo entero en memoria. Con inserciones o duplicaciones de medias
+  y longitudes muy altas, las copias crecen hasta agotar la memoria: con
+  `[structural.insertions]` `mean = 1000` y longitudes de 10⁶ pb, cada copia
+  pasa de 1 Gb, y con un límite de 4 GB el proceso aborta sin un mensaje de
+  `gps` (y puede dejar el temporal, como al matarlo; en un lote, el
+  escenario queda `failed` y el lote sigue). Calcula antes cuánto añade cada
+  copia: `mean × longitud media` en inserciones y dispersas, por las copias
+  de más en las de tándem.
 - Un estructural anula las variantes pequeñas de su copia que toca
   (`small_alleles_cancelled`); dentro de una inversión, el microsatélite de
   esa copia queda con el alelo de referencia.
@@ -690,15 +777,23 @@ Población y verdad:
   en la referencia. El chain alinea **cada cambio de una copia por
   separado**: si varios se combinan en otro (genotipos o cambios
   suministrados sin normalizar, dos microsatélites pegados cambiados en la
-  misma copia), la verdad da su combinación normalizada y el chain los
-  cambios uno a uno (por ejemplo, una deleción y una inserción donde la
-  verdad tiene una sola deleción en otro sitio, o nada si la copia queda
-  como la referencia).
+  misma copia, o una inserción y el cambio que empieza justo detrás de su
+  ancla en la misma copia, que la verdad funde en un registro aunque no
+  haya nada suministrado), la verdad da su combinación normalizada y el
+  chain los cambios uno a uno (por ejemplo, una deleción y una inserción
+  donde la verdad tiene una sola deleción en otro sitio, dos bases nuevas y
+  dos borradas donde la verdad tiene un SNP, o nada si la copia queda como
+  la referencia).
 - Releer como `genotypes` una verdad propia (para los mismos individuos con
   otra secuenciación no hace falta: ver la sección 3.1): los alelos
   simbólicos y el `*` se rechazan, y un estructural explícito se aplica como
   una variante más
-  (sale sin `SVTYPE`). Los haplotipos salen siempre idénticos; lo que puede
+  (sale sin `SVTYPE`). Un registro que la verdad ancla en una N (un *indel*
+  de una tirada que empieza justo detrás de una N, en una referencia propia,
+  sale como `NA>N`) se relee: la lectura de genotipos admite una N en la
+  primera base de `REF` si todos los `ALT` la conservan (decidido por el
+  responsable el 15/11/2026). Una N que algún alelo cambia, o en otra base,
+  se sigue rechazando. Los haplotipos salen siempre idénticos; lo que puede
   cambiar es la forma de los registros. Un microsatélite fundido con otro
   sitio que cambia su ancla (un SNP en el ancla, o una deleción que la
   borra) se retira y sale recortado y sin `RUC`, con los mismos genotipos
@@ -715,8 +810,16 @@ Lecturas:
   cercano de 2, 12, 22, 27, 32, 37 y 41 (una aproximación a los niveles que
   escribe un HiSeq X, no su tabla). Cada base yerra con la probabilidad de
   su nivel, y el error medio de cada ciclo es el de la curva; por eso la
-  calidad media queda algo por encima de la curva. No hay tramos malos
-  dentro de una lectura ni relación entre R1 y R2.
+  calidad media queda algo por encima de la curva con los valores por
+  omisión. **Con desviaciones grandes, mucho por encima:** unas pocas bases
+  de calidad muy baja concentran el error, y para compensarlo el centro
+  sube; con `quality_read_sd = 10` y `quality_base_sd = 10` (el máximo), el
+  87 % de las bases sale con calidad 41 y casi el 40 % de los errores cae
+  en el 0,05 % de calidad 2 (medido en la revisión de la versión 0.5.0). La
+  tasa de error de cada nivel sigue siendo la suya y el error medio de cada
+  ciclo, el de la curva. Es lo decidido (el error medio manda); si no es lo
+  que buscas, usa desviaciones menores. No hay tramos malos dentro de una
+  lectura ni relación entre R1 y R2.
 - La pareja contaminante llega terminada y no pasa por la PCR del receptor
   (`parameters.reads.contamination.limitations`); cada receptor al azar
   recibe de todos los demás de su población, y uno con donante indicado,
@@ -729,20 +832,23 @@ Lecturas:
 
 ## 8. Errores frecuentes
 
-Comprobados con `gps` 0.5.0. Un error de argumentos sale con código 2 y la
+Comprobados con `gps` 0.5.1. Un error de argumentos sale con código 2 y la
 ayuda; uno de configuración o de ejecución, con código 1 y `gps: error: …`.
 Un `gps run` que falla no deja directorio de salida, ni su temporal, ni los
 directorios padres que creó para ella (si siguen vacíos).
 
 | Mensaje (abreviado) | Causa y arreglo |
 |---|---|
-| `la salida salida ya existe; no se sobrescribe` | Otro `--output`, o bórralo si es tuyo |
+| `la salida salida ya existe; no se sobrescribe` (con `(es un enlace simbólico…)` si lo es, aunque apunte a algo que no existe) | Otro `--output`, o bórralo si es tuyo |
+| `--output aparece más de una vez; da una sola salida` | Error de argumentos (código 2): deja una sola `--output` |
 | `la salida salida apareció mientras se trabajaba (¿otro gps run con la misma --output?)` | Otro proceso creó la salida antes de que este terminara; este se descarta y no deja nada. Usa una salida por ejecución |
 | `las secuencias simuladas suman más de 100000000 bases`; `size no puede pasar de 100000`; `el escenario no puede tener más de 100000 individuos` | Topes contra el agotamiento de la memoria, cien veces R1 y R2 (1 Mb y 1000 individuos): baja `length` o `size` |
 | `gps: aviso: la referencia suma … bases, más que el umbral de 10000000 (10 Mb)`; `gps: aviso: el escenario tiene … individuos, más que el umbral de 1000`; `gps: aviso: las lecturas sumarán unas … bases (cobertura × longitud de la referencia × individuos), más que el umbral de 30000000000` (en el lote, `gps: aviso en el escenario <id>: …`) | **No es un error**: el escenario se simula igual y la salida no cambia. Avisa de que el tiempo y el disco crecerán en proporción al tamaño (ver la sección 6). Si es lo que quieres, no hay nada que arreglar; el de las lecturas suele ser una errata en `coverage` |
 | `--threads necesita un entero de 1 a 1024: 1025` (o `--jobs`) | Error de argumentos (código 2): como mucho 1024 hilos o trabajos |
 | `el nombre de lectura de «…» puede medir hasta 260 caracteres, más que los 254 que admiten SAM y BAM` | Identificadores de individuo o de secuencia demasiado largos (sección 5.3): acórtalos |
 | `el FASTA tiene bases antes de la primera cabecera (línea 1)` | Si el FASTA está comprimido, descomprímelo: `gps` lo lee sin comprimir |
+| `el FASTA empieza con una marca de orden de bytes (BOM …)` | Guárdalo sin ella (en muchos editores, «UTF-8» en vez de «UTF-8 con BOM») |
+| `la secuencia «chr1» del FASTA está vacía; el fichero tiene finales de línea solo CR …` | FASTA de un Mac antiguo: convierte los finales a LF (`tr '\r' '\n'`) |
 | `falta la semilla: escribe seed en la configuración o usa --seed` | Añade una de las dos |
 | `la semilla debe tener exactamente 64 cifras hexadecimales` | 64 cifras `0-9a-f` |
 | `unknown field snp, expected one of …` (con línea) | Clave mal escrita: usa una de la lista |

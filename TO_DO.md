@@ -71,9 +71,6 @@ escribe nada falso.
   muestra uno a uno. Los dos describen el mismo haplotipo; solo cambia
   dónde caen los huecos. Está dicho en F1-VER-09 y en la guía. Alinearlos
   juntos es una alternativa no hecha; si se quiere, decide el responsable.
-- **Tractos impuros copiados invertidos por una duplicación dispersa.** En
-  11 de 275 000 parejas, el juez propio del revisor no pudo deducir dónde
-  acaba el tracto; no se reprodujo como defecto.
 
 ## Deuda menor de la entrega 11
 
@@ -90,3 +87,30 @@ escribe nada falso.
 - **Quitar el retorno de carro en la lista de tramos es redundante**: la
   lectura por líneas ya lo quita. Quitarlo no cambia nada (mutación
   equivalente de la raíz).
+
+## Deuda menor de la revisión adversarial de la versión 0.5.0
+
+Anotada por el agente raíz al cerrar las correcciones de la revisión con
+Fable 5.2 en cuatro áreas (15/11/2026, versión 0.5.1). Ninguna escribe nada
+falso.
+
+- **Se anula de más con lo suministrado combinado.** El tramo que extiende
+  una combinación de cambios de una copia es del locus, no de la copia: otra
+  copia sin esa combinación, con un estructural en ese tramo, también pierde
+  su cambio. Es coherente con «el mayor registro posible» (F1-EST-06), pero
+  sobra en esa copia.
+- **Los números con signo `+` se aceptan** en todas las listas (estructurales,
+  tramos de homocigosis y las tres formas de lo suministrado), porque se leen
+  igual. Rechazarlo en una sola sería incoherente.
+- **La matriz generada nunca sortea una deleción anclada en la base 1 de una
+  tirada inicial.** Sesgo diminuto; corregirlo cambiaría los bytes de lo
+  generado con la misma semilla.
+- **Un FASTA con marca de orden de bytes se rechaza** con un mensaje propio.
+  Aceptarlo sería una decisión nueva.
+- **Sin tope de memoria para los estructurales:** la guía avisa del consumo
+  con medias y longitudes muy grandes, pero no hay un error claro antes de
+  agotar la memoria.
+- **Protecciones que no pueden ejercitarse,** dichas en sus comentarios: el
+  tope del sorteo del inserto en la última longitud con peso, y la
+  comprobación de la copia portadora de un estructural con `*` (la comprobación
+  final del escritor para antes el registro que la provocaría).

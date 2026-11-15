@@ -101,8 +101,9 @@ Salida de un escenario:
       individuo conserva el nombre del individuo del que salió.
   reads/<individuo>_stutter.tsv   con write_events = true en [reads.stutter];
       una fila por pareja y tracto que tartamudeó: pair, family, piece, copy,
-      sequence, tract_start, repeat_sequence, repeat_position, motif, steps,
-      clonal_steps. Van en la tabla del individuo del nombre, salte o no.
+      sequence, tract_start, tract_end, repeat_sequence, repeat_position,
+      motif, steps, clonal_steps. Van en la tabla del individuo del nombre,
+      salte o no.
 
 Tartamudeo: sin [reads.stutter] no hay tartamudeo de ninguna clase, tampoco
 con [reads.pcr]; con los dos, el de base y el clonal heredado en la familia.

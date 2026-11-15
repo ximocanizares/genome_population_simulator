@@ -474,6 +474,40 @@ mod tests {
         }
     }
 
+    /// F1-IND-07, el locus compuesto se mide con **todos** sus sitios (menor
+    /// m1 de la revisión de la versión 0.5.0). El locus de `12 A>G` y
+    /// `12 ATG>A` ocupa las bases 12 a 14; su primer sitio, el SNP, acaba en
+    /// la 12. Un tramo de 1 a 12 no lo cubre entero y la copia 2 no cambia;
+    /// uno de 1 a 14, sí. Muere si el locus se mide solo con su primer sitio
+    /// (el SNP ordena antes que la deleción en la misma posición).
+    #[test]
+    fn a_composite_locus_is_covered_with_all_its_sites() {
+        let mut bases = [b'C'; 40];
+        bases[11..14].copy_from_slice(b"ATG");
+        let reference = crate::matrix::tests::reference_of(&bases);
+        let matrix = crate::matrix::build(
+            vec![
+                crate::matrix::tests::site(12, "A", "G", 0.3),
+                crate::matrix::tests::site(12, "ATG", "A", 0.3),
+            ],
+            &reference,
+            false,
+        )
+        .unwrap();
+        assert_eq!(matrix.loci.len(), 1);
+        assert_eq!(matrix.sites[matrix.loci[0].first].end(), 12);
+        for (end, copied) in [(12, false), (13, false), (14, true)] {
+            let runs = Runs {
+                spans: vec![(0, 0, end)],
+                drawn: 1,
+                ..Runs::default()
+            };
+            let mut pair = [1, 2];
+            runs.copy_matrix(&matrix, 0, &mut pair);
+            assert_eq!(pair == [1, 1], copied, "{end}");
+        }
+    }
+
     /// `covers`: dentro, en el borde y cruzando el borde.
     #[test]
     fn a_span_is_covered_only_if_it_lies_whole_inside_a_run() {

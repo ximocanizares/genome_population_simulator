@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use common::{SEED, fasta_records, lcg_bases, read_gz, reverse_complement, run_ok, tree, workdir};
 
-const HEADER: &str = "pair\tfamily\tpiece\tcopy\tsequence\ttract_start\trepeat_sequence\t\
-                      repeat_position\tmotif\tsteps\tclonal_steps";
+const HEADER: &str = "pair\tfamily\tpiece\tcopy\tsequence\ttract_start\ttract_end\t\
+                      repeat_sequence\trepeat_position\tmotif\tsteps\tclonal_steps";
 
 fn scenario_json(out: &Path) -> serde_json::Value {
     serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap()
@@ -37,6 +37,7 @@ struct Row {
     copy: usize,
     sequence: String,
     tract_start: usize,
+    tract_end: usize,
     repeat_sequence: String,
     repeat_position: usize,
     motif: String,
@@ -54,7 +55,7 @@ fn table(out: &Path, individual: &str) -> Vec<Row> {
     lines
         .map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
-            assert_eq!(f.len(), 11, "{line}");
+            assert_eq!(f.len(), 12, "{line}");
             Row {
                 pair: f[0].parse().unwrap(),
                 family: f[1].to_owned(),
@@ -62,11 +63,12 @@ fn table(out: &Path, individual: &str) -> Vec<Row> {
                 copy: f[3].parse().unwrap(),
                 sequence: f[4].to_owned(),
                 tract_start: f[5].parse().unwrap(),
-                repeat_sequence: f[6].to_owned(),
-                repeat_position: f[7].parse().unwrap(),
-                motif: f[8].to_owned(),
-                steps: f[9].parse().unwrap(),
-                clonal: f[10].parse().unwrap(),
+                tract_end: f[6].parse().unwrap(),
+                repeat_sequence: f[7].to_owned(),
+                repeat_position: f[8].parse().unwrap(),
+                motif: f[9].to_owned(),
+                steps: f[10].parse().unwrap(),
+                clonal: f[11].parse().unwrap(),
             }
         })
         .collect()
@@ -338,10 +340,12 @@ fn apply(molecule: &mut Vec<u8>, from: usize, to: usize, motif: &[u8], step: i64
 /// tracto, con sus filas (el paso clonal y después el sin PCR, cada uno en
 /// la tirada más larga del motivo dentro de la parte del tracto que cae en
 /// la molécula tal como va quedando); R1 y R2 han de ser sus extremos con la
-/// hebra del nombre. El final de cada tracto lo da aquí la tirada pura que
-/// empieza en `tract_start` (el fixture solo tiene tractos puros con
-/// flancos que los cortan); que la tabla diga una rotación del motivo en
-/// `tract_start` se exige.
+/// hebra del nombre. El fixture solo tiene tractos puros con flancos que
+/// los cortan, así que se exige que `tract_end` (desde la versión 0.5.1) sea
+/// el final de la tirada pura que empieza en `tract_start`, y que la tabla
+/// diga una rotación del motivo en `tract_start`. Los tractos impuros, cuyo
+/// final no se deduce de la tirada, los cubre
+/// `the_tract_end_rebuilds_the_reads_of_impure_tracts_without_a_record`.
 ///
 /// Cada fila nombra además su microsatélite en la referencia: tras la base
 /// `repeat_position` de `repeat_sequence` empieza una tirada de su motivo (o
@@ -358,8 +362,8 @@ fn apply(molecule: &mut Vec<u8>, from: usize, to: usize, motif: &[u8], step: i64
 /// del haplotipo o la primera de la referencia, si
 /// se escriben los pasos del tracto equivocado cuando la molécula tiene dos,
 /// si faltan los del segundo trozo, si cambia el signo de `steps`, si
-/// `tract_start` va en base 0 o si el motivo de un tracto invertido sale sin
-/// invertir.
+/// `tract_start` va en base 0, si `tract_end` va una base corrida o si el
+/// motivo de un tracto invertido sale sin invertir.
 #[test]
 fn without_errors_every_read_is_its_haplotype_with_the_published_steps() {
     let dir = workdir("stutter_events_rebuild");
@@ -520,6 +524,10 @@ haplotypes = true
                 while te < bases.len() && bases[te] == bases[te - motif.len()] {
                     te += 1;
                 }
+                // Tractos puros con flancos que los cortan: el final
+                // publicado (base 1, cerrado) es el de la tirada pura que
+                // empieza en `tract_start`.
+                assert_eq!(row.tract_end, te, "{name}: {row:?}");
                 // La parte del tracto en el trozo, en coordenadas de la
                 // molécula, desplazada por los pasos anteriores.
                 let window_start = (ts.max(*from) - from + start) as isize + shift;
@@ -559,6 +567,207 @@ haplotypes = true
             && in_chr2 >= 500,
         "fixture not saturated: {pairs_seen} {two_tracts} {second_piece} {clonal} {inverted} \
          {elsewhere} {in_chr2}"
+    );
+}
+
+/// La referencia de estrés del revisor de la versión 0.5.0 (hallazgo B-2,
+/// `make_stress_ref.py` con semilla 7), escrita aquí sin Python: los mismos
+/// bloques de microsatélites compuestos, impuros y pegados, con los mismos
+/// huecos entre ellos y las mismas secuencias (con N en `chrA`, una más
+/// corta que el inserto mínimo y otra de 900 pb), sobre un fondo
+/// pseudoaleatorio. Las elecciones al azar salen de un generador
+/// congruencial en vez del de Python, así que las bases no son las del
+/// revisor; la estructura sí.
+fn stress_reference() -> String {
+    let rep = |parts: &[(&str, usize)]| -> Vec<u8> {
+        parts
+            .iter()
+            .flat_map(|(unit, count)| unit.repeat(*count).into_bytes())
+            .collect()
+    };
+    let blocks: Vec<Vec<u8>> = vec![
+        rep(&[("A", 12), ("T", 12)]),
+        rep(&[("CA", 10), ("GT", 10)]),
+        rep(&[("CA", 10), ("A", 12)]),
+        rep(&[("A", 8), ("TA", 7), ("T", 1)]),
+        rep(&[("AC", 5), ("AT", 1), ("AC", 6)]),
+        rep(&[("AAG", 10)]),
+        rep(&[("AGAT", 8)]),
+        rep(&[("AAAAG", 6)]),
+        rep(&[("AAAAAG", 5)]),
+        rep(&[("A", 20)]),
+        rep(&[("T", 30)]),
+        rep(&[("AC", 17)]),
+        rep(&[("AC", 25)]),
+        rep(&[("G", 15)]),
+        rep(&[("AG", 9), ("AC", 9), ("AT", 9)]),
+        rep(&[("AAT", 7), ("AAC", 7)]),
+        rep(&[("A", 9), ("C", 1), ("A", 9)]),
+        rep(&[("CAG", 6), ("CAA", 1), ("CAG", 6)]),
+        rep(&[("TTTTA", 7)]),
+        rep(&[("A", 40)]),
+        rep(&[("AT", 40)]),
+    ];
+    let mut state: u64 = 7;
+    let mut below = |n: usize| -> usize {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % n as u64) as usize
+    };
+    let mut fasta = String::new();
+    for (index, (name, length, with_n)) in [
+        ("chrA", 30_000, true),
+        ("chrB", 12_000, false),
+        ("corta", 300, false),
+        ("mini", 100, false),
+        ("chrC", 900, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bases = lcg_bases(length, 700 + index as u64);
+        let (mut at, mut i) = (150, 0);
+        while at + 300 < length {
+            let block = &blocks[(i * 5 + below(blocks.len())) % blocks.len()];
+            bases[at..at + block.len()].copy_from_slice(block);
+            at += block.len() + [3, 20, 60, 90, 140, 260][below(6)];
+            i += 1;
+        }
+        if with_n {
+            for p in [length / 3, 2 * length / 3] {
+                bases[p..p + 25].fill(b'N');
+            }
+            bases[length / 2] = b'N';
+        }
+        fasta.push_str(&format!(">{name}\n{}\n", String::from_utf8(bases).unwrap()));
+    }
+    fasta
+}
+
+/// **Caso límite 133: el final del tracto** (`tract_end`, decisión del
+/// responsable del 15/11/2026, opción (a) del hallazgo B-2 de la revisión
+/// de la versión 0.5.0). Sin `tract_end`, el final de un tracto **impuro**
+/// (`A×13 CC A×40`) solo se deducía del alelo de su registro en la verdad;
+/// si no lo tiene (todas las copias como la referencia), no había forma de
+/// rehacer la lectura: el paso cae en la tirada más larga, que puede estar
+/// decenas de bases a la derecha de `tract_start`. El escenario del revisor
+/// (su referencia de estrés, dos individuos, sin deslizamiento, tartamudeo
+/// a 0,5 y sin errores; la verdad sale **sin ningún registro**) dejaba 134
+/// de 5711 parejas con filas sin poder rehacerse.
+///
+/// Con la columna, cada pareja se rehace desde el haplotipo, el nombre y
+/// sus filas, con la ventana `[tract_start, tract_end]`. **Fixture
+/// saturado:** se exige que la verdad no tenga registros y que al menos 50
+/// parejas **no** se rehagan si el final se toma de la tirada pura que
+/// empieza en `tract_start` (medido: 95 de 6248 parejas con filas, sobre
+/// 8640). Muere si `tract_end` desaparece (la tabla tiene 11 columnas) o si
+/// da el final de la primera tirada en vez del del tracto.
+#[test]
+fn the_tract_end_rebuilds_the_reads_of_impure_tracts_without_a_record() {
+    let dir = workdir("stutter_events_tract_end");
+    fs::write(dir.join("ref.fa"), stress_reference()).unwrap();
+    let config = r#"
+[reference]
+fasta = "ref.fa"
+[[populations]]
+id = "P"
+size = 2
+[microsatellites]
+mean_steps = 0.0
+[reads]
+coverage = 30
+errors = false
+[reads.stutter]
+step_weights = [0.1, 0.2, 0.4, 0.3]
+rates = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+write_events = true
+[output]
+haplotypes = true
+"#;
+    let out = run_named(&dir, "run", config, 2);
+    assert!(
+        common::vcf_records(&read_gz(&out.join("truth.vcf.gz"))).is_empty(),
+        "no microsatellite may have its own record"
+    );
+    let length = 150;
+    let (mut with_rows, mut needs_end, mut pairs_seen) = (0, 0, 0);
+    for id in ["P_1", "P_2"] {
+        let haplotypes: BTreeMap<String, Vec<u8>> = fasta_records(
+            &fs::read_to_string(out.join("haplotypes").join(format!("{id}.fa"))).unwrap(),
+        )
+        .into_iter()
+        .map(|(name, lines)| (name, lines.concat().into_bytes()))
+        .collect();
+        let mut by_pair: BTreeMap<u64, Vec<Row>> = BTreeMap::new();
+        for row in table(&out, id) {
+            by_pair.entry(row.pair).or_default().push(row);
+        }
+        let r1 = read_gz(&out.join("reads").join(format!("{id}_R1.fastq.gz")));
+        let r2 = read_gz(&out.join("reads").join(format!("{id}_R2.fastq.gz")));
+        let r1: Vec<&str> = r1.lines().collect();
+        let r2: Vec<&str> = r2.lines().collect();
+        for (one, two) in r1.chunks(4).zip(r2.chunks(4)) {
+            pairs_seen += 1;
+            let name = &one[0][1..];
+            let f: Vec<&str> = name.split(':').collect();
+            let (s1, s2): (usize, usize) = (f[3].parse().unwrap(), f[5].parse().unwrap());
+            let left = s1.min(s2);
+            let insert = s1.abs_diff(s2) + length;
+            let bases = &haplotypes[&format!("{id}#{}#{}", f[1], f[2])];
+            let rows = by_pair.remove(&f[7].parse().unwrap()).unwrap_or_default();
+            with_rows += usize::from(!rows.is_empty());
+            // La molécula rehecha con el final de cada tracto que da `end`,
+            // y sus dos lecturas en el orden de R1 y R2; `None` si con ese
+            // final la parte del tracto en la molécula no tiene ninguna
+            // tirada del motivo.
+            let rebuild = |end: &dyn Fn(&Row) -> usize| -> Option<(Vec<u8>, Vec<u8>)> {
+                let from = left - 1;
+                let mut molecule = bases[from..from + insert].to_vec();
+                let mut shift: isize = 0;
+                for row in &rows {
+                    assert_eq!((row.piece, row.clonal), (1, 0), "{name}: {row:?}");
+                    let motif = row.motif.as_bytes();
+                    let (ts, te) = (row.tract_start - 1, end(row));
+                    if te <= from {
+                        return None;
+                    }
+                    let ws = ((ts.max(from) - from) as isize + shift) as usize;
+                    let we = ((te.min(from + insert) - from) as isize + shift) as usize;
+                    longest(&molecule[ws..we.max(ws)], motif)?;
+                    shift += apply(&mut molecule, ws, we, motif, row.steps);
+                }
+                let forward = molecule[..length].to_vec();
+                let backward = reverse_complement(&molecule[molecule.len() - length..]);
+                Some(if s1 == left {
+                    (forward, backward)
+                } else {
+                    (backward, forward)
+                })
+            };
+            let published = rebuild(&|row: &Row| row.tract_end).expect("a run in every tract");
+            assert_eq!(
+                (one[1].as_bytes(), two[1].as_bytes()),
+                (&published.0[..], &published.1[..]),
+                "{name}: {rows:?}"
+            );
+            // El final que se deducía sin la columna: el de las unidades
+            // completas de la tirada pura que empieza en `tract_start`.
+            let pure = rebuild(&|row: &Row| {
+                let (ts, p) = (row.tract_start - 1, row.motif.len());
+                let mut te = ts + p;
+                while te < bases.len() && bases[te] == bases[te - p] {
+                    te += 1;
+                }
+                ts + (te - ts) / p * p
+            });
+            needs_end += usize::from(pure != Some(published));
+        }
+        assert!(by_pair.is_empty(), "rows without a pair in {id}");
+    }
+    assert!(
+        needs_end >= 50,
+        "fixture not saturated: {needs_end} of {with_rows} pairs with rows ({pairs_seen} pairs)"
     );
 }
 
