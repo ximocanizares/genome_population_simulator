@@ -273,7 +273,8 @@ fn load_matrix(
     // pasarlo (F1-SNV-07). La forma 3 viene normalizada, pero los cambios de
     // una copia que comparten bases se reescriben juntos sobre su tramo y
     // pueden dar un cambio sin normalizar (decidido por el responsable el
-    // 14/11/2026, caso límite 115).
+    // 14/11/2026, caso límite 115). El cálculo, [`supplied::held_positions`],
+    // es el mismo que usan las búsquedas adversariales del escritor.
     let mut held: Vec<Option<usize>> = vec![None; reference.sequences.len()];
     if let Some(file) = &snvs.frequencies {
         let (path, sites) = match file {
@@ -322,10 +323,6 @@ fn load_matrix(
                 "genotype_samples_ignored_ids".to_owned(),
                 json!(report.ignored_samples),
             );
-            for allele in &read {
-                let last = &mut held[allele.site.seq];
-                *last = Some(last.map_or(allele.site.pos, |pos| pos.max(allele.site.pos)));
-            }
             alleles.extend(read);
         }
         if let Some(path) = &snvs.changes {
@@ -335,12 +332,9 @@ fn load_matrix(
                     .map_err(in_file(path))?;
             sources.push(file_label(path));
             supplied.insert("changes".to_owned(), json!(read.len()));
-            for allele in &read {
-                let last = &mut held[allele.site.seq];
-                *last = Some(last.map_or(allele.site.pos, |pos| pos.max(allele.site.pos)));
-            }
             alleles.extend(read);
         }
+        held = supplied::held_positions(&alleles, reference.sequences.len());
         let (fixed, report) =
             supplied::build_fixed(alleles, reference, &individuals, ploidy, &sources)?;
         supplied.insert("fixed_loci".to_owned(), json!(report.loci));

@@ -170,7 +170,7 @@ Numerados en la sección 5.4 de `design/planteamiento-entrega-7-0.1.md`.
 | 90 | Salto de índice con un solo individuo: error de configuración; con tasa 1, ninguna pareja se queda en su fichero y no hay cadenas (ninguna salta dos veces) |
 | 91 | La suma de parejas de todos los ficheros con salto es la de sin salto; una pareja saltada conserva el nombre de su donante |
 | 92 | Salto de índice con PCR: los duplicados de una familia pueden acabar en ficheros distintos y el campo de familia no cambia |
-| 93 | Contaminación con un individuo único en su población: error de configuración claro; con fracción 1, todas las parejas del receptor son de otros |
+| 93 | Contaminación con un individuo único en su población (sin donante indicado; con él, caso 138): error de configuración claro; con fracción 1, todas las parejas del receptor son de otros |
 | 94 | Bytes idénticos de salto y contaminación con 1 y con 8 hilos y entre `gps run` y `gps batch` |
 | 95 | Quimera y salto juntos: una pareja quimérica que salta lleva en el nombre sus dos orígenes |
 
@@ -634,7 +634,7 @@ lector de las pruebas dan lo mismo), la prueba del caso 94.
 | # | Prueba |
 |---|---|
 | 102 | `tests/supplied.rs::a_copy_whose_changes_cancel_across_loci_carries_nothing_when_the_record_is_dropped` (el registro fundido se descarta) y `tests/supplied.rs::a_copy_whose_changes_cancel_across_loci_carries_nothing_in_a_written_record` (se escribe porque otra copia lleva un SNP en él). Matan: no contar en la rama del descartado, no contar en la del escrito, no restar en `run.rs`, contar también la copia que sigue llevando alelo y saltarse siempre la cuenta |
-| 103 | `tests/cli.rs::a_read_name_of_254_characters_is_written_and_one_of_255_is_refused` (con PCR y quimeras) y `tests/cli.rs::without_chimeras_the_read_name_limit_is_exact_too` (con PCR), las dos con el nombre más largo escrito igual a 254 (fixture saturado), y `tests/cli.rs::the_read_name_bound_takes_each_sequence_with_its_own_length` (cota por haplotipo, hallazgo de la revisión: secuencia de identificador largo y 600 bases junto a otra corta de 99 999, y una de 200 bases sin parejas). Matan: `>=` en la comparación, sin el término de la quimera, sin la familia de PCR, la unión con una cifra de menos, la suma por separado del identificador más largo y las cifras del haplotipo más largo, y contar los haplotipos que no dan parejas |
+| 103 | `tests/cli.rs::a_read_name_of_254_characters_is_written_and_one_of_255_is_refused` (con PCR y quimeras) y `tests/cli.rs::without_chimeras_the_read_name_limit_is_exact_too` (con PCR), las dos con el nombre más largo escrito igual a 254 (fixture saturado), y `tests/cli.rs::the_read_name_bound_takes_each_sequence_with_its_own_length` (cota por haplotipo, hallazgo de la revisión: secuencia de identificador largo y 600 bases junto a otra corta de 99 999, y una de 200 bases sin parejas; saturada desde el 15/11/2026, con cobertura 10, también con el más largo escrito igual a 254). Matan: `>=` en la comparación, sin el término de la quimera, sin la familia de PCR, la unión con una cifra de menos, la suma por separado del identificador más largo y las cifras del haplotipo más largo, y contar los haplotipos que no dan parejas |
 | 104 | `tests/cli.rs::threads_and_jobs_go_up_to_1024` (`gps run --threads`, `gps batch --threads` y `--jobs`), `run::tests::the_read_volume_warning_starts_just_above_the_threshold` (el borde exacto) y `tests/cli.rs::a_read_volume_over_the_threshold_warns_and_runs_anyway` (justo en el umbral, por encima y con `--no-reads`). Matan: tope en 1023 o 1025, `--jobs` sin tope, umbral una base más o menos, `>=` y el aviso sin emitir |
 | 105 | `tests/external_gate.rs::unnormalized_changes_of_one_copy_that_align_left_of_a_written_record_pass_the_gate` (las dos reproducciones, con la puerta externa) y la búsqueda adversarial `vcf::tests::the_writer_holds_unnormalized_supplied_changes_in_a_search` (20 000 casos; exige, contados dentro, al menos 8000 aceptados, 20 000 cambios sin normalizar, 5000 copias con dos o más en loci distintos y 80 casos que sin retención se detenían; medido: 9994, 25 219, 6072 y 114). Pasada larga a mano, `vcf::tests::long_writer_search` con `GPS_WRITER_SEARCH_CASES=1000000`: ningún contraejemplo, 5033 casos que sin retención se detenían (14/11/2026). Matan: quitar la retención, no pasarla desde `run.rs` y retener solo hasta el primer cambio de la forma 2. *Desde la revisión de la versión 0.5.0* el tramo de cada locus empieza también donde empieza la combinación de los cambios de una copia (caso 124), y el suelo sin retención ya ve casi todo: la búsqueda exige ahora 1 caso que sin retención se detiene y 1000 en que la combinación mueve un tramo (medido: 1 y 2036; en la pasada larga de un millón, 15/11/2026: ningún contraejemplo, 60 y 101 875). Las dos reproducciones salen bien sin retención; quitarla solo lo mata la búsqueda, por su caso 10800 (un locus que llega y se funde con un registro pendiente) |
 | 114 | `tests/external_gate.rs::a_supplied_genotype_fused_with_a_repeat_does_not_overwrite_a_written_record` (forma 2) y `tests/external_gate.rs::compound_supplied_changes_fused_with_a_repeat_do_not_overwrite_a_written_record` (forma 3, tres semillas), con la puerta externa; y la búsqueda con microsatélites `vcf::tests::the_writer_never_overwrites_a_record_when_a_repeat_fuses_a_site` (20 000 casos; exige, contados dentro, 11 000 aceptados, 7500 con microsatélites, 4000 registros de microsatélite fundidos, 300 de ellos antes del ancla, y 15 casos que sin el alcance de los pendientes se detenían; medido con la forma 3 retenida: 12 932, 8790, 4658, 406 y 22). Matan: quitar el alcance de los pendientes (las tres pruebas). No mata nada quitar el inicio en bruto del locus que llega: queda como cota de seguridad, sin un caso que lo necesite |
@@ -813,3 +813,57 @@ Además, sin caso límite propio:
   `draw_molecule`. `reads::tests::the_highest_word_draws_the_last_insert_length_that_fits`
   vigila el extremo, pero también pasa sin el tope (`src/reads.rs`
   ccf77f060a47 → 2ab475a2be59, sobrevive), y lo dice su comentario.
+
+## Deuda menor de las entregas 9 y 11
+
+Casos deducidos al saldar la deuda menor anotada al cerrar las entregas 9 y
+11 (15 de noviembre de 2026).
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 138 | **Contaminación al azar con una población de un individuo que tiene donante indicado:** se acepta y se simula; el individuo recibe solo de su donante y, como donante, no da nada al azar (no tiene a nadie en su población). Si el individuo solo no tiene donante indicado, sigue siendo un error que nombra la población. Lo que da al azar un donante solo en su población es 0 (no `0 / 0`, que daría NaN y aceptaría cualquier suma). Ser donante indicado de otro no cuenta como tener donante indicado | Deuda E11 | F1-LEC-09, F1-LEC-10 |
+
+## Dónde está la prueba de cada caso de esta tanda
+
+Cada mutación se hizo sobre una copia del árbol fuera de git, con su propio
+directorio de compilación, y la huella SHA-256 (12 primeros caracteres) del
+fichero antes, mutado y restaurado.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 138 | `config::tests::the_exchange_sections_are_validated` y `tests/hopping_contamination.rs::a_lone_individual_with_a_designated_donor_is_accepted_with_random_contamination` | Mueren: la regla anterior, dos por población siempre (las dos; `src/config.rs` a844d7531674 → 0ba4032aba4d → a844d7531674), mirar si hay algún donante indicado en vez del de los individuos de la población (la unitaria; → c62468025ff3) y sumar lo que da al azar sin receptores al azar, que da NaN (la unitaria; → 9080b9f059b6) |
+
+Además, sin caso límite propio:
+
+- **El retorno de carro de la lista de tramos no es redundante**: la
+  lectura por líneas quita el de `\r\n`, pero no el de una última línea
+  que acaba en `\r` sin `\n`. Lo vigila ahora
+  `inbreeding::tests::a_listed_run_goes_from_base_one_closed_to_base_zero_half_open`.
+  Mueren sin el recorte de los datos (`src/inbreeding.rs` 574fd1a5c079 →
+  cdb36a66d38b → 574fd1a5c079) y sin el de la cabecera (→ 83c7c9db345f).
+- **La búsqueda adversarial y el programa calculan la retención con la
+  misma función**, `supplied::held_positions`. Muere sin retención
+  (`src/supplied.rs` a692fd158996 → 3557c4b5c0dd → a692fd158996) y con el
+  mínimo en vez del máximo (→ 614d49653341), en
+  `vcf::tests::the_writer_holds_unnormalized_supplied_changes_in_a_search`
+  y en la prueba nueva de punta a punta (abajo). Antes, quitar la retención
+  del cálculo de `src/run.rs` no lo cazaba ninguna (447 pasan; `src/run.rs`
+  19ab9a14f3d7 → 76d0c9c30349 → 19ab9a14f3d7).
+- **La retención, de punta a punta** (caso 105):
+  `tests/external_gate.rs::the_case_that_still_needs_the_hold_is_written_and_passes_the_gate`
+  ejecuta `gps run` sobre el caso 10800 de la búsqueda, el único que sigue
+  necesitando la retención desde la revisión de la versión 0.5.0, y exige
+  sus siete registros y la puerta externa. Mueren, con «defecto interno:
+  un registro normalizado en chr1:20 pisa uno ya escrito»: `src/run.rs`
+  sin llamar a `supplied::held_positions` (1eb82b4c8eed → 86893fbcfe0c →
+  1eb82b4c8eed), `src/run.rs` sin retener (→ aaa2b7578b62), la función sin
+  retención (`src/supplied.rs` a692fd158996 → 3557c4b5c0dd →
+  a692fd158996) y con el mínimo (→ 614d49653341). Antes de esta prueba, las
+  dos de `src/run.rs` sobrevivían a la batería entera.
+- **La cota del nombre por haplotipo, saturada**:
+  `tests/cli.rs::the_read_name_bound_takes_each_sequence_with_its_own_length`
+  exige ya que el más largo escrito mida 254. Mueren el fixture anterior,
+  cobertura 3, que llegaba a 252 (`tests/cli.rs` d1eb8f4f9abb →
+  86c52c84af76 → d1eb8f4f9abb), la cota en 253 (`src/reads.rs`
+  ccf77f060a47 → c2e224e0f64a → ccf77f060a47) y la cota calculada con uno
+  menos (→ 97bc9ba8f85f).

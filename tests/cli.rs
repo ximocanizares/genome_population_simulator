@@ -1206,17 +1206,21 @@ fn a_read_volume_over_the_threshold_warns_and_runs_anyway() {
 /// **Caso límite 103, la cota por plantilla** (hallazgo medio de la revisión
 /// de la entrega 9). Una secuencia de identificador largo y pocas bases
 /// (100 caracteres, 600 bases) junto a otra de identificador corto y muchas
-/// (`c`, 99 999 bases), con PCR y 1006 parejas: el nombre más largo posible
+/// (`c`, 99 999 bases), con PCR y 3353 parejas: el nombre más largo posible
 /// sale de la primera, `I + 1 + 100 + 2·3 + 4 + 9 + 5 = I + 125`. Con
 /// `I = 129` son 254 y se escribe; con 130, 255 y error. Sumar por separado
 /// el identificador más largo (100) y las cifras de la secuencia más larga
 /// (5) daba `I + 129` y rechazaba ya con `I = 126`, cuyo nombre más largo
-/// escrito mide 251. Muere si la cota vuelve a la suma por separado. No está
-/// saturado (con `I = 129` el más largo escrito mide 252: pocas parejas de
-/// la secuencia corta llevan número de cuatro cifras); lo exacto en el borde
-/// lo cubren las dos pruebas de arriba. Una tercera secuencia de
-/// identificador aún más largo (140) y 200 bases, más corta que el inserto
-/// mínimo, no da ninguna pareja y no cuenta: muere si la cota la incluye.
+/// escrito mide 251. Muere si la cota vuelve a la suma por separado. Una
+/// tercera secuencia de identificador aún más largo (140) y 200 bases, más
+/// corta que el inserto mínimo, no da ninguna pareja y no cuenta: muere si
+/// la cota la incluye.
+///
+/// **Fixture saturado**, como los de arriba: con cobertura 10 (3353
+/// parejas) cuatro parejas de la secuencia corta llevan número y familia de
+/// cuatro cifras y las dos posiciones de tres, y el nombre más largo
+/// escrito mide exactamente 254. Con cobertura 3 (1006 parejas) casi
+/// ninguna pareja llevaba número de cuatro cifras y se quedaba en 252.
 #[test]
 fn the_read_name_bound_takes_each_sequence_with_its_own_length() {
     let run = |name: &str, individual: usize| {
@@ -1228,7 +1232,7 @@ fn the_read_name_bound_takes_each_sequence_with_its_own_length() {
                 "seed = \"{SEED}\"\n[reference]\nsequences = [{{ id = \"{}\", length = 600 }}, \
                  {{ id = \"c\", length = 99999 }}, {{ id = \"{}\", length = 200 }}]\n\
                  [[populations]]\nid = \"P\"\nindividual_ids = [\"{}\"]\n\
-                 [reads]\ncoverage = 3\n\
+                 [reads]\ncoverage = 10\n\
                  [reads.pcr]\nduplicate_fraction = 0.2\ncycles = 10\nefficiency = 0.9\n",
                 "S".repeat(100),
                 "L".repeat(140),
@@ -1264,7 +1268,7 @@ fn the_read_name_bound_takes_each_sequence_with_its_own_length() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(longest.unwrap() <= 254, "{longest:?}");
+    assert_eq!(longest, Some(254));
     let (output, _) = run("cli_name_per_template_130", 130);
     assert_eq!(output.status.code(), Some(1));
     assert!(

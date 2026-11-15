@@ -294,7 +294,8 @@ rate = 0.002
 # Al azar: la fracción de cada individuo es uniforme entre min y max, con
 # 0 ≤ min ≤ max ≤ 1, y sus parejas vienen de otros de su población. Las dos
 # o ninguna; sin ellas, o con max = 0, no hay contaminación al azar. Exige
-# poblaciones de dos individuos o más.
+# dos individuos o más en cada población con algún individuo sin donante
+# indicado.
 min = 0.0
 max = 0.05
 

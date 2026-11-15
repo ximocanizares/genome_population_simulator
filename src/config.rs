@@ -1703,9 +1703,11 @@ pub const CONTAMINATION_LIMITATIONS: &[&str] = &[
 ];
 
 /// El salto de índice necesita dos individuos o más, y la contaminación al
-/// azar, que cada población tenga dos o más (F1-LEC-09; casos límite 90 y
-/// 93). Los donantes indicados deben existir y lo que da cada uno suma
-/// como mucho 1 (F1-LEC-10; caso límite 107).
+/// azar, que tenga dos o más cada población con algún receptor al azar (un
+/// individuo sin donante indicado): una población de uno cuyo individuo
+/// tiene donante indicado no recibe nada al azar (F1-LEC-09 y F1-LEC-10;
+/// casos límite 90, 93 y 138). Los donantes indicados deben existir y lo
+/// que da cada uno suma como mucho 1 (F1-LEC-10; caso límite 107).
 fn check_exchange(reads: &ReadsConfig, populations: &[Population]) -> Result<(), String> {
     let individuals: usize = populations.iter().map(|p| p.individuals.len()).sum();
     if reads.index_hopping_rate.is_some() && individuals < 2 {
@@ -1714,13 +1716,16 @@ fn check_exchange(reads: &ReadsConfig, populations: &[Population]) -> Result<(),
              siempre a otro individuo",
         );
     }
+    let designated = |id: &String| reads.donors.iter().any(|d| &d.receptor == id);
     if reads.contamination.is_some()
-        && let Some(alone) = populations.iter().find(|p| p.individuals.len() < 2)
+        && let Some(alone) = populations
+            .iter()
+            .find(|p| p.individuals.len() < 2 && !p.individuals.iter().all(designated))
     {
         return error(format!(
-            "[reads.contamination] necesita al menos dos individuos en cada población: \
-             la contaminación viene de otro individuo de la misma, y la población «{}» \
-             tiene uno",
+            "[reads.contamination] la contaminación al azar necesita al menos dos \
+             individuos en cada población con algún individuo sin donante indicado: \
+             viene de otro individuo de la misma, y la población «{}» tiene uno",
             alone.id
         ));
     }
@@ -1775,7 +1780,12 @@ fn check_donors(reads: &ReadsConfig, populations: &[Population]) -> Result<(), S
                 .iter()
                 .filter(|id| *id != donor && !reads.donors.iter().any(|d| &d.receptor == *id))
                 .count();
-            total += max * random as f64 / others as f64;
+            // Sin receptores al azar no da nada al azar. Un donante solo en
+            // su población (con donante indicado, caso límite 138) tiene
+            // `others = 0`, y `0 / 0` daría NaN, que pasa la comparación.
+            if random > 0 {
+                total += max * random as f64 / others as f64;
+            }
         }
         if total > 1.0 + DONOR_SUM_SLACK {
             return error(format!(
@@ -2375,8 +2385,9 @@ mod tests {
     /// `[reads.index_hopping]` y `[reads.contamination]` (F1-LEC-09): dominios;
     /// con tasa 0 o `max = 0` no se activa nada (ni parámetros nuevos ni,
     /// por tanto, reparto ni azar); el salto exige dos individuos o más y la
-    /// contaminación, dos o más en **cada** población (casos límite 90 y
-    /// 93), y solo cuando están activos.
+    /// contaminación al azar, dos o más en cada población con algún
+    /// individuo sin donante indicado (casos límite 90, 93 y 138), y solo
+    /// cuando están activos.
     #[test]
     fn the_exchange_sections_are_validated() {
         let parse = |extra: &str| {
@@ -2460,6 +2471,43 @@ mod tests {
         let error = with(&two, "[reads.contamination]\nmin = 0\nmax = 0.1\n").unwrap_err();
         assert!(error.contains("«Q»"), "{error}");
         assert!(with(&two, "[reads.contamination]\nmin = 0\nmax = 0\n").is_ok());
+
+        // Caso límite 138: si el único individuo de Q tiene donante indicado,
+        // no recibe nada al azar y se acepta; si lo tiene otro individuo,
+        // Q_1 sigue siendo receptor al azar y es un error. Muere con la
+        // regla anterior (dos por población siempre) y si se mira el
+        // donante indicado de cualquier individuo y no el de los de Q.
+        let random = "[reads.contamination]\nmin = 0\nmax = 0.1\n";
+        let entry = |receptor: &str, donor: &str, fraction: &str| {
+            format!(
+                "[[reads.contamination.donors]]\nreceptor = \"{receptor}\"\ndonor = \"{donor}\"\nfraction = {fraction}\n"
+            )
+        };
+        let designated = with(&two, &format!("{random}{}", entry("Q_1", "P1_1", "0.2")));
+        assert!(designated.is_ok(), "{designated:?}");
+        let error = with(&two, &format!("{random}{}", entry("P1_2", "P1_1", "0.2"))).unwrap_err();
+        assert!(error.contains("«Q»"), "{error}");
+        // Ser donante indicado de otro no quita a Q_1 de los receptores al
+        // azar: sigue siendo un error (muere si se cuenta también al donante).
+        let error = with(&two, &format!("{random}{}", entry("P1_2", "Q_1", "0.2"))).unwrap_err();
+        assert!(error.contains("«Q»"), "{error}");
+        // Q_1, solo en su población, como donante: no da nada al azar
+        // (`0 / 0` daría NaN y aceptaría cualquier suma), así que 0,6 + 0,6
+        // pasa de 1 y es un error que lo nombra.
+        let error = with(
+            &two,
+            &format!(
+                "{random}{}{}{}",
+                entry("Q_1", "P1_1", "0.2"),
+                entry("P1_2", "Q_1", "0.6"),
+                entry("P1_3", "Q_1", "0.6")
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("«Q_1»") && error.contains("como mucho 1"),
+            "{error}"
+        );
     }
 
     /// **Donantes indicados** (F1-LEC-10; caso límite 107): `min` y `max`

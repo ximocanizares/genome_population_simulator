@@ -947,6 +947,39 @@ fn a_donor_giving_more_than_one_is_a_configuration_error() {
     assert!(!target.exists());
 }
 
+/// **Caso límite 138**: con contaminación al azar, una población de un solo
+/// individuo, `C_1`, cuyo individuo tiene donante indicado (`A_1`, de otra
+/// población, con 0,5) se acepta y se simula: `C_1` recibe solo de `A_1`, y
+/// como donante no tiene a nadie en su población a quien copiar al azar, así
+/// que ningún fichero recibe parejas suyas. Muere si la configuración vuelve
+/// a exigir dos individuos en cada población (no hay salida).
+#[test]
+fn a_lone_individual_with_a_designated_donor_is_accepted_with_random_contamination() {
+    let dir = workdir("exchange_designated_lone");
+    let config = with(&format!("{CONTAMINATION}{}", donor("C_1", "A_1", "0.5"))).replace(
+        "[microsatellites]\n",
+        "[[populations]]\nid = \"C\"\nsize = 1\n\
+         frequencies = { model = \"uniform\", min = 0.05, max = 0.5 }\n[microsatellites]\n",
+    );
+    let out = run_named(&dir, "lone", &config, 2);
+    let lone = pairs(&out, "C_1");
+    let own = lone.iter().take_while(|p| p.individual() == "C_1").count();
+    assert!(own > 0 && own < lone.len(), "{own} of {}", lone.len());
+    assert!(lone[own..].iter().all(|p| p.individual() == "A_1"));
+    for (id, _) in INDIVIDUALS {
+        assert!(
+            pairs(&out, id).iter().all(|p| p.individual() != "C_1"),
+            "{id}"
+        );
+    }
+    let document = scenario_json(&out);
+    assert_eq!(document["individuals"][7]["id"], "C_1");
+    let entry = &document["individuals"][7]["contamination"];
+    assert_eq!(entry["donor"], "A_1");
+    assert_eq!(entry["fraction"], 0.5);
+    assert_eq!(entry["sent"], 0);
+}
+
 /// **Caso límite 108**: con donantes indicados, salto y contaminación al
 /// azar, 1 y 8 hilos dan los mismos bytes; y una lista vacía da los mismos
 /// bytes que no ponerla, sin la clave `donors`. (Sin la lista, las pruebas

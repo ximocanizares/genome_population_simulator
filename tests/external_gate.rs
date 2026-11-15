@@ -3043,6 +3043,94 @@ fn unnormalized_changes_of_one_copy_that_align_left_of_a_written_record_pass_the
     );
 }
 
+/// **Caso límite 105, de punta a punta con la retención imprescindible.**
+/// Desde la revisión de la versión 0.5.0 las dos reproducciones de arriba
+/// salen bien también sin retener; la búsqueda adversarial corta de
+/// `src/vcf.rs` solo encuentra un caso que la sigue necesitando, el 10800:
+/// un locus que llega y se funde con un registro pendiente. Es este,
+/// copiado tal cual: la referencia de 36 bases, 13 cambios de la forma 2
+/// (casi todos sin normalizar) y 3 de la forma 3, en cuatro individuos.
+/// Sin retención, `gps run` se detiene con «defecto interno: un registro
+/// normalizado en chr1:20 pisa uno ya escrito»; con ella, salen los siete
+/// registros que la búsqueda comprueba (normalizados, sin pisarse y que
+/// reconstruyen cada copia), y pasan la puerta externa. Muere si `run.rs`
+/// no retiene o no calcula la retención con `supplied::held_positions`.
+/// Delante va una secuencia `chr0` sin cambios, para que la retención tenga
+/// que ir por secuencia: muere también si se toma la de la primera.
+#[test]
+fn the_case_that_still_needs_the_hold_is_written_and_passes_the_gate() {
+    check_versions();
+    let dir = workdir("gate_hold_case_10800");
+    fs::write(
+        dir.join("ref.fa"),
+        ">chr0\nACGTTGCAACGTAGCTAGCTAGGATCCATGCA\n>chr1\nCTCTCTGTATAAGGGTGTCACACAACACACGCGCGC\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("gt.vcf"),
+        "##fileformat=VCFv4.2\n##contig=<ID=chr0,length=32>\n##contig=<ID=chr1,length=36>\n\
+         ##FORMAT=<ID=GT,Number=1,Type=String,Description=\"g\">\n\
+         #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS0\tS1\tS2\tS3\n\
+         chr1\t3\t.\tCT\tC\t.\t.\t.\tGT\t0|1\t0|0\t0|0\t0|0\n\
+         chr1\t4\t.\tTCTG\tT\t.\t.\t.\tGT\t0|0\t0|0\t0|1\t0|0\n\
+         chr1\t14\t.\tGG\tG\t.\t.\t.\tGT\t0|1\t0|0\t0|0\t0|0\n\
+         chr1\t17\t.\tGTC\tTTC\t.\t.\t.\tGT\t0|0\t0|0\t1|0\t0|0\n\
+         chr1\t17\t.\tG\tT\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t1|0\n\
+         chr1\t18\t.\tT\tTGG\t.\t.\t.\tGT\t0|0\t0|0\t1|0\t0|0\n\
+         chr1\t19\t.\tC\tT\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t1|0\n\
+         chr1\t22\t.\tACA\tA\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t1|0\n\
+         chr1\t24\t.\tA\tC\t.\t.\t.\tGT\t0|1\t0|0\t0|0\t0|0\n\
+         chr1\t25\t.\tA\tAA\t.\t.\t.\tGT\t0|1\t0|0\t0|0\t0|0\n\
+         chr1\t30\t.\tC\tCT\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t1|0\n\
+         chr1\t31\t.\tG\tC\t.\t.\t.\tGT\t0|0\t0|0\t1|0\t0|0\n\
+         chr1\t34\t.\tCGC\tC\t.\t.\t.\tGT\t0|0\t0|0\t0|0\t1|0\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("changes.tsv"),
+        "individual\tcopy\tcontig\tposition\tref\talt\n\
+         S1\t1\tchr1\t3\tC\tT\n\
+         S1\t1\tchr1\t20\tA\tC\n\
+         S3\t2\tchr1\t35\tG\tGA\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            genotypes = "gt.vcf"
+            changes = "changes.tsv"
+            [[populations]]
+            id = "P"
+            individual_ids = ["S0", "S1", "S2", "S3"]
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let GateCounts { records, .. } = gate(&out, 2);
+    assert_eq!(records, 7);
+    assert_eq!(
+        vcf_records(&read_gz(&out.join("truth.vcf.gz"))),
+        [
+            "chr1\t3\t.\tCTCTG\tCCTG,CT,TTCTG\t.\tPASS\t.\tGT\t0|1\t3|0\t0|2\t0|0",
+            "chr1\t12\t.\tAG\tA\t.\tPASS\t.\tGT\t0|1\t0|0\t0|0\t0|0",
+            "chr1\t17\t.\tGTC\tTTGGC,TTT\t.\tPASS\t.\tGT\t0|0\t0|0\t1|0\t2|0",
+            "chr1\t20\t.\tACA\tA,ACAC,CCA\t.\tPASS\t.\tGT\t0|2\t3|0\t0|0\t1|0",
+            "chr1\t30\t.\tC\tCT\t.\tPASS\t.\tGT\t0|0\t0|0\t0|0\t1|0",
+            "chr1\t31\t.\tG\tC\t.\tPASS\t.\tGT\t0|0\t0|0\t1|0\t0|0",
+            "chr1\t33\t.\tGCG\tG,GCGA\t.\tPASS\t.\tGT\t0|0\t0|0\t0|0\t1|2",
+        ]
+    );
+}
+
 /// Escribe en `dir` la referencia `bases` (una secuencia, `chr1`), el
 /// fichero de entrada `input` con nombre `file` y una configuración con
 /// microsatélites que desliza (`mean_steps = 1`), haplotipos y la clave

@@ -348,7 +348,8 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     /// **Retiene la escritura con lo suministrado por copia** (F1-SNV-07,
     /// decidido por el responsable el 14/11/2026; casos límite 105 y 115).
     /// `held[seq]` es la posición (base 0) del último cambio de las formas 2
-    /// y 3 en la secuencia `seq`, si tiene alguno. Dos cambios sin normalizar
+    /// y 3 en la secuencia `seq`, si tiene alguno
+    /// ([`crate::supplied::held_positions`]). Dos cambios sin normalizar
     /// de una copia en loci distintos pueden alinearse juntos más a la
     /// izquierda que cada uno (`2 A>C` y `3 CC>C` sobre `GACC` son `1 GA>G`);
     /// con la forma 3, normalizada, pasa lo mismo cuando los cambios de una
@@ -2159,7 +2160,7 @@ pub(crate) mod tests {
     }
 
     fn search_case(case: u64, stats: &mut SearchStats) {
-        use crate::supplied::{FixedAllele, Origin, build_fixed};
+        use crate::supplied::{FixedAllele, Origin, build_fixed, held_positions};
         stats.cases += 1;
         let seed = RootSeed::from_bytes([105; 32]);
         let mut rng = seed.stream("writer-search", &[&case.to_string()]);
@@ -2215,9 +2216,8 @@ pub(crate) mod tests {
             return;
         };
         stats.accepted += 1;
-        // Lo que retiene el escritor: la posición del último cambio
-        // suministrado (formas 2 y 3), como en `run.rs`.
-        let held: Vec<Option<usize>> = vec![alleles.iter().map(|allele| allele.site.pos).max()];
+        // Lo que retiene el escritor, con el mismo cálculo que el programa.
+        let held = held_positions(&alleles, reference.sequences.len());
         let locus_of = |pos: usize| {
             matrix
                 .loci
@@ -2530,7 +2530,7 @@ pub(crate) mod tests {
     fn search_repeat_case(case: u64, stats: &mut RepeatSearchStats) {
         use crate::matrix::Draw;
         use crate::microsatellite::Microsatellite;
-        use crate::supplied::{FixedAllele, Origin, build_fixed};
+        use crate::supplied::{FixedAllele, Origin, build_fixed, held_positions};
         stats.cases += 1;
         let seed = RootSeed::from_bytes([114; 32]);
         let mut rng = seed.stream("writer-repeat-search", &[&case.to_string()]);
@@ -2642,7 +2642,7 @@ pub(crate) mod tests {
         if columns.iter().flatten().any(|allele| *allele > 0) {
             stats.with_repeats += 1;
         }
-        let held: Vec<Option<usize>> = vec![alleles.iter().map(|allele| allele.site.pos).max()];
+        let held = held_positions(&alleles, reference.sequences.len());
         // El orden de `run.rs`: por inicio de registro, el locus antes que el
         // microsatélite.
         let mut items: Vec<((usize, u8), usize)> = matrix

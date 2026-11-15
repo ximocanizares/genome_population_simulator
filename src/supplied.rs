@@ -652,6 +652,22 @@ fn is_ambiguous(site: &Site) -> bool {
     (start, end) != (site.pos + prefix, site.end() - suffix)
 }
 
+/// **Hasta dónde se retiene la escritura de la verdad** (F1-SNV-07; casos
+/// límite 105 y 115): por secuencia (`sequences` en total), la posición
+/// (base 0) del último de los cambios suministrados por copia `alleles`
+/// (formas 2 y 3), si tiene alguno. Es lo que recibe
+/// [`crate::vcf::TruthWriter::hold_unnormalized`]; lo usan el programa y las
+/// búsquedas adversariales del escritor.
+#[must_use]
+pub fn held_positions(alleles: &[FixedAllele], sequences: usize) -> Vec<Option<usize>> {
+    let mut held: Vec<Option<usize>> = vec![None; sequences];
+    for allele in alleles {
+        let last = &mut held[allele.site.seq];
+        *last = Some(last.map_or(allele.site.pos, |pos| pos.max(allele.site.pos)));
+    }
+    held
+}
+
 /// **Reúne lo fijado** (formas 2 y 3) en loci con el alelo de cada copia;
 /// ver la cabecera del módulo. `sources` nombra los ficheros de los
 /// orígenes, para los mensajes.

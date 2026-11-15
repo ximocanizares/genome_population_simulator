@@ -536,15 +536,26 @@ mod tests {
     /// líneas vacías y el retorno de carro se saltan, y cada tramo va a su
     /// individuo. Muere si el fin pierde o gana una base o si el inicio no
     /// baja una.
+    ///
+    /// La lectura por líneas quita el retorno de carro de `\r\n`, pero no el
+    /// de una última línea que acaba en `\r` sin `\n`: ese lo quita el
+    /// lector, en la cabecera y en los datos. Muere si se quita cualquiera
+    /// de los dos recortes.
     #[test]
     fn a_listed_run_goes_from_base_one_closed_to_base_zero_half_open() {
         let text = "individual\tsequence\tstart\tend\r\n\
                     b\ts1\t1\t20\r\n\
                     \n\
                     a\ts0\t5\t5\n\
-                    a\ts0\t31\t40\n";
+                    a\ts0\t31\t40\r";
         let listed = parse_list(text, &reference(&[40, 20]), &ids()).unwrap();
         assert_eq!(listed, [vec![(0, 4, 5), (0, 30, 40)], vec![(1, 0, 20)]]);
+        let header_only = parse_list(
+            "individual\tsequence\tstart\tend\r",
+            &reference(&[40, 20]),
+            &ids(),
+        );
+        assert_eq!(header_only, Ok(vec![Vec::new(), Vec::new()]));
         let runs = Runs::default().with_listed(listed[0].clone());
         assert_eq!(runs.listed, 2);
         assert!(runs.covers(0, 4, 5) && runs.covers(0, 39, 40));

@@ -152,8 +152,9 @@ impl Exchange {
             let designated = |other: usize| self.designated.get(other).copied().flatten();
             // Con `k` otros individuos en la población, cada receptor al azar
             // recibe la pareja con probabilidad `c / k`, de su propia `c`;
-            // con contaminación al azar la población tiene al menos dos
-            // individuos (lo exige la configuración), así que `k ≥ 1`. Un
+            // si hay alguno, la población tiene al menos dos individuos (lo
+            // exige la configuración), así que `k ≥ 1`; en una población de
+            // uno no hay receptores al azar y no se divide (caso límite 138). Un
             // receptor con donante indicado no está entre ellos, pero sigue
             // contando en `k`; recibe de su donante con su `c`, sin dividir
             // (F1-LEC-10). En orden de columna.

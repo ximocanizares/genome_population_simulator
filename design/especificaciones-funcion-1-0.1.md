@@ -995,6 +995,13 @@
   con el mismo código y la versión devuelta a 0.5.0 la prueba pasa, y con
   0.5.1 todas las demás huellas quedan igual. Rehacerla queda para quien
   cierra la entrega.
+  **Versión 0.5.2** (15/11/2026, decidido por el responsable): la tanda de
+  deuda menor de las entregas 9 y 11. Con contaminación al azar se acepta
+  una población de un individuo si este tiene donante indicado (F1-LEC-10,
+  caso límite 138); lo que ya se aceptaba sale con los mismos bytes salvo
+  la versión. Ninguna huella de las pruebas de identidad cambia: «0.5.2»
+  mide lo mismo que «0.5.1», así que el índice `truth.vcf.gz.tbi` no se
+  mueve.
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 - **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
@@ -1524,7 +1531,8 @@
     un flujo propio por individuo. `rate = 0` y `max = 0` equivalen a no
     poner la sección: ni claves nuevas en `scenario.json`, ni azar gastado
     (bytes idénticos). El salto exige dos individuos o más en el escenario
-    y la contaminación, dos o más en **cada** población; si no, error de
+    y la contaminación, dos o más en **cada** población (con la salvedad
+    de los donantes indicados de F1-LEC-10); si no, error de
     configuración, solo con la sección activa. *Alternativa:* una
     distribución con nombre, como `individual_inbreeding = { model =
     "uniform", min, max }`; o permitir poblaciones de un individuo, que
@@ -1643,8 +1651,13 @@
     ya sorteadas, que acepta más configuraciones pero da un error que
     depende de la semilla.
   - **Requisitos de población:** la contaminación al azar sigue exigiendo
-    dos individuos o más en cada población (F1-LEC-09), también con la
-    lista; la lista sola no exige nada más que lo anterior.
+    dos individuos o más en cada población con algún receptor al azar (un
+    individuo sin donante indicado), también con la lista; una población
+    de un individuo con donante indicado se acepta, porque no recibe nada
+    al azar ni tiene a quién darlo (caso límite 138). La lista sola no
+    exige nada más que lo anterior. *Decidido por el responsable el
+    15/11/2026* (deuda menor de la entrega 11): antes se exigían dos en
+    cada población también en ese caso, más estricto de lo necesario.
   - **Azar:** el donante decide la suerte de cada pareja con su flujo de
     contaminación como hasta ahora (un Bernoulli con su propia fracción y,
     si tiene algún receptor posible, un uniforme). **Sin la lista, ningún
