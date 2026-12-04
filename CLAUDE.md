@@ -25,23 +25,26 @@ Antes de crear un subagente:
 
 | Tipo de trabajo | Modelo | Esfuerzo |
 |---|---|---|
-| Estado, inventario, búsquedas acotadas, ejecución de comandos, formato, documentación mecánica | Haiku 4.5 | bajo o medio |
-| Exploración concreta del código | Haiku 4.5, o Sonnet 5 si hay que razonar sobre lo hallado | medio |
-| Planificación, documentación técnica | Sonnet 5 | medio |
-| **Toda implementación**, también la ordinaria, sus correcciones y sus pruebas (decidido por el responsable el 10/11/2026, tras dos graves en un lote implementado con Sonnet) | Opus 5 | alto |
-| Implementación compleja entre módulos, corrección de un defecto grave | Opus 5 | alto |
-| Arquitectura material, decisiones biológicas o estadísticas difíciles, **revisión adversarial**, revisión independiente de cierre | Opus 5 | alto |
-| Solo cuando Opus 5 en alto se ha quedado corto **de forma demostrada** | Fable 5.1 | alto |
+| Estado, inventario, búsquedas acotadas, ejecución de comandos, formato, documentación mecánica | Haiku 5.5 | bajo o medio |
+| Exploración concreta del código | Haiku 5.5, o Sonnet 5.5 si hay que razonar sobre lo hallado | medio |
+| Planificación, documentación técnica | Sonnet 5.5 | medio |
+| **Toda implementación**, también la ordinaria, sus correcciones y sus pruebas (decidido por el responsable el 10/11/2026, tras dos graves en un lote implementado con Sonnet) | Opus 5.5 | alto |
+| Implementación compleja entre módulos, corrección de un defecto grave | Opus 5.5 | alto |
+| Arquitectura material, decisiones biológicas o estadísticas difíciles | Opus 5.5 | alto |
+| **Revisión adversarial** y revisión independiente de cierre (decidido por el responsable el 04/12/2026) | Fable 5.2 | alto |
+| Solo cuando Opus 5.5 en alto se ha quedado corto **de forma demostrada** | Fable 5.2 | alto |
 
-**Sobre Fable 5.1.** Es el modelo más capaz ampliamente disponible, para el
-razonamiento más exigente y el trabajo agéntico de horizonte largo. **Cuesta el
-doble que Opus 5** —10 $/50 $ por millón de tokens frente a 5 $/25 $—, así que
-no es una mejora gratuita: se justifica por un fracaso concreto de Opus, no por
-precaución. Particularidades: el pensamiento está siempre activo y la
-profundidad se controla con el esfuerzo; el uso forzado de herramientas
-(`tool_choice` `any`/`tool`) devuelve error. **Excepción decidida por el
-responsable el 13/11/2026:** los revisores de la revisión de cierre de la
-función 1 (entrega 8) son Fable en esfuerzo alto.
+**Sobre Fable 5.2.** Es el modelo más capaz, para el razonamiento más
+exigente y el trabajo agéntico de horizonte largo. **Cuesta bastante más que
+Opus 5.5**, así que se reserva para la revisión adversarial y la de cierre
+(responsable, 04/12/2026). En implementación solo se usa tras un fracaso
+concreto de Opus, no por precaución. **Excepción decidida por el responsable
+el 13/11/2026** (entonces con Fable 5.1): los revisores de la revisión de
+cierre de la función 1 (entrega 8) fueron Fable en esfuerzo alto.
+
+Modelos actualizados a la familia 5.5 y a Fable 5.2 por el responsable el
+04/12/2026; ese mismo día la revisión adversarial y la de cierre pasaron
+de Opus a Fable.
 
 `xhigh`, `max` o equivalentes solo si el usuario lo pide o si una evaluación
 reproducible demuestra que hacen falta. No se eleva por precaución genérica.
@@ -93,7 +96,7 @@ Todo encargo a un subagente debe llevar:
 
 ## 4. Ciclo de trabajo por hito
 
-1. **Implementador** (Opus 5, esfuerzo alto).
+1. **Implementador** (Opus 5.5, esfuerzo alto).
 2. **Revisor adversarial** independiente, que no modifica el repositorio y
    **reproduce cada hallazgo ejecutando**. Si no puede reproducir algo, lo
    declara como sospecha; si no puede ejecutar una puerta, lo dice en vez de
