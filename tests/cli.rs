@@ -1203,6 +1203,139 @@ fn a_read_volume_over_the_threshold_warns_and_runs_anyway() {
     assert!(no_reads.is_empty(), "{no_reads}");
 }
 
+/// **Caso límite 139, el aviso del inserto, de punta a punta** (F1-LEC-01;
+/// peticiones 4 y 5 del estudio de evaluación, PE-4 (a) del 04/12/2026).
+/// Seis escenarios sin errores, cada uno con la verdad independiente de los
+/// insertos que dan los nombres de lectura (`|inicio_R1 − inicio_R2| + 150`):
+///
+/// - el de la petición 4 (`insert_mean = 570`, `insert_sd = 100`, 100 kb):
+///   avisa, una vez, con la media esperada y la pedida;
+/// - el de la petición 5 (40 secuencias de 500 pb y el inserto por omisión):
+///   no avisa (la esperada, 347,35, queda a un 0,76 %), aunque la media de
+///   los nombres sí se aleja de 350 (más de diez errores típicos): es el
+///   acortamiento que describe la guía, por debajo del umbral;
+/// - 40 secuencias de 450 pb con el inserto por omisión: la esperada baja a
+///   346,0 (un 1,1 %) y avisa. Es el caso que exige que el aviso pese cada
+///   secuencia con su propia longitud: con las longitudes sumadas en una
+///   sola secuencia de 18 000 pb saldría 349,98 y no avisaría (hallazgo M-1
+///   de la revisión de la entrega 12);
+/// - 350 en 100 kb, lejos de los bordes: no avisa;
+/// - 430 ± 20 en 100 kb, dentro de los límites pero recortada (un 1,3 %):
+///   avisa; 420 ± 20 (un 0,6 %): no.
+///
+/// En los seis, la media esperada (la que escribe el aviso cuando lo hay, y
+/// si no la de `reads::expected_insert_mean`) coincide con la de los nombres
+/// a menos de cuatro errores típicos. Mueren: comparar la pedida con los
+/// límites (no avisaría en 430), el umbral más alto que el 1,3 % o más bajo
+/// que el 0,76 %, y una media esperada sin el peso de las posiciones (el
+/// caso corto la daría en 350, a más de diez errores típicos de los
+/// nombres) o calculada sobre la suma de las longitudes (no avisaría con
+/// 450 pb).
+#[test]
+fn the_insert_warning_follows_the_expected_mean_of_the_read_names() {
+    use genome_population_simulator::reads::{InsertModel, expected_insert_mean};
+    let shorts = |length: usize| {
+        let sequences: Vec<String> = (0..40)
+            .map(|i| format!("{{ id = \"s{i}\", length = {length} }}"))
+            .collect();
+        format!("[{}]", sequences.join(", "))
+    };
+    let short = shorts(500);
+    let shorter = shorts(450);
+    let long = "[{ id = \"chr1\", length = 100000 }]".to_owned();
+    let cases = [
+        ("cli_insert_570", &long, 2, 10, 570.0, 100.0, true),
+        ("cli_insert_short", &short, 10, 30, 350.0, 20.0, false),
+        ("cli_insert_shorter", &shorter, 10, 30, 350.0, 20.0, true),
+        ("cli_insert_350", &long, 10, 6, 350.0, 20.0, false),
+        ("cli_insert_430", &long, 2, 10, 430.0, 20.0, true),
+        ("cli_insert_420", &long, 2, 10, 420.0, 20.0, false),
+    ];
+    for (name, sequences, size, coverage, mean, sd, warns) in cases {
+        let dir = workdir(name);
+        let config = dir.join("config.toml");
+        fs::write(
+            &config,
+            format!(
+                "seed = \"{SEED}\"\nploidy = 2\n[reference]\nsequences = {sequences}\n\
+                 [[populations]]\nid = \"P1\"\nsize = {size}\n[reads]\ncoverage = {coverage}\n\
+                 errors = false\ninsert_mean = {mean:?}\ninsert_sd = {sd:?}\n"
+            ),
+        )
+        .unwrap();
+        let out = dir.join("out");
+        let result = gps(&[
+            "run",
+            config.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--threads",
+            "4",
+        ]);
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{name}: {stderr}");
+        let mut inserts = Vec::new();
+        for entry in fs::read_dir(out.join("reads")).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.to_str().unwrap().ends_with("_R1.fastq.gz") {
+                continue;
+            }
+            for header in read_gz(&path).lines().step_by(4) {
+                let fields: Vec<&str> = header[1..].split(':').collect();
+                let first: f64 = fields[3].parse().unwrap();
+                let second: f64 = fields[5].parse().unwrap();
+                inserts.push((first - second).abs() + 150.0);
+            }
+        }
+        let n = inserts.len() as f64;
+        let realized = inserts.iter().sum::<f64>() / n;
+        let variance = inserts.iter().map(|i| (i - realized).powi(2)).sum::<f64>() / (n - 1.0);
+        let error = (variance / n).sqrt();
+        let lengths: Vec<usize> = match name {
+            "cli_insert_short" => vec![500; 40],
+            "cli_insert_shorter" => vec![450; 40],
+            _ => vec![100_000],
+        };
+        let insert = InsertModel {
+            mean,
+            sd,
+            min: 250,
+            max: 450,
+        };
+        let expected = expected_insert_mean(insert, &lengths).unwrap();
+        if warns {
+            assert_eq!(stderr.lines().count(), 1, "{name}: {stderr}");
+            let prefix = "gps: aviso: la media esperada del inserto es ";
+            let written: f64 = stderr
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.split(' ').next())
+                .unwrap_or_else(|| panic!("{name}: {stderr}"))
+                .parse()
+                .unwrap();
+            assert!((written - expected).abs() <= 0.05, "{name}: {stderr}");
+            assert!(
+                stderr.contains(&format!(
+                    "pb (calculada sobre las secuencias de la referencia, no sobre cada \
+                     copia) y la pedida, {mean} (insert_mean)"
+                )),
+                "{name}: {stderr}"
+            );
+        } else {
+            assert!(stderr.is_empty(), "{name}: {stderr}");
+        }
+        assert!(
+            (realized - expected).abs() < 4.0 * error,
+            "{name}: realized {realized} ± {error}, expected {expected}"
+        );
+        if name == "cli_insert_short" {
+            assert!(
+                (mean - realized) > 10.0 * error,
+                "{name}: realized {realized} ± {error}"
+            );
+        }
+    }
+}
+
 /// **Caso límite 103, la cota por plantilla** (hallazgo medio de la revisión
 /// de la entrega 9). Una secuencia de identificador largo y pocas bases
 /// (100 caracteres, 600 bases) junto a otra de identificador corto y muchas

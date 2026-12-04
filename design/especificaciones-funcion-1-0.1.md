@@ -420,6 +420,17 @@
   se añaden o quitan en su **tirada pura más larga** (la de la izquierda si
   empatan), y `RUC` es la longitud del alelo entre la del motivo, decimal si
   no es entera (decidido el 9/11/2026). *Origen:* REQ-IND-66/67; DTC-094, DTC-095.
+  **Cómo se cuentan las unidades de una tirada** (*precisión del
+  04/12/2026*, petición 8 del estudio de evaluación; documenta lo que el
+  código hace, no decide nada nuevo): **en cualquier rotación del motivo**.
+  Una tirada empieza donde empieza una rotación del motivo y sigue mientras
+  cada base repite la de un periodo antes; sus unidades son las completas
+  que caben en ella. En un tracto de `AC`, `CACACACA` son 4 unidades; en
+  `(AC)×20 GC (AC)×20 AT (AC)×5` la tirada más larga es la central,
+  `C(AC)×20A`, de 21 (contadas solo en fase serían 20, 20 y 5, y ganaría la
+  de la izquierda). Ganar una unidad repite la que empieza la tirada. La
+  misma regla vale para el tartamudeo (F1-LEC-05): los dos usan
+  `stutter::longest_run`. Caso límite 140.
 - **F1-SSR-04 (E2).** El azar de cada locus depende de su identidad, no de su
   orden: añadir un locus no cambia los demás. *Origen:* DTC-096.
 - **F1-SSR-05 (E2).** Un SNV de la matriz que toca un tracto y cabe en él se
@@ -1002,6 +1013,11 @@
   la versión. Ninguna huella de las pruebas de identidad cambia: «0.5.2»
   mide lo mismo que «0.5.1», así que el índice `truth.vcf.gz.tbi` no se
   mueve.
+  **Versión 0.5.3** (04/12/2026, entrega 12 del planteamiento de las
+  peticiones del estudio de evaluación): con la regla de E8-9, porque
+  cambia lo que `gps run` escribe en `stderr` (el aviso del inserto,
+  F1-LEC-01). Ningún fichero de salida cambia salvo la versión (en
+  `scenario.json` y en la cabecera de la verdad).
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 - **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
@@ -1242,6 +1258,36 @@
   umbral; en el lote sale por el `stderr` del lote con el id del escenario.
   Sin lecturas (sin `[reads]` o con `--no-reads`) no hay aviso. Caso límite
   104.
+  **Aviso del inserto** (*decidido por el responsable el 04/12/2026*, PE-4
+  (a) del planteamiento de las peticiones del estudio de evaluación, con un
+  umbral del 1 %; peticiones 4 y 5). La longitud del inserto es un normal de
+  media `insert_mean` y desviación `insert_sd` redondeado a enteros y
+  truncado a `[insert_min, insert_max]`, y el muestreador pesa cada longitud
+  además por las posiciones donde cabe el fragmento en cada haplotipo
+  (`S − L + 1` en uno de `S` bases). Así, la media que sale puede alejarse
+  de la pedida: una media fuera de los límites o cerca de un borde se
+  recorta (570 ± 100 con los límites por omisión da unos 403), y en secuencias de
+  pocos cientos de bases sale más corta (unas `σ² / (S − μ)` bases: 347,35
+  con 500 pb y el inserto por omisión). Por eso, si la **media esperada**
+  —la de ese peso calculado sobre las secuencias de la referencia, una vez
+  por escenario— se aleja de `insert_mean` más de un 1 % de `insert_mean`,
+  `gps run` escribe un aviso en `stderr` con las dos cifras y simula igual.
+  Compara la media esperada, no la pedida con los límites: una media dentro
+  de los límites pero recortada por el borde también avisa. Como los avisos
+  de tamaño: no cambia ningún byte de la salida ni de `scenario.json`; no
+  hay clave para cambiar el umbral; en el lote sale por el `stderr` del lote
+  con el id del escenario. Sin lecturas (sin `[reads]` o con `--no-reads`)
+  no hay aviso; con `[reads]` se calcula igual aunque la cobertura sea 0.
+  Tampoco lo hay si ninguna longitud con peso representable cabe en ninguna
+  secuencia: entonces no sale ninguna pareja y solo lo dice
+  `counts.zero_coverage_sequences` (deuda anotada en `TO_DO.md`). Se
+  calcula sobre la referencia, no sobre cada copia, y el aviso lo dice: los
+  *indels* y los estructurales de una copia no lo mueven, y con
+  estructurales en secuencias de pocos cientos de bases lo que sale puede
+  alejarse de la cifra del aviso. *Alternativas descartadas:* un error (impediría
+  un inserto recortado a propósito, que es una configuración válida) y
+  publicar la media realizada en `scenario.json` (el inserto de cada pareja
+  ya está en su nombre). Caso límite 139.
 - **F1-LEC-02 (E1).** Errores de secuenciación y calidades con la curva del
   perfil anterior; se pueden desactivar. Una N de la plantilla sale como `N` con
   calidad 0. *Origen:* REQ-DAT-72/73.
@@ -1417,6 +1463,10 @@
 - **F1-LEC-05 (E2).** **Tartamudeo sin PCR**: por molécula y tracto, con tasa
   por longitud de motivo y por la tirada ininterrumpida más larga y pasos de
   −3, −2, −1 y +1 unidades; las dos lecturas de una pareja ven lo mismo.
+  *Precisión del 04/12/2026* (petición 8 del estudio de evaluación;
+  documenta lo que el código hace): las unidades de la tirada se cuentan en
+  cualquier rotación del motivo, como en el deslizamiento (F1-SSR-03), y el
+  paso se aplica al principio de esa tirada.
   *Origen:* REQ-DAT-75 a 79; DTC-090, DTC-093; `design/archivo/calibracion-tartamudeo-0.1.md`.
   **Desde E10** (*decidido por el responsable el 14/11/2026*, PP-11 (b)):
   lo que tartamudea cada pareja, tracto a tracto, se puede publicar en

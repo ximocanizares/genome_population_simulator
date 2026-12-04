@@ -867,3 +867,29 @@ Además, sin caso límite propio:
   86c52c84af76 → d1eb8f4f9abb), la cota en 253 (`src/reads.rs`
   ccf77f060a47 → c2e224e0f64a → ccf77f060a47) y la cota calculada con uno
   menos (→ 97bc9ba8f85f).
+
+## Peticiones del estudio de evaluación (entrega 12)
+
+Casos deducidos de las peticiones del estudio que evalúa llamadores con
+poblaciones de `gps` (`design/planteamiento-peticiones-evaluacion-0.1.md`,
+entrega 12, 4 de diciembre de 2026). Ninguno cambia la salida: fijan un
+aviso nuevo y dos promesas de la guía.
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 139 | **El aviso del inserto compara la media esperada, no la pedida con los límites.** Con `insert_mean = 570`, `insert_sd = 100` y los límites por omisión, la media esperada (402,7) se aleja más de un 1 % y `gps run` avisa con las dos cifras; con 430 ± 20, dentro de los límites pero recortada por el borde (unos 424, un 1,3 %), también; con 420 ± 20 (un 0,6 %), no; con 40 secuencias de 500 pb y el inserto por omisión, la esperada es 347,35 (un 0,76 %) y no avisa, aunque la media de los nombres de lectura sí se aleja de 350; con 40 de 450 pb, 346,0 (un 1,1 %), y avisa: cada secuencia pesa con su longitud. El umbral es un 1 % de la media pedida, no de otra cifra. Sin lecturas, o si ninguna longitud con peso representable cabe, no hay aviso; con cobertura 0, sí | E12 | Peticiones 4 y 5; PE-4 (a); F1-LEC-01 |
+| 140 | **El deslizamiento cuenta las unidades de una tirada en cualquier rotación del motivo.** En `(AC)×20 GC (AC)×20 AT (AC)×5` los alelos ganan o pierden `CA` al principio de la tirada central, `C(AC)×20A` (21 unidades), no de la primera (20 contadas en fase) | E12 | Petición 8; F1-SSR-03 |
+| 141 | **La suma de SNP.** Sin variantes suministradas y sin sitios descartados por frecuencia 0 en todas las poblaciones (`counts.sites_dropped_all_zero = 0`), `counts.snps + counts.microsatellites.absorbed_sites` es lo pedido con `snps`, también con un tracto retirado (sus SNP siguen en `snps`). Un SNP suministrado que cae en un tracto entra en `absorbed_sites` | E12 | Petición 12; PE-12 (a) |
+
+## Dónde está la prueba de cada caso de la entrega 12
+
+Cada mutación se hizo sobre el árbol de trabajo, con la copia de seguridad
+fuera de git (en el directorio temporal del estudio de evaluación,
+`tmp/gps-e12/mut/`) y restaurada desde ella, con la huella SHA-256 (12
+primeros caracteres) del fichero antes, mutado y restaurado.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 139 | `run::tests::the_insert_warning_compares_the_expected_mean_not_the_limits`, `reads::tests::the_expected_insert_mean_weighs_each_length_like_the_sampler_table` y, de punta a punta con la verdad independiente de los insertos de los nombres de lectura, `tests/cli.rs::the_insert_warning_follows_the_expected_mean_of_the_read_names` (cinco escenarios: avisa con 570 y con 430, no con 420, con el inserto por omisión en 100 kb ni con 40 secuencias de 500 pb) | Mueren: comparar la pedida con los límites (la unitaria y la de punta a punta, que no avisa en 430; `src/run.rs` d22cdab0c20d → dff6b43fe67b → d22cdab0c20d), la media esperada sin el peso de las posiciones (las tres; la de punta a punta, porque la esperada del caso corto sale 350,0 frente a 347,4 ± 0,14 de los nombres; `src/reads.rs` a39bc92ca020 → 289c8fd1a63a → a39bc92ca020), las posiciones con una de menos (→ 7a4a4d819daa) y una de más (→ 191f34d85f5d) en la de la tabla, y el umbral del 2 % (la de punta a punta no avisa en 430; `src/run.rs` → 8bda4181d6ca) y del 0,5 % (avisa en el caso corto; → 759df9d121ea). *Tras la revisión de la entrega 12* (el fichero ya era otro, cbb5b8bb2af2): la de punta a punta gana un caso de 40 secuencias de 450 pb que avisa (346,0), y muere el aviso calculado con la suma de las longitudes como una sola secuencia, que antes sobrevivía a la batería entera (hallazgo M-1; `src/run.rs` cbb5b8bb2af2 → f4ebf9c06a99 → cbb5b8bb2af2); la unitaria gana dos casos con otros límites, y muere el umbral sobre el centro de los límites en vez de sobre la media pedida (→ 8a43bc1da7bf) |
+| 140 | `tests/microsatellites.rs::slippage_counts_the_units_of_a_run_in_any_rotation_of_the_motif` (exige `RUS=AC`, alelos de los dos signos y cada `ALT` igual al tracto con `CA` añadidas o quitadas tras la `G`) | Muere: `stutter::longest_run` contando solo en fase (`src/stutter.rs` 773aa211167b → 4a4e6d81d6f1 → 773aa211167b; el alelo de +3 sale de la primera tirada) |
+| 141 | `tests/microsatellites.rs::generated_snps_plus_absorbed_sites_are_exactly_the_requested_snps` (cinco semillas del caso del informe; exige que alguna retire un tracto y que todas absorban) y `tests/microsatellites.rs::a_supplied_snp_absorbed_by_a_tract_counts_in_absorbed_sites` | Mueren: contar cada sitio absorbido dos veces (las dos; `src/microsatellite.rs` 85f72fbf74ea → 2bedd738d559 → 85f72fbf74ea), contar un sitio absorbido de más por tracto retirado (la primera, por la semilla 2, la única que retira; → c91f36b3b256) y dejar lo absorbido en la matriz (las dos, pero **por un pánico** del escritor de la verdad, no por la suma: `src/vcf.rs`, «slice index starts at … but ends at …»; → 526bff52fe2b) |

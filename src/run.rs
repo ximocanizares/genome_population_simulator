@@ -56,8 +56,8 @@ use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
 use crate::private::{self, PrivateReport};
 use crate::reads::{
-    ChimeraStats, MAX_READ_NAME, MateFiles, PairSampler, ReadStats, STUTTER_TABLE_HEADER,
-    StutterTable, Template, pair_count,
+    ChimeraStats, InsertModel, MAX_READ_NAME, MateFiles, PairSampler, ReadStats,
+    STUTTER_TABLE_HEADER, StutterTable, Template, expected_insert_mean, pair_count,
 };
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
@@ -577,6 +577,46 @@ fn size_warnings(reference_length: u64, individuals: usize) -> Vec<String> {
     warnings
 }
 
+/// Umbral del aviso del inserto: la media esperada se aleja de `insert_mean`
+/// más de esta fracción de `insert_mean` (PE-4 (a) del planteamiento de las
+/// peticiones del estudio de evaluación, decidido por el responsable el
+/// 04/12/2026; F1-LEC-01).
+const WARN_INSERT_DEVIATION: f64 = 0.01;
+
+/// El aviso del inserto, si la **media esperada** (la de la tabla del
+/// muestreador sobre las secuencias de la referencia,
+/// [`expected_insert_mean`]) se aleja de la pedida más de `threshold` veces
+/// la pedida. Compara con la media esperada, no con los límites: avisa de
+/// una media pedida fuera de `[insert_min, insert_max]` o tan cerca de un
+/// borde que el recorte la mueve, y del acortamiento en secuencias de pocos
+/// cientos de bases. Sin lecturas (`insert` es `None`: sin `[reads]` o con
+/// `--no-reads`), o si ninguna longitud con peso representable cabe en
+/// ninguna secuencia, ninguno; con `[reads]` se calcula igual aunque la
+/// cobertura sea 0. Se calcula sobre la referencia, no sobre cada copia, y
+/// el mensaje lo dice. No cambia ningún byte de la salida.
+fn insert_warning(
+    insert: Option<InsertModel>,
+    sequence_lengths: &[usize],
+    threshold: f64,
+) -> Option<String> {
+    let insert = insert?;
+    let expected = expected_insert_mean(insert, sequence_lengths)?;
+    ((expected - insert.mean).abs() > threshold * insert.mean.abs()).then(|| {
+        format!(
+            "la media esperada del inserto es {expected:.1} pb (calculada sobre las \
+             secuencias de la referencia, no sobre cada copia) y la pedida, {} \
+             (insert_mean): se aleja de ella más de un {} %, porque el inserto es un normal \
+             redondeado y truncado a [{}, {}] (insert_min, insert_max) y cada longitud pesa \
+             además por las posiciones donde cabe en las secuencias de la referencia; se \
+             simula igual",
+            insert.mean,
+            threshold * 100.0,
+            insert.min,
+            insert.max,
+        )
+    })
+}
+
 /// Referencia, plantado, detección, matriz y clasificación; después, las
 /// variantes privadas, que no pisan nada de lo anterior y entran en la
 /// matriz antes de los estructurales para que estos las vean; la F de cada
@@ -590,9 +630,21 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         .sum();
     let individuals = scenario.individuals().len();
     let coverage = scenario.reads.as_ref().map(|reads| reads.coverage);
+    // El plantado escribe sobre bases de la referencia sin cambiar su
+    // longitud: estas son las de la referencia final.
+    let sequence_lengths: Vec<usize> = reference
+        .sequences
+        .iter()
+        .map(|sequence| sequence.bases.len())
+        .collect();
     for warning in size_warnings(length, individuals)
         .into_iter()
         .chain(read_volume_warning(coverage, length, individuals))
+        .chain(insert_warning(
+            scenario.reads.as_ref().map(|reads| reads.profile.insert),
+            &sequence_lengths,
+            WARN_INSERT_DEVIATION,
+        ))
     {
         // Sin pánico si `stderr` está cerrado: el aviso no cambia nada y el
         // escenario sigue (hallazgo C-1 de la revisión de la versión 0.5.0;
@@ -2310,5 +2362,84 @@ mod tests {
         assert!(read_volume_warning(Some(30.0), 1_000_000, 1001).is_some());
         assert!(read_volume_warning(Some(30.000_001), 1_000_000, 1000).is_some());
         assert_eq!(read_volume_warning(None, 1_000_000_000, 100_000), None);
+    }
+
+    /// **Caso límite 139, el aviso del inserto** (F1-LEC-01; PE-4 (a),
+    /// 04/12/2026): compara la **media esperada** con la pedida, no la
+    /// pedida con los límites. Con 40 secuencias de 500 pb y la media por
+    /// omisión (350, dentro de `[250, 450]`), la esperada es 347,35, un
+    /// 0,76 % menos: con el umbral del 1 % no avisa y con uno del 0,5 %, sí.
+    /// Una media de 430 ± 20, también dentro de los límites, sale recortada a
+    /// unos 424 (un 1,3 %) y avisa; una de 420, a unos 417 (un 0,6 %), no.
+    /// Una de 570, fuera, avisa con las dos cifras. El umbral es relativo a
+    /// la media pedida: con límites `[150, 1000]`, 200 ± 30 sale a 203,0 (un
+    /// 1,5 %) y avisa, y con `[150, 300]`, 290 ± 10 sale a 287,3 (un 0,93 %)
+    /// y no; un 1 % del centro de los límites (5,75 y 2,25 bases) lo
+    /// invertiría en los dos. Mueren: comparar la pedida con los límites (el
+    /// caso corto con el 0,5 % y el de 430 no avisarían), el umbral sobre el
+    /// centro de los límites en vez de sobre la media pedida, y el umbral
+    /// olvidado. Sin lecturas, o sin ninguna longitud que quepa, no hay
+    /// aviso.
+    #[test]
+    fn the_insert_warning_compares_the_expected_mean_not_the_limits() {
+        let insert = |mean: f64| InsertModel {
+            mean,
+            sd: 20.0,
+            min: 250,
+            max: 450,
+        };
+        let short = [500; 40];
+        assert_eq!(insert_warning(Some(insert(350.0)), &short, 0.01), None);
+        let lowered = insert_warning(Some(insert(350.0)), &short, 0.005).unwrap();
+        assert!(
+            lowered.starts_with(
+                "la media esperada del inserto es 347.4 pb (calculada sobre las secuencias de \
+                 la referencia, no sobre cada copia) y la pedida, 350 (insert_mean): se aleja \
+                 de ella más de un 0.5 %"
+            ),
+            "{lowered}"
+        );
+        let long = [100_000];
+        assert_eq!(insert_warning(Some(insert(350.0)), &long, 0.001), None);
+        assert_eq!(insert_warning(Some(insert(420.0)), &long, 0.01), None);
+        let border = insert_warning(Some(insert(430.0)), &long, 0.01).unwrap();
+        assert!(
+            border.starts_with("la media esperada del inserto es 424."),
+            "{border}"
+        );
+        let mut outside = insert(570.0);
+        outside.sd = 100.0;
+        let warning = insert_warning(Some(outside), &long, 0.01).unwrap();
+        assert!(
+            warning.starts_with(
+                "la media esperada del inserto es 402.7 pb (calculada sobre las secuencias de \
+                 la referencia, no sobre cada copia) y la pedida, 570 (insert_mean): se aleja \
+                 de ella más de un 1 %, porque el inserto es un normal redondeado y \
+                 truncado a [250, 450] (insert_min, insert_max)"
+            ),
+            "{warning}"
+        );
+        assert!(warning.ends_with("se simula igual"), "{warning}");
+        let wide = InsertModel {
+            mean: 200.0,
+            sd: 30.0,
+            min: 150,
+            max: 1000,
+        };
+        let low = insert_warning(Some(wide), &long, 0.01).unwrap();
+        assert!(
+            low.starts_with("la media esperada del inserto es 203.0 pb"),
+            "{low}"
+        );
+        let narrow = InsertModel {
+            mean: 290.0,
+            sd: 10.0,
+            min: 150,
+            max: 300,
+        };
+        assert_eq!(insert_warning(Some(narrow), &long, 0.01), None);
+        assert_eq!(insert_warning(None, &long, 0.01), None);
+        assert_eq!(insert_warning(Some(outside), &[249, 100], 0.01), None);
+        assert_eq!(WARN_INSERT_DEVIATION, 0.01);
     }
 }

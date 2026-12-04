@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.5.2`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.5.3`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -165,9 +165,9 @@ directorio del TOML; las posiciones van en base 1.
 | `[snvs]` | SNV compartidos: generados (`snps`, `snp_mean` o `snp_density`; ídem `indels`; perfil; `[[snvs.regions]]`) y suministrados (`tsv`, `vcf`, `genotypes`, `changes`). `snp_density` e `indel_density` van **por base elegible**, no por base de la referencia: A, C, G o T, con peso positivo según las regiones y fuera de lo suministrado; para un *indel*, además, ni la última base de la secuencia ni un microsatélite ni la base anterior a uno |
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding`, `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
 | `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20) |
-| `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto, `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
+| `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto (`insert_mean` e `insert_sd` de un normal **redondeado a enteros y truncado** a `[insert_min, insert_max]`, en el que cada longitud pesa además por las posiciones donde cabe en el haplotipo: en secuencias de pocos cientos de bases sale más corto, unas `σ² / (S − μ)` bases en una de `S`, 2,7 con 500 pb y el inserto por omisión; una media fuera de los límites o cerca de un borde se recorta; si la media esperada se aleja más de un 1 % de `insert_mean`, `gps run` avisa, sección 6), `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
 | `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `rates` es el **techo** de una curva por longitud del tracto, no la fracción de moléculas que tartamudean (ver abajo). `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
-| `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`) |
+| `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`; opcionales, `early_cycles`, `gc_curve` y `homopolymer_pcr_fold`). `duplicate_fraction` es la fracción **esperada de una biblioteca homogénea**, no la que sale: con `early_cycles` mayor que 0 (3 por omisión) y `efficiency` menor que 1, las familias salen desiguales y la realizada queda **por encima** (con eficiencia 0,9, de un 4 % a un 6 % más con fracciones de 0,02 a 0,3: 0,1 pedido da 0,104; con 0,5, 0,122); `gc_curve` no neutra la **baja**. Los dos efectos se suman: con los dos, el signo depende de cuál pese más (con los ciclos por omisión y una curva suave puede seguir por encima). Sin curva, con `efficiency = 1` o `early_cycles = 0`, centrada. La que vale es `counts.pcr.duplicate_fraction_realized` |
 | `[reads.chimeras]`, `[reads.index_hopping]`, `[reads.contamination]` | Quimeras; salto de índice (dos individuos o más); contaminación: al azar (`min` y `max`, dos o más por población, salvo en una cuyo único individuo tiene donante indicado) y con donante indicado (`[[reads.contamination.donors]]`, ver abajo) |
 | `[structural]` | `list` (ver abajo) y una subsección por clase (`deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications`) con `mean` por copia y longitudes. Medias y longitudes muy altas juntas agotan la memoria (sección 7) |
 | `[private]` | Variantes privadas por copia y portadores extra |
@@ -192,7 +192,8 @@ Ficheros de entrada, TSV con tabuladores y esta cabecera exacta:
 
 **Tasas de tartamudeo.** `rates` en `[reads.stutter]` da, por longitud de
 motivo, la tasa de un tracto **largo**: uno cuya tirada pura más larga
-tiene 15 unidades o más en un homopolímero, o 17 o más en un dinucleótido.
+tiene 15 unidades o más en un homopolímero, o 17 o más en un dinucleótido
+(las unidades se cuentan en cualquier rotación del motivo, sección 5.3).
 Por debajo, la tasa se multiplica por un factor que baja deprisa con la
 longitud (Fungtammasan y col., 2015): un homopolímero de 10 unidades
 tartamudea unas 20 veces menos y uno de 8, unas 200; un dinucleótido de 8,
@@ -200,8 +201,8 @@ unas 25. Los motivos de 3 a 6 pb no tienen curva. Por eso, con los valores
 por omisión (2,7 % y 1,1 %) y tractos de 8 a 15 unidades, lo realizado puede
 quedar en torno al 0,4 % de los tractos evaluados, y no es un error. Lo
 realizado es `stutter_events` entre `stutter_evaluated` (en
-`scenario.json`); `parameters.reads.stutter.rates` publica las tasas sin el
-factor.
+`scenario.json`); `parameters.reads.stutter.rates_by_motif_length` publica
+las tasas sin el factor (en el TOML la clave es `rates`).
 
 **Estructurales de una lista.** `list = "estructurales.tsv"` en
 `[structural]` pone estructurales concretos en individuos y copias
@@ -309,7 +310,23 @@ se escribe.
   microsatélite, son `(longitud de REF − 1) / RUL`. Ejemplo:
   `REF=TCACACACACACACA`, `ALT=TCACACACACACA`, `RUC=6`: la referencia tiene
   7 `CA` y el alelo 6. Un SNP que cae en el tracto se absorbe como un alelo
-  más.
+  más. `RUC` es `RB / RUL` escrito con la representación decimal más corta
+  que vuelve al mismo número de doble precisión: `11`, o `9.666666666666666`
+  si no es entera. Sale con un *indel* suministrado que el tracto absorbe y
+  que no mide unidades enteras, o con un tracto de la referencia cuya
+  longitud no es múltiplo del motivo (un FASTA propio con un tracto
+  interrumpido, como `(AC)×40 T (AC)×8`, da `RUC=50.5`); el deslizamiento y
+  lo generado cambian unidades enteras, y con referencias simuladas y
+  tractos plantados no se ha visto ninguno decimal. La cabecera lo declara
+  `Float`, y `bcftools query` lo lee en precisión simple (`9.66667`): para
+  comparar, usa `RB` y `RUL`.
+  Los alelos salen por **deslizamiento**: en un tracto con interrupciones,
+  las unidades se añaden o quitan al principio de su tirada pura más larga
+  (la de la izquierda si empatan), con las unidades **contadas en cualquier
+  rotación del motivo**, como el tartamudeo (5.3). En
+  `(AC)×20 GC (AC)×20 AT (AC)×5` la tirada más larga es la central,
+  `C(AC)×20A`, de 21 unidades de `CA`, y sus alelos ganan o pierden `CA`
+  tras la `G`; contadas solo en fase serían tres tiradas de 20, 20 y 5.
 - **Registro de microsatélite fundido con otro sitio:** si otro sitio
   comparte una base con el ancla o el tracto sin entrar en el tracto, va en
   el mismo registro, que tampoco se recorta. Un SNP en el ancla no alarga
@@ -337,7 +354,21 @@ se escribe.
   la cabecera declara solo si hay alguna; VCF 4.5 no tiene un campo
   estándar para esto. En las explícitas, la orientación se ve en la
   secuencia. Dos duplicaciones simbólicas que solo difieren en la
-  orientación van en registros distintos.
+  orientación van en registros distintos. **El tramo duplicado**, en cada
+  forma. En las de tándem, `SVLEN` es la longitud del **cuerpo** en la
+  referencia, no lo añadido: sin divergencia ni *indels* de la copia dentro
+  del cuerpo, con `CN = 3` lo insertado mide 2 × `SVLEN`; con ellos, lo
+  insertado puede medir otra cosa, pero el tramo de la tabla sigue valiendo.
+  En la dispersa, `SVLEN` es lo insertado en la copia (con sus cambios y la
+  divergencia), y el tramo es `ORIGIN`. Los registros explícitos no llevan
+  `END` en `INFO`: el implícito es `POS` más la longitud de `REF` menos 1,
+  que en estos es `POS`.
+
+  | Forma | Cómo sale | Tramo duplicado (base 1, cerrado) |
+  |---|---|---|
+  | En tándem, explícita (lo añadido, `SVLEN × (CN − 1)`, hasta 1000 pb) | `SVTYPE=DUP`; `ALT` = ancla + cuerpo repetido `CN − 1` veces (complementario inverso si va invertida); sin `END` | `POS + 1` a `POS + SVLEN` |
+  | En tándem, simbólica | `<DUP:TANDEM>`, `END = POS + SVLEN` | `POS + 1` a `END` |
+  | Dispersa (explícita o simbólica) | `SVTYPE=INS` en el ancla del destino (la simbólica, con `END = POS`) | `ORIGIN` |
 - **Varios registros en una posición**, solo con estructurales: primero el
   de las variantes pequeñas, después los estructurales.
 - **Alelo `*`:** lo lleva la copia cuya deleción (estructural o pequeña)
@@ -430,7 +461,17 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
 
 - `inicio_R1`, `inicio_R2`: base más a la izquierda de cada lectura **en el
   haplotipo de esa copia** (base 1), no en la referencia; el inserto es
-  `|inicio_R1 − inicio_R2| +` longitud de lectura. Hebra `+`: la lectura es
+  `|inicio_R1 − inicio_R2| +` longitud de lectura. Es entero: su longitud se
+  sortea de un normal de media `insert_mean` y desviación `insert_sd`
+  redondeado a enteros y truncado a `[insert_min, insert_max]` (cuando el
+  truncamiento recorta, la masa se reparte entre los enteros del intervalo
+  con el peso del normal), y cada longitud pesa además por las posiciones
+  donde cabe el fragmento en cada haplotipo (`S − L + 1` en uno de `S`
+  bases). Por eso en secuencias de pocos cientos de bases sale más corto
+  que lo pedido: con 40 secuencias de 500 pb y el inserto por omisión, la
+  media esperada es 347,35 (unas `σ² / (S − μ)` bases menos); con 20 kb,
+  0,02 menos. Si la media esperada se aleja más de un 1 % de `insert_mean`,
+  `gps run` avisa (sección 6). Hebra `+`: la lectura es
   el haplotipo tal cual; `-`: su complementario inverso. Con `errors =
   false`, sin tartamudeo ni quimera, cada lectura es exactamente ese trozo.
 - `pareja`: número de la pareja en su individuo de origen.
@@ -477,7 +518,13 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
   tracto, primero el clonal y después el otro, cada uno en la tirada pura
   más larga del motivo (la de la izquierda si empatan) dentro de la parte
   de `tract_start` a `tract_end` que cae en la molécula, donde se añaden o
-  quitan unidades al principio. En un tracto impuro (`A×13 CC A×40`) esa
+  quitan unidades al principio. Las unidades de una tirada se cuentan **en
+  cualquier rotación del motivo**: en un tracto de `AC`, `CACACACA` son 4
+  unidades, y ganar una unidad repite la que empieza la tirada (`CA`). En
+  `(AC)×20 GC (AC)×20 AT (AC)×5` la tirada que tartamudea es la central,
+  `C(AC)×20A` (21 unidades de `CA`), no la primera: contadas solo en fase
+  serían 20, 20 y 5. Los alelos de los individuos siguen la misma regla
+  (5.1). En un tracto impuro (`A×13 CC A×40`) esa
   tirada puede estar lejos de `tract_start`: por eso hace falta `tract_end`.
   **No toda fila se ve en una lectura:** la tabla lleva los pasos de la
   molécula entera, también los que caen en el centro del inserto, entre las
@@ -572,10 +619,10 @@ media y las longitudes a `null`.
 
 | Pregunta | Clave |
 |---|---|
-| Fracción de duplicados de PCR | `counts.pcr.duplicate_fraction_realized` (y `…_requested`) |
+| Fracción de duplicados de PCR | `counts.pcr.duplicate_fraction_realized` (y `…_requested`, la pedida: con `early_cycles` y `efficiency` menor que 1 la realizada sube sobre ella, y `gc_curve` no neutra la baja; con los dos, el signo depende de cuál pese más; sección 4, fila de `[reads.pcr]`) |
 | Cuántos estructurales de cada clase | `counts.structural.deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications` (`counts.deletions` son las deleciones **pequeñas** de la matriz) |
 | Tartamudeo | `individuals[i].stutter_events` (sin PCR) e `individuals[i].clonal_net_steps_written` (clonal, con PCR; su suma es `counts.pcr.clonal_net_steps_written`) |
-| Microsatélites | `counts.microsatellites.loci`, `planted`, `planted_not_detected` |
+| Microsatélites | `counts.microsatellites.loci`, `planted`, `planted_not_detected`, `retired` (ver abajo), `absorbed_sites` |
 | Contaminación de cada individuo | `individuals[i].contamination.fraction` (la usada: sorteada, indicada o 0) y `fraction_realized`; con donante indicado, también `donor` |
 
 Los nombres de las claves dicen lo que cuentan. Conviene saber que `sites`,
@@ -583,7 +630,7 @@ Los nombres de las claves dicen lo que cuentan. Conviene saber que `sites`,
 matriz, se escriban o no en el VCF (`vcf_records` cuenta los registros),
 **sin** los que absorbe un microsatélite, que van aparte en
 `microsatellites.absorbed_sites` (con 1500 SNP pedidos pueden salir 1346 en
-`snps` y 154 absorbidos);
+`snps` y 154 absorbidos: ver abajo, «La suma de SNP»);
 `read_pairs` son las parejas sorteadas y `read_pairs_in_files` las que hay
 en los ficheros (solo con salto de índice o contaminación; difieren con
 contaminación); y que en `individuals[i]`
@@ -604,6 +651,42 @@ anulan dentro de un microsatélite que las absorbe); si no, a
 `counts.microsatellites.net_null_copies`, cuando un alelo de microsatélite y
 una variante generada o privada pegada a su tracto juntos dan la referencia
 (raro: uno de cada 15 000 escenarios pequeños y densos).
+
+**La suma de SNP.** Con `snps` y sin variantes suministradas,
+`counts.snps + counts.microsatellites.absorbed_sites` es **exactamente** lo
+pedido: lo generado que absorbe un microsatélite son siempre SNP (un
+*indel* generado no cae en un tracto ni en su base anterior), y los SNP de
+un tracto retirado siguen en `snps`. Excepción: un espectro que da
+frecuencia 0 en todas las poblaciones (un componente `fixed = 0.0`)
+descarta esos sitios, y van a `counts.sites_dropped_all_zero`, que no
+separa SNP de *indels*. Con variantes suministradas, `absorbed_sites`
+cuenta también las suyas que caen en un tracto (SNP o *indels*), sin
+distinguirlas, y la suma ya no es lo pedido.
+
+**Qué se puede rehacer de `alternate_alleles_per_copy` desde la verdad.**
+Cuenta, por copia, los registros sin `SVTYPE` en que la copia lleva un
+alelo que no es `0` ni `*`. Si la verdad no tiene registros fundidos
+(`counts.vcf_fused_records = 0`), esa cuenta es exactamente
+`alternate_alleles_per_copy`, porque cada registro lleva un solo locus. Si
+los tiene, es una **cota inferior**: un registro fundido puede llevar en un
+mismo alelo varios loci (un microsatélite y un SNP en su ancla, o una
+deleción que acaba en el ancla y el alelo del tracto: cuentan 2), y la
+verdad no dice cuántos lleva cada `ALT`. En escenarios densos (1000 SNP y
+1000 *indels* en 100 kb, 20 individuos) se queda unas decenas de loci por
+debajo, en unos 22 000.
+
+**Microsatélites retirados.** `counts.microsatellites.retired` cuenta los
+tractos detectados que **no** quedan como microsatélite: un locus de la
+matriz los toca sin caber entero en ellos (por ejemplo, una deleción que
+cruza su borde), las frecuencias de lo que absorberían suman más de 1 en
+alguna población, o mezclan alelos dados por copia (`genotypes` o
+`changes`) con alelos sorteados (o, dados por copia, darían más de 256
+alelos). Sus variantes
+siguen en la matriz como sitios corrientes (sus SNP cuentan en `snps`), sin
+registro de microsatélite ni `RUC`. Un tracto retirado **no desliza ni
+tartamudea en ningún individuo**, tampoco en las copias que lo llevan
+intacto: quien mida el tartamudeo buscando tractos en las lecturas o en los
+haplotipos lo encontrará como un tracto más que nunca tartamudea. `scenario.json` dice cuántos se retiraron, no cuáles.
 
 Con contaminación, también `read_bases`, `sequencing_errors`,
 `pcr_duplicates`, `stutter_events`, `clonal_net_steps_written` y
@@ -705,6 +788,23 @@ veces R1 (unos 22 GB de lecturas), `gps run` avisa en `stderr` y simula
 igual, sin cambiar la salida; exactamente en el umbral no avisa. Sirve para
 cazar una errata como `coverage = 3000` por `30`. Sin lecturas no hay
 aviso.
+
+**El inserto que sale no es el pedido** (desde la versión 0.5.3). Si la
+media esperada del inserto (la que da el peso de cada longitud: el normal
+redondeado y truncado a `[insert_min, insert_max]` por las posiciones donde
+cabe en las secuencias de la referencia, sección 5.3) se aleja de
+`insert_mean` más de un 1 % de `insert_mean`, `gps run` avisa en `stderr`
+con las dos cifras y simula igual, sin cambiar la salida. Pasa con una media
+fuera de los límites (`insert_mean = 570` e `insert_sd = 100` con los de
+omisión: la esperada es 402,7 y ningún inserto pasa de 450) o cerca de un borde (430 ± 20: unos
+424), y con secuencias muy cortas; con 40 secuencias de 500 pb y el inserto
+por omisión la esperada es 347,35, un 0,76 % menos, y no avisa; con 450 pb,
+346,0, y avisa. Se calcula **sobre la referencia**, no sobre cada copia, y
+el aviso lo dice: con estructurales en secuencias de pocos cientos de bases,
+lo que sale puede alejarse de esa cifra. Sin `[reads]` o con `--no-reads`
+no hay aviso; con `[reads]` se calcula igual aunque la cobertura sea 0. Si
+quieres otro inserto, mueve también `insert_min` e `insert_max` (como mucho
+1000).
 
 **Memoria con salto de índice o contaminación.** Cada pareja que sale de
 su fichero deja 24 bytes en memoria (y la pareja, sin comprimir, en un
@@ -834,8 +934,9 @@ Lecturas:
 
 ## 8. Errores frecuentes
 
-Comprobados con `gps` 0.5.2. Un error de argumentos sale con código 2 y la
-ayuda; uno de configuración o de ejecución, con código 1 y `gps: error: …`.
+Comprobados con `gps` 0.5.2; el aviso del inserto, con la 0.5.3. Un error
+de argumentos sale con código 2 y la ayuda; uno de configuración o de
+ejecución, con código 1 y `gps: error: …`.
 Un `gps run` que falla no deja directorio de salida, ni su temporal, ni los
 directorios padres que creó para ella (si siguen vacíos).
 
@@ -846,6 +947,7 @@ directorios padres que creó para ella (si siguen vacíos).
 | `la salida salida apareció mientras se trabajaba (¿otro gps run con la misma --output?)` | Otro proceso creó la salida antes de que este terminara; este se descarta y no deja nada. Usa una salida por ejecución |
 | `las secuencias simuladas suman más de 100000000 bases`; `size no puede pasar de 100000`; `el escenario no puede tener más de 100000 individuos` | Topes contra el agotamiento de la memoria, cien veces R1 y R2 (1 Mb y 1000 individuos): baja `length` o `size` |
 | `gps: aviso: la referencia suma … bases, más que el umbral de 10000000 (10 Mb)`; `gps: aviso: el escenario tiene … individuos, más que el umbral de 1000`; `gps: aviso: las lecturas sumarán unas … bases (cobertura × longitud de la referencia × individuos), más que el umbral de 30000000000` (en el lote, `gps: aviso en el escenario <id>: …`) | **No es un error**: el escenario se simula igual y la salida no cambia. Avisa de que el tiempo y el disco crecerán en proporción al tamaño (ver la sección 6). Si es lo que quieres, no hay nada que arreglar; el de las lecturas suele ser una errata en `coverage` |
+| `gps: aviso: la media esperada del inserto es 402.7 pb (calculada sobre las secuencias de la referencia, no sobre cada copia) y la pedida, 570 (insert_mean): se aleja de ella más de un 1 %, …` | **No es un error**: se simula igual. El inserto sale recortado o acortado (sección 6). Si quieres esa media, mueve `insert_min` e `insert_max` para que la contengan con margen |
 | `--threads necesita un entero de 1 a 1024: 1025` (o `--jobs`) | Error de argumentos (código 2): como mucho 1024 hilos o trabajos |
 | `el nombre de lectura de «…» puede medir hasta 260 caracteres, más que los 254 que admiten SAM y BAM` | Identificadores de individuo o de secuencia demasiado largos (sección 5.3): acórtalos |
 | `el FASTA tiene bases antes de la primera cabecera (línea 1)` | Si el FASTA está comprimido, descomprímelo: `gps` lo lee sin comprimir |

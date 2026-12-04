@@ -18,6 +18,16 @@ función 1 por publicable.
   Anotado el 14 de noviembre de 2026 al comprobar `INVDUP` contra el
   estándar.
 
+## Deuda abierta
+
+- **Cero parejas sin aviso** (revisión de la entrega 12, 04/12/2026). Si
+  ninguna longitud de inserto con peso representable cabe en ninguna
+  secuencia (por ejemplo, una secuencia de 260 pb con `insert_mean = 450` e
+  `insert_sd = 1`), no sale ninguna pareja y el aviso del inserto no salta,
+  porque no hay media esperada que comparar. Solo lo dice
+  `counts.zero_coverage_sequences`. Pendiente de decidir si merece un aviso
+  propio; no se ha arreglado.
+
 ## Aceptado, no se corrige
 
 Deuda menor de la revisión de cierre, de las entregas 9 a 11 y de la

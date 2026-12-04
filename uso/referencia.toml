@@ -197,13 +197,19 @@ mean_extra_copies = 5.0
 coverage = 5
 # Longitud de cada lectura, de 1 a 150. Por omisión, 150.
 read_length = 150
-# Media y desviación típica de la longitud del inserto (normal truncada),
-# finitas, con insert_sd > 0. Por omisión, 350 y 20.
+# Media y desviación típica de la longitud del inserto, finitas, con
+# insert_sd > 0. Por omisión, 350 y 20. El inserto es un normal redondeado a
+# enteros y truncado a [insert_min, insert_max], y cada longitud pesa además
+# por las posiciones donde cabe en el haplotipo (S − L + 1 en uno de S
+# bases): una media fuera de los límites, o cerca de un borde, se recorta, y
+# en secuencias de pocos cientos de bases sale más corto (unas σ² / (S − μ)
+# bases; 2,7 con 500 pb). Si la media esperada se aleja de insert_mean más
+# de un 1 % de insert_mean, gps run avisa en stderr y simula igual.
 insert_mean = 350.0
 insert_sd = 20.0
 # Inserto mínimo y máximo, con read_length ≤ insert_min ≤ insert_max ≤
 # 1000 (el límite de la tecnología que simula el perfil). Por omisión, 250
-# y 450.
+# y 450. Para otra media, muévelos también.
 insert_min = 250
 insert_max = 450
 # Errores de secuenciación: cada base yerra con la probabilidad 10^(-Q/10)
@@ -253,14 +259,21 @@ write_events = false
 # la familia.
 [reads.pcr]
 # Fracción de duplicados pedida, en [0, 0,984] (el máximo con 64 parejas por
-# molécula). Obligatoria.
+# molécula). Obligatoria. Es la esperada de una biblioteca homogénea: la
+# realizada (counts.pcr.duplicate_fraction_realized) sale mayor con
+# early_cycles > 0 y efficiency < 1, y menor con gc_curve no neutra; con
+# los dos, el signo depende de cuál pese más.
 duplicate_fraction = 0.1
 # Ciclos de PCR, de 1 a 30. Obligatoria.
 cycles = 10
 # Eficiencia por ciclo, en (0, 1]. Obligatoria.
 efficiency = 0.9
 # Ciclos tempranos, de 0 a 6 y no más que cycles. Por omisión, 3 (o cycles,
-# si son menos).
+# si son menos). Las copias de cada molécula tras estos ciclos salen
+# desiguales (si efficiency < 1), y eso concentra los duplicados en menos
+# familias: la fracción realizada sube sobre la pedida (con efficiency 0,9 y
+# 3 ciclos, de un 4 % a un 6 % más; 0,1 da 0,104). Con 0, o con efficiency
+# 1, queda centrada en la pedida.
 early_cycles = 3
 # Curva de eficiencia relativa según el GC de la molécula: al menos dos
 # nudos [GC, eficiencia], con GC en [0, 1] creciente y eficiencia en (0, 1];

@@ -194,6 +194,69 @@ fn adding_a_microsatellite_before_does_not_change_the_others() {
     assert_eq!(outputs[0], outputs[1][1..]);
 }
 
+/// **Caso límite 140: el deslizamiento cuenta las unidades de una tirada en
+/// cualquier rotación del motivo** (F1-SSR-03, precisión del 04/12/2026;
+/// petición 8 del estudio de evaluación). En el tracto
+/// `(AC)×20 GC (AC)×20 AT (AC)×5`, contadas en fase (solo copias literales
+/// de `AC`) las tiradas tienen 20, 20 y 5 unidades y ganaría la de la
+/// izquierda; contadas en cualquier rotación, la central, `C(AC)×20A`, tiene
+/// 42 pb, 21 unidades de `CA`, y gana ella. Cada `ALT` del registro debe ser
+/// el tracto con unidades `CA` añadidas o quitadas al principio de esa
+/// tirada central (tras la `G`), y debe haber alelos de los dos signos.
+/// Muere si `stutter::longest_run` cuenta en fase: los alelos salen de la
+/// primera tirada. La prueba exige `RUS=AC`: con el motivo `CA`, contar en
+/// fase también elegiría la central y no discriminaría.
+#[test]
+fn slippage_counts_the_units_of_a_run_in_any_rotation_of_the_motif() {
+    let dir = workdir("ms_rotation");
+    let flank = "TGACTGCATGCTAGCATGCATCGATGCTAGTCAGTCGATCGTAGCTAGCATGC".repeat(3);
+    let tract = format!(
+        "{}GC{}AT{}",
+        "AC".repeat(20),
+        "AC".repeat(20),
+        "AC".repeat(5)
+    );
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">chr1\n{flank}T{tract}T{flank}\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "seed = \"{SEED}\"\nploidy = 2\n[reference]\nfasta = \"ref.fa\"\n\
+             [[populations]]\nid = \"P\"\nsize = 20\n[microsatellites]\nmean_steps = 3.0\n"
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    assert_eq!(records.len(), 1, "{records:#?}");
+    let f: Vec<&str> = records[0].split('\t').collect();
+    assert_eq!(f[1], (flank.len() + 1).to_string(), "{}", records[0]);
+    assert_eq!(f[3], format!("T{tract}"));
+    let fields = info(f[7]);
+    assert!(fields["RUS"].iter().all(|motif| *motif == "AC"), "{}", f[7]);
+    let (mut gains, mut losses) = (0, 0);
+    for alternate in f[4].split(',') {
+        let body = &alternate[1..];
+        let difference = body.len() as isize - tract.len() as isize;
+        assert_eq!(difference % 2, 0, "{alternate}");
+        let delta = difference / 2;
+        let expected = format!(
+            "{}{}{}",
+            &tract[..41],
+            "CA".repeat((21 + delta) as usize),
+            &tract[83..]
+        );
+        assert_eq!(body, expected, "step {delta}");
+        gains += usize::from(delta > 0);
+        losses += usize::from(delta < 0);
+    }
+    assert!(gains > 0 && losses > 0, "{gains} {losses}");
+}
+
 /// El tartamudeo cambia las lecturas y nada más: con la misma semilla, con y
 /// sin tartamudeo salen las mismas parejas, con los mismos nombres (el origen
 /// en el haplotipo no cambia) y, en las que cambian, el mismo comienzo de
@@ -553,4 +616,148 @@ fn a_repeat_allele_and_adjacent_variants_that_cancel_count_as_a_null_copy() {
         .unwrap();
     assert!(record.ends_with("\t5|3|0\t1|4|0\t3|6|2"), "{record}");
     assert_eq!(haplotypes_match_the_truth(&out, 3), 8 * 9);
+}
+
+/// Los recuentos de `scenario.json` de un escenario terminado.
+fn counts(out: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(out.join("scenario.json")).unwrap();
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    document["counts"].clone()
+}
+
+/// **Caso límite 141: la suma de SNP es una promesa** (petición 12 del
+/// estudio de evaluación, PE-12 (a) del 04/12/2026; guía, 5.4). Sin
+/// variantes suministradas, `counts.snps` más
+/// `counts.microsatellites.absorbed_sites` es exactamente lo pedido con
+/// `snps`, salvo los sitios que un espectro con frecuencia 0 en todas las
+/// poblaciones descarta (`counts.sites_dropped_all_zero`; aquí, con
+/// frecuencias uniformes desde 0,01, ninguno, y la prueba lo exige): un
+/// *indel* generado no puede caer en un tracto ni en su base
+/// anterior, así que todo lo absorbido son SNP generados, y los SNP de un
+/// tracto retirado siguen en la matriz y cuentan en `snps`. El escenario es
+/// el del informe (1500 SNP y 300 *indels* en 100 kb, `AC` plantado a 2000
+/// por Mb), con sus cinco semillas. La prueba **exige** que alguna semilla
+/// retire un tracto y que todas absorban algún sitio (medido: la semilla 2
+/// retira 1; absorben de 53 a 78). Muere si `absorbed_sites` cuenta un sitio
+/// de más o si lo absorbido no sale de la matriz (`snps` lo seguiría
+/// contando).
+#[test]
+fn generated_snps_plus_absorbed_sites_are_exactly_the_requested_snps() {
+    let dir = workdir("ms_snp_sum");
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "ploidy = 2\n[reference]\nsequences = [{ id = \"chr1\", length = 100000 }]\n\
+         [snvs]\nsnps = 1500\nindels = 300\n\
+         [[populations]]\nid = \"P1\"\nsize = 5\n\
+         frequencies = { model = \"uniform\", min = 0.01, max = 0.5 }\n\
+         [microsatellites]\nmean_steps = 1.0\n\
+         [[microsatellites.planted]]\nmotif = \"AC\"\nper_mb = 2000\nmean_extra_copies = 5.0\n",
+    )
+    .unwrap();
+    let mut retired = 0;
+    for seed in 1..=5_u64 {
+        let out = dir.join(format!("out{seed}"));
+        let result = common::gps(&[
+            "run",
+            config.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--seed",
+            &format!("{seed:064x}"),
+            "--threads",
+            "2",
+        ]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let counts = counts(&out);
+        let snps = counts["snps"].as_u64().unwrap();
+        let absorbed = counts["microsatellites"]["absorbed_sites"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(counts["generated"]["snps"], 1500, "seed {seed}");
+        assert_eq!(counts["sites_dropped_all_zero"], 0, "seed {seed}");
+        assert!(absorbed > 0, "seed {seed}");
+        assert_eq!(snps + absorbed, 1500, "seed {seed}: {snps} + {absorbed}");
+        retired += counts["microsatellites"]["retired"].as_u64().unwrap();
+    }
+    assert!(retired > 0, "no seed retired a tract");
+}
+
+/// **Caso límite 141, la condición de la promesa:** lo suministrado que cae
+/// en un tracto también entra en `absorbed_sites`. Un `(AC)×10` en una
+/// referencia propia y dos SNP suministrados, uno dentro del tracto y otro
+/// fuera. Sin nada generado, `snps` es 1 (el de fuera) y `absorbed_sites`,
+/// 1 (el de dentro). Con 100 SNP generados más, los generados siguen siendo
+/// 100 y la suma da 102, no lo pedido: por eso la guía promete la suma solo
+/// sin variantes suministradas. La prueba exige que el tracto no se retire
+/// (frecuencias bajas). Muere si el sitio suministrado absorbido no cuenta
+/// en `absorbed_sites` o si sigue contando en `snps`.
+#[test]
+fn a_supplied_snp_absorbed_by_a_tract_counts_in_absorbed_sites() {
+    let dir = workdir("ms_snp_sum_supplied");
+    let flank = "TGACTGCATGCTAGCATGCATCGATGCTAGTCAGTCGATCGTAGCTAGCATGC".repeat(20);
+    let reference = format!("{flank}G{}T{flank}", "AC".repeat(10));
+    fs::write(dir.join("ref.fa"), format!(">chr1\n{reference}\n")).unwrap();
+    // El tracto ocupa las bases flank + 2 a flank + 21 (base 1); la quinta,
+    // una A, cambia a G. El de fuera, en la base 50 del flanco.
+    let inside = flank.len() + 6;
+    let outside = 50;
+    let base = |position: usize| &reference[position - 1..position];
+    assert_eq!(base(inside), "A");
+    let alternate = |b: &str| if b == "G" { "C" } else { "G" };
+    fs::write(
+        dir.join("sitios.tsv"),
+        format!(
+            "contig\tposition\tref\talt\tpopulation_id\talt_af\n\
+             chr1\t{outside}\t{}\t{}\tP\t0.3\nchr1\t{inside}\tA\tG\tP\t0.3\n",
+            base(outside),
+            alternate(base(outside)),
+        ),
+    )
+    .unwrap();
+    for (name, generated) in [("supplied_only", None), ("with_generated", Some(100))] {
+        let snvs = match generated {
+            None => "[snvs]\ntsv = \"sitios.tsv\"\n".to_owned(),
+            Some(snps) => format!("[snvs]\ntsv = \"sitios.tsv\"\nsnps = {snps}\n"),
+        };
+        let frequencies = if generated.is_some() {
+            "frequencies = { model = \"uniform\", min = 0.01, max = 0.1 }\n"
+        } else {
+            ""
+        };
+        let config = dir.join(format!("{name}.toml"));
+        fs::write(
+            &config,
+            format!(
+                "seed = \"{SEED}\"\nploidy = 2\n[reference]\nfasta = \"ref.fa\"\n{snvs}\
+                 [[populations]]\nid = \"P\"\nsize = 10\n{frequencies}\
+                 [microsatellites]\nmean_steps = 1.0\n"
+            ),
+        )
+        .unwrap();
+        let out = dir.join(name);
+        run_ok(&config, &out, 2);
+        let counts = counts(&out);
+        let microsatellites = &counts["microsatellites"];
+        assert_eq!(microsatellites["retired"], 0, "{name}");
+        assert_eq!(microsatellites["loci"], 1, "{name}");
+        let snps = counts["snps"].as_u64().unwrap();
+        let absorbed = microsatellites["absorbed_sites"].as_u64().unwrap();
+        match generated {
+            None => assert_eq!((snps, absorbed), (1, 1), "{name}"),
+            Some(requested) => {
+                assert_eq!(counts["generated"]["snps"], requested, "{name}");
+                assert!(absorbed >= 1, "{name}");
+                assert_eq!(
+                    snps + absorbed,
+                    requested + 2,
+                    "{name}: {snps} + {absorbed}"
+                );
+            }
+        }
+    }
 }

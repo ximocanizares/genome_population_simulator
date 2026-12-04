@@ -1489,6 +1489,30 @@ fn insert_probabilities(insert: InsertModel) -> Vec<f64> {
     concentrated
 }
 
+/// **La media esperada del inserto** (F1-LEC-01, aviso del inserto): la de la
+/// longitud que sortea [`PairSampler`] sobre plantillas de `template_lengths`
+/// bases, con el peso de su tabla: la probabilidad de cada longitud del
+/// normal redondeado y truncado a `[min, max]` por las posiciones donde cabe
+/// en las plantillas (`S − L + 1` en una de `S` bases). Recoge el recorte de
+/// una media pedida fuera de los límites o cerca de ellos y el acortamiento
+/// en secuencias de pocos cientos de bases. `None` si ninguna longitud con
+/// peso cabe en ninguna plantilla: no sale ninguna pareja.
+#[must_use]
+pub fn expected_insert_mean(insert: InsertModel, template_lengths: &[usize]) -> Option<f64> {
+    let mut weight = 0.0;
+    let mut moment = 0.0;
+    for (length, probability) in (insert.min..=insert.max).zip(insert_probabilities(insert)) {
+        let positions: u64 = template_lengths
+            .iter()
+            .map(|bases| (bases + 1).saturating_sub(length) as u64)
+            .sum();
+        let mass = probability * positions as f64;
+        weight += mass;
+        moment += mass * length as f64;
+    }
+    (weight > 0.0).then(|| moment / weight)
+}
+
 /// Pares que corresponden a una cobertura media: `cobertura × longitud
 /// haploide / (2 × longitud de lectura)`, redondeado.
 #[must_use]
@@ -1879,6 +1903,79 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stats, ReadStats::default());
+    }
+
+    /// Caso límite 139: la media esperada del aviso del inserto usa el peso
+    /// de la tabla del muestreador (probabilidad × posiciones), no solo la
+    /// probabilidad. Se compara con la media de la propia tabla, sacada de
+    /// los saltos del acumulado, con plantillas cortas (donde las posiciones
+    /// pesan), una larga y una que no alcanza el inserto mínimo; con la media
+    /// tan lejos que toda la masa va a una cota; y sin ninguna longitud que
+    /// quepa, `None`. Muere si la media olvida las posiciones o las cuenta
+    /// con una de más o de menos. La verdad independiente (los insertos de
+    /// los nombres de lectura) está en `tests/cli.rs`.
+    #[test]
+    fn the_expected_insert_mean_weighs_each_length_like_the_sampler_table() {
+        let models = [
+            InsertModel {
+                mean: 350.0,
+                sd: 20.0,
+                min: 250,
+                max: 450,
+            },
+            InsertModel {
+                mean: 570.0,
+                sd: 100.0,
+                min: 250,
+                max: 450,
+            },
+            InsertModel {
+                mean: 400.0,
+                sd: 1.0,
+                min: 300,
+                max: 310,
+            },
+        ];
+        let lengths = [500, 320, 249, 100_000, 451];
+        let sequences: Vec<Vec<u8>> = lengths.iter().map(|&n| vec![b'C'; n]).collect();
+        for short_only in [true, false] {
+            let used: Vec<&Vec<u8>> = sequences
+                .iter()
+                .filter(|s| !short_only || s.len() < 1000)
+                .collect();
+            let templates: Vec<Template<'_>> = used
+                .iter()
+                .map(|bases| Template {
+                    copy: 1,
+                    sequence: "s",
+                    bases,
+                    tracts: &[],
+                })
+                .collect();
+            let template_lengths: Vec<usize> = used.iter().map(|s| s.len()).collect();
+            for insert in models {
+                let mut profile = ReadProfile::pe150();
+                profile.insert = insert;
+                let sampler = PairSampler::new(&profile, false, None, &templates);
+                let mut previous = 0.0;
+                let mut moment = 0.0;
+                for (slot, cumulative) in sampler.cumulative.iter().enumerate() {
+                    moment += (cumulative - previous) * (insert.min + slot) as f64;
+                    previous = *cumulative;
+                }
+                let table = moment / previous;
+                let expected = expected_insert_mean(insert, &template_lengths).unwrap();
+                assert!(
+                    (expected - table).abs() < 1e-9 * table,
+                    "{insert:?} {template_lengths:?}: {expected} {table}"
+                );
+            }
+        }
+        // Con solo secuencias cortas y la media por omisión, la esperada
+        // baja (en 500 pb, unas σ² / (S − μ) = 2,7 bases): no es la pedida.
+        let short = expected_insert_mean(models[0], &[500; 40]).unwrap();
+        assert!((short - 347.35).abs() < 0.01, "{short}");
+        assert_eq!(expected_insert_mean(models[0], &[249, 100]), None);
     }
 
     /// Caso límite 42: un inserto truncado cerca del mínimo se sortea sin
