@@ -1,5 +1,11 @@
 # genome-population-simulator (`gps`)
 
+> **Estado: en desarrollo.** Software experimental, ofrecido «tal cual», sin
+> garantía de ningún tipo (véase [LICENSE](LICENSE)). Su interfaz, su
+> configuración y sus salidas pueden cambiar sin aviso entre versiones. Antes
+> de usarlo en un análisis que vaya a publicarse, valida por tu cuenta que
+> simula lo que necesitas.
+
 Simulador de poblaciones de genomas pequeños (hasta 1 Mb) con muchos
 individuos, para generar cientos o miles de escenarios con variantes
 conocidas con los que probar llamadores de variantes.
