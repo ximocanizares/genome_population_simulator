@@ -501,7 +501,7 @@ de identidad ya no dependen del campo `version` desde la entrega 9 (PP-6).
 
 ### 4.4. Pasos de la entrega 13
 
-- ☐ E13.1. La especificación y los casos límite dicen que una inserción y el
+- ✅ E13.1. La especificación y los casos límite dicen que una inserción y el
   cambio que empieza tras su ancla, en la misma copia, van en registros
   separados.
   - Depende de: PE-2 = (b).
@@ -512,7 +512,16 @@ de identidad ya no dependen del campo `version` desde la entrega 9 (PP-6).
     fundida con el sitio de detrás… no lo garantiza nada»), que deja de hacer
     falta, y la guía (5.1 y la frase de la sección 7 sobre el chain).
   - Se comprueba con: relectura; no hay código.
-- ☐ E13.2. El escritor de la verdad deja de fundir esos grupos.
+- ✅ E13.2. El escritor de la verdad deja de fundir esos grupos.
+  - Hecho (05/12/2026) con la excepción que decidió el responsable: siguen
+    fundidos cuando el registro del cambio de la derecha acaba fundido con
+    un registro de microsatélite (caso límite 117), y, tras la revisión
+    adversarial, con la regla de los registros que se anulan (también
+    decidida el 05/12/2026 y ampliada el mismo día, opción A′): se funden
+    dos registros contiguos cuando una copia queda en ellos como la
+    referencia, sea el primero una inserción o no, salvo si el fundido pisaría la huella de un estructural de
+    una copia que lleva alelo en él. Lo que la regla no cubre queda como
+    deuda en `TO_DO.md`.
   - Depende de: E13.1.
   - Procede de: E13.1.
   - Cambia: `src/vcf.rs` (regla de `joins` y su documentación) y el oráculo
@@ -530,7 +539,7 @@ de identidad ya no dependen del campo `version` desde la entrega 9 (PP-6).
   - **Detención:** si al separar aparece un registro que pisa al anterior,
     o `bcftools consensus` deja de rehacer alguna copia, parar e informar en
     vez de improvisar otra regla.
-- ☐ E13.3. Huellas, versión 0.6.0 y medida del cambio.
+- ✅ E13.3. Huellas, versión 0.6.0 y medida del cambio.
   - Depende de: E13.2.
   - Procede de: E8-9; PP-6.
   - Cambia: huellas de la verdad en las pruebas de identidad que contengan
