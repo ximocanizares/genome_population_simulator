@@ -60,10 +60,18 @@
 //!   registro que lo contiene no puede pasar de esa base.
 //!
 //! «Registro posible» es el **envoltorio** del locus: la unión de los loci de
-//! la matriz y de los microsatélites que comparten bases (o que la regla de la
-//! inserción justo antes del ancla puede juntar). Un registro de la verdad
-//! nunca sale de él, de modo que lo que se conserva nunca comparte registro
-//! con la huella.
+//! la matriz y de los microsatélites que comparten bases, y de los loci solo
+//! adyacentes que la regla de la inserción justo antes del ancla juntaba
+//! hasta la versión 0.5.3 (caso límite 18). Desde la 0.6.0 el escritor de la
+//! verdad solo los junta con la excepción del microsatélite o la regla de los
+//! registros que se anulan (F1-VER-02); el envoltorio conserva la unión
+//! vieja, que anula de más y nunca de menos, para que los haplotipos no
+//! cambien. Un registro de la verdad nunca sale de él, de modo que lo que se
+//! conserva nunca comparte registro con la huella: la regla de los registros
+//! que se anulan, que podría juntar una inserción con el microsatélite
+//! pegado detrás (fuera del envoltorio), no funde cuando el fundido pisaría
+//! la huella de un estructural de una copia que lleva alelo en él (su
+//! guarda, decidida por el responsable el 05/12/2026).
 //!
 //! **El alelo `*`** (decidido por el responsable el 10/11/2026, DA-2 con la
 //! precisión de la opción 1): una copia lleva `*` en un registro cuya
@@ -1496,10 +1504,14 @@ impl Carriers {
 }
 
 /// **La regla de la inserción justo antes del ancla** (caso límite 18), como
-/// la aplica el escritor de la verdad: el locus `next`, que empieza donde
-/// acaban `members`, sale en el mismo registro si alguna copia puede llevar
-/// a la vez una inserción anclada en la última base de `members` (su cambio
-/// es un tramo vacío en `end`) y algún sitio de `next`, que empieza ahí.
+/// la aplicaba el escritor de la verdad hasta la versión 0.5.3: el locus
+/// `next`, que empieza donde acaban `members`, salía en el mismo registro si
+/// alguna copia podía llevar a la vez una inserción anclada en la última
+/// base de `members` (su cambio es un tramo vacío en `end`) y algún sitio de
+/// `next`, que empieza ahí. Desde la 0.6.0 el escritor solo los junta con la
+/// excepción del microsatélite o la regla de los registros que se anulan
+/// (F1-VER-02); el envoltorio conserva esta unión (F1-EST-06) para que lo
+/// anulado, y con ello los haplotipos, no cambien.
 fn may_join(matrix: &Matrix, members: &[Small], end: usize, next: &Locus) -> bool {
     // Un locus que empieza en `end` lo empieza con un sitio suyo; solo lo
     // suministrado sin normalizar podría tenerlo más a la derecha, y unirlo
@@ -1522,14 +1534,19 @@ fn may_join(matrix: &Matrix, members: &[Small], end: usize, next: &Locus) -> boo
 /// El envoltorio de cada variante pequeña: los tramos de registro
 /// ([`locus_spans`]; microsatélite con su ancla y el tracto) unidos cuando
 /// comparten bases, y los loci de la matriz solo adyacentes que el escritor
-/// de la verdad **puede** juntar en un registro ([`may_join`]; el que el
+/// de la verdad **podía** juntar en un registro hasta la versión 0.5.3
+/// ([`may_join`]; el que el
 /// grupo tenga un microsatélite no lo impide, porque si ninguna copia lo
 /// realiza el escritor no lo ve). Unir todo lo adyacente anulaba de más: una variante de otra copia pegada al ancla de
 /// un estructural le quitaba a la copia del estructural el SNP de su ancla
 /// (hallazgo de la revisión de la entrega 7; ya ocurría en la entrega 6 con
 /// lo suministrado). Lo solo adyacente con un microsatélite no se une: la
-/// regla no junta registros de microsatélite. Devuelve `(secuencia, inicio,
-/// fin, miembros)` en orden.
+/// regla vieja no juntaba registros de microsatélite. La de los registros que
+/// se anulan (desde la 0.6.0) sí puede juntar una inserción con el
+/// microsatélite pegado detrás, y por eso no funde cuando el fundido pisaría
+/// la huella de un estructural de una copia que lleva alelo en él (su
+/// guarda, en el escritor de la verdad). Devuelve `(secuencia, inicio, fin,
+/// miembros)` en orden.
 fn envelopes(
     matrix: &Matrix,
     repeats: &[Microsatellite],
@@ -2093,8 +2110,11 @@ mod tests {
         assert_eq!(column, [0, snp_allele]);
     }
 
-    /// **El envoltorio solo une lo adyacente que el escritor puede juntar**
-    /// (hallazgo medio de la revisión de la entrega 7): una inserción
+    /// **El envoltorio solo une lo adyacente que el escritor podía juntar
+    /// hasta la versión 0.5.3** (hallazgo medio de la revisión de la entrega
+    /// 7; desde la 0.6.0 el escritor ya no los junta salvo la excepción del
+    /// microsatélite o la regla de los registros que se anulan, y el
+    /// envoltorio conserva la unión vieja): una inserción
     /// anclada en la base 10 (base 0) y un SNP en el ancla 11 de la deleción
     /// de la copia 0, los dos fijados o de portadores. Si ninguna copia
     /// puede llevar los dos, el SNP del ancla de la copia 0 se conserva; si
@@ -2142,7 +2162,7 @@ mod tests {
             Draw::Fixed(vec![1, 0, 0, 0])
         ));
         assert!(with(Draw::Owned(vec![(1, 1)]), Draw::Owned(vec![(0, 1)])));
-        // La copia 1 lleva los dos: el escritor los junta.
+        // La copia 1 lleva los dos: el escritor de la 0.5.3 los juntaba.
         assert!(!with(
             Draw::Fixed(vec![0, 1, 0, 0]),
             Draw::Fixed(vec![1, 1, 0, 0])

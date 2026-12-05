@@ -816,9 +816,10 @@ fn other_ploidies_pass_the_external_gate() {
 }
 
 /// Caso límite 18 de punta a punta: con frecuencia 1, todas las copias
-/// llevan la inserción `399 G>GCCA` y la deleción `400 TACGGA>T`, que salen
-/// en un registro `400 TACGGA>CCAT`; `bcftools` lo acepta sin cambiarlo y
-/// `consensus` reproduce cada copia.
+/// llevan la inserción `399 G>GCCA` y la deleción `400 TACGGA>T`, que desde
+/// la versión 0.6.0 salen en dos registros, tal cual; `bcftools` los acepta
+/// sin cambiarlos y `consensus` reproduce cada copia. Muere si se repone la
+/// regla de la 0.5.3, que los juntaba en `400 TACGGA>CCAT`.
 #[test]
 fn insertion_before_a_deletion_anchor_passes_the_external_gate() {
     check_versions();
@@ -855,11 +856,350 @@ fn insertion_before_a_deletion_anchor_passes_the_external_gate() {
     let out = dir.join("out");
     run_ok(&dir.join("config.toml"), &out, 1);
     let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
-    assert!(
-        records[0].starts_with("chr1\t400\t.\tTACGGA\tCCAT\t.\tPASS\t.\tGT\t1|1\t1|1\t1|1"),
+    assert_eq!(
+        records[..2],
+        [
+            "chr1\t399\t.\tG\tGCCA\t.\tPASS\t.\tGT\t1|1\t1|1\t1|1",
+            "chr1\t400\t.\tTACGGA\tT\t.\tPASS\t.\tGT\t1|1\t1|1\t1|1"
+        ],
         "{records:?}"
     );
     gate(&out, 2);
+}
+
+/// Cuántos alelos alternativos lleva cada muestra en cada posición de la
+/// verdad **atomizada** por `bcftools norm -a -m-` (sin contar `0`, `.` ni
+/// `*`), con las posiciones en que alguna muestra pasa de `ploidy`.
+fn atomized_excess(out: &Path, ploidy: usize) -> (String, Vec<String>) {
+    let output = tool(
+        "bcftools",
+        &[
+            "norm",
+            "-a",
+            "-m-",
+            "-f",
+            out.join("reference.fa").to_str().unwrap(),
+            out.join("truth.vcf.gz").to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let atomized = String::from_utf8(output.stdout).unwrap();
+    let mut carried: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
+    for record in vcf_records(&atomized) {
+        let f: Vec<&str> = record.split('\t').collect();
+        let alternates: Vec<&str> = f[4].split(',').collect();
+        for (sample, genotype) in f[9..].iter().enumerate() {
+            let count = genotype
+                .split('|')
+                .filter_map(|allele| allele.parse::<usize>().ok())
+                .filter(|&allele| allele > 0 && alternates[allele - 1] != "*")
+                .count();
+            *carried
+                .entry((f[0].to_owned(), f[1].parse().unwrap(), sample))
+                .or_default() += count;
+        }
+    }
+    let excess = carried
+        .into_iter()
+        .filter(|(_, count)| *count > ploidy)
+        .map(|((chrom, pos, sample), count)| format!("{chrom}:{pos} muestra {sample}: {count}"))
+        .collect();
+    (atomized, excess)
+}
+
+/// **Petición 2 del estudio de evaluación** (caso límite 18, versión 0.6.0):
+/// el caso del informe, rehecho con cambios por copia. `S1` copia 1 lleva la
+/// inserción `100 G>GCC`; `S2` copia 1, la misma inserción y `101 T>TA`;
+/// `S2` copia 2, solo `101 T>TA`. Hasta la versión 0.5.3 salían fundidos en
+/// `101 T>CCT,CCTA,TA` con `1|0` y `2|3`, y la verdad atomizada con
+/// `bcftools norm -a -m-` daba en la 101 un `T>C` que ninguna copia lleva y
+/// tres alelos alternativos a `S2`, diploide. Ahora salen `100 G>GCC` y
+/// `101 T>TA`, la atomización no los cambia, ninguna muestra pasa de su
+/// ploidía en ninguna posición y la puerta externa pasa. Muere si se repone
+/// la regla de la 0.5.3, por el exceso (se comprueba antes que los
+/// registros).
+#[test]
+fn the_atomized_truth_gives_no_sample_more_alternates_than_its_ploidy() {
+    check_versions();
+    let dir = workdir("gate_atomized");
+    let mut bases = common::lcg_bases(300, 2);
+    bases[98..103].copy_from_slice(b"AGTCA");
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">chr1\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("changes.tsv"),
+        "individual\tcopy\tcontig\tposition\tref\talt\n\
+         S1\t1\tchr1\t100\tG\tGCC\n\
+         S2\t1\tchr1\t100\tG\tGCC\n\
+         S2\t1\tchr1\t101\tT\tTA\n\
+         S2\t2\tchr1\t101\tT\tTA\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            r#"
+            seed = "{SEED}"
+            [reference]
+            fasta = "ref.fa"
+            [snvs]
+            changes = "changes.tsv"
+            [[populations]]
+            id = "P"
+            individual_ids = ["S1", "S2"]
+            [output]
+            haplotypes = true
+            "#
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    // Primero el exceso, para que la regla vieja muera por él.
+    let (atomized, excess) = atomized_excess(&out, 2);
+    assert!(excess.is_empty(), "{excess:?}\n{atomized}");
+    let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    assert_eq!(
+        records,
+        [
+            "chr1\t100\t.\tG\tGCC\t.\tPASS\t.\tGT\t1|0\t1|0",
+            "chr1\t101\t.\tT\tTA\t.\tPASS\t.\tGT\t0|0\t1|1"
+        ]
+    );
+    assert_eq!(vcf_records(&atomized), records);
+    gate(&out, 2);
+}
+
+/// Un escenario en `dir` sobre `reference`, con la semilla y la ploidía y
+/// lo que va tras la referencia (`config`), ejecutado: los registros de la
+/// verdad y `scenario.json`. La puerta externa pasa y, con `atomize`, la
+/// verdad atomizada no da a ninguna muestra más alternativos que su ploidía
+/// (no se pide con un registro de microsatélite: sin normalizar, `norm -a`
+/// parte un alelo con un SNP o una inserción y unidades de más en varios
+/// cambios en la misma posición).
+fn cancelling_scenario(
+    dir: &Path,
+    reference: &str,
+    (seed, ploidy): (&str, usize),
+    config: &str,
+    atomize: bool,
+) -> (Vec<String>, serde_json::Value) {
+    fs::write(dir.join("ref.fa"), format!(">chr1\n{reference}\n")).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "seed = \"{seed}\"\nploidy = {ploidy}\n[reference]\nfasta = \"ref.fa\"\n{config}\n\
+             [output]\nhaplotypes = true\n"
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    if atomize {
+        let (atomized, excess) = atomized_excess(&out, ploidy);
+        assert!(excess.is_empty(), "{excess:?}\n{atomized}");
+    }
+    gate(&out, ploidy);
+    let scenario =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    (vcf_records(&read_gz(&out.join("truth.vcf.gz"))), scenario)
+}
+
+/// **Registros contiguos que se anulan en una copia** (caso límite 18,
+/// regla decidida por el responsable el 05/12/2026 y ampliada el mismo día,
+/// opción A′; hallazgos M-1 y M-2 de la revisión de la entrega 13). Se
+/// funden dos registros contiguos, acabe el primero en una inserción o no,
+/// si alguna copia que lleva alelo en los dos queda en el fundido como la
+/// referencia: queda como copia nula.
+///
+/// - Forma 2 (caso `c1` de la revisión): `A` copia 1 lleva `11 A>ATG` y el
+///   `TGT>T` de la 12, que juntos son la referencia; `B` copia 1, `TGT>TGA`.
+///   Salen `5 C>A` y `14 T>A`, con una copia nula de lo suministrado.
+/// - Forma 3 (caso `c2`): `A` copia 1 lleva `11 A>ATG`, `12 TGTG>T` y
+///   `12 T>TG` (combinados en la 12, que su grupo empieza en la base
+///   siguiente a la inserción); `B` copia 1, `15 G>A`. Sale solo `15 G>A`.
+/// - Lo generado y lo privado delante de un microsatélite (caso
+///   `tiny-42569` de la revisión, triploide): `S0` copia 2 lleva la
+///   inserción `7 A>AT` y en el tracto de la 8 una T menos. Salen en un
+///   registro de microsatélite, `7 ATTTTTTTTT`, y la copia cuenta en
+///   `counts.microsatellites.net_null_copies`.
+/// - La anulación al revés, con la forma 2 (el caso `sup3-1995` del estudio
+///   de evaluación, reducido): `A` copia 1 lleva `11 ATC>A` y el `TCT` de
+///   `14 T>C,TCT`, que juntos son la referencia; `B` copia 1, el `C`, que
+///   deja la inserción sin alinear. El primero acaba en una deleción. Salen
+///   `5 C>A` y `14 T>C`, con una copia nula de lo suministrado.
+///
+/// Las salidas en la 0.5.3 eran las mismas salvo la tercera y la cuarta,
+/// que daban dos registros que se anulan (deuda previa). Mueren todas sin
+/// la regla, y la cuarta si la regla vuelve a exigir que el primero acabe
+/// en una inserción.
+#[test]
+fn contiguous_records_that_cancel_in_a_copy_are_fused() {
+    check_versions();
+    let reference = "GCATCGACGTATGTGCAGCTAGGCATCC";
+    let samples = "[[populations]]\nid = \"P\"\nindividual_ids = [\"A\", \"B\"]";
+    let dir = workdir("gate_cancelling_form_2");
+    fs::write(
+        dir.join("genotypes.vcf"),
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n\
+         chr1\t5\t.\tC\tA\t.\t.\t.\tGT\t0|1\t0|0\n\
+         chr1\t11\t.\tA\tATG\t.\t.\t.\tGT\t1|0\t0|0\n\
+         chr1\t12\t.\tTGT\tT,TGA\t.\t.\t.\tGT\t1|0\t2|0\n",
+    )
+    .unwrap();
+    let config = format!("[snvs]\ngenotypes = \"genotypes.vcf\"\n{samples}");
+    let (records, scenario) = cancelling_scenario(&dir, reference, (SEED, 2), &config, true);
+    assert_eq!(
+        records,
+        [
+            "chr1\t5\t.\tC\tA\t.\tPASS\t.\tGT\t0|1\t0|0",
+            "chr1\t14\t.\tT\tA\t.\tPASS\t.\tGT\t0|0\t1|0"
+        ]
+    );
+    assert_eq!(scenario["counts"]["supplied"]["net_null_copies"], 1);
+
+    let dir = workdir("gate_cancelling_form_3");
+    fs::write(
+        dir.join("changes.tsv"),
+        "individual\tcopy\tcontig\tposition\tref\talt\n\
+         A\t1\tchr1\t11\tA\tATG\n\
+         A\t1\tchr1\t12\tTGTG\tT\n\
+         A\t1\tchr1\t12\tT\tTG\n\
+         B\t1\tchr1\t15\tG\tA\n",
+    )
+    .unwrap();
+    let config = format!("[snvs]\nchanges = \"changes.tsv\"\n{samples}");
+    let (records, scenario) = cancelling_scenario(&dir, reference, (SEED, 2), &config, true);
+    assert_eq!(records, ["chr1\t15\t.\tG\tA\t.\tPASS\t.\tGT\t0|0\t1|0"]);
+    assert_eq!(scenario["counts"]["supplied"]["net_null_copies"], 1);
+
+    let dir = workdir("gate_cancelling_repeat");
+    let seed = "5a7c02e22a3003e6e7de353f1de6420a52e06e6b3df62de0363a31e01db8e910";
+    let config = "[snvs]\nsnps = 3\nindels = 3\nmax_indel_length = 1\ninsertion_fraction = 0.34\n\
+                  [[populations]]\nid = \"P\"\nindividual_ids = [\"S0\", \"S1\", \"S2\"]\n\
+                  frequencies = { model = \"uniform\", min = 0.1, max = 0.9 }\n\
+                  [microsatellites]\nmean_steps = 2.0\nmin_copies = [5, 3, 3, 3, 3, 3]\n\
+                  [private]\nsnp_mean = 1.0\nindel_mean = 1.0\nmax_extra_carriers = 1";
+    let (records, scenario) = cancelling_scenario(
+        &dir,
+        "TGATATATTTTTTTTTCCGCCCCCCCC",
+        (seed, 3),
+        config,
+        false,
+    );
+    let record = records
+        .iter()
+        .find(|record| record.starts_with("chr1\t7\t"))
+        .unwrap();
+    assert!(
+        record.starts_with("chr1\t7\t.\tATTTTTTTTT\t") && record.contains("RN=1,"),
+        "{records:#?}"
+    );
+    assert!(record.ends_with("\t1|0|3\t2|4|6\t1|5|3"), "{record}");
+    assert!(!records.iter().any(|record| record.starts_with("chr1\t8\t")));
+    assert_eq!(scenario["counts"]["microsatellites"]["net_null_copies"], 1);
+
+    let dir = workdir("gate_cancelling_reverse");
+    fs::write(
+        dir.join("genotypes.vcf"),
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n\
+         chr1\t5\t.\tC\tA\t.\t.\t.\tGT\t0|1\t0|0\n\
+         chr1\t11\t.\tATC\tA\t.\t.\t.\tGT\t1|0\t0|0\n\
+         chr1\t14\t.\tT\tC,TCT\t.\t.\t.\tGT\t2|0\t1|0\n",
+    )
+    .unwrap();
+    let config = format!("[snvs]\ngenotypes = \"genotypes.vcf\"\n{samples}");
+    let (records, scenario) = cancelling_scenario(
+        &dir,
+        "GCATCGACGGATCTCAGGTACGTTAGCCA",
+        (SEED, 2),
+        &config,
+        true,
+    );
+    assert_eq!(
+        records,
+        [
+            "chr1\t5\t.\tC\tA\t.\tPASS\t.\tGT\t0|1\t0|0",
+            "chr1\t14\t.\tT\tC\t.\tPASS\t.\tGT\t0|0\t1|0"
+        ]
+    );
+    assert_eq!(scenario["counts"]["supplied"]["net_null_copies"], 1);
+}
+
+/// **La guarda de la regla de los registros que se anulan** (decidida por el
+/// responsable el 05/12/2026, opción 1), de punta a punta: un escenario
+/// triploide de lo generado y lo privado sobre `TGATATATTTTTTTTTCC…`
+/// (encontrado por búsqueda de semillas, la 16196) con la deleción
+/// estructural explícita de 51 pb anclada en la 8, el ancla del tracto de
+/// T, en la copia 1 de `S0`. Esa copia lleva la inserción generada
+/// `7 A>AT`, que el envoltorio de la deleción no alcanza (no se une con el
+/// microsatélite pegado detrás), y la copia 1 de `S1` lleva la misma
+/// inserción y una T menos en el tracto. Sin la guarda, la regla fundía la
+/// inserción con el registro del microsatélite y `gps run` se detenía con
+/// «defecto interno»; con ella salen separados, como en la 0.5.3, y la
+/// puerta externa pasa. Muere si se quita la guarda.
+#[test]
+fn the_cancelling_rule_does_not_fuse_into_a_structural_footprint() {
+    check_versions();
+    let dir = workdir("gate_cancelling_guard");
+    fs::write(
+        dir.join("ref.fa"),
+        ">chr1\nTGATATATTTTTTTTTCCCCCAGACAGAGTCAGACAGCGTGCGCCTGACCGCCAGAGTCGCTCGGCGACTCTCAGTGGGTCAGGCGCTGACTGACTCT\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\tsource_contig\tsource_position\torientation\n\
+         S0\t1\tchr1\t8\tDEL\t51\t.\t.\t.\t.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        r#"
+        seed = "4cb7809c8fe9ed02c711cb0ea8129a3a38252e1df766021e703d66c3e58e2acd"
+        ploidy = 3
+        [reference]
+        fasta = "ref.fa"
+        [snvs]
+        snps = 6
+        indels = 3
+        max_indel_length = 1
+        insertion_fraction = 0.9
+        [[populations]]
+        id = "P"
+        individual_ids = ["S0", "S1", "S2"]
+        frequencies = { model = "uniform", min = 0.1, max = 0.9 }
+        [microsatellites]
+        mean_steps = 2.0
+        min_copies = [5, 3, 3, 3, 3, 3]
+        [private]
+        snp_mean = 1.0
+        indel_mean = 3.0
+        max_extra_carriers = 1
+        [structural]
+        list = "sv.tsv"
+        [output]
+        haplotypes = true
+        "#,
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    assert!(
+        records.contains(&"chr1\t7\t.\tA\tAT\t.\tPASS\t.\tGT\t1|0|0\t1|0|0\t0|0|0".to_owned()),
+        "{records:#?}"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record.starts_with("chr1\t8\t.\tTTTTTTTTTCCCCC\t")),
+        "{records:#?}"
+    );
+    gate(&out, 3);
 }
 
 /// Microsatélites plantados en la referencia simulada, con una matriz densa
@@ -1245,8 +1585,8 @@ fn random_bases(length: usize, mut state: u64) -> Vec<u8> {
 /// - forma 3: una inserción y una deleción que se anulan en una copia (caso
 ///   límite 19), un SNP en el ancla de una inserción de la misma copia, una
 ///   inserción justo antes del ancla de una deleción de la misma copia (caso
-///   límite 18) y un SNP dentro de un `A×12`, que se absorbe con alelos
-///   fijados.
+///   límite 18: desde la versión 0.6.0, dos registros) y un SNP dentro de un
+///   `A×12`, que se absorbe con alelos fijados.
 #[test]
 fn supplied_variants_pass_the_external_gate() {
     check_versions();
@@ -1398,8 +1738,15 @@ fn supplied_variants_pass_the_external_gate() {
     assert_eq!(record[9..], ["1|0", "0|0", "0|0"]);
     // SNP en el ancla de la inserción: un alelo.
     assert_eq!(at("3300")[3..5], ["T", "CGC"]);
-    // Caso 18: un registro, como el programa viejo.
-    assert_eq!(at("3400")[3..5], ["TACGGA", "CCAT"]);
+    // Caso 18: desde la versión 0.6.0, dos registros (hasta la 0.5.3, uno,
+    // `3400 TACGGA>CCAT`, como el programa viejo). La copia 2 de A lleva los
+    // dos.
+    let record = at("3399");
+    assert_eq!((record[3].as_str(), record[4].as_str()), ("G", "GCCA"));
+    assert_eq!(record[9], "0|1");
+    let record = at("3400");
+    assert_eq!((record[3].as_str(), record[4].as_str()), ("TACGGA", "T"));
+    assert_eq!(record[9], "0|1");
     // Los registros que se pisan en copias distintas: uno.
     let record = at("3101");
     assert_eq!(record[3..5], ["ACG", "A,ATG"]);
@@ -2568,13 +2915,16 @@ fn hand_written_structural_cases_with_privates_and_a_run_pass_the_external_gate(
 }
 
 /// **Caso límite 71**: una inserción privada anclada justo antes del ancla
-/// de un sitio compartido que lleva la misma copia sale fundida con él (caso
-/// 18), y `consensus` reconstruye cada copia. Los sitios suministrados, con
-/// frecuencia 1, ocupan las posiciones pares: un *indel* privado solo cabe
-/// anclado en una impar y sin poder borrar nada, de modo que es una
-/// inserción pegada al sitio siguiente, que llevan todas las copias.
+/// de un sitio compartido que lleva la misma copia sale en su propio
+/// registro, separada de él (caso 18, desde la versión 0.6.0; hasta la 0.5.3
+/// salía fundida), y `consensus` reconstruye cada copia. Los sitios
+/// suministrados, con frecuencia 1, ocupan las posiciones pares: un *indel*
+/// privado solo cabe anclado en una impar y sin poder borrar nada, de modo
+/// que es una inserción pegada al sitio siguiente, que llevan todas las
+/// copias. Muere si se repone la regla de la 0.5.3: habría 200 registros y
+/// algún registro fundido.
 #[test]
-fn a_private_insertion_before_a_shared_site_is_fused_with_it() {
+fn a_private_insertion_before_a_shared_site_is_written_apart() {
     check_versions();
     let dir = workdir("gate_private_fused");
     let bases = common::lcg_bases(400, 91);
@@ -2622,22 +2972,37 @@ fn a_private_insertion_before_a_shared_site_is_fused_with_it() {
     let placed = private["placed"].as_u64().unwrap();
     assert!(placed > 5, "{private}");
     assert_eq!(private["insertions"].as_u64().unwrap(), placed, "{private}");
-    // Cada inserción privada sale en el registro de su sitio siguiente: los
-    // registros son los 200 sitios, y los que llevan una tienen un `ALT`
-    // más largo que el `REF` (ya normalizado).
-    assert_eq!(records, 200);
-    let fused = vcf_records(&read_gz(&out.join("truth.vcf.gz")))
+    // Cada inserción privada sale en su propio registro, en su ancla impar
+    // (varias de copias distintas en la misma ancla, en uno): los registros
+    // son los 200 sitios de las posiciones pares, que no cambian, y los de
+    // las inserciones. Los únicos fundidos (más de un sitio) son los de
+    // varias inserciones en la misma ancla.
+    let truth = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    let (odd, even): (Vec<&String>, Vec<&String>) = truth
         .iter()
-        .filter(|record| {
-            let f: Vec<&str> = record.split('\t').collect();
-            f[4].split(',')
-                .any(|alternate| alternate.len() > f[3].len())
-        })
+        .partition(|record| record.split('\t').nth(1).unwrap().parse::<usize>().unwrap() % 2 == 1);
+    assert_eq!(even.len(), 200, "{truth:?}");
+    for record in &even {
+        let f: Vec<&str> = record.split('\t').collect();
+        assert_eq!((f[3].len(), f[4].len()), (1, 1), "{record}");
+    }
+    for record in &odd {
+        let f: Vec<&str> = record.split('\t').collect();
+        assert_eq!(f[3].len(), 1, "{record}");
+        assert!(
+            f[4].split(',').all(|alternate| alternate.len() > 1),
+            "{record}"
+        );
+    }
+    assert!(odd.len() > 5, "{}", odd.len());
+    assert_eq!(records, 200 + odd.len());
+    let shared_anchor = odd
+        .iter()
+        .filter(|record| record.split('\t').nth(4).unwrap().contains(','))
         .count();
-    assert!(fused > 5, "{fused}");
     assert_eq!(
         scenario["counts"]["vcf_fused_records"].as_u64().unwrap(),
-        fused as u64,
+        shared_anchor as u64,
         "{scenario}"
     );
 }
@@ -2940,16 +3305,21 @@ fn an_adjacent_snp_of_another_copy_keeps_the_anchor_snp() {
     );
 }
 
-/// **Lo que sí une el envoltorio por adyacencia**, la razón de la regla:
-/// `I4` copia 2 lleva una inserción anclada en la 149 y un SNP en la 150, y
-/// el escritor junta los dos registros (caso límite 18); `I3` copia 1 lleva
-/// un SNP en la 149, de modo que el registro fundido no se puede recortar y
-/// empieza en la 149. `I1` copia 1 lleva la misma inserción y la deleción
-/// anclada en la 150: si conservara la inserción dentro de ese registro,
-/// `bcftools consensus` 1.24 se saltaría la deleción («overlaps with another
-/// variant»; comprobado al corregir la revisión de la entrega 7). Por eso se
-/// anula y se cuenta. Muere si el envoltorio deja de unir lo que el escritor
-/// junta.
+/// **Lo que sí une el envoltorio por adyacencia** (F1-EST-06): `I4` copia 2
+/// lleva una inserción anclada en la 149 y un SNP en la 150, de modo que el
+/// envoltorio une esos dos loci; `I3` copia 1 lleva un SNP en la 149. `I1`
+/// copia 1 lleva la misma inserción y la deleción anclada en la 150: la
+/// inserción cae en el envoltorio de la deleción, y se anula y se cuenta.
+/// Hasta la versión 0.5.3 el escritor juntaba en un registro la inserción y
+/// el SNP de `I4` (caso límite 18), y la anulación hacía falta: conservada
+/// dentro de ese registro, `bcftools consensus` 1.24 se saltaba la deleción
+/// («overlaps with another variant»; comprobado al corregir la revisión de
+/// la entrega 7). Desde la 0.6.0 los escribe separados, y el envoltorio
+/// conserva la unión para que lo anulado, y por tanto los haplotipos, no
+/// cambien (entrega 13). El registro de la 149 acaba
+/// igual con las dos reglas del escritor: la prueba no las distingue (eso
+/// lo hacen las del caso límite 18). Muere si el envoltorio deja de unir
+/// esos loci.
 #[test]
 fn an_insertion_joined_with_the_anchor_site_is_cancelled() {
     check_versions();

@@ -120,7 +120,10 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     ("reference.fa", 0x8336_4202_ce1b_f36d),
     ("scenario.json", 0x452c_52d1_d9fc_2e5c),
     ("truth.vcf.gz", 0xdf14_a510_a2a0_d04a),
-    ("truth.vcf.gz.tbi", 0x0b4c_4a8b_3486_c75b),
+    // Rehecha el 05/12/2026 con la versión 0.6.0: solo cambia el índice
+    // (desplazamientos del fichero comprimido); el texto de la verdad tiene
+    // la huella de siempre.
+    ("truth.vcf.gz.tbi", 0x5bfc_f9fe_f57d_00fa),
 ];
 
 /// Las claves que devuelven la curva fija de calidad de antes de E8b.

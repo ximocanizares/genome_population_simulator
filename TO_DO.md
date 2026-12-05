@@ -27,6 +27,105 @@ función 1 por publicable.
   porque no hay media esperada que comparar. Solo lo dice
   `counts.zero_coverage_sequences`. Pendiente de decidir si merece un aviso
   propio; no se ha arreglado.
+- **Registros que se anulan en una copia fuera de la regla del 05/12/2026**
+  (entrega 13, tras su revisión adversarial; decidido por el responsable el
+  05/12/2026: la variante con loci no contiguos queda como deuda). La regla
+  funde dos registros contiguos cuando una copia queda en ellos como la
+  referencia, sea el primero una inserción o no (F1-VER-02, caso límite 18;
+  ampliada el 05/12/2026, opción A′); no cubre:
+  - **Grupos no contiguos** (caso `c6` de la revisión): sobre
+    `GCATCGACGTATGTGCAGCTAGGCATCC`, los genotipos de la forma 2 `11 A>ATG`
+    (`1|0` en `A`) y `13 GTG>G,GTA` (`1|0` en `A`, `2|0` en `B`): la copia 1
+    de `A` es la referencia (`ATG` + `T` + `G` = `ATGTG`), pero entre los
+    dos loci queda la base 12, y salen en dos registros. Igual en la 0.5.3.
+  - **Grupos no contiguos sin inserción al final del primero** (caso 2090
+    de la búsqueda sin microsatélites del escritor, `src/vcf.rs`,
+    `cancelling_other`): sobre `CCCCCCTGTGGTGTGTTTTTTCCCCC`, una copia
+    lleva, desplazadas con la forma 2, la deleción de una `C` y la inserción
+    de una `C` en la misma tirada; salen `20 TTC>TT` y `25 C>CC`, que en esa
+    copia juntos son la referencia, con bases entre sus grupos. Igual en la
+    0.5.3; la opción A′ no lo cambia.
+  - **Tiras de tres o más registros** que juntos dan la referencia sin que
+    lo den dos contiguos, aunque algún par de grupos sea contiguo. La 0.5.3
+    no las tenía a la vista (las escondía en registros compuestos). Caso
+    `sup2-1312` del `fuzz.py` del estudio (forma 2, triploide): la copia 1 de
+    `S0` lleva `55 TT>T`, `57 TT>T` y `63 T>TTT`, con grupos 55–56, 57–58 y 62
+    (base 0, el último una inserción); ningún par da la referencia.
+  - **La guarda junto a un estructural** (decidida por el responsable el
+    05/12/2026, opción 1): la regla no funde si el registro fundido pisaría
+    la huella de un estructural de una copia que lleva alelo en él, porque
+    el envoltorio de F1-EST-06 no une una inserción con el microsatélite
+    pegado detrás y cambiarlo cambiaría los haplotipos. Casos: de punta a
+    punta,
+    `tests/external_gate.rs::the_cancelling_rule_does_not_fuse_into_a_structural_footprint`
+    (semilla 16196 de una búsqueda, deleción explícita en el ancla del
+    tracto); en el escritor
+    (`vcf::tests::the_rule_does_not_fuse_into_a_structural_footprint`):
+    sobre `TGATATATTTTTTTTTCC…`, tracto de T de 9 a 16 con ancla en la 8;
+    la copia 0 lleva `7 A>AT` y el alelo con una T menos (se anulan); la
+    copia 1, `7 A>AT` y una deleción estructural anclada en la 8. Salen
+    `7 A>AT` y el registro del microsatélite por separado, y la copia 0
+    lleva dos alelos que se anulan, como en la 0.5.3. Arreglarlo pide que
+    el envoltorio una la inserción con ese microsatélite (cambia los
+    haplotipos de esos escenarios).
+  - **Con cambios como lo generado** (normalizados, uno por locus), junto a
+    un microsatélite y con grupos no contiguos: caso 49924 de la búsqueda
+    con microsatélites del escritor. Sobre `TATATATTTTTGGGGGTTTGG…`, una
+    copia lleva la inserción `6 A>AT` y, en el registro del microsatélite
+    de G (que funde el SNP `11 T>G`), una G menos: juntos son la referencia,
+    pero entre los dos grupos quedan las T de la 7 a la 10. Igual en la
+    0.5.3. La pasada larga del 05/12/2026 cuenta 46 copias así o de los dos
+    casos de arriba en un millón de casos (36 en la de sin microsatélites);
+    con la opción A′, 32 y 24, y 48 en la búsqueda de `c1`, `c2` y la
+    anulación al revés (grupos no contiguos o tres registros o más).
+  - **Cifras con la opción A′** (05/12/2026, `fuzz.py` del estudio contra la
+    0.5.3: 6000 escenarios de la forma 2, 20 000 de la forma 3, 60 000
+    diminutos con tractos y 2000 generales): copias con registros que juntos
+    dan la referencia, 146, 8, 1 y 0 (con la 0.5.3, 168, 9, 6 y 0). Todas,
+    comprobadas una a una por sus grupos, son de grupos no contiguos (142, 7
+    y 1) o tiras de tres registros (4 en la forma 2, 1 en la 3). De ellas, 22
+    no tienen en la 0.5.3 ninguna tira a la vista en esa copia y ese tramo
+    (la 0.5.3 escondía la anulación en un registro compuesto defectuoso): 19
+    de grupos no contiguos en la forma 2 (caso `sup2-4455`: la copia 2 de `S1` lleva
+    `36 GAG>G` y `39 AGA>AGAGA`, con grupos 35–38 y 40–44, base 0, y la 39
+    entre medias; la 0.5.3 daba `34 GAGAG>AAG` y `39 AGA>AGAGA`, que juntos
+    son un SNP) y 3 tiras de tres (`sup2-1312`, `sup2-1592` y `sup3-17365`).
+  Arreglarlas pide ampliar la regla (fundir registros no contiguos que se
+  anulan, o detectar copias nulas en tiras de registros).
+- **Matices de la regla de anulación** (revisión de cierre de la entrega 13,
+  05/12/2026; hallazgos menores, reproducidos por el raíz con su
+  compilación de la 0.6.0):
+  - **Fusión por un estado intermedio**: la condición se mira al fundir con
+    el primer tracto de un registro de microsatélite; si luego se funde otro
+    tracto pegado que añade un cambio a esa copia, el registro queda fundido
+    sin ninguna copia nula. Caso `tiny-25843` del `fuzz.py` del estudio: sale
+    un solo registro `18 ATAAAAAAAAGGGGGTTTTT` con genotipos `7|2|3`,
+    `8|4|5` y `6|1|1` y `net_null_copies` 0; la 0.5.3 daba `18 AT>A,ATG` y
+    el registro del microsatélite en la 20. Además la inserción `18 AT>ATG`
+    de otra copia queda dentro del registro del microsatélite. 2 de 60 000
+    diminutos (el otro, `tiny-27604`). La verdad reconstruye cada copia.
+  - **Efecto en las demás copias del registro fundido**: si una copia se
+    anula y se funden, otra que lleve la inserción y un cambio detrás vuelve
+    al alelo compuesto que la petición quería evitar. Caso: forma 2 sobre
+    `GCATCGACGTATGTGCAGCTAGGCATCC`, genotipos `11 A>ATG,ACC` (`1|0`, `2|0`)
+    y `12 TGT>T,TAGT` (`1|0`, `2|2`): sale `12 T>CCTA,TA` con `0|0` y
+    `1|2`, y `bcftools norm -a -m-` da en la 12 `T>C`, `T>TCTA` y `T>TA`
+    (tres alternativos en un diploide y un `T>C` que ninguna copia lleva).
+    Visto solo con lo suministrado; con lo generado la anulación exige un
+    microsatélite, que no se atomiza. Dicho en la guía.
+  - **Cancelación parcial en dos registros** (viene de separar los
+    registros, no de la regla): caso `sup2-100485`, una copia con
+    `10 ACCC>AC`, `14 C>CCCC` y `15 CCCC>C` sale como `10 ACCC>ACCCC` y
+    `14 CCCC>C`; la 0.5.3 daba un solo alelo `AC` y una copia nula. Verdad
+    correcta, representación no mínima.
+- **Pruebas de la regla de anulación que faltan** (revisión de cierre de la
+  entrega 13, 05/12/2026): quitar de `cancels` (`src/vcf.rs`) la igualdad de
+  longitudes, el prefijo o el hueco de referencia no hace fallar ninguna
+  prueba, aunque cambia la verdad (en 875, 200 y 85 de 12 000 escenarios de
+  la forma 2). Bastan tres casos unitarios de «no se funden». En la guarda
+  estructural sobreviven dos mutaciones (mirar solo el alelo de la copia en
+  el registro izquierdo, o solo el tramo del derecho), sin escenario de
+  `gps run` conocido que las distinga (posible equivalencia práctica).
 
 ## Aceptado, no se corrige
 

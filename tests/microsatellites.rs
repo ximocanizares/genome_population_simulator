@@ -555,8 +555,12 @@ fn microsatellite_parameters_reach_the_alleles_by_population() {
 /// `S1` lleva tres loci con alelo y queda como la referencia. Desde la
 /// corrección, `alternate_alleles_per_copy` de esa copia baja de 7 a 4, la
 /// copia cuenta en `counts.microsatellites.net_null_copies` y no hay
-/// `counts.supplied`; la verdad es la de 0.3.0 byte a byte (salvo la
-/// versión). Muere si no se restan esos loci o si la copia no se cuenta.
+/// `counts.supplied`; hasta la versión 0.5.3 la verdad era la de 0.3.0 byte
+/// a byte (salvo la versión). Muere si no se restan esos loci o si la copia
+/// no se cuenta.
+/// Desde la versión 0.6.0 el registro fundido depende de la excepción del
+/// microsatélite del caso límite 18: sin ella, la copia llevaría dos
+/// registros contiguos que se anulan, y la prueba muere también.
 #[test]
 fn a_repeat_allele_and_adjacent_variants_that_cancel_count_as_a_null_copy() {
     let dir = workdir("microsatellite_null_copy");
@@ -615,7 +619,11 @@ fn a_repeat_allele_and_adjacent_variants_that_cancel_count_as_a_null_copy() {
         .find(|record| record.starts_with("chr1\t8\t"))
         .unwrap();
     assert!(record.ends_with("\t5|3|0\t1|4|0\t3|6|2"), "{record}");
-    assert_eq!(haplotypes_match_the_truth(&out, 3), 8 * 9);
+    // 11 registros por 9 copias: desde la versión 0.6.0 los otros tres
+    // registros fundidos del escenario (inserción y sitio siguiente, sin
+    // microsatélite, caso límite 18) salen en dos cada uno; hasta la 0.5.3,
+    // 8. El de la base 8 sigue fundido por la excepción del microsatélite.
+    assert_eq!(haplotypes_match_the_truth(&out, 3), 11 * 9);
 }
 
 /// Los recuentos de `scenario.json` de un escenario terminado.

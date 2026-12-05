@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.5.3`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.6.0`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -299,7 +299,39 @@ de la copia *k*, la misma que nombran el FASTA de haplotipos y las lecturas.
 se escribe.
 
 - **Normalizado** como `bcftools norm`, un registro por posición: lo que se
-  solapa entre copias se funde en un registro multialélico.
+  solapa entre copias se funde en un registro multialélico. Lo solo
+  adyacente va en registros separados, también una inserción y el cambio
+  de la misma copia que empieza justo detrás de su ancla: `100 G>GCC` y
+  `101 T>TA`. Es así **desde la versión 0.6.0**; hasta la 0.5.3 salían en un
+  registro (`101 T>CCT,CCTA,TA`) que `bcftools norm -a -m-` atomizaba mal:
+  daba un alelo que ninguna copia lleva (`101 T>C`) y más alelos
+  alternativos que la ploidía. Si usas verdades de la 0.5.3 o anteriores,
+  no atomices esos registros. **Excepción:** siguen en un registro cuando
+  el cambio de la derecha acaba fundido con un registro de microsatélite
+  (comparte bases con su ancla o su tracto), porque separados podrían dar
+  en una copia dos registros que se anulan (por ejemplo, una `C` insertada
+  delante del ancla `C` de un tracto de `T`, y en el registro del
+  microsatélite el ancla cambiada a `T` y una `T` menos); ese registro no se
+  recorta y `bcftools norm -a` ya lo trata aparte. **Y dos registros
+  contiguos se funden si alguna copia queda en ellos como la referencia**:
+  un registro y el que empieza justo detrás (también uno de microsatélite)
+  se funden cuando una copia que lleva alelo en los dos los deshace, y esa
+  copia sale como la referencia y cuenta como copia nula, en vez de llevar
+  dos alelos que se anulan, sea el primero una inserción o una deleción:
+  `11 A>ATG` y el `TGT>T` de `12 TGT>T,TGA` en una copia de `genotypes`;
+  una `T` insertada delante del ancla `T` de un tracto de `T` y el alelo
+  con una `T` menos; o, al revés, `28 ATC>A` y `31 T>TCT` en una copia, con
+  un SNP de otra copia en la 31 que impide alinear la inserción. Cuenta
+  dónde empiezan los cambios tal como los das, no el registro normalizado:
+  si entre los dos queda alguna base (los genotipos `11 A>ATG` y
+  `13 GTG>G`, con la 12 en medio), no se funden y la copia sigue llevando
+  los dos alelos. Tampoco se funden si el registro fundido pisaría un
+  estructural de una copia que lleva alelo en él. Cuando se funden, las
+  demás copias de ese registro que lleven una inserción y un cambio
+  detrás salen en un alelo compuesto, como en la 0.5.3, y atomizado puede
+  dar más alelos alternativos que la ploidía. Con cambios generados eso
+  solo pasa junto a un microsatélite, cuyo registro no se atomiza; con
+  cambios suministrados, no atomices un registro fundido así.
 - **Microsatélites, excepción:** el registro no se recorta ni se alinea.
   `REF` es la base de anclaje (la anterior al tracto) más el tracto entero, y
   cada `ALT` lleva el anclaje y el alelo entero. `INFO` da por `ALT`: `RUS`
@@ -650,7 +682,10 @@ escritas sin normalizar en dos registros de la forma `genotypes`, o que se
 anulan dentro de un microsatélite que las absorbe); si no, a
 `counts.microsatellites.net_null_copies`, cuando un alelo de microsatélite y
 una variante generada o privada pegada a su tracto juntos dan la referencia
-(raro: uno de cada 15 000 escenarios pequeños y densos).
+(raro: 13 de unos 58 000 escenarios pequeños y densos, de 20 a 45 bases
+con tractos, medidos el 05/12/2026 con la 0.6.0; con la 0.5.3, 8, porque
+dejaba dos registros que se anulan cuando la variante es una inserción
+justo delante del registro del microsatélite).
 
 **La suma de SNP.** Con `snps` y sin variantes suministradas,
 `counts.snps + counts.microsatellites.absorbed_sites` es **exactamente** lo
@@ -672,8 +707,11 @@ los tiene, es una **cota inferior**: un registro fundido puede llevar en un
 mismo alelo varios loci (un microsatélite y un SNP en su ancla, o una
 deleción que acaba en el ancla y el alelo del tracto: cuentan 2), y la
 verdad no dice cuántos lleva cada `ALT`. En escenarios densos (1000 SNP y
-1000 *indels* en 100 kb, 20 individuos) se queda unas decenas de loci por
-debajo, en unos 22 000.
+1000 *indels* en 100 kb, 20 individuos, con microsatélites `AC` plantados)
+se queda unas decenas de loci por debajo: 77 en unos 43 000 con la 0.6.0
+(151 con la 0.5.3). Sin microsatélites, en ese mismo escenario, ninguno
+desde la 0.6.0 (80 en unos 39 000 con la 0.5.3, que fundía una inserción y
+el sitio de detrás).
 
 **Microsatélites retirados.** `counts.microsatellites.retired` cuenta los
 tractos detectados que **no** quedan como microsatélite: un locus de la
@@ -878,14 +916,17 @@ Población y verdad:
   lectura que cruza una ruptura de un estructural no tiene un único origen
   en la referencia. El chain alinea **cada cambio de una copia por
   separado**: si varios se combinan en otro (genotipos o cambios
-  suministrados sin normalizar, dos microsatélites pegados cambiados en la
-  misma copia, o una inserción y el cambio que empieza justo detrás de su
-  ancla en la misma copia, que la verdad funde en un registro aunque no
-  haya nada suministrado), la verdad da su combinación normalizada y el
-  chain los cambios uno a uno (por ejemplo, una deleción y una inserción
-  donde la verdad tiene una sola deleción en otro sitio, dos bases nuevas y
-  dos borradas donde la verdad tiene un SNP, o nada si la copia queda como
-  la referencia).
+  suministrados sin normalizar, o dos microsatélites pegados cambiados en
+  la misma copia), la verdad da su combinación normalizada y el chain los
+  cambios uno a uno (por ejemplo, una deleción y una inserción donde la
+  verdad tiene una sola deleción en otro sitio, o nada si la copia queda
+  como la referencia). Hasta la versión 0.5.3 pasaba también sin nada
+  suministrado, con una inserción y el cambio que empieza justo detrás de
+  su ancla en la misma copia, que la verdad fundía en un registro (dos
+  bases nuevas y dos borradas en el chain donde la verdad tenía un SNP);
+  desde la 0.6.0 la verdad los escribe separados, como el chain, salvo si
+  el cambio de detrás acaba fundido con un microsatélite o si la copia
+  queda como la referencia al fundirlos (5.1).
 - Releer como `genotypes` una verdad propia (para los mismos individuos con
   otra secuenciación no hace falta: ver la sección 3.1): los alelos
   simbólicos y el `*` se rechazan, y un estructural explícito se aplica como
@@ -901,8 +942,7 @@ Población y verdad:
   borra) se retira y sale recortado y sin `RUC`, con los mismos genotipos
   (en R0, 1 de 68). Al revés, un tracto que el original retiró puede volver
   a ser microsatélite al releer, y sus variantes sueltas pasan a un solo
-  registro con `RUC`. Y una inserción justo antes del registro siguiente
-  puede salir fundida con él, aunque la copia no cambie su primera base.
+  registro con `RUC`.
 
 Lecturas:
 

@@ -156,7 +156,10 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     ("duplications", "reference.fa", 0x58f307ecabe83208),
     ("duplications", "scenario.json", 0xd4ebd462d5fc8a70),
     ("duplications", "truth.vcf.gz", 0xdf6c193857cb7035),
-    ("duplications", "truth.vcf.gz.tbi", 0x62c83b58dc357737),
+    // Rehecha el 05/12/2026 con la versión 0.6.0: solo cambia el índice
+    // (desplazamientos del fichero comprimido); el texto de la verdad tiene
+    // la huella de siempre.
+    ("duplications", "truth.vcf.gz.tbi", 0xbaab4bd81e293212),
 ];
 
 /// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de

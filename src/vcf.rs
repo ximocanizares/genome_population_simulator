@@ -13,8 +13,15 @@
 //! **Inserción justo antes del ancla de un registro, en la misma copia**
 //! (caso límite 18 y deuda DT-066 del programa viejo): si una copia lleva una
 //! inserción anclada en la última base de un grupo y un sitio que empieza en
-//! la base siguiente, los dos grupos salen en un solo registro, como hacía el
-//! programa viejo (`400 TACGGA>CCAT`).
+//! la base siguiente, los dos grupos salen en **registros separados**
+//! (`399 G>GCCA` y `400 TACGGA>T`), como cualquier par solo adyacente.
+//! *Decidido por el responsable el 04/12/2026* (PE-2 (b) del planteamiento
+//! de las peticiones del estudio de evaluación; versión 0.6.0): hasta la
+//! 0.5.3 salían en un registro, como en el programa viejo
+//! (`400 TACGGA>CCAT`), y `bcftools norm -a -m-` atomizaba mal ese registro
+//! (un alelo que ninguna copia lleva y más alelos alternativos que la
+//! ploidía). Si al normalizarlos se pisan, se funden por la regla del solape
+//! de abajo (caso límite 16).
 //!
 //! **Normalización**, la de `bcftools norm` para un registro multialélico:
 //! mientras todos los alelos acaban en la misma base se quita esa base, y si
@@ -115,7 +122,16 @@ struct Group {
     end: usize,
     carriers: Vec<(u32, Carried)>,
     repeats: Vec<u32>,
+    /// El grupo anterior, al llegar este, llevaba una inserción justo antes
+    /// de un sitio suyo ([`TruthWriter::inserts_before`], caso límite 18).
+    /// En uno fundido, el del trozo de más a la izquierda.
+    after_insertion: bool,
 }
+
+/// Solo en las pruebas: `(inicio, fin)` del grupo de cada registro escrito
+/// ([`TruthWriter::finish_with_groups`]).
+#[cfg(test)]
+type WrittenGroups = Vec<(usize, usize)>;
 
 /// Un registro ya normalizado.
 #[derive(Clone, Debug)]
@@ -201,6 +217,20 @@ pub struct TruthWriter<'a, W: Write> {
     /// casos que lo necesitan y comprobar que con él salen los mismos bytes.
     #[cfg(test)]
     without_reach: bool,
+    /// Solo en las pruebas: sin la excepción del microsatélite del caso
+    /// límite 18, para contar en la búsqueda lo que cambia sin ella.
+    #[cfg(test)]
+    without_exception: bool,
+    /// Solo en las pruebas: sin la regla de los registros contiguos que se
+    /// anulan del caso límite 18, para contar en las búsquedas lo que
+    /// cambia sin ella.
+    #[cfg(test)]
+    without_rule: bool,
+    /// Solo en las pruebas: `(inicio, fin)` del grupo de cada registro
+    /// escrito, para clasificar en las búsquedas las copias
+    /// que se anulan en dos registros.
+    #[cfg(test)]
+    written: WrittenGroups,
     genotypes: Vec<u32>,
     stats: TruthStats,
     structural: Option<&'a Plan>,
@@ -336,6 +366,12 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             reach: Vec::new(),
             #[cfg(test)]
             without_reach: false,
+            #[cfg(test)]
+            without_exception: false,
+            #[cfg(test)]
+            without_rule: false,
+            #[cfg(test)]
+            written: Vec::new(),
             genotypes: Vec::new(),
             stats: TruthStats::default(),
             structural,
@@ -423,6 +459,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                     end: site.end(),
                     carriers: Vec::new(),
                     repeats: Vec::new(),
+                    after_insertion: false,
                 }),
             }
             group_of.insert(site_index, groups.len() - 1);
@@ -460,6 +497,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             end: tract.end,
             carriers,
             repeats: vec![repeat as u32],
+            after_insertion: false,
         })
     }
 
@@ -481,32 +519,48 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         }
     }
 
-    fn push_group(&mut self, group: Group) -> Result<(), String> {
-        match self.open.take() {
-            Some(mut open) if self.joins(&open, &group) => {
-                open.end = group.end;
-                open.carriers.extend(group.carriers);
-                open.carriers.sort_unstable();
-                self.open = Some(open);
-            }
-            Some(open) => {
-                self.finalize(open)?;
-                self.open = Some(group);
-            }
-            None => self.open = Some(group),
+    /// Cierra el grupo abierto y deja abierto `group`. Dos grupos solo
+    /// adyacentes no se juntan aquí: la inserción justo antes del ancla solo
+    /// se funde con el registro siguiente si alguna copia queda en los dos
+    /// como la referencia ([`Self::cancels`]) o si este acaba fundido con un
+    /// microsatélite ([`Self::inserts_before`]); caso límite 18.
+    fn push_group(&mut self, mut group: Group) -> Result<(), String> {
+        group.after_insertion = self
+            .open
+            .as_ref()
+            .is_some_and(|open| self.inserts_before(open, &group));
+        // El nuevo queda abierto antes de cerrar el anterior: `flush` lo mira.
+        if let Some(open) = self.open.replace(group) {
+            self.finalize(open)?;
         }
         Ok(())
     }
 
-    /// La regla de la inserción justo antes del ancla, entre sitios de la
-    /// matriz: alguna copia lleva una inserción anclada en la última base de
-    /// `open` (su cambio es un tramo vacío al final de `open`) y un sitio que
-    /// empieza en la primera de `next`.
-    fn joins(&self, open: &Group, next: &Group) -> bool {
-        if open.seq != next.seq
-            || open.end != next.start
-            || !open.repeats.is_empty()
-            || !next.repeats.is_empty()
+    /// La inserción justo antes del ancla, entre dos grupos seguidos tal como
+    /// llegan: alguna copia lleva una inserción anclada en la última base de
+    /// `left` (su cambio es un tramo vacío al final de `left`) y un sitio que
+    /// empieza en la primera de `right`, y ninguno de los dos lleva un
+    /// microsatélite. Se anota en `right` ([`Group::after_insertion`]).
+    /// Desde la versión 0.6.0 (caso límite 18) es la excepción del
+    /// microsatélite: el registro de `left` se funde con el de `right` cuando
+    /// este acaba fundido con un registro de microsatélite
+    /// ([`Self::finalize`]), aunque el de `left` ya se haya fundido con otro;
+    /// mientras eso pueda ocurrir, no se escribe ([`Self::flush`], que
+    /// retiene todo pendiente al que pueda llegar un grupo contiguo).
+    /// Lo vigilan la misma copia y la inserción al final de `left`
+    /// (`the_exception_fuses_an_insertion_before_a_repeat_anchor_site` y
+    /// `the_exception_needs_the_insertion_at_the_end_of_the_left_group`). Lo
+    /// primero (misma secuencia, contiguos, sin microsatélite) es un atajo:
+    /// [`Self::finalize`] exige otra vez la secuencia y la contigüidad, y un
+    /// grupo, al llegar, lleva solo sitios o solo un microsatélite, que
+    /// `site` descarta. **Ninguna prueba puede ejercitarlo**: quitarlo no
+    /// hace fallar ninguna prueba ni las búsquedas cortas (comprobado con
+    /// una mutación el 05/12/2026).
+    fn inserts_before(&self, left: &Group, right: &Group) -> bool {
+        if left.seq != right.seq
+            || left.end != right.start
+            || !left.repeats.is_empty()
+            || !right.repeats.is_empty()
         {
             return false;
         }
@@ -515,28 +569,56 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             Carried::Site(index) => Some(&sites[*index as usize]),
             Carried::Repeat(..) => None,
         };
-        next.carriers.iter().any(|(copy, carried)| {
-            site(carried).is_some_and(|first| first.pos == next.start)
-                && open.carriers.iter().any(|(other, inserted)| {
+        right.carriers.iter().any(|(copy, carried)| {
+            site(carried).is_some_and(|first| first.pos == right.start)
+                && left.carriers.iter().any(|(other, inserted)| {
                     other == copy
                         && site(inserted).is_some_and(|inserted| {
                             let (start, end, _) = inserted.edit();
-                            start == end && start == open.end
+                            start == end && start == left.end
                         })
                 })
         })
     }
 
     /// Normaliza el registro de `group` y lo funde con los pendientes que
-    /// pisa, hacia atrás, hasta que no pise ninguno (caso límite 16); después
-    /// escribe los pendientes a los que ya no puede llegar ningún registro.
+    /// pisa, hacia atrás, hasta que no pise ninguno (caso límite 16). Si el
+    /// fundido lleva un microsatélite y su trozo de más a la izquierda llegó
+    /// detrás de una inserción justo antes de un sitio suyo, se funde también
+    /// el pendiente que acaba donde empieza ese trozo (el que lleva la
+    /// inserción), y así hacia atrás ([`Self::inserts_before`], caso límite
+    /// 18; sin ello, el caso límite 117 daría en una copia dos registros que
+    /// se anulan). Y se funde con el pendiente cuyo grupo acaba donde empieza
+    /// el suyo si alguna copia queda, en el fundido, como la referencia
+    /// ([`Self::cancels`]; regla decidida por el responsable el 05/12/2026 y
+    /// ampliada el mismo día, opción A′, a un pendiente que no acaba en una
+    /// inserción: la anulación al revés del caso `sup3-1995`).
+    /// Después escribe los pendientes a los que ya no puede llegar ningún
+    /// registro.
     fn finalize(&mut self, group: Group) -> Result<(), String> {
+        #[cfg(test)]
+        let (exception, rule) = (!self.without_exception, !self.without_rule);
+        #[cfg(not(test))]
+        let (exception, rule) = (true, true);
         if let Some(mut built) = self.build(group)? {
             while let Some(last) = self.pending.back()
                 && last.group.seq == built.group.seq
-                && built.pos < last.end()
+                && (built.pos < last.end()
+                    || (exception
+                        && !built.group.repeats.is_empty()
+                        && built.group.after_insertion
+                        && last.group.end == built.group.start)
+                    || (rule
+                        && last.group.end == built.group.start
+                        && self.cancels(last, &built)
+                        && !self.fused_touches_structural(last, &built)))
             {
                 let last = self.pending.pop_back().expect("checked above");
+                let after_insertion = if last.group.start <= built.group.start {
+                    last.group.after_insertion
+                } else {
+                    built.group.after_insertion
+                };
                 let mut carriers = last.group.carriers;
                 carriers.extend(built.group.carriers);
                 carriers.sort_unstable();
@@ -550,6 +632,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
                     end: last.group.end.max(built.group.end),
                     carriers,
                     repeats,
+                    after_insertion,
                 };
                 let Some(rebuilt) = self.build(merged)? else {
                     return self.flush();
@@ -569,6 +652,64 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             self.pending.push_back(built);
         }
         self.flush()
+    }
+
+    /// **Registros contiguos que se anulan** (caso límite 18; regla decidida
+    /// por el responsable el 05/12/2026): alguna copia lleva alelo en `left`
+    /// y en `right` y los dos, con la referencia entre medias, dan la
+    /// referencia. Se llama solo si `right` no pisa `left` y sus grupos son
+    /// contiguos, acabe `left` en una inserción o no: separados, la copia
+    /// quedaría con dos alelos que se anulan y `bcftools norm -a` le
+    /// atribuiría más alternativos que su ploidía; fundidos, queda como la
+    /// referencia y se cuenta como copia nula ([`Self::count_null`]). Las
+    /// copias de `alleles` van en orden en los dos.
+    fn cancels(&self, left: &Built, right: &Built) -> bool {
+        let bases = &self.reference.sequences[left.group.seq].bases;
+        let gap = &bases[left.end()..right.pos];
+        let span = &bases[left.pos..right.end()];
+        let mut others = right.alleles.iter().peekable();
+        left.alleles.iter().any(|(copy, allele)| {
+            while others.next_if(|(other, _)| other < copy).is_some() {}
+            let Some((_, other)) = others.peek().filter(|(other, _)| other == copy) else {
+                return false;
+            };
+            let first = &left.alternates[*allele as usize - 1];
+            let second = &right.alternates[*other as usize - 1];
+            first.len() + gap.len() + second.len() == span.len()
+                && span.starts_with(first)
+                && span[first.len()..].starts_with(gap)
+                && span.ends_with(second)
+        })
+    }
+
+    /// **La guarda de la regla de los registros que se anulan** (decidida por
+    /// el responsable el 05/12/2026, opción 1): fundir `left` y `right`
+    /// pisaría la huella de un estructural de una copia que lleva alelo en
+    /// alguno de los dos. El envoltorio de F1-EST-06 no une una inserción con
+    /// el microsatélite pegado detrás, así que el plan no le anula a esa
+    /// copia lo que lleva fuera del envoltorio del estructural, y el registro
+    /// fundido detendría la escritura en [`Self::check_structural`]; cambiar
+    /// el envoltorio cambiaría los haplotipos. En ese rincón no se funden y la
+    /// copia que se anula sigue con dos registros, como en la 0.5.3 (deuda en
+    /// `TO_DO.md`). Mira el tramo de los dos registros y de sus grupos; el
+    /// registro fundido, si se normalizara más a la izquierda, lo vigila
+    /// todavía [`Self::check_structural`].
+    fn fused_touches_structural(&self, left: &Built, right: &Built) -> bool {
+        let Some(plan) = self.structural else {
+            return false;
+        };
+        let start = left.pos.min(left.group.start);
+        let end = right.end().max(right.group.end);
+        plan.touching(left.group.seq, start, end)
+            .any(|(copy, _, _)| {
+                let carries = |built: &Built| {
+                    built
+                        .alleles
+                        .binary_search_by_key(&copy, |(c, _)| *c)
+                        .is_ok()
+                };
+                carries(left) || carries(right)
+            })
     }
 
     /// Escribe los registros pendientes que acaban antes de [`Self::floor`] y
@@ -604,20 +745,49 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         #[cfg(not(test))]
         let ignore_reach = false;
         let mut index = 0;
-        while let Some(first) = self.pending.front()
-            && (first.group.seq, first.end()) <= self.floor
-            && (ignore_reach
-                || self.floor.0 > first.group.seq
-                || (first.group.seq, first.end())
-                    <= self
-                        .reach
-                        .get(index + 1)
-                        .copied()
-                        .unwrap_or((usize::MAX, usize::MAX)))
-        {
-            let first = self.pending.pop_front().expect("checked above");
-            self.write(&first)?;
-            index += 1;
+        loop {
+            // Un pendiente se escribe con el siguiente si es contiguo, y no
+            // se escribe mientras pueda llegar un grupo que empiece donde
+            // acaba el suyo (todos empiezan en `floor` o después): el
+            // siguiente puede acabar fundido con él (caso límite 18: la
+            // regla de los registros que se anulan y la excepción del
+            // microsatélite). Retrasar la escritura no cambia ningún
+            // registro.
+            let mut tail = 0;
+            while tail + 1 < self.pending.len()
+                && self.pending[tail].group.seq == self.pending[tail + 1].group.seq
+                && self.pending[tail].group.end == self.pending[tail + 1].group.start
+            {
+                tail += 1;
+            }
+            let Some(last) = self.pending.get(tail) else {
+                break;
+            };
+            let floor = self.floor;
+            if self
+                .pending
+                .range(..=tail)
+                .any(|built| (built.group.seq, built.group.end) >= floor)
+            {
+                break;
+            }
+            let writable = (last.group.seq, last.end()) <= self.floor
+                && (ignore_reach
+                    || self.floor.0 > last.group.seq
+                    || (last.group.seq, last.end())
+                        <= self
+                            .reach
+                            .get(index + tail + 1)
+                            .copied()
+                            .unwrap_or((usize::MAX, usize::MAX)));
+            if !writable {
+                break;
+            }
+            for _ in 0..=tail {
+                let first = self.pending.pop_front().expect("checked above");
+                self.write(&first)?;
+                index += 1;
+            }
         }
         Ok(())
     }
@@ -900,6 +1070,8 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     }
 
     fn write(&mut self, built: &Built) -> Result<(), String> {
+        #[cfg(test)]
+        self.written.push((built.group.start, built.group.end));
         self.check_structural(built)?;
         self.count_null(&built.group, &built.alleles);
         self.flush_structural_before(built.group.seq, built.pos)?;
@@ -993,13 +1165,25 @@ impl<'a, W: Write> TruthWriter<'a, W> {
 
     /// Cierra el último grupo y el último registro y devuelve el destino.
     pub fn finish(mut self) -> Result<(W, TruthStats), String> {
+        self.close()?;
+        Ok((self.out, self.stats))
+    }
+
+    /// Como [`Self::finish`], con el grupo de cada registro escrito
+    /// ([`Self::written`]).
+    #[cfg(test)]
+    fn finish_with_groups(mut self) -> Result<(W, WrittenGroups), String> {
+        self.close()?;
+        Ok((self.out, self.written))
+    }
+
+    fn close(&mut self) -> Result<(), String> {
         self.floor = (usize::MAX, usize::MAX);
         if let Some(open) = self.open.take() {
             self.finalize(open)?;
         }
         self.flush()?;
-        self.flush_structural_before(usize::MAX, usize::MAX)?;
-        Ok((self.out, self.stats))
+        self.flush_structural_before(usize::MAX, usize::MAX)
     }
 
     /// Escribe los registros estructurales que van antes de `(seq, pos)`: los
@@ -1244,6 +1428,405 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Como [`records`], con un microsatélite en `tract` (base 0, `[inicio,
+    /// fin)`, motivo `motif`) de alelos `alleles` (el 0, el de la
+    /// referencia) y el alelo de cada copia en `column`, añadido en el orden
+    /// de `run.rs` (por inicio de registro, el locus antes). Con `hold`, la
+    /// retención de la forma 2 hasta el final de la secuencia
+    /// ([`TruthWriter::hold_unnormalized`]). Devuelve también los recuentos
+    /// de la verdad.
+    #[allow(clippy::type_complexity)]
+    fn records_with_repeat(
+        bases: &[u8],
+        sites: Vec<Site>,
+        copies: &[&[usize]],
+        (start, end, motif): (usize, usize, &str),
+        alleles: &[&str],
+        column: &[u8],
+        hold: bool,
+    ) -> (Vec<(usize, String, String, Vec<String>)>, TruthStats) {
+        use crate::detection::Tract;
+        use crate::matrix::Draw;
+        let reference = reference_of(bases);
+        let matrix = build(sites, &reference, false).unwrap();
+        let repeats = [Microsatellite {
+            tract: Tract {
+                seq: 0,
+                start,
+                end,
+                motif: motif.as_bytes().to_vec(),
+            },
+            id: "r".to_owned(),
+            alleles: alleles.iter().map(|a| a.as_bytes().to_vec()).collect(),
+            // Sorteado, como sin nada suministrado.
+            draw: Draw::Sampled(Vec::new()),
+        }];
+        let samples: Vec<String> = (0..copies.len()).map(|i| format!("S{i}")).collect();
+        let mut writer =
+            TruthWriter::new(Vec::new(), &matrix, &repeats, &reference, &samples, 1).unwrap();
+        if hold {
+            writer.hold_unnormalized(&[Some(bases.len())]);
+        }
+        let mut pushed = false;
+        for (locus_index, locus) in matrix.loci.iter().enumerate() {
+            if !pushed && matrix.sites[locus.first].pos > start - 1 {
+                writer.push_repeat(0, column).unwrap();
+                pushed = true;
+            }
+            let column: Vec<u8> = copies
+                .iter()
+                .map(|carried| {
+                    carried
+                        .iter()
+                        .find(|site| (locus.first..locus.last).contains(*site))
+                        .map_or(0, |site| (site - locus.first + 1) as u8)
+                })
+                .collect();
+            writer.push_locus(locus_index, &column).unwrap();
+        }
+        if !pushed {
+            writer.push_repeat(0, column).unwrap();
+        }
+        let (out, stats) = writer.finish().unwrap();
+        let records = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let fields: Vec<&str> = line.split('\t').collect();
+                (
+                    fields[1].parse().unwrap(),
+                    fields[3].to_owned(),
+                    fields[4].to_owned(),
+                    fields[9..].iter().map(|s| (*s).to_owned()).collect(),
+                )
+            })
+            .collect();
+        (records, stats)
+    }
+
+    /// **Regla de los registros que se anulan, delante de un microsatélite**
+    /// (caso límite 18, decidida por el responsable el 05/12/2026; hallazgo
+    /// M-2 de la revisión de la entrega 13, el caso `tiny-42569`): sobre
+    /// `TGATATATTTTTTTTTCC`, con el tracto de T de 9..16 (base 1; ancla en
+    /// la 8), la copia 0 lleva la inserción `7 A>AT` y el alelo con una T
+    /// menos, que juntos dan la referencia; la copia 1, solo la inserción.
+    /// Sale un registro de microsatélite, `7 ATTTTTTTTT`, con la copia 0
+    /// como la referencia y contada como copia nula de los microsatélites.
+    /// Sin cambios suministrados ni retención de la forma 2: la inserción
+    /// queda pendiente mientras pueda llegar un grupo que empiece en la base
+    /// siguiente. Muere sin la regla y si `flush` escribe el pendiente
+    /// frente al grupo abierto contiguo (dos registros, como en la 0.5.3).
+    #[test]
+    fn an_insertion_and_a_repeat_allele_that_cancel_are_fused() {
+        let bases = b"TGATATATTTTTTTTTCC";
+        let (out, stats) = records_with_repeat(
+            bases,
+            vec![site(7, "A", "AT", 0.3)],
+            &[&[0], &[0]],
+            (8, 16, "T"),
+            &["TTTTTTTT", "TTTTTTT"],
+            &[1, 0],
+            false,
+        );
+        assert_eq!(
+            out,
+            [(
+                7,
+                "ATTTTTTTTT".into(),
+                "ATTTTTTTTTT".into(),
+                vec!["0".into(), "1".into()]
+            )]
+        );
+        assert_eq!(stats.microsatellite_null_copies, 1);
+        assert_eq!(stats.null_loci_per_copy, [2, 0]);
+    }
+
+    /// **La anulación al revés** (caso límite 18; ampliación de la regla de
+    /// los registros que se anulan decidida por el responsable el
+    /// 05/12/2026, opción A′; el caso `sup3-1995` del estudio de
+    /// evaluación, reducido): sobre `GGATCTCAGG`, la copia 1 lleva la
+    /// deleción `3 ATC>A` y la inserción `6 T>TCT`, que juntas dan la
+    /// referencia; la copia 0, el SNP `6 T>C`, que deja la inserción sin
+    /// alinear en su registro (`6 T>C,TCT`). Los grupos son contiguos (la
+    /// deleción acaba en la 5 y el locus de la 6 empieza en la 6) y el
+    /// primero acaba en una deleción. Sale un registro, `6 T>C`, con la copia
+    /// 1 como la referencia. Muere si la regla vuelve a exigir que el
+    /// primero acabe en una inserción: salen `3 ATC>A` y `6 T>C,TCT`, y la
+    /// copia 1 lleva dos alelos que se anulan.
+    #[test]
+    fn a_deletion_and_the_insertion_that_undoes_it_are_fused() {
+        let out = records(
+            b"GGATCTCAGG",
+            vec![
+                site(3, "ATC", "A", 0.3),
+                site(6, "T", "C", 0.3),
+                site(6, "T", "TCT", 0.3),
+            ],
+            1,
+            &[&[1], &[0, 2]],
+        );
+        assert_eq!(
+            out,
+            [(6, "T".into(), "C".into(), vec!["1".into(), "0".into()])]
+        );
+    }
+
+    /// **La retención de un pendiente que no acaba en una inserción**
+    /// ([`TruthWriter::flush`], opción A′ del 05/12/2026): sobre
+    /// `TTACACACACATT`, con un tracto `CA` en 6..11 (base 1; ancla `A` en la
+    /// 5), la copia 0 lleva la deleción `2 TAC>T` y una unidad más en el
+    /// tracto, que juntas dan la referencia; la copia 1, solo la unidad de
+    /// más. El grupo de la deleción acaba en la 4 y el del microsatélite
+    /// empieza en la 5, y cuando se cierra la deleción el suelo ya está en el
+    /// ancla, al final de su registro: si `flush` solo retuviera los
+    /// pendientes acabados en una inserción, la deleción se escribiría antes
+    /// de que llegue el microsatélite y la regla ya no podría fundirlos. Sale
+    /// un registro de microsatélite, `2 TACACACACA`, con la copia 0 como la
+    /// referencia y contada como copia nula de los microsatélites. Muere si
+    /// la retención por el suelo vuelve a exigir una inserción al final, y
+    /// también si la regla la exige. Construida en el escritor, con el
+    /// tracto elegido a mano: en `gps run`, un tracto detectado es maximal y
+    /// el ancla no continúa su periodo, y no se ha visto que el programa
+    /// llegue a este rincón. Con la condición repuesta en la retención (por
+    /// el suelo y en el encadenamiento), el 05/12/2026: ninguna otra prueba
+    /// falla, las dos pasadas largas siguen sin copias que se anulen con la
+    /// regla (solo cambian los recuentos de lo que se escribe sin retención
+    /// o sin la regla) y `fuzz.py` del estudio da los mismos bytes en sus
+    /// 88 000 escenarios.
+    #[test]
+    fn a_record_ending_in_a_deletion_waits_for_a_contiguous_repeat() {
+        let (out, stats) = records_with_repeat(
+            b"TTACACACACATT",
+            vec![site(2, "TAC", "T", 0.3)],
+            &[&[0], &[]],
+            (5, 11, "CA"),
+            &["CACACA", "CACACACA"],
+            &[1, 1],
+            false,
+        );
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(
+            (out[0].0, out[0].1.as_str(), out[0].2.as_str()),
+            (2, "TACACACACA", "TACACACACACA"),
+            "{out:?}"
+        );
+        assert_eq!(out[0].3, ["0", "1"], "{out:?}");
+        assert_eq!(stats.microsatellite_null_copies, 1);
+    }
+
+    /// **El encadenamiento de la retención** ([`TruthWriter::flush`], opción
+    /// A′ del 05/12/2026): sobre `TTCACACACACATT`, con un tracto `CA` en
+    /// 7..12 (base 1; ancla `A` en la 6), la copia 0 lleva la deleción
+    /// `2 TCA>T` y una unidad más en el tracto, que juntas dan la
+    /// referencia; la copia 1, el cambio de dos bases `5 CA>GT`, contiguo a
+    /// la deleción y que pisa el ancla. Cuando se cierra el registro de la copia
+    /// 1 el suelo está en el ancla, más allá del final de la deleción de la
+    /// copia 0, que solo sigue pendiente porque va encadenada con él: el
+    /// microsatélite se funde con el registro de la copia 1 por el solape y
+    /// el fundido, con la deleción por la regla. Sale un registro de
+    /// microsatélite, `2 TCACACACACA`, con la copia 0 como la referencia.
+    /// Muere si el encadenamiento vuelve a exigir que el pendiente acabe en
+    /// una inserción (la deleción se escribe antes y la copia 0 lleva dos
+    /// alelos que se anulan). Construida en el escritor, con el tracto
+    /// elegido a mano: en `gps run` un tracto detectado es maximal, el ancla
+    /// no continúa su periodo y un sitio que toca el tracto lo retira, y no
+    /// se ha visto que el programa llegue a este rincón (lo comprobado al
+    /// reponer la condición, en
+    /// [`a_record_ending_in_a_deletion_waits_for_a_contiguous_repeat`]).
+    #[test]
+    fn a_pending_record_waits_chained_to_the_next_while_they_can_fuse() {
+        let (out, stats) = records_with_repeat(
+            b"TTCACACACACATT",
+            vec![site(2, "TCA", "T", 0.3), site(5, "CA", "GT", 0.3)],
+            &[&[0], &[1]],
+            (6, 12, "CA"),
+            &["CACACA", "CACACACA"],
+            &[1, 0],
+            false,
+        );
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(
+            (out[0].0, out[0].1.as_str(), out[0].2.as_str()),
+            (2, "TCACACACACA", "TCAGTCACACA"),
+            "{out:?}"
+        );
+        assert_eq!(out[0].3, ["0", "1"], "{out:?}");
+        assert_eq!(stats.microsatellite_null_copies, 1);
+    }
+
+    /// **La excepción del microsatélite sin copias que se anulen** (caso
+    /// límite 18, decidida por el responsable el 05/12/2026): sobre
+    /// `TTGACCCCCCTTG`, con el tracto de C de 5..10 (base 1; ancla en la 4),
+    /// la copia 0 lleva la inserción `3 G>GT` y el SNP del ancla `4 A>T`, que
+    /// se funde con el registro del microsatélite (la copia 1 lleva una C
+    /// más). Sale un registro, `3 GACCCCCC`, aunque ninguna copia quede como
+    /// la referencia: la regla de los registros que se anulan no lo funde.
+    /// Ejercita también el orden de [`TruthWriter::push_group`] (el grupo
+    /// nuevo, abierto antes de cerrar el anterior) y la retención por el
+    /// suelo en [`TruthWriter::flush`] de la inserción frente al grupo
+    /// abierto. Muere si se quita la excepción, si `inserts_before` no exige
+    /// la misma copia o si `flush` no retiene por el suelo (el encadenamiento
+    /// con el SNP pendiente no hace falta aquí: el suelo ya retiene la
+    /// inserción; lo vigila la prueba del caso límite 117).
+    #[test]
+    fn the_exception_fuses_an_insertion_before_a_repeat_anchor_site() {
+        let bases = b"TTGACCCCCCTTG";
+        let sites = vec![site(3, "G", "GT", 0.3), site(4, "A", "T", 0.3)];
+        let repeat = (4, 10, "C");
+        let alleles = ["CCCCCC", "CCCCCCC"];
+        let (out, _) = records_with_repeat(
+            bases,
+            sites.clone(),
+            &[&[0, 1], &[]],
+            repeat,
+            &alleles,
+            &[0, 1],
+            false,
+        );
+        assert_eq!(
+            out,
+            [(
+                3,
+                "GACCCCCC".into(),
+                "GACCCCCCC,GTTCCCCCC".into(),
+                vec!["2".into(), "1".into()]
+            )]
+        );
+        // **Misma copia** ([`TruthWriter::inserts_before`]): con la inserción
+        // en la copia 0 y el SNP del ancla en la 1, dos registros.
+        let (out, _) = records_with_repeat(
+            bases,
+            sites,
+            &[&[0], &[1]],
+            repeat,
+            &alleles,
+            &[0, 1],
+            false,
+        );
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!((out[0].0, out[1].0), (3, 4));
+    }
+
+    /// **La excepción del microsatélite exige la inserción al final del
+    /// grupo** ([`TruthWriter::inserts_before`]): la copia 0 lleva la
+    /// inserción `2 T>TA` y el SNP del ancla `4 A>T`; la copia 1, la deleción
+    /// `2 TG>T`, que deja la inserción dentro de un grupo que acaba en la 3
+    /// (contiguo al del SNP), pero no en su última base. Dos registros: no se
+    /// funde. El registro de la izquierda tiene que seguir pendiente cuando
+    /// llega el microsatélite, o la condición no se vería: desde la opción
+    /// A′ lo retiene ya el suelo de [`TruthWriter::flush`] (su grupo acaba
+    /// donde empieza el del SNP); la retención de la forma 2 y un SNP
+    /// posterior (`12 T>G`, de la copia 1) lo mantienen además, como cuando
+    /// el suelo solo retenía los pendientes acabados en una inserción. Muere
+    /// si `inserts_before` acepta una inserción en cualquier base del grupo
+    /// de la izquierda.
+    #[test]
+    fn the_exception_needs_the_insertion_at_the_end_of_the_left_group() {
+        let bases = b"TTGACCCCCCTTG";
+        let sites = vec![
+            site(2, "T", "TA", 0.3),
+            site(2, "TG", "T", 0.3),
+            site(4, "A", "T", 0.3),
+            site(12, "T", "G", 0.3),
+        ];
+        let (out, _) = records_with_repeat(
+            bases,
+            sites,
+            &[&[0, 2], &[1, 3]],
+            (4, 10, "C"),
+            &["CCCCCC", "CCCCCCC"],
+            &[0, 1],
+            true,
+        );
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!((out[0].0, out[0].1.as_str()), (2, "TG"), "{out:?}");
+        assert_eq!((out[1].0, out[1].1.as_str()), (4, "ACCCCCC"), "{out:?}");
+        assert_eq!(out[2].0, 12, "{out:?}");
+    }
+
+    /// **La guarda de la regla junto a un estructural** (decidida por el
+    /// responsable el 05/12/2026, opción 1; sonda de la entrega 13): como
+    /// [`an_insertion_and_a_repeat_allele_that_cancel_are_fused`], con la
+    /// copia 1 llevando la inserción `7 A>AT` y una deleción estructural de 5
+    /// bases anclada en la 8, el ancla del microsatélite. El envoltorio de la
+    /// inserción no llega al microsatélite, así que el plan no la anula, y
+    /// fundida con el registro del microsatélite (la copia 0 se anula en los
+    /// dos) pisaría la huella de la deleción: la escritura se detenía con
+    /// «defecto interno». Con la guarda salen dos registros pequeños, como
+    /// en la 0.5.3, y el estructural. Muere si se quita la guarda. De punta a
+    /// punta, con `gps run` y una deleción explícita, lo provoca
+    /// `tests/external_gate.rs::the_cancelling_rule_does_not_fuse_into_a_structural_footprint`.
+    #[test]
+    fn the_rule_does_not_fuse_into_a_structural_footprint() {
+        use crate::detection::Tract;
+        use crate::matrix::Draw;
+        use crate::structural::{Class, Inserted, Plan, Small, Structural};
+        let mut bases = b"TGATATATTTTTTTTTCC".to_vec();
+        bases.extend_from_slice(b"GACTGACTGACTGACTGACT");
+        let reference = reference_of(&bases);
+        let matrix = build(vec![site(7, "A", "AT", 0.3)], &reference, false).unwrap();
+        let repeats = [Microsatellite {
+            tract: Tract {
+                seq: 0,
+                start: 8,
+                end: 16,
+                motif: b"T".to_vec(),
+            },
+            id: "r".to_owned(),
+            alleles: vec![b"TTTTTTTT".to_vec(), b"TTTTTTT".to_vec()],
+            draw: Draw::Sampled(Vec::new()),
+        }];
+        let deletion = Structural {
+            class: Class::Deletion,
+            seq: 0,
+            anchor: 7,
+            length: 5,
+            copies: 1,
+            inserted: Vec::new(),
+            copy: 1,
+            inverted: false,
+            source: None,
+        };
+        let plan = Plan::new(vec![deletion], &matrix, &repeats, &reference);
+        let sv_records = plan.records(&reference, &[Inserted::FromReference]);
+        let samples = vec!["S0".to_owned(), "S1".to_owned()];
+        let mut writer = TruthWriter::with_structural(
+            Vec::new(),
+            &matrix,
+            &repeats,
+            &reference,
+            &samples,
+            1,
+            Some(&plan),
+            sv_records,
+        )
+        .unwrap();
+        let mut column = vec![1, 1];
+        assert_eq!(plan.cancel_column(Small::Locus(0), &matrix, &mut column), 0);
+        let mut repeat = vec![1, 0];
+        assert_eq!(
+            plan.cancel_column(Small::Repeat(0), &matrix, &mut repeat),
+            0
+        );
+        writer.push_locus(0, &column).unwrap();
+        writer.push_repeat(0, &repeat).unwrap();
+        let (out, _) = writer.finish().unwrap_or_else(|error| panic!("{error}"));
+        let lines: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines[0].starts_with("chr1\t7\t.\tA\tAT\t"), "{lines:#?}");
+        assert!(
+            lines[1].starts_with("chr1\t8\t.\tTTTTTTTTT\tTTTTTTTT\t"),
+            "{lines:#?}"
+        );
+        assert!(lines[2].contains("SVTYPE=DEL"), "{lines:#?}");
+    }
+
     /// Caso límite 14: la copia cuya deleción borró el sitio de un SNP de
     /// otra copia no sale con el alelo de referencia en él: un solo registro.
     /// Lo garantizan dos mecanismos: la agrupación por bases compartidas y,
@@ -1394,25 +1977,29 @@ pub(crate) mod tests {
     }
 
     /// Caso límite 18: inserción justo antes del ancla de una deleción en la
-    /// misma copia (`399 G>GCCA` y `400 TACGGA>T`): un solo registro, como el
-    /// programa viejo (`400 TACGGA>CCAT`). Otra copia con solo la deleción
-    /// queda en el mismo registro.
+    /// misma copia (`399 G>GCCA` y `400 TACGGA>T`): desde la versión 0.6.0,
+    /// dos registros, los mismos que si estuvieran en copias distintas.
+    /// Hasta la 0.5.3 salía un solo registro, como en el programa viejo
+    /// (`400 TACGGA>CCAT`); muere si se repone esa regla.
     #[test]
-    fn an_insertion_just_before_a_deletion_anchor_is_fused_like_the_old_program() {
+    fn an_insertion_just_before_a_deletion_anchor_is_written_apart() {
         let mut bases = vec![b'C'; 398];
         bases.extend_from_slice(b"GTACGGAC");
         let sites = vec![site(399, "G", "GCCA", 0.3), site(400, "TACGGA", "T", 0.3)];
         let out = records(&bases, sites.clone(), 1, &[&[0, 1], &[]]);
         assert_eq!(
             out,
-            [(
-                400,
-                "TACGGA".into(),
-                "CCAT".into(),
-                vec!["1".into(), "0".into()]
-            )]
+            [
+                (399, "G".into(), "GCCA".into(), vec!["1".into(), "0".into()]),
+                (
+                    400,
+                    "TACGGA".into(),
+                    "T".into(),
+                    vec!["1".into(), "0".into()]
+                )
+            ]
         );
-        // Si las dos están en copias distintas solo son adyacentes.
+        // En copias distintas, lo mismo.
         let out = records(&bases, sites, 1, &[&[0], &[1]]);
         assert_eq!(out.len(), 2, "{out:?}");
         assert_eq!((out[0].0, out[1].0), (399, 400));
@@ -1422,10 +2009,11 @@ pub(crate) mod tests {
     /// (lo suministrado con genotipos por copia): la copia 0 lleva `CGT` con
     /// `AA` detrás (`2 CGT>CGTAA`, cuyo cambio es una inserción al final del
     /// tramo, no en su primera base) y el SNP `5 A>G`, que empieza justo
-    /// después: un registro, como con una inserción normalizada. Muere con la
-    /// regla anterior, que miraba la clase del sitio y su primera base.
+    /// después: desde la versión 0.6.0, dos registros, como con una inserción
+    /// normalizada. Muere si se repone la regla de la 0.5.3, que los juntaba
+    /// en `3 GTA>A,GTAAG`.
     #[test]
-    fn an_insertion_at_the_end_of_a_wider_allele_joins_the_next_record() {
+    fn an_insertion_at_the_end_of_a_wider_allele_is_written_apart_from_the_next_record() {
         let sites = vec![
             site(2, "CGT", "C", 0.3),
             site(2, "CGT", "CGTAA", 0.3),
@@ -1434,7 +2022,10 @@ pub(crate) mod tests {
         let out = records(b"ACGTACGTAC", sites, 2, &[&[1, 2], &[0]]);
         assert_eq!(
             out,
-            [(3, "GTA".into(), "A,GTAAG".into(), vec!["2|1".into()])]
+            [
+                (2, "CGT".into(), "C,CGTAA".into(), vec!["2|1".into()]),
+                (5, "A".into(), "G".into(), vec!["1|0".into()])
+            ]
         );
     }
 
@@ -2003,6 +2594,121 @@ pub(crate) mod tests {
         /// tramo de algún locus más a la izquierda que alinear cada sitio por
         /// separado (revisión de la versión 0.5.0).
         combined: u64,
+        /// Copias (todas, no solo las «como lo generado») que se anulan en
+        /// dos registros contiguos que la regla del caso límite 18 funde
+        /// ([`Cancel::Site`]). Con la regla ha de ser 0.
+        cancelling: u64,
+        /// Las que se anulan por otro camino ([`Cancel::Other`]), con la
+        /// regla: deuda (`TO_DO.md`), sin cota.
+        cancelling_other: u64,
+        /// Casos en que la regla cambia la verdad (con cambios al azar, casi
+        /// ninguno: lo busca [`search_cancelling_case`]).
+        rule_changed: u64,
+    }
+
+    /// Cómo se anula una copia en dos o más registros que lleva
+    /// ([`cancelling_runs`]).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Cancel {
+        /// Dos registros con grupos contiguos, los que funde la regla del caso
+        /// límite 18, sin que el alelo de la copia en el primero sea más
+        /// corto que su `REF` (eso es [`Cancel::Reverse`]). El segundo es de
+        /// microsatélite y la copia lleva un cambio en su primera base (el
+        /// camino del caso límite 117, que funde también la excepción del
+        /// microsatélite).
+        Anchor,
+        /// Igual, de microsatélite sin cambio de la copia en su primera base
+        /// (hallazgo M-2 de la revisión de la entrega 13).
+        Repeat,
+        /// Igual, sin microsatélite en el segundo (hallazgo M-1).
+        Site,
+        /// Dos registros con grupos contiguos, el alelo de la copia en el
+        /// primero más corto que su `REF`: la anulación al revés, que la
+        /// regla funde desde la opción A′ (05/12/2026), con microsatélite en
+        /// el segundo o sin él. La excepción del microsatélite no la funde.
+        Reverse,
+        /// Cualquier otro: grupos no contiguos (el caso `c6` de la revisión,
+        /// deuda) o tres o más registros.
+        Other,
+    }
+
+    /// Las copias que llevan alelo en dos o más registros (los de los
+    /// extremos con alelo; entre medias, cualquiera, también la referencia
+    /// y huecos) que juntos dan la referencia, con hasta seis registros con
+    /// alelo: `(copia, primero, último, camino)`. `groups` es el grupo de
+    /// cada registro ([`TruthWriter::finish_with_groups`]), `repeat` si es
+    /// de microsatélite y `anchored(copia, pos)` si la copia lleva un cambio
+    /// que empieza en `pos`.
+    fn cancelling_runs(
+        parsed: &[ParsedDiploid],
+        groups: &[(usize, usize)],
+        repeat: &[bool],
+        bases: &[u8],
+        copies: usize,
+        anchored: impl Fn(usize, usize) -> bool,
+    ) -> Vec<(usize, usize, usize, Cancel)> {
+        assert_eq!(parsed.len(), groups.len());
+        let allele = |record: &ParsedDiploid, copy: usize| -> usize {
+            record.3[copy / 2]
+                .split('|')
+                .nth(copy % 2)
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let mut found = Vec::new();
+        for copy in 0..copies {
+            let carried: Vec<usize> = (0..parsed.len())
+                .filter(|&index| allele(&parsed[index], copy) > 0)
+                .collect();
+            for (at, &first) in carried.iter().enumerate() {
+                let mut sequence = Vec::new();
+                let mut cursor = parsed[first].0;
+                for (steps, &last) in carried[at..].iter().enumerate().take(6) {
+                    let record = &parsed[last];
+                    sequence.extend_from_slice(&bases[cursor..record.0]);
+                    sequence.extend_from_slice(&record.2[allele(record, copy) - 1]);
+                    cursor = record.0 + record.1.len();
+                    if steps > 0 && sequence == bases[parsed[first].0..cursor] {
+                        let path =
+                            if steps == 1 && last == first + 1 && groups[first].1 == groups[last].0
+                            {
+                                let first = &parsed[first];
+                                if first.2[allele(first, copy) - 1].len() < first.1.len() {
+                                    Cancel::Reverse
+                                } else {
+                                    match (repeat[last], anchored(copy, groups[last].0)) {
+                                        (true, true) => Cancel::Anchor,
+                                        (true, false) => Cancel::Repeat,
+                                        (false, _) => Cancel::Site,
+                                    }
+                                }
+                            } else {
+                                Cancel::Other
+                            };
+                        found.push((copy, first, last, path));
+                        break;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Los registros de un texto de la verdad.
+    fn parse_truth(text: &str) -> Vec<ParsedDiploid> {
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|line| {
+                let f: Vec<&str> = line.split('\t').collect();
+                (
+                    f[1].parse::<usize>().unwrap() - 1,
+                    f[3].as_bytes().to_vec(),
+                    f[4].split(',').map(|a| a.as_bytes().to_vec()).collect(),
+                    f[9..].iter().map(|g| (*g).to_owned()).collect(),
+                )
+            })
+            .collect()
     }
 
     /// Un registro leído: posición base 0, `REF`, `ALT` y `GT` como texto.
@@ -2137,15 +2843,19 @@ pub(crate) mod tests {
         (alt != bases[at]).then(|| (at, vec![bases[at]], vec![alt], false))
     }
 
-    /// El texto de la verdad, o el error del escritor.
+    /// El texto de la verdad y el grupo de cada registro, o el error del
+    /// escritor; con `without_rule`, sin la regla de los registros contiguos
+    /// que se anulan.
     fn write_search_truth(
         matrix: &Matrix,
         reference: &Reference,
         samples: &[String],
         held: Option<&[Option<usize>]>,
-    ) -> Result<String, String> {
+        without_rule: bool,
+    ) -> Result<(String, WrittenGroups), String> {
         let mut writer =
             TruthWriter::new(Vec::new(), matrix, &[], reference, samples, 2).expect("header");
+        writer.without_rule = without_rule;
         if let Some(held) = held {
             writer.hold_unnormalized(held);
         }
@@ -2155,8 +2865,8 @@ pub(crate) mod tests {
             };
             writer.push_locus(index, row)?;
         }
-        let (out, _) = writer.finish()?;
-        Ok(String::from_utf8(out).expect("UTF-8"))
+        let (out, groups) = writer.finish_with_groups()?;
+        Ok((String::from_utf8(out).expect("UTF-8"), groups))
     }
 
     fn search_case(case: u64, stats: &mut SearchStats) {
@@ -2270,26 +2980,41 @@ pub(crate) mod tests {
         {
             stats.combined += 1;
         }
-        let text = write_search_truth(&matrix, &reference, &names, Some(&held))
+        let (text, groups) = write_search_truth(&matrix, &reference, &names, Some(&held), false)
             .unwrap_or_else(|error| panic!("{error}; {}", describe()));
-        match write_search_truth(&matrix, &reference, &names, None) {
-            Ok(unheld) => assert_eq!(unheld, text, "holding changed bytes; {}", describe()),
+        match write_search_truth(&matrix, &reference, &names, None, false) {
+            Ok((unheld, _)) => assert_eq!(unheld, text, "holding changed bytes; {}", describe()),
             Err(error) if error.starts_with("defecto interno") => stats.needed_hold += 1,
             Err(error) => panic!("{error}; {}", describe()),
         }
-        let parsed: Vec<ParsedDiploid> = text
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .map(|line| {
-                let f: Vec<&str> = line.split('\t').collect();
-                (
-                    f[1].parse::<usize>().unwrap() - 1,
-                    f[3].as_bytes().to_vec(),
-                    f[4].split(',').map(|a| a.as_bytes().to_vec()).collect(),
-                    f[9..].iter().map(|g| (*g).to_owned()).collect(),
-                )
-            })
-            .collect();
+        let parsed = parse_truth(&text);
+        let count = |parsed: &[ParsedDiploid], groups: &[(usize, usize)]| {
+            let runs = cancelling_runs(
+                parsed,
+                groups,
+                &vec![false; parsed.len()],
+                &bases,
+                copies,
+                |_, _| false,
+            );
+            let other = runs.iter().filter(|run| run.3 == Cancel::Other).count() as u64;
+            (runs.len() as u64 - other, other)
+        };
+        let (cancelling, other) = count(&parsed, &groups);
+        stats.cancelling += cancelling;
+        stats.cancelling_other += other;
+        let (without, without_groups) =
+            write_search_truth(&matrix, &reference, &names, Some(&held), true)
+                .unwrap_or_else(|error| panic!("without the rule: {error}; {}", describe()));
+        if without != text {
+            stats.rule_changed += 1;
+            assert_eq!(
+                count(&parse_truth(&without), &without_groups).1,
+                other,
+                "the rule changed another path; {}",
+                describe()
+            );
+        }
         for pair in parsed.windows(2) {
             assert!(
                 pair[0].0 + pair[0].1.len() <= pair[1].0,
@@ -2373,12 +3098,18 @@ pub(crate) mod tests {
         // que llega y se funde con un registro pendiente cuyo tramo ya no
         // cuenta en el suelo). La retención sigue haciendo falta; los casos
         // en que la combinación mueve un tramo se cuentan aparte (medido:
-        // 2036).
+        // 2036). Medido de nuevo el 05/12/2026 (versión 0.6.0, la inserción
+        // justo antes del ancla ya no se funde): las mismas cifras, ninguna
+        // copia que se anule por el camino de la regla de los registros que
+        // se anulan (que aquí no cambia ninguna verdad: lo busca
+        // [`search_cancelling_case`]) y 1 por otro (el caso 2090, deuda de
+        // `TO_DO.md`).
         assert!(stats.accepted >= 8000, "{stats:?}");
         assert!(stats.unnormalized >= 20_000, "{stats:?}");
         assert!(stats.split_copies >= 5000, "{stats:?}");
         assert!(stats.needed_hold >= 1, "{stats:?}");
         assert!(stats.combined >= 1000, "{stats:?}");
+        assert_eq!(stats.cancelling, 0, "{stats:?}");
     }
 
     /// La pasada larga, fuera de la integración continua:
@@ -2397,6 +3128,350 @@ pub(crate) mod tests {
         }
         println!("{stats:?}");
         assert!(stats.needed_hold > 0, "{stats:?}");
+        assert_eq!(stats.cancelling, 0, "{stats:?}");
+        let mut stats = CancelSearchStats::default();
+        for case in 0..cases {
+            search_cancelling_case(case, &mut stats);
+        }
+        println!("{stats:?}");
+        assert_eq!(stats.cancelling, 0, "{stats:?}");
+        assert!(stats.cancelling_without_rule > 0, "{stats:?}");
+        assert!(stats.reverse_without_rule > 0, "{stats:?}");
+    }
+
+    /// **Búsqueda de registros contiguos que se anulan con lo suministrado**
+    /// (caso límite 18, regla decidida por el responsable el 05/12/2026;
+    /// hallazgo M-1 de la revisión de la entrega 13). Como
+    /// [`search_case`], con cambios al azar y, en la mitad de las copias,
+    /// los de los casos `c1` y `c2` de la revisión: una inserción en la base
+    /// `a` de lo que sigue (`A>ATG` sobre `ATGT`) y, en la `a + 1`, una
+    /// deleción que la deshace, desplazada (forma 2, `TGT>T`) o normalizada
+    /// y con una inserción en la misma ancla (forma 3, `TGTG>T` y `T>TG`).
+    /// Desde la opción A′ (05/12/2026), en la mitad de los casos y con su
+    /// propio flujo de azar, también la **anulación al revés** del caso
+    /// `sup3-1995` del estudio ([`reverse_changes`]).
+    /// Cada caso se escribe con la regla y sin ella; con ella, ningún error,
+    /// los registros no se pisan, están normalizados, reproducen cada copia
+    /// y ninguna copia se anula en dos registros que la regla funde.
+    #[derive(Debug, Default)]
+    struct CancelSearchStats {
+        cases: u64,
+        accepted: u64,
+        /// Copias con los cambios de los casos `c1` o `c2` en los aceptados.
+        planted: u64,
+        /// [`Cancel::Site`] y [`Cancel::Reverse`] con la regla: ha de ser 0.
+        cancelling: u64,
+        /// [`Cancel::Other`] con la regla: deuda, sin cota.
+        cancelling_other: u64,
+        /// Casos en que la regla cambia la verdad.
+        rule_changed: u64,
+        /// [`Cancel::Site`] y [`Cancel::Reverse`] sin la regla: ha de ser
+        /// mayor que 0.
+        cancelling_without_rule: u64,
+        /// Copias con la anulación al revés en los aceptados.
+        reverse_planted: u64,
+        /// Las de [`Self::cancelling_without_rule`] que son
+        /// [`Cancel::Reverse`]: ha de ser mayor que 0.
+        reverse_without_rule: u64,
+    }
+
+    /// **La anulación al revés** (caso `sup3-1995` del estudio de
+    /// evaluación): en la base `a`, la deleción de las `k` bases siguientes
+    /// `D` y, en la ancla `a + k + 1`, de base `x` igual a la primera de
+    /// `D`, la inserción del resto de `D` y `x`, que la deshace; los dos
+    /// cambios, de la forma 2. Y en otra copia, el SNP de `x` en esa ancla,
+    /// que deja la inserción sin alinear en su registro (sin él, al
+    /// normalizarse pisaría la deleción y se fundirían por el solape, caso
+    /// límite 16). Devuelve los cambios de la copia y el SNP, si la
+    /// referencia los admite.
+    fn reverse_changes(
+        rng: &mut impl crate::rng::WordSource,
+        bases: &[u8],
+    ) -> Option<(Vec<Change>, Change)> {
+        let n = bases.len();
+        let k = 1 + uniform_below(rng, 3) as usize;
+        if n < k + 4 {
+            return None;
+        }
+        let a = uniform_below(rng, (n - k - 2) as u64) as usize;
+        let b = a + k + 1;
+        let x = bases[b];
+        if bases[a + 1] != x {
+            return None;
+        }
+        let mut inserted = vec![x];
+        inserted.extend_from_slice(&bases[a + 2..b]);
+        inserted.push(x);
+        let others: Vec<u8> = b"ACGT".iter().copied().filter(|base| *base != x).collect();
+        let snp = others[uniform_below(rng, 3) as usize];
+        Some((
+            vec![
+                (a, bases[a..b].to_vec(), vec![bases[a]], true),
+                (b, vec![x], inserted, true),
+            ],
+            (b, vec![x], vec![snp], true),
+        ))
+    }
+
+    /// Los cambios de los casos `c1` (con `shift`, forma 2) o `c2` (forma
+    /// 3) de la revisión de la entrega 13 en la base `a`, si la referencia
+    /// los admite.
+    fn cancelling_changes(
+        rng: &mut impl crate::rng::WordSource,
+        bases: &[u8],
+        shift: bool,
+    ) -> Vec<Change> {
+        let n = bases.len();
+        let k = 1 + uniform_below(rng, 3) as usize;
+        let extra = if shift {
+            0
+        } else {
+            1 + uniform_below(rng, 2) as usize
+        };
+        let m = k + extra;
+        if n < m + 3 {
+            return Vec::new();
+        }
+        let a = uniform_below(rng, (n - m - 2) as u64) as usize;
+        // Lo insertado y lo que sigue a la segunda ancla dan su tramo.
+        if bases[a + 1] != bases[a + 1 + k] {
+            return Vec::new();
+        }
+        let normalized = |pos: usize, reference: &[u8], alternate: &[u8]| {
+            let alleles = vec![reference.to_vec(), alternate.to_vec()];
+            normalize(bases, pos, alleles.clone()) == (pos, alleles)
+        };
+        let mut inserted = vec![bases[a]];
+        inserted.extend_from_slice(&bases[a + 1..a + 1 + k]);
+        if !normalized(a, &bases[a..=a], &inserted) {
+            return Vec::new();
+        }
+        let mut changes = vec![(a, bases[a..=a].to_vec(), inserted, false)];
+        let deleted = bases[a + 1..a + 2 + m].to_vec();
+        if shift {
+            // Desplazada a la derecha: sin normalizar.
+            changes.push((a + 1, deleted, vec![bases[a + 1]], true));
+        } else {
+            let mut added = vec![bases[a + 1]];
+            added.extend_from_slice(&bases[a + 2 + k..a + 2 + m]);
+            if !normalized(a + 1, &deleted, &bases[a + 1..=a + 1])
+                || !normalized(a + 1, &bases[a + 1..=a + 1], &added)
+            {
+                return Vec::new();
+            }
+            changes.push((a + 1, deleted, vec![bases[a + 1]], false));
+            changes.push((a + 1, bases[a + 1..=a + 1].to_vec(), added, false));
+        }
+        changes
+    }
+
+    fn search_cancelling_case(case: u64, stats: &mut CancelSearchStats) {
+        use crate::supplied::{FixedAllele, Origin, build_fixed, held_positions};
+        stats.cases += 1;
+        let seed = RootSeed::from_bytes([18; 32]);
+        let mut rng = seed.stream("writer-cancelling-search", &[&case.to_string()]);
+        let bases = search_reference(&mut rng);
+        let reference = reference_of(&bases);
+        let individuals = 2 + uniform_below(&mut rng, 2) as usize;
+        let copies = individuals * 2;
+        let names: Vec<String> = (0..individuals).map(|i| format!("S{i}")).collect();
+        let mut alleles = Vec::new();
+        let mut per_copy: Vec<Vec<Change>> = vec![Vec::new(); copies];
+        let mut planted = 0;
+        // La anulación al revés, con su propio flujo: no cambia lo que se
+        // sorteaba antes de añadirla.
+        let mut reverse_rng = seed.stream("writer-cancelling-search-reverse", &[&case.to_string()]);
+        let mut reverse = None;
+        if uniform_below(&mut reverse_rng, 2) == 0 {
+            let copy = uniform_below(&mut reverse_rng, copies as u64) as usize;
+            if let Some((pair, snp)) = reverse_changes(&mut reverse_rng, &bases) {
+                reverse = Some((copy, pair, (copy + 1) % copies, snp));
+            }
+        }
+        for (copy, changes) in per_copy.iter_mut().enumerate() {
+            let shift = uniform_below(&mut rng, 2) == 0;
+            let mut drawn = Vec::new();
+            if uniform_below(&mut rng, 2) == 0 {
+                drawn = cancelling_changes(&mut rng, &bases, shift);
+                planted += u64::from(!drawn.is_empty());
+            }
+            for _ in 0..uniform_below(&mut rng, 3) {
+                if let Some((change, _)) = search_change(&mut rng, &bases, shift) {
+                    drawn.push(change);
+                }
+            }
+            for change in drawn {
+                alleles.push(FixedAllele {
+                    site: Site {
+                        seq: 0,
+                        pos: change.0,
+                        reference: change.1.clone(),
+                        alternate: change.2.clone(),
+                        frequencies: Vec::new(),
+                    },
+                    carriers: vec![copy as u32],
+                    origin: Origin {
+                        source: usize::from(!shift),
+                        line: alleles.len() + 1,
+                    },
+                });
+                changes.push(change);
+            }
+        }
+        if let Some((copy, pair, other, snp)) = &reverse {
+            let owned = pair.iter().map(|change| (*copy, change));
+            for (carrier, change) in owned.chain([(*other, snp)]) {
+                alleles.push(FixedAllele {
+                    site: Site {
+                        seq: 0,
+                        pos: change.0,
+                        reference: change.1.clone(),
+                        alternate: change.2.clone(),
+                        frequencies: Vec::new(),
+                    },
+                    carriers: vec![carrier as u32],
+                    origin: Origin {
+                        source: 0,
+                        line: alleles.len() + 1,
+                    },
+                });
+                per_copy[carrier].push(change.clone());
+            }
+        }
+        let sources = ["forma 2".to_owned(), "forma 3".to_owned()];
+        let Ok((matrix, _)) = build_fixed(alleles.clone(), &reference, &names, 2, &sources) else {
+            return;
+        };
+        stats.accepted += 1;
+        stats.planted += planted;
+        stats.reverse_planted += u64::from(reverse.is_some());
+        let held = held_positions(&alleles, reference.sequences.len());
+        let describe = || {
+            format!(
+                "case {case}: {} {per_copy:?}",
+                String::from_utf8_lossy(&bases)
+            )
+        };
+        let count = |text: &str, groups: &[(usize, usize)]| {
+            let parsed = parse_truth(text);
+            let runs = cancelling_runs(
+                &parsed,
+                groups,
+                &vec![false; parsed.len()],
+                &bases,
+                copies,
+                |_, _| false,
+            );
+            let other = runs.iter().filter(|run| run.3 == Cancel::Other).count() as u64;
+            let reverse = runs.iter().filter(|run| run.3 == Cancel::Reverse).count() as u64;
+            (runs.len() as u64 - other, other, reverse)
+        };
+        let (text, groups) = write_search_truth(&matrix, &reference, &names, Some(&held), false)
+            .unwrap_or_else(|error| panic!("{error}; {}", describe()));
+        let (cancelling, other, _) = count(&text, &groups);
+        stats.cancelling += cancelling;
+        stats.cancelling_other += other;
+        let (without, without_groups) =
+            write_search_truth(&matrix, &reference, &names, Some(&held), true)
+                .unwrap_or_else(|error| panic!("without the rule: {error}; {}", describe()));
+        if without != text {
+            stats.rule_changed += 1;
+            let (cancelling, _, reverse) = count(&without, &without_groups);
+            stats.cancelling_without_rule += cancelling;
+            stats.reverse_without_rule += reverse;
+        }
+        let parsed = parse_truth(&text);
+        for pair in parsed.windows(2) {
+            assert!(
+                pair[0].0 + pair[0].1.len() <= pair[1].0,
+                "overlap; {}",
+                describe()
+            );
+        }
+        for (pos, reference_allele, alternates, _) in &parsed {
+            let mut all = vec![reference_allele.clone()];
+            all.extend(alternates.iter().cloned());
+            assert_eq!(
+                normalize(&bases, *pos, all.clone()),
+                (*pos, all),
+                "{}",
+                describe()
+            );
+        }
+        for (copy, changes) in per_copy.iter().enumerate() {
+            // La forma 3 combina los cambios de una copia en la misma ancla:
+            // se aplican del último al primero, como `apply_sites`.
+            let mut sites: Vec<Site> = changes
+                .iter()
+                .map(|(pos, r, a, _)| Site {
+                    seq: 0,
+                    pos: *pos,
+                    reference: r.clone(),
+                    alternate: a.clone(),
+                    frequencies: Vec::new(),
+                })
+                .collect();
+            sites.sort_by_key(|site| {
+                let (start, end, _) = site.edit();
+                (start, end)
+            });
+            let mut expected = Vec::new();
+            let mut cursor = 0;
+            for site in &sites {
+                let (start, end, new) = site.edit();
+                expected.extend_from_slice(&bases[cursor..start]);
+                expected.extend_from_slice(new);
+                cursor = end;
+            }
+            expected.extend_from_slice(&bases[cursor..]);
+            let mut rebuilt = Vec::new();
+            let mut cursor = 0;
+            for (pos, reference_allele, alternates, genotypes) in &parsed {
+                rebuilt.extend_from_slice(&bases[cursor..*pos]);
+                let gt: usize = genotypes[copy / 2]
+                    .split('|')
+                    .nth(copy % 2)
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                match gt {
+                    0 => rebuilt.extend_from_slice(reference_allele),
+                    g => rebuilt.extend_from_slice(&alternates[g - 1]),
+                }
+                cursor = pos + reference_allele.len();
+            }
+            rebuilt.extend_from_slice(&bases[cursor..]);
+            assert_eq!(rebuilt, expected, "copy {copy}; {}", describe());
+        }
+    }
+
+    /// La búsqueda corta de registros contiguos que se anulan, para la
+    /// integración continua: 20 000 casos. Exige que llegue a lo que busca,
+    /// contado dentro: copias con los cambios de `c1` o `c2`, copias con la
+    /// anulación al revés y copias que sin la regla se anulan en dos
+    /// registros, también al revés. Muere si la regla vuelve a exigir que el
+    /// primero acabe en una inserción (quedan copias que se anulan al revés
+    /// con la regla).
+    #[test]
+    fn the_writer_fuses_contiguous_records_that_cancel_in_a_search() {
+        let mut stats = CancelSearchStats::default();
+        for case in 0..20_000 {
+            search_cancelling_case(case, &mut stats);
+        }
+        println!("{stats:?}");
+        // Medido el 05/12/2026: 17 519 aceptados, 4245 copias con los cambios
+        // de `c1` o `c2`, 0 que se anulan con la regla y 0 por otro camino;
+        // sin la regla cambian 637 casos y se anulan 647 copias. Con la
+        // anulación al revés (opción A′, el mismo día): 16 896 aceptados,
+        // 4022 con `c1` o `c2`, 2729 con la anulación al revés, 0 que se
+        // anulan con la regla y 0 por otro camino; sin la regla cambian 2895
+        // casos y se anulan 2937 copias, 2297 al revés.
+        assert!(stats.accepted >= 15_000, "{stats:?}");
+        assert!(stats.planted >= 3500, "{stats:?}");
+        assert!(stats.reverse_planted >= 2000, "{stats:?}");
+        assert_eq!(stats.cancelling, 0, "{stats:?}");
+        assert!(stats.cancelling_without_rule >= 500, "{stats:?}");
+        assert!(stats.reverse_without_rule >= 1000, "{stats:?}");
     }
 
     /// **Búsqueda adversarial del escritor con microsatélites** (caso límite
@@ -2412,7 +3487,11 @@ pub(crate) mod tests {
     /// empiezan donde empieza su grupo en bruto: es lo que hacía pisar un
     /// registro ya escrito. Cada caso: ningún error, los registros no se
     /// pisan, los que no llevan microsatélite están normalizados y aplicar
-    /// los `GT` reproduce cada copia.
+    /// los `GT` reproduce cada copia. Desde la versión 0.6.0 (caso límite
+    /// 18) también genera cambios normalizados junto al ancla de un tracto
+    /// (el camino del caso límite 117) y escribe cada caso sin la excepción
+    /// del microsatélite, para contar lo que cambia y las copias que se
+    /// anulan en registros contiguos con y sin ella.
     ///
     /// [`build_fixed`]: crate::supplied::build_fixed
     #[derive(Debug, Default)]
@@ -2429,6 +3508,78 @@ pub(crate) mod tests {
         /// Casos en que el escritor sin el alcance de los pendientes se
         /// detiene con «defecto interno»: los que el arreglo corrige.
         needed_reach: u64,
+        /// Copias (todas) que se anulan en dos registros contiguos que la
+        /// regla del caso límite 18 funde ([`Cancel::Anchor`],
+        /// [`Cancel::Repeat`] y [`Cancel::Site`]), con la regla y la
+        /// excepción. Ha de ser 0.
+        cancelling: u64,
+        /// Las que se anulan por otro camino ([`Cancel::Other`]), con la
+        /// regla: deuda (`TO_DO.md`), sin cota.
+        cancelling_other: u64,
+        /// Casos en que la regla cambia la verdad (con la excepción).
+        rule_changed: u64,
+        /// Casos en que la excepción del microsatélite cambia la verdad, sin
+        /// la regla.
+        exception_changed: u64,
+        /// [`Cancel::Anchor`] sin la regla y con la excepción: ha de ser 0
+        /// (la excepción basta para el caso límite 117).
+        anchor_without_rule: u64,
+        /// [`Cancel::Anchor`] sin la regla ni la excepción: ha de ser mayor
+        /// que 0, prueba de que la búsqueda llega al caso límite 117.
+        anchor_without_both: u64,
+        /// [`Cancel::Repeat`] sin la regla (con la excepción): ha de ser
+        /// mayor que 0, prueba de que la búsqueda llega al hallazgo M-2.
+        repeat_without_rule: u64,
+        /// De ellas, las de copias «como lo generado» (cambios normalizados,
+        /// uno por locus, como lo sorteado o las privadas): el caso
+        /// `tiny-42569` de la revisión.
+        repeat_generated_without_rule: u64,
+        /// [`Cancel::Site`] sin la regla (con la excepción): el hallazgo M-1.
+        site_without_rule: u64,
+        /// [`Cancel::Reverse`] sin la regla (con la excepción): la anulación
+        /// al revés junto a un microsatélite o sin él (opción A′); en la
+        /// pasada larga del 05/12/2026, 14 (entre ellas, el caso 830053).
+        reverse_without_rule: u64,
+    }
+
+    /// Cambios normalizados junto al ancla de un tracto de `tracts`, el
+    /// camino del caso límite 117: un SNP en el ancla (la mitad de las
+    /// veces, a la base del motivo), una inserción anclada en la base
+    /// anterior (la mitad de las veces, de la base del ancla), o los dos.
+    fn near_anchor_changes(
+        rng: &mut impl crate::rng::WordSource,
+        bases: &[u8],
+        tracts: &[crate::detection::Tract],
+    ) -> Vec<Change> {
+        let tract = &tracts[uniform_below(rng, tracts.len() as u64) as usize];
+        let a = tract.start - 1;
+        let kind = uniform_below(rng, 3);
+        let mut changes = Vec::new();
+        if kind != 1 {
+            let alt = if uniform_below(rng, 2) == 0 {
+                tract.motif[0]
+            } else {
+                b"ACGT"[uniform_below(rng, 4) as usize]
+            };
+            if alt != bases[a] {
+                changes.push((a, vec![bases[a]], vec![alt], false));
+            }
+        }
+        if kind != 0 && a >= 1 {
+            let mut alternate = vec![bases[a - 1]];
+            if uniform_below(rng, 2) == 0 {
+                alternate.push(bases[a]);
+            } else {
+                for _ in 0..1 + uniform_below(rng, 2) {
+                    alternate.push(b"ACGT"[uniform_below(rng, 4) as usize]);
+                }
+            }
+            let alleles = vec![vec![bases[a - 1]], alternate.clone()];
+            if normalize(bases, a - 1, alleles.clone()) == (a - 1, alleles) {
+                changes.push((a - 1, vec![bases[a - 1]], alternate, false));
+            }
+        }
+        changes
     }
 
     /// Los tractos de `bases`: tiradas de una base de 4 o más y de dos bases
@@ -2542,13 +3693,35 @@ pub(crate) mod tests {
         let names: Vec<String> = (0..individuals).map(|i| format!("S{i}")).collect();
         let mut alleles = Vec::new();
         let mut per_copy: Vec<Vec<Change>> = vec![Vec::new(); copies];
+        let mut shifted = vec![false; copies];
         for (copy, changes) in per_copy.iter_mut().enumerate() {
             let (shift, count) = match uniform_below(&mut rng, 3) {
                 0 => (true, 1 + uniform_below(&mut rng, 3)),
                 1 => (false, 1 + uniform_below(&mut rng, 3)),
                 _ => (false, 0),
             };
+            shifted[copy] = shift;
             for _ in 0..count {
+                if !tracts.is_empty() && !shift && uniform_below(&mut rng, 3) == 0 {
+                    for change in near_anchor_changes(&mut rng, &bases, &tracts) {
+                        alleles.push(FixedAllele {
+                            site: Site {
+                                seq: 0,
+                                pos: change.0,
+                                reference: change.1.clone(),
+                                alternate: change.2.clone(),
+                                frequencies: Vec::new(),
+                            },
+                            carriers: vec![copy as u32],
+                            origin: Origin {
+                                source: 1,
+                                line: alleles.len() + 1,
+                            },
+                        });
+                        changes.push(change);
+                    }
+                    continue;
+                }
                 if !tracts.is_empty() && uniform_below(&mut rng, 2) == 0 {
                     if let Some(change) = near_tract_change(&mut rng, &bases, &tracts, shift) {
                         alleles.push(FixedAllele {
@@ -2665,10 +3838,16 @@ pub(crate) mod tests {
                 tracts.iter().map(|t| (t.start, t.end)).collect::<Vec<_>>()
             )
         };
-        let write = |without_reach: bool| -> Result<String, String> {
+        type Written = (String, WrittenGroups);
+        let write = |without_reach: bool,
+                     without_exception: bool,
+                     without_rule: bool|
+         -> Result<Written, String> {
             let mut writer = TruthWriter::new(Vec::new(), &matrix, &repeats, &reference, &names, 2)
                 .expect("header");
             writer.without_reach = without_reach;
+            writer.without_exception = without_exception;
+            writer.without_rule = without_rule;
             writer.hold_unnormalized(&held);
             for ((_, kind), index) in &items {
                 if *kind == 0 {
@@ -2680,12 +3859,15 @@ pub(crate) mod tests {
                     writer.push_repeat(*index, &columns[*index])?;
                 }
             }
-            let (out, _) = writer.finish()?;
-            Ok(String::from_utf8(out).expect("UTF-8"))
+            let (out, groups) = writer.finish_with_groups()?;
+            Ok((String::from_utf8(out).expect("UTF-8"), groups))
         };
-        let text = write(false).unwrap_or_else(|error| panic!("{error}; {}", describe()));
-        match write(true) {
-            Ok(unreached) => assert_eq!(unreached, text, "the reach changed bytes; {}", describe()),
+        let (text, groups) =
+            write(false, false, false).unwrap_or_else(|error| panic!("{error}; {}", describe()));
+        match write(true, false, false) {
+            Ok((unreached, _)) => {
+                assert_eq!(unreached, text, "the reach changed bytes; {}", describe())
+            }
             Err(error) if error.starts_with("defecto interno") => stats.needed_reach += 1,
             Err(error) => panic!("{error}; {}", describe()),
         }
@@ -2733,6 +3915,67 @@ pub(crate) mod tests {
                 "{}",
                 describe()
             );
+        }
+        // Las copias como lo generado: sin desplazar y un cambio por locus.
+        let locus_of = |pos: usize| {
+            matrix.loci.iter().position(|locus| {
+                let site = &matrix.sites[locus.first];
+                site.pos <= pos && pos < site.end()
+            })
+        };
+        let like_generated: Vec<bool> = per_copy
+            .iter()
+            .zip(&shifted)
+            .map(|(changes, shift)| {
+                let mut loci: Vec<Option<usize>> =
+                    changes.iter().map(|change| locus_of(change.0)).collect();
+                loci.sort_unstable();
+                let count = loci.len();
+                loci.dedup();
+                !shift && loci.len() == count
+            })
+            .collect();
+        // Por camino, `(todas, como lo generado)`.
+        let count = |text: &str, groups: &[(usize, usize)]| {
+            let records = parse_truth(text);
+            let repeat: Vec<bool> = text
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .map(|line| line.split('\t').nth(7).unwrap().starts_with("RN="))
+                .collect();
+            let runs = cancelling_runs(&records, groups, &repeat, &bases, copies, |copy, pos| {
+                per_copy[copy].iter().any(|change| change.0 == pos)
+            });
+            let mut counts = BTreeMap::new();
+            for (copy, _, _, path) in runs {
+                let entry = counts.entry(format!("{path:?}")).or_insert((0, 0));
+                entry.0 += 1;
+                entry.1 += u64::from(like_generated[copy]);
+            }
+            move |path: Cancel| counts.get(&format!("{path:?}")).copied().unwrap_or((0, 0))
+        };
+        let with = count(&text, &groups);
+        stats.cancelling += with(Cancel::Anchor).0
+            + with(Cancel::Repeat).0
+            + with(Cancel::Site).0
+            + with(Cancel::Reverse).0;
+        stats.cancelling_other += with(Cancel::Other).0;
+        let (without_rule, rule_groups) = write(false, false, true)
+            .unwrap_or_else(|error| panic!("without the rule: {error}; {}", describe()));
+        if without_rule != text {
+            stats.rule_changed += 1;
+        }
+        let without = count(&without_rule, &rule_groups);
+        stats.anchor_without_rule += without(Cancel::Anchor).0;
+        stats.repeat_without_rule += without(Cancel::Repeat).0;
+        stats.repeat_generated_without_rule += without(Cancel::Repeat).1;
+        stats.site_without_rule += without(Cancel::Site).0;
+        stats.reverse_without_rule += without(Cancel::Reverse).0;
+        let (without_both, both_groups) = write(false, true, true)
+            .unwrap_or_else(|error| panic!("without the rule: {error}; {}", describe()));
+        if without_both != without_rule {
+            stats.exception_changed += 1;
+            stats.anchor_without_both += count(&without_both, &both_groups)(Cancel::Anchor).0;
         }
         for copy in 0..copies {
             // El haplotipo de la copia: los sitios de la matriz que lleva (su
@@ -2806,12 +4049,52 @@ pub(crate) mod tests {
         // Medido el 14/11/2026, con la forma 3 retenida como la 2: 12 932
         // aceptados, 8790 con microsatélites, 4658 registros de microsatélite
         // fundidos (406 antes de su ancla) y 22 casos que sin el alcance de
-        // los pendientes se detenían.
+        // los pendientes se detenían. Medido de nuevo el 05/12/2026 (entrega
+        // 13, versión 0.6.0), con los cambios junto al ancla en el generador
+        // y la regla de los registros que se anulan: 13 143 aceptados, 9218
+        // con microsatélites, 5027 registros de microsatélite fundidos (1216
+        // antes de su ancla), 17 casos que necesitan el alcance; con la regla
+        // y la excepción, 0 copias que se anulan por el camino de la regla y
+        // 0 por otro; la regla cambia la verdad en 11 casos; sin la regla, 0
+        // por el camino del caso límite 117 (basta la excepción), 8 por el del
+        // hallazgo M-2 (las 8 en copias como lo generado) y 2 por el de M-1;
+        // sin la regla ni la excepción, 17 por el del caso 117, y la excepción
+        // cambia la verdad en 821 casos. Con la opción A′ (el mismo día), la
+        // retención de `flush` guarda todo pendiente al que pueda llegar un
+        // grupo contiguo, y solo 6 casos necesitan ya el alcance (la cota
+        // baja de 15 a 4); lo demás, igual.
         assert!(stats.accepted >= 11_000, "{stats:?}");
         assert!(stats.with_repeats >= 7500, "{stats:?}");
         assert!(stats.fused_repeat_records >= 4000, "{stats:?}");
         assert!(stats.fused_left_of_anchor >= 300, "{stats:?}");
-        assert!(stats.needed_reach >= 15, "{stats:?}");
+        assert!(stats.needed_reach >= 4, "{stats:?}");
+        assert!(stats.exception_changed >= 500, "{stats:?}");
+        assert_eq!(stats.cancelling, 0, "{stats:?}");
+        assert_eq!(stats.anchor_without_rule, 0, "{stats:?}");
+        assert!(stats.anchor_without_both >= 10, "{stats:?}");
+        assert!(stats.repeat_without_rule >= 1, "{stats:?}");
+        assert!(stats.site_without_rule >= 1, "{stats:?}");
+    }
+
+    /// **La excepción del caso límite 18 cuando la inserción ya está en otro
+    /// registro de microsatélite** (hallazgo de la pasada larga del
+    /// 05/12/2026, casos 386083 y 410246 de la búsqueda): la inserción
+    /// justo antes del ancla de un tracto se funde primero con el registro
+    /// del microsatélite de su izquierda, y el SNP del ancla, con el de la
+    /// derecha. La copia lleva en los dos registros alelos que se anulan
+    /// salvo que se fundan: la excepción mira cómo llegaron los grupos, no
+    /// el registro en que acabó la inserción. Muere si la excepción exige
+    /// que el pendiente de la izquierda no lleve microsatélite.
+    #[test]
+    fn the_exception_reaches_an_insertion_already_fused_with_a_repeat() {
+        let mut stats = RepeatSearchStats::default();
+        for case in [386_083, 410_246] {
+            search_repeat_case(case, &mut stats);
+        }
+        assert_eq!(stats.exception_changed, 2, "{stats:?}");
+        assert_eq!(stats.cancelling, 0, "{stats:?}");
+        assert_eq!(stats.anchor_without_rule, 0, "{stats:?}");
+        assert_eq!(stats.anchor_without_both, 2, "{stats:?}");
     }
 
     /// La pasada larga con microsatélites, fuera de la integración continua:
@@ -2830,5 +4113,9 @@ pub(crate) mod tests {
         }
         println!("{stats:?}");
         assert!(stats.needed_reach > 0, "{stats:?}");
+        assert_eq!(stats.cancelling, 0, "{stats:?}");
+        assert_eq!(stats.anchor_without_rule, 0, "{stats:?}");
+        assert!(stats.anchor_without_both > 0, "{stats:?}");
+        assert!(stats.repeat_without_rule > 0, "{stats:?}");
     }
 }

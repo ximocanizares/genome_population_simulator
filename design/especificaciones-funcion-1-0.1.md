@@ -507,14 +507,21 @@
     microsatélite de la copia cuyo **envoltorio** toca su huella; la
     duplicación conserva lo que cae del todo dentro del cuerpo sin tocar su
     última base y anula lo que cruza sus bordes o toca esa base (así su
-    registro explícito sigue normalizado). El envoltorio es el mayor
+    registro explícito sigue normalizado). El envoltorio contiene el mayor
     registro posible de la variante: la unión de los loci de la matriz y de
     los microsatélites que comparten bases, y de los loci de la matriz solo
-    adyacentes que la regla de la inserción justo antes del ancla (caso
-    límite 18) puede juntar: los del lado izquierdo con una inserción
-    anclada en su última base y el derecho con un sitio que empieza en la
-    siguiente, si alguna copia puede llevar las dos cosas (cualquiera en lo
-    sorteado; las que las llevan en lo fijado y en las privadas). *Corregido
+    adyacentes cuando el izquierdo tiene una inserción anclada en su última
+    base y el derecho un sitio que empieza en la siguiente, si alguna copia
+    puede llevar las dos cosas (cualquiera en lo sorteado; las que las
+    llevan en lo fijado y en las privadas). *Precisado el 04/12/2026
+    (entrega 13, versión 0.6.0):* esta última unión era la regla del
+    escritor de la verdad que juntaba esos loci en un registro (caso límite
+    18); el escritor ya solo los junta cuando el de la derecha acaba fundido
+    con un microsatélite o cuando una copia queda como la referencia al
+    juntarlos (F1-VER-02), pero el envoltorio conserva la unión
+    siempre, para que lo que anula un estructural, y por tanto los
+    haplotipos, no cambien. Anula algo más de lo necesario (separados, esos
+    registros ya no pasan de la base del ancla), nunca menos. *Corregido
     tras la revisión de la entrega 7 y aceptado por el responsable el
     12/11/2026:* antes se
     unía todo lo adyacente, y una variante de otra copia pegada al ancla de
@@ -831,6 +838,78 @@
   en cada `ALT` (recortado, un `ALT` de pocas bases quedaría anotado como el
   tracto entero). *Origen:* REQ-VER-20/45; DTC-064, con su excepción y el
   «anclaje siempre» del responsable (04/11/2026).
+  **Precisión desde la versión 0.6.0** (*decidida por el responsable el
+  04/12/2026*, PE-2 (b) del planteamiento de las peticiones del estudio de
+  evaluación): solo se funde lo que comparte bases; lo solo adyacente va en
+  registros separados, **también** una inserción anclada en la última base
+  de un registro y un cambio de la **misma copia** que empieza en la base
+  siguiente (caso límite 18). Hasta la 0.5.3 esos dos salían en un registro,
+  como en el programa viejo (ratificado el 9/11/2026), y `bcftools norm -a
+  -m-` lo atomizaba mal: `100 G>GCC` y `101 T>TA` en una copia salían en
+  `101 T>CCT,CCTA,TA` con `1|0` y `2|3`, y atomizado daba en la 101 un
+  `T>C` que ninguna copia lleva y tres alelos alternativos en un diploide.
+  Separados, `bcftools norm -a -m-` no los cambia y `bcftools consensus`
+  rehace cada copia. Es lo que ya pasaba junto a un microsatélite (la
+  excepción del caso límite 18), que deja de ser excepción. Si al
+  normalizarlos se pisan, se funden por el solape (caso límite 16).
+  **Excepción, desde la misma versión** (*decidida por el responsable el
+  05/12/2026*): siguen en un registro cuando el registro del cambio de la
+  derecha acaba fundido con un registro de **microsatélite** (comparte
+  bases con su ancla o su tracto), y así hacia atrás si la inserción es a su
+  vez el cambio de la derecha de otra. Motivo: sin ella, el caso límite 117
+  daría en una copia dos registros contiguos cuyos alelos se anulan (una
+  inserción de la base del ancla, y el alelo de microsatélite con un SNP en
+  el ancla y una unidad menos), en contra de los casos límite 19 y 117; el
+  registro de microsatélite no se normaliza y `bcftools norm -a` ya lo
+  trata aparte de todos modos.
+  **Regla de los registros que se anulan, desde la misma versión**
+  (*decidida por el responsable el 05/12/2026*, tras la revisión
+  adversarial de la entrega 13; **ampliada el mismo día**, opción A′): se
+  funden dos registros contiguos, el segundo empezando en la base
+  siguiente al final del grupo del primero (los dos grupos antes de
+  normalizar), **solo cuando alguna copia que lleva alelo en los dos queda,
+  en el fundido, igual a la referencia**, sea el primero una inserción o
+  no. Vale también cuando el segundo es un registro de microsatélite. La
+  copia queda como copia nula (casos límite 19, 102 y 117; F1-VER-07).
+  Dos matices (revisión de cierre de la entrega 13, 05/12/2026; deuda en
+  `TO_DO.md`): la condición se mira al fundir el registro con el primer
+  tracto de un registro de microsatélite, y si después se funde otro
+  tracto pegado que añade un cambio a esa copia, el registro final queda
+  fundido sin ninguna copia nula (2 de 60 000 escenarios diminutos; la
+  verdad sigue reconstruyendo cada copia); y las demás copias del registro
+  fundido que lleven una inserción y un cambio detrás salen en un alelo
+  compuesto, como en la 0.5.3.
+  Motivo: separados, esa copia llevaría dos alelos que se anulan. Motivo
+  de la ampliación: al principio la regla exigía que el primero acabara en
+  una inserción anclada en su última base, y dejaba la **anulación al
+  revés**, una deleción y, en el registro siguiente, la inserción que la
+  deshace (caso `sup3-1995` del estudio de evaluación: una copia lleva
+  `28 ATC>A` y `31 T>TCT`, y otra copia un SNP en la 31 que impide alinear
+  la inserción); la 0.5.3 la escondía en registros compuestos defectuosos
+  (la deleción, fundida con otro cambio de la copia, en un alelo que con el
+  registro siguiente daba un solo SNP). Con lo suministrado, la 0.5.3 los fundía y
+  separarlos cambiaba `net_null_copies` y `alternate_alleles_per_copy` (la
+  copia que lleva `11 A>ATG` y el `TGT>T` de `12 TGT>T,TGA`, que juntos son
+  la referencia, es una copia nula y no dos alelos); delante de un registro
+  de microsatélite, con lo generado y lo privado, ya pasaba en la 0.5.3 (la
+  inserción `7 A>AT` y el alelo con una T menos del tracto de la 8) y queda
+  corregido. El caso del informe (`100 G>GCC` y `101 T>TA`) sigue separado:
+  ninguna copia queda como la referencia. Dos registros cuyos grupos no son
+  contiguos no se funden aunque una copia se anule en ellos (los genotipos
+  `11 A>ATG` y `13 GTG>G` de la forma 2, con una base entre los dos loci,
+  o una inserción generada y el alelo de un microsatélite unas bases más
+  allá, o una deleción y una inserción de la misma base en una tirada,
+  desplazadas con la forma 2, que quedan con bases entre sus grupos), ni
+  tres o más registros en que la copia se anula sin que se anule en dos
+  contiguos: deuda, en `TO_DO.md`. **Guarda** (*decidida por el responsable el
+  05/12/2026*, opción 1): la regla no funde cuando el registro fundido
+  pisaría la huella de un estructural de una copia que lleva alelo en él.
+  Motivo: el envoltorio de F1-EST-06 no une una inserción con el
+  microsatélite pegado detrás, así que el estructural no le anula a esa
+  copia la inserción, y el registro fundido detendría la escritura con
+  «defecto interno»; cambiar el envoltorio cambiaría los haplotipos. En
+  ese rincón la copia que se anula sigue con dos registros, como en la
+  0.5.3 (deuda en `TO_DO.md`).
 - **F1-VER-03 (E1).** Nunca un SNP con `REF=N` ni bases inventadas (REQ-VER-47).
 - **F1-VER-04 (E1).** Una copia cuyo sitio borró otra variante suya nunca
   aparece con el alelo de referencia en ese sitio. Entre SNV no hace falta el
@@ -1018,6 +1097,48 @@
   cambia lo que `gps run` escribe en `stderr` (el aviso del inserto,
   F1-LEC-01). Ningún fichero de salida cambia salvo la versión (en
   `scenario.json` y en la cabecera de la verdad).
+  **Versión 0.6.0** (04/12/2026, entrega 13 del planteamiento de las
+  peticiones del estudio de evaluación; PE-2 (b)): cambia la verdad por
+  omisión. Una inserción anclada en la última base de un registro y el
+  cambio de la misma copia que empieza en la base siguiente salen en
+  registros separados (F1-VER-02, caso límite 18), salvo que el registro
+  del cambio de la derecha acabe fundido con un microsatélite (excepción
+  decidida el 05/12/2026). Y dos registros contiguos cualesquiera se funden
+  si alguna copia que lleva alelo en los dos queda, fundidos, como la
+  referencia (regla decidida el 05/12/2026 y ampliada el mismo día, opción
+  A′, a los que no empiezan por una inserción: la anulación al revés del
+  caso `sup3-1995`, que la regla anterior dejaba y la 0.5.3 escondía en
+  registros compuestos defectuosos). Donde se separan registros cambian, además
+  de la verdad, sus recuentos en `scenario.json` (`vcf_records`,
+  `vcf_multiallelic_records`, `vcf_fused_records` y `vcf_star_records`: un
+  registro separado que cae dentro de una deleción estructural de otra
+  copia lleva su propio `*`, y el `*` de un registro estructural junto a
+  una deleción pequeña se decide con el registro escrito, que ahora es
+  otro) y el índice `truth.vcf.gz.tbi`. Los haplotipos, las lecturas, las
+  cadenas y el resto de `scenario.json` no cambian salvo la versión: lo que
+  anula un estructural sigue igual (el envoltorio de F1-EST-06), y también
+  las copias nulas de la 0.5.3 (caso límite 117), salvo dos cambios. Uno,
+  a mejor: donde una inserción justo delante de un registro de
+  microsatélite y el alelo de ese microsatélite se anulaban en una copia
+  con lo generado o lo privado, la 0.5.3 los escribía separados; ahora se
+  funden, la copia se cuenta en `counts.microsatellites.net_null_copies` y
+  se resta de `alternate_alleles_per_copy` (F1-VER-02, regla de los
+  registros que se anulan), salvo junto a un estructural de una copia que
+  lleve alelo en el registro fundido (la guarda de la regla, 05/12/2026).
+  Otro, con cambios de una copia que se combinan entre registros (las
+  formas 2 y 3 densas): al cambiar dónde se cortan los registros, una
+  anulación de una copia puede quedar sola en su registro (la copia queda
+  nula) o dentro de un registro donde la copia lleva otro cambio (cuenta
+  como alelos alternativos), y cambian `counts.supplied.net_null_copies` y
+  `alternate_alleles_per_copy`. Medido el 05/12/2026 en escenarios
+  pequeños y densos de la forma 2 (6000) y de la forma 3 (20 000):
+  `net_null_copies` suma 620 y 6251 con la 0.6.0 frente a 555 y 6245 con
+  la 0.5.3; los haplotipos no cambian en ninguno. En las pruebas
+  de identidad ninguna verdad cambia; solo la huella del índice
+  `truth.vcf.gz.tbi` de `tests/chimeras.rs` y de `tests/private.rs`, por la
+  versión: el texto de la verdad conserva su huella, y con los registros ya
+  separados y la versión aún en 0.5.3 las dos pasaban. Sube el número
+  menor porque cambia lo que la verdad escribe por omisión.
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 - **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
@@ -1156,15 +1277,23 @@
     normalizada, que puede ser otro cambio en otro sitio, o ninguno si la
     copia queda como la referencia (una copia nula, F1-VER-07), y la cadena
     sigue mostrando los cambios uno a uno. *Precisado tras la revisión de la
-    versión 0.5.0 (hallazgo menor):* pasa también **sin nada
-    suministrado**, con la regla de la inserción justo antes del ancla
-    (caso límite 18): una inserción y el sitio que empieza en la base
-    siguiente, si una copia lleva los dos, salen fundidos en un registro, y
-    lo fundido y normalizado puede ser otra cosa (los sitios de frecuencia 1
-    `102 A>AAT` y `103 ATG>A` son en la verdad el SNP `105 G>A`, y en la
-    cadena dos bases nuevas y dos borradas). Lo generado y las privadas lo
-    dan solos, aunque raramente (3 de 5200 escenarios al azar en esa
-    revisión). Ejemplos: los genotipos `58
+    versión 0.5.0 (hallazgo menor):* hasta la versión 0.5.3 pasaba también
+    **sin nada suministrado**, con la regla de la inserción justo antes del
+    ancla (caso límite 18), que fundía una inserción y el sitio que empieza
+    en la base siguiente si una copia llevaba los dos: los sitios de
+    frecuencia 1 `102 A>AAT` y `103 ATG>A` eran en la verdad el SNP `105
+    G>A`, y en la cadena dos bases nuevas y dos borradas (lo generado y las
+    privadas lo daban solos en 3 de 5200 escenarios al azar en esa
+    revisión). *Desde la 0.6.0* (04/12/2026, F1-VER-02) la verdad los
+    escribe separados, `102 A>AAT` y `103 ATG>A`, como la cadena
+    (comprobado: al normalizarlos no se pisan). Sin nada suministrado solo
+    siguen fundidos cuando el sitio de detrás acaba fundido con un
+    microsatélite (la excepción de F1-VER-02, el caso límite 117: la verdad
+    da la copia como la referencia, y la cadena, los cambios uno a uno) o
+    cuando una copia queda como la referencia al fundirlos (la regla de los
+    registros que se anulan de F1-VER-02, decidida el 05/12/2026: la
+    inserción justo delante de un registro de microsatélite).
+    Ejemplos: los genotipos `58
     TTT>T` y `62 T>TT` de una copia, que la verdad funde en `54 GT>G`,
     salen en la cadena como un hueco de dos bases en la referencia y otro
     de una en el haplotipo; una copia nula en un compuesto que absorbió una
@@ -1197,9 +1326,11 @@
     una base nueva o borrada puede caer fuera de todo registro de la copia,
     y los escenarios del juez no los llevan, salvo dos microsatélites
     pegados cambiados en la misma copia, cuyo registro cubre las dos
-    tiradas (que no lleven una inserción fundida con el sitio de detrás, el
-    caso del punto anterior sin nada suministrado, no lo garantiza nada: hoy
-    no tropiezan con él); (4) **estructurales**: por cada inversión
+    tiradas (también pueden llevar, sin que nada lo impida, una inserción
+    fundida con el sitio de detrás: hasta la versión 0.5.3 en cualquier
+    sitio, y desde la 0.6.0 solo si ese sitio acaba fundido con un
+    microsatélite o si una copia queda como la referencia al fundirlos,
+    F1-VER-02; hoy no tropiezan con ella); (4) **estructurales**: por cada inversión
     que lleva la copia, una cadena `-` sobre su cuerpo; por cada
     duplicación en tándem, `CN − 1` cadenas sobre su cuerpo, y por cada
     dispersa una sobre su `ORIGIN`, con la hebra que dice su secuencia (o
