@@ -51,7 +51,7 @@ use crate::individual::{
     Edit, GenotypeSampler, PlacedRepeat, apply_edits, inbreeding_threshold, sites_per_copy,
 };
 use crate::matrix::{self, Draw, GenerateConfig, Matrix, Region, SiteKind};
-use crate::microsatellite::{Classified, Microsatellite, RepeatReport, classify};
+use crate::microsatellite::{Classified, Microsatellite, RepeatReport, TractFate, classify};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
 use crate::private::{self, PrivateReport};
@@ -508,6 +508,9 @@ struct Prepared {
     /// y 3 ([`TruthWriter::hold_unnormalized`]).
     held: Vec<Option<usize>>,
     repeats: Vec<Microsatellite>,
+    /// Lo que fue de cada tracto detectado, para la lista de microsatélites
+    /// (F1-VER-10).
+    fates: Vec<TractFate>,
     report: Option<RepeatReport>,
     structural: Option<(Plan, DrawReport)>,
     /// Lo que colocaron las variantes privadas, si se piden.
@@ -663,13 +666,14 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
     let undetected: Vec<PlantedTract> =
         undetected(&planted, &tracts).into_iter().cloned().collect();
     let (matrix, generation, supplied, held) = load_matrix(scenario, &reference, &tracts, seed)?;
-    let (matrix, repeats, report) = match microsatellites {
-        None => (matrix, Vec::new(), None),
+    let (matrix, repeats, fates, report) = match microsatellites {
+        None => (matrix, Vec::new(), Vec::new(), None),
         Some(config) => {
             let copies = scenario.individuals().len() as u64 * u64::from(scenario.ploidy);
             let Classified {
                 matrix,
                 repeats,
+                fates,
                 report,
             } = classify(
                 tracts,
@@ -681,7 +685,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
                 copies,
                 scenario.populations.len(),
             )?;
-            (matrix, repeats, Some(report))
+            (matrix, repeats, fates, Some(report))
         }
     };
     let individuals = scenario.individuals();
@@ -773,6 +777,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         supplied,
         held,
         repeats,
+        fates,
         report,
         structural,
         private,
@@ -794,6 +799,13 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
     out.flush()
         .map_err(io_error("no se puede escribir", &path))?;
     drop(out);
+    if scenario
+        .microsatellites
+        .as_ref()
+        .is_some_and(|config| config.write_tracts)
+    {
+        write_tract_list(dir, reference, &prepared.fates)?;
+    }
 
     let individuals = scenario.individuals();
     let ploidy = usize::from(scenario.ploidy);
@@ -901,6 +913,42 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         records,
         read_pairs,
     })
+}
+
+/// La cabecera de la lista de microsatélites (F1-VER-10).
+const TRACT_LIST_HEADER: &str =
+    "sequence\tanchor\tstart\tend\tmotif\treference_units\tfate\tabsorbed_sites\n";
+
+/// **La lista de microsatélites** (F1-VER-10): `microsatellites.tsv`, una
+/// fila por tracto detectado, en el orden de la detección, con sus
+/// coordenadas en la referencia en base 1 y cerradas, su motivo, sus
+/// unidades escritas como `RUC`, su destino y los sitios que absorbió.
+fn write_tract_list(dir: &Path, reference: &Reference, fates: &[TractFate]) -> Result<(), String> {
+    let path = dir.join("microsatellites.tsv");
+    let mut out =
+        BufWriter::new(File::create(&path).map_err(io_error("no se puede crear", &path))?);
+    let mut text = String::from(TRACT_LIST_HEADER);
+    for fate in fates {
+        let tract = &fate.tract;
+        // El ancla es la base anterior al tracto: su posición en base 1 es
+        // la del inicio del tracto en base 0.
+        text.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            reference.sequences[tract.seq].id,
+            tract.start,
+            tract.start + 1,
+            tract.end,
+            String::from_utf8_lossy(&tract.motif),
+            // El formato de `RUC` (`vcf::repeat_info`): la representación
+            // decimal más corta del cociente en doble precisión.
+            tract.len() as f64 / tract.motif.len() as f64,
+            if fate.retired { "retired" } else { "locus" },
+            fate.absorbed_sites,
+        ));
+    }
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(io_error("no se puede escribir", &path))
 }
 
 /// **Las secuencias de cobertura cero** (caso límite 40): aquellas de las
@@ -2007,7 +2055,12 @@ fn scenario_document(
                 .iter()
                 .map(|tract| planted_json(input.reference, tract))
                 .collect::<Vec<_>>(),
-            "slippage_lineages_per_locus": if input.repeats.is_empty() { 0 } else { report.lineages / input.repeats.len() as u64 },
+            // Los linajes del abanico de cada locus que desliza: las copias
+            // del escenario. Los fijados por lo suministrado con genotipos
+            // por copia no tienen abanico (hasta la versión 0.6.0 contaban
+            // en el divisor y la cifra salía de menos); sin ningún abanico,
+            // 0.
+            "slippage_lineages_per_locus": report.lineages.checked_div(report.fans).unwrap_or(0),
             "slippage_steps_drawn": report.drawn_steps,
             "slippage_steps_applied": report.applied_steps,
             "slippage_steps_unapplied": report.unapplied_steps,

@@ -148,7 +148,11 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     ("drawn", "reads/B_4_R1.fastq.gz", 0xf58f4dd42a944fd2),
     ("drawn", "reads/B_4_R2.fastq.gz", 0x2404de637ae2bfe4),
     ("drawn", "reference.fa", 0x4fb5ccffcd0ea6e7),
-    ("drawn", "scenario.json", 0x4a4741cb39e74ebb),
+    // Rehecha el 05/12/2026 con la versión 0.7.0 (entrega 14, petición 13):
+    // solo cambia el primer texto de
+    // `parameters.microsatellites.slippage_limitations`; con el texto de
+    // antes y la versión 0.7.0, la huella de antes pasa.
+    ("drawn", "scenario.json", 0xd5bc0d5439d09ebe),
     ("drawn", "truth.vcf.gz", 0x9a09afc42a7dbeca),
     ("drawn", "truth.vcf.gz.tbi", 0x50fa621dd9af7732),
     ("duplications", "haplotypes/I1.fa", 0xf465586bb42650f2),

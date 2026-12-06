@@ -165,6 +165,10 @@ min_copies = [8, 6, 6, 6, 5, 4]
 # Tope de unidades de un tracto (por encima, se descarta), al menos 2. Por
 # omisión, 200.
 max_units = 200
+# Escribir microsatellites.tsv: una fila por tracto detectado, con sus
+# coordenadas en base 1, su motivo, sus unidades y su destino (locus o
+# retired) y los sitios que absorbió. Por omisión, false.
+write_tracts = false
 
 # Motivos que se plantan al azar en la referencia simulada (opcional,
 # repetible; solo con la referencia simulada): motivo primitivo de 1 a 6

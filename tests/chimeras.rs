@@ -118,7 +118,11 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     ("reads/B_3_R1.fastq.gz", 0xb749_1271_fa02_df72),
     ("reads/B_3_R2.fastq.gz", 0x4763_39c1_10fd_1ee0),
     ("reference.fa", 0x8336_4202_ce1b_f36d),
-    ("scenario.json", 0x452c_52d1_d9fc_2e5c),
+    // Rehecha el 05/12/2026 con la versión 0.7.0 (entrega 14, petición 13):
+    // solo cambia el primer texto de
+    // `parameters.microsatellites.slippage_limitations`; con el texto de
+    // antes y la versión 0.7.0, la huella de antes pasa.
+    ("scenario.json", 0xfed5_561c_2375_05bf),
     ("truth.vcf.gz", 0xdf14_a510_a2a0_d04a),
     // Rehecha el 05/12/2026 con la versión 0.6.0: solo cambia el índice
     // (desplazamientos del fichero comprimido); el texto de la verdad tiene

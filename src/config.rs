@@ -114,6 +114,7 @@ struct RawMicrosatellites {
     min_copies: Option<Vec<usize>>,
     max_units: Option<usize>,
     planted: Option<Vec<RawPlanted>>,
+    write_tracts: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -424,6 +425,9 @@ pub struct MicrosatelliteConfig {
     pub slippage: Slippage,
     /// Tabla de motivos que se plantan; vacía si no se planta.
     pub planted: Vec<PlantedMotif>,
+    /// Escribir la lista de microsatélites, `microsatellites.tsv`
+    /// (`write_tracts`, F1-VER-10).
+    pub write_tracts: bool,
 }
 
 /// Un escenario validado.
@@ -690,6 +694,15 @@ impl Scenario {
         }
         if self.chain {
             parameters["chain"] = json!(true);
+        }
+        // La lista de microsatélites, solo si se pide: sin ella, la salida es
+        // la de antes byte a byte (F1-VER-10).
+        if self
+            .microsatellites
+            .as_ref()
+            .is_some_and(|m| m.write_tracts)
+        {
+            parameters["microsatellites"]["write_tracts"] = json!(true);
         }
         if let Some(rate) = self.reads.as_ref().and_then(|r| r.chimera_rate) {
             parameters["reads"]["chimeras"] = json!({ "rate": rate });
@@ -1490,6 +1503,7 @@ fn parse_microsatellites(
             expansion_bias,
         },
         planted,
+        write_tracts: raw.write_tracts.unwrap_or(false),
     })
 }
 

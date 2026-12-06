@@ -17,6 +17,8 @@
 //!   filtro de puntuación no negativa.
 
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 
 use genome_population_simulator::detection::{Criteria, detect};
 use genome_population_simulator::reference::Reference;
@@ -43,24 +45,36 @@ fn expected(rows: &[(&str, usize, usize, &str)]) -> Vec<(String, usize, usize, S
         .collect()
 }
 
+/// Los loci que llama `pvc` en los diez casos de interrupciones (base 0,
+/// semiabiertos).
+const CASES_PVC: &[(&str, usize, usize, &str)] = &[
+    ("puro_CA15", 119, 149, "AC"),
+    ("CA7_sust_TA_CA7", 117, 149, "AC"),
+    ("CA8_6pb_CA8", 120, 136, "CA"),
+    ("CA8_6pb_CA8", 142, 160, "CA"),
+    ("CA4_sust_TA_CA4", 119, 137, "AC"),
+    ("A10_C_A10", 120, 142, "A"),
+    ("GATA4_GACA_GATA4", 120, 156, "GATA"),
+];
+
+/// Los loci que llama `pvc` en el trozo de tomate (base 0, semiabiertos).
+const TOMATO_PVC: &[(&str, usize, usize, &str)] = &[
+    ("tomate_67386_68530", 46, 178, "TAA"),
+    ("tomate_67386_68530", 192, 216, "ATA"),
+    ("tomate_67386_68530", 275, 293, "AAC"),
+    ("tomate_67386_68530", 503, 530, "ATA"),
+    ("tomate_67386_68530", 539, 590, "AAT"),
+    ("tomate_67386_68530", 985, 1078, "AAT"),
+    ("tomate_67386_68530", 1078, 1123, "AAC"),
+];
+
 /// Los diez casos de interrupciones: la inserción de una base en un
 /// `(CA)n` o en un `(GATA)n`, y la de tres, desplazan la fase y el tramo no
 /// es microsatélite; las sustituciones quedan dentro; los seis pares de
 /// bases insertados separan dos tractos.
 #[test]
 fn interruption_cases_match_the_loci_pvc_calls() {
-    assert_eq!(
-        detected("pvc_casos.fa"),
-        expected(&[
-            ("puro_CA15", 119, 149, "AC"),
-            ("CA7_sust_TA_CA7", 117, 149, "AC"),
-            ("CA8_6pb_CA8", 120, 136, "CA"),
-            ("CA8_6pb_CA8", 142, 160, "CA"),
-            ("CA4_sust_TA_CA4", 119, 137, "AC"),
-            ("A10_C_A10", 120, 142, "A"),
-            ("GATA4_GACA_GATA4", 120, 156, "GATA"),
-        ])
-    );
+    assert_eq!(detected("pvc_casos.fa"), expected(CASES_PVC));
 }
 
 /// Un trozo de tomate con un tramo unido de puntuación negativa (ver la
@@ -68,17 +82,68 @@ fn interruption_cases_match_the_loci_pvc_calls() {
 /// tractos, pegados, son en `pvc` un agrupamiento.
 #[test]
 fn a_tomato_stretch_matches_the_loci_pvc_calls() {
-    let id = "tomate_67386_68530";
-    assert_eq!(
-        detected("pvc_tomate_67386_68530.fa"),
-        expected(&[
-            (id, 46, 178, "TAA"),
-            (id, 192, 216, "ATA"),
-            (id, 275, 293, "AAC"),
-            (id, 503, 530, "ATA"),
-            (id, 539, 590, "AAT"),
-            (id, 985, 1078, "AAT"),
-            (id, 1078, 1123, "AAC"),
-        ])
-    );
+    assert_eq!(detected("pvc_tomate_67386_68530.fa"), expected(TOMATO_PVC));
+}
+
+/// **La lista de microsatélites frente a `pvc`** (F1-VER-10, entrega 14):
+/// `gps run` con cada una de las dos referencias y `write_tracts = true`
+/// escribe en `microsatellites.tsv` una fila por locus de `pvc`, con su
+/// secuencia, el tracto en base 1 y cerrado (`start` es el inicio de `pvc`
+/// más 1 y `end` su fin), el ancla en la base anterior, el motivo de `pvc`,
+/// sus unidades, `locus` y 0 sitios absorbidos. Es el juez externo de la
+/// lista: las listas de `pvc` se copiaron de su salida, no de la del
+/// simulador. Muere si la lista pierde o inventa un tracto, corre sus
+/// coordenadas o escribe otro motivo.
+#[test]
+fn the_tract_list_gives_the_loci_pvc_calls() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tract_list_pvc");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    fs::create_dir_all(&dir).unwrap();
+    for (name, loci) in [
+        ("pvc_casos.fa", CASES_PVC),
+        ("pvc_tomate_67386_68530.fa", TOMATO_PVC),
+    ] {
+        let fasta = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
+        let config = dir.join(format!("{name}.toml"));
+        fs::write(
+            &config,
+            format!(
+                "seed = \"{}\"\nploidy = 2\n[reference]\nfasta = \"{fasta}\"\n\
+                 [[populations]]\nid = \"P\"\nsize = 1\n\
+                 [microsatellites]\nmean_steps = 0.0\nwrite_tracts = true\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        let out = dir.join(name.replace(".fa", ""));
+        let result = Command::new(env!("CARGO_BIN_EXE_gps"))
+            .args([
+                "run",
+                config.to_str().unwrap(),
+                "--output",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let text = fs::read_to_string(out.join("microsatellites.tsv")).unwrap();
+        let expected: Vec<String> = std::iter::once(
+            "sequence\tanchor\tstart\tend\tmotif\treference_units\tfate\tabsorbed_sites".to_owned(),
+        )
+        .chain(loci.iter().map(|(sequence, start, end, motif)| {
+            let units = (end - start) as f64 / motif.len() as f64;
+            format!(
+                "{sequence}\t{start}\t{}\t{end}\t{motif}\t{units}\tlocus\t0",
+                start + 1
+            )
+        }))
+        .collect();
+        assert_eq!(text.lines().collect::<Vec<_>>(), expected, "{name}");
+    }
 }

@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.6.0`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.7.0`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -164,7 +164,7 @@ directorio del TOML; las posiciones van en base 1.
 | `[reference]` | Referencia simulada (`composition`, `sequences`, que suman como mucho 10⁸ bases) o suministrada (`fasta`, sin comprimir). Por encima de 10 Mb, simulada o suministrada, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a la longitud (10 Mb con 100 individuos a 30× y 8 hilos: unos 4 min y 22 GB) |
 | `[snvs]` | SNV compartidos: generados (`snps`, `snp_mean` o `snp_density`; ídem `indels`; perfil; `[[snvs.regions]]`) y suministrados (`tsv`, `vcf`, `genotypes`, `changes`). `snp_density` e `indel_density` van **por base elegible**, no por base de la referencia: A, C, G o T, con peso positivo según las regiones y fuera de lo suministrado; para un *indel*, además, ni la última base de la secuencia ni un microsatélite ni la base anterior a uno |
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding`, `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
-| `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20) |
+| `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20). `write_tracts = true` escribe la lista de los tractos detectados y su destino (sección 5.6) |
 | `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto (`insert_mean` e `insert_sd` de un normal **redondeado a enteros y truncado** a `[insert_min, insert_max]`, en el que cada longitud pesa además por las posiciones donde cabe en el haplotipo: en secuencias de pocos cientos de bases sale más corto, unas `σ² / (S − μ)` bases en una de `S`, 2,7 con 500 pb y el inserto por omisión; una media fuera de los límites o cerca de un borde se recorta; si la media esperada se aleja más de un 1 % de `insert_mean`, `gps run` avisa, sección 6), `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
 | `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `rates` es el **techo** de una curva por longitud del tracto, no la fracción de moléculas que tartamudean (ver abajo). `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
 | `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`; opcionales, `early_cycles`, `gc_curve` y `homopolymer_pcr_fold`). `duplicate_fraction` es la fracción **esperada de una biblioteca homogénea**, no la que sale: con `early_cycles` mayor que 0 (3 por omisión) y `efficiency` menor que 1, las familias salen desiguales y la realizada queda **por encima** (con eficiencia 0,9, de un 4 % a un 6 % más con fracciones de 0,02 a 0,3: 0,1 pedido da 0,104; con 0,5, 0,122); `gc_curve` no neutra la **baja**. Los dos efectos se suman: con los dos, el signo depende de cuál pese más (con los ciclos por omisión y una curva suave puede seguir por encima). Sin curva, con `efficiency = 1` o `early_cycles = 0`, centrada. La que vale es `counts.pcr.duplicate_fraction_realized` |
@@ -285,6 +285,7 @@ salida/
   haplotypes/<individuo>.chain con [output] chain = true (sección 5.2)
   reads/<individuo>_R1.fastq.gz, _R2.fastq.gz   con [reads] (BGZF)
   reads/<individuo>_stutter.tsv con write_events = true en [reads.stutter] (sección 5.3)
+  microsatellites.tsv          con write_tracts = true en [microsatellites] (sección 5.6)
 ```
 
 `reference.fa` incluye los microsatélites plantados; las coordenadas del VCF
@@ -371,7 +372,9 @@ se escribe.
   dos, en orden. En estos registros la regla de arriba no vale: `RUC` y `RB`
   siguen dando el tracto de cada `ALT`, pero las unidades de la referencia
   hay que contarlas en el tracto de `REF`, sin lo que va antes del ancla ni
-  lo que sigue al tracto.
+  lo que sigue al tracto. Con `write_tracts = true`, la lista de
+  microsatélites (5.6) dice dónde está ese tracto, y con ella se sabe qué
+  registros están fundidos.
 - **Estructurales**, cada uno en su registro, con `SVTYPE` (`DEL`, `INS`,
   `DUP`, `INV`), `SVLEN` y, en duplicaciones, `CN` (copias en la copia que la
   lleva). `SVLEN` es siempre positivo (VCF 4.5), también en las deleciones.
@@ -711,20 +714,23 @@ verdad no dice cuántos lleva cada `ALT`. En escenarios densos (1000 SNP y
 se queda unas decenas de loci por debajo: 77 en unos 43 000 con la 0.6.0
 (151 con la 0.5.3). Sin microsatélites, en ese mismo escenario, ninguno
 desde la 0.6.0 (80 en unos 39 000 con la 0.5.3, que fundía una inserción y
-el sitio de detrás).
+el sitio de detrás). Con la lista de microsatélites (5.6) se sabe qué
+registros con `RUS` son fundidos y dónde está su tracto en `REF`, pero no
+cuántos loci lleva cada `ALT`.
 
 **Microsatélites retirados.** `counts.microsatellites.retired` cuenta los
 tractos detectados que **no** quedan como microsatélite: un locus de la
 matriz los toca sin caber entero en ellos (por ejemplo, una deleción que
-cruza su borde), las frecuencias de lo que absorberían suman más de 1 en
-alguna población, o mezclan alelos dados por copia (`genotypes` o
-`changes`) con alelos sorteados (o, dados por copia, darían más de 256
-alelos). Sus variantes
+cruza su borde), un locus toca dos tractos a la vez (por ejemplo, una
+inserción justo entre dos tractos pegados que cabe en los dos: se retiran
+los dos), las frecuencias de lo que absorberían suman más de 1 en alguna
+población, mezclan alelos dados por copia (`genotypes` o `changes`) con
+alelos sorteados, o, dados por copia, darían más de 256 alelos. Sus variantes
 siguen en la matriz como sitios corrientes (sus SNP cuentan en `snps`), sin
 registro de microsatélite ni `RUC`. Un tracto retirado **no desliza ni
 tartamudea en ningún individuo**, tampoco en las copias que lo llevan
 intacto: quien mida el tartamudeo buscando tractos en las lecturas o en los
-haplotipos lo encontrará como un tracto más que nunca tartamudea. `scenario.json` dice cuántos se retiraron, no cuáles.
+haplotipos lo encontrará como un tracto más que nunca tartamudea. `scenario.json` dice cuántos se retiraron, no cuáles; la lista de microsatélites (5.6) dice cuáles.
 
 Con contaminación, también `read_bases`, `sequencing_errors`,
 `pcr_duplicates`, `stutter_events`, `clonal_net_steps_written` y
@@ -781,6 +787,58 @@ Una fila por escenario: `scenario_id`, `seed`, `status` (`complete` o
 `--after`), `vcf_blake3` (huella de `truth.vcf.gz` antes de `--after`),
 `config_hash` (huella de reanudación) y `error`. Las filas que salen de la tabla se conservan al
 final.
+
+### 5.6. `microsatellites.tsv`
+
+Con `write_tracts = true` en `[microsatellites]`, una fila por **tracto
+detectado** en `reference.fa`, en su orden (por secuencia y posición), y
+lo que fue de él. Sirve para saber qué tractos se retiraron, cuáles no
+tienen registro en la verdad porque todas las copias llevan el alelo de la
+referencia (donde un llamador puede dar un falso positivo de longitud) y
+dónde está el tracto de un registro fundido. Sin la clave no se escribe y
+ningún otro fichero cambia; con ella, el resto sale idéntico salvo
+`parameters.microsatellites.write_tracts = true` en `scenario.json`. El
+fichero existe aunque no haya ningún tracto (solo la cabecera), y se
+escribe también con `--no-reads`.
+
+Columnas, separadas por tabuladores, con cabecera; posiciones de la
+referencia en **base 1 y cerradas**, como el VCF:
+
+| Columna | Qué es |
+|---|---|
+| `sequence` | Secuencia |
+| `anchor` | Base de anclaje, la anterior al tracto: `start − 1`. Es la `POS` del registro del microsatélite si no está fundido con un cambio que empieza antes, y la `repeat_position` de la tabla de tartamudeo (5.3) |
+| `start`, `end` | Primera y última base del tracto |
+| `motif` | El motivo, el `RUS` del registro |
+| `reference_units` | Unidades en la referencia, `(end − start + 1) / longitud del motivo`, escritas como `RUC` (`12`, o `48.5` en un `(AC)×40 T (AC)×8`) |
+| `fate` | `locus` si es un microsatélite de la verdad, tenga registro o no; `retired` si se retiró (5.4) |
+| `absorbed_sites` | Sitios de la matriz que absorbió como alelos suyos (generados o suministrados); 0 si se retiró |
+
+Las filas cuadran con `counts.microsatellites`: son `detected`; las de
+`locus`, `loci`; las de `retired`, `retired`; y la suma de
+`absorbed_sites`, `absorbed_sites`.
+
+**Con la verdad.** El registro de un tracto `locus`, si lo tiene, es el
+registro con `RUS` cuyo `REF` contiene el tracto entero; dentro de `REF`,
+el tracto ocupa las bases `start − POS + 1` a `end − POS + 1`, y con
+`RN=2` el orden de `RUS` es el de las filas. Un registro con `RUS` está
+**fundido** si cumple una de estas cuatro condiciones: su `POS` no es el
+`anchor` de su primer tracto (una deleción que acaba en el ancla); su `REF`
+acaba después del `end` del último (una deleción anclada en la última base
+del tracto); algún `ALT` que no es `*` no empieza por la primera base de
+`REF` (un SNP en el ancla, que no alarga `REF`); o lleva más de un tracto
+(`RN=2`, dos tractos pegados). Son los que cuenta
+`counts.vcf_fused_records` entre los registros con `RUS` (comprobado en
+los casos de la entrega 14 y sus variantes); un SNP o un
+*indel* absorbido por el tracto es un alelo del microsatélite y no lo
+funde. Ejemplo: un `A×12` en 505-516 tras `TCCG`
+y la deleción `501 TCCG>T` dan la fila `chr1 504 505 516 A 12 locus 0` y
+el registro `501 TCCGAAAAAAAAAAAA`, con el tracto en las bases 5 a 16 de
+`REF` (12 unidades, no las 15 que daría la regla de 5.1). Dos tractos
+pegados dan dos filas, y el `anchor` del segundo es el `end` del primero.
+Un tracto `locus` sin registro con `RUS` lo llevan todos como la
+referencia, y tartamudea igual; uno `retired` no tiene registro de
+microsatélite y no tartamudea.
 
 ## 6. Cuánto tarda y cuánto ocupa
 
@@ -872,8 +930,20 @@ Población y verdad:
 
 - Cada locus se sortea independiente: no hay desequilibrio de ligamiento.
 - Microsatélites (anotadas en `parameters.microsatellites.slippage_limitations`):
-  cada copia deriva por su cuenta del alelo de la referencia, sin
-  ascendencia compartida, y el espectro es más plano que el real; el número
+  no hay genealogía. Los alelos de un locus salen de un **abanico** de
+  tantos linajes como copias haplotípicas tiene el escenario (individuos de
+  todas las poblaciones por la ploidía), cada uno desde el alelo de la
+  referencia, y cada copia toma su alelo del abanico, **con reemplazo**, en
+  proporción a los linajes que acaban en cada alelo: dos copias pueden
+  compartir linaje, así que las copias de un locus no son independientes y
+  hay más loci sin ningún cambio que si cada copia tuviera su propio linaje
+  (con un diploide solo y sin endogamia, `p² + p(1 − p)/2` en vez de `p²`,
+  con `p` la probabilidad de que un linaje acabe sin cambio neto). El
+  cambio de cada copia, mirada sola, sigue la distribución de un linaje.
+  Cuántos linajes tiene el abanico de cada locus lo dice
+  `counts.microsatellites.slippage_lineages_per_locus`.
+  Los individuos emparentados no comparten historia, todas las poblaciones
+  sortean del mismo abanico y el espectro es más plano que el real; el número
   de pasos es un sorteo único, no un proceso en el tiempo; la referencia
   puede llevar un alelo que ningún individuo lleva; un alelo absorbido de la
   matriz no desliza.

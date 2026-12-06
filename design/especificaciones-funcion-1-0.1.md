@@ -21,6 +21,12 @@
   **Corregida el 15 de noviembre de 2026** (versión 0.5.1) tras la revisión
   adversarial de la versión 0.5.0, con las decisiones del responsable de
   ese día; cada corrección lo dice en su requisito.
+  **Corregida el 5 de diciembre de 2026** (entrega 14 del planteamiento de
+  las peticiones del estudio de evaluación): F1-SSR-03 dice el abanico de
+  linajes que hace el código (petición 13), y `slippage_lineages_per_locus`
+  deja de contar los microsatélites fijados por lo suministrado. **Ampliada
+  ese día** con F1-VER-10, la lista de microsatélites (peticiones 9 y 10),
+  aprobada por el responsable el 05/12/2026.
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -414,9 +420,32 @@
   por ello: una N dentro del tracto seguiría sin poder releerse, porque no
   sería la primera base.
 - **F1-SSR-03 (E2).** Los alelos de cada locus salen por **deslizamiento
-  escalonado**: un linaje por copia con un número de pasos de Poisson, cada
-  paso de una unidad, con sesgo de expansión; en el borde (una unidad o el
-  tope) el linaje se detiene. En un tracto con interrupciones, las unidades
+  escalonado**: un **abanico** de tantos linajes como copias haplotípicas
+  tiene el escenario (individuos de todas las poblaciones por la ploidía),
+  cada uno desde el alelo de la referencia con un número de pasos de
+  Poisson, cada paso de una unidad, con sesgo de expansión; en el borde
+  (una unidad o el tope) el linaje se detiene. Cada copia toma su alelo del
+  abanico, sorteado **con reemplazo** en proporción a los linajes que acaban
+  en cada alelo (con la endogamia como en cualquier locus, F1-IND-03); el
+  abanico es uno por locus para todas las poblaciones. Dos copias pueden
+  compartir linaje. *Corregido el 05/12/2026* (petición 13 del estudio de
+  evaluación, PE-14 (1); documenta lo que el código hace desde E2, no
+  cambia nada): decía «un linaje por copia», que da a cada copia el suyo.
+  Con el abanico, el cambio de cada copia mirada sola sigue la misma
+  distribución, pero las copias de un locus no son independientes y hay más
+  loci sin ningún cambio: con un diploide solo y sin endogamia,
+  `p² + p(1 − p)/2` en vez de `p²`, con `p` la probabilidad de que un
+  linaje acabe sin cambio neto.
+  **`counts.microsatellites.slippage_lineages_per_locus`** son los linajes
+  del abanico de cada microsatélite que desliza, las copias haplotípicas
+  del escenario; 0 si ninguno desliza (sin microsatélites, o todos con los
+  alelos fijados por lo suministrado con genotipos por copia, F1-SSR-05,
+  que no tienen abanico). *Definido y corregido el 05/12/2026* (decisión
+  del responsable, entrega 14): hasta la 0.6.0 se dividían los linajes de
+  los abanicos entre todos los microsatélites, también los fijados, y con
+  alguno fijado la cifra salía de menos (2 en vez de 4 con dos individuos
+  diploides, un tracto fijado y otro que desliza; caso límite 146). En un
+  tracto con interrupciones, las unidades
   se añaden o quitan en su **tirada pura más larga** (la de la izquierda si
   empatan), y `RUC` es la longitud del alelo entre la del motivo, decimal si
   no es entera (decidido el 9/11/2026). *Origen:* REQ-IND-66/67; DTC-094, DTC-095.
@@ -1139,6 +1168,22 @@
   versión: el texto de la verdad conserva su huella, y con los registros ya
   separados y la versión aún en 0.5.3 las dos pasaban. Sube el número
   menor porque cambia lo que la verdad escribe por omisión.
+  **Versión 0.7.0** (05/12/2026, entrega 14 del planteamiento de las
+  peticiones del estudio de evaluación). Por omisión solo cambia, en todo
+  escenario con `[microsatellites]`, el primer texto de
+  `parameters.microsatellites.slippage_limitations` en `scenario.json`, que
+  ahora dice el abanico de linajes (F1-SSR-03, petición 13), y la versión.
+  Comparado con la 0.6.0 en R0 con haplotipos y cadenas: los 204 ficheros
+  iguales salvo `scenario.json` (ese texto y `version`) y la línea
+  `##source` de la verdad; el índice no cambia. En las pruebas de identidad
+  cambia la huella de `scenario.json` de `tests/chimeras.rs`,
+  `tests/hopping_contamination.rs` y `tests/private.rs` (escenario
+  `drawn`), y con el texto de antes y la versión 0.7.0 pasaban las tres.
+  Cambia además `counts.microsatellites.slippage_lineages_per_locus` en los
+  escenarios con algún microsatélite fijado por genotipos suministrados por
+  copia (F1-SSR-03, corrección del 05/12/2026); sin ellos no cambia. Y trae
+  la lista de microsatélites (F1-VER-10), que solo cambia la salida con su
+  clave.
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 - **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
@@ -1340,6 +1385,116 @@
     con él. `liftOver` y
     `CrossMap` no están en las puertas: no son dependencias (y Python
     tampoco lo es).
+- **F1-VER-10 (E14). Lista de microsatélites.** *Decidido por el
+  responsable el 05/12/2026* (paso E14.1 del planteamiento de las
+  peticiones del estudio de evaluación, PE-9 (a)): aprobada la propuesta
+  entera, con la opción recomendada en las cuatro elecciones, cada una con
+  su alternativa descartada.
+  Opcionalmente, un fichero con **todos los tractos detectados** en la
+  referencia (F1-SSR-01) y lo que fue de cada uno: si quedó como
+  microsatélite de la verdad, y con cuántos sitios de la matriz absorbidos,
+  o si se retiró (F1-SSR-05). Responde a dos peticiones del estudio: la 9,
+  qué tractos se retiraron (`counts.microsatellites.retired` solo dice
+  cuántos, y un tracto retirado no desliza ni tartamudea en ningún
+  individuo), y la 10, dónde está el tracto dentro de un registro fundido
+  con otro cambio, y cuáles son los microsatélites sin registro en la
+  verdad porque todas las copias llevan el alelo de la referencia (donde un
+  llamador puede dar un falso positivo de longitud). Describe la referencia
+  y la verdad, no las lecturas.
+  - **Activación y nombre.** `write_tracts = true` en
+    `[microsatellites]` (falso por omisión), como `write_events` en
+    `[reads.stutter]` (F1-LEC-11), y el fichero `microsatellites.tsv` en el
+    directorio de salida, junto a `truth.vcf.gz`, **sin comprimir** (una
+    línea por tracto: 720 tractos en R1, medido el 05/12/2026 con la
+    versión 0.6.0). Al ir dentro de la sección, no se puede pedir sin
+    `[microsatellites]` y no hace falta un error para ese caso. Se escribe
+    también con `--no-reads`. *Alternativa descartada:* `microsatellites = true` en
+    `[output]`, junto a `haplotypes` y `chain`; exige una regla más
+    (`[output] microsatellites` necesita la sección `[microsatellites]`) y su
+    clave en `scenario.json` no puede ser `parameters.microsatellites`, que
+    ya es la sección.
+  - **Sin la clave**, o con `false`, no se escribe nada más y ningún byte
+    cambia. Con ella, todo lo demás sale idéntico byte a byte salvo la clave
+    de `scenario.json` del punto siguiente: la lista no gasta azar. El
+    fichero es idéntico con cualquier número de hilos y existe siempre que
+    se pide, aunque solo tenga la cabecera (ningún tracto detectado).
+  - **`scenario.json`.** `parameters.microsatellites.write_tracts = true`
+    solo con la clave activa, como `parameters.reads.stutter.write_events`,
+    de modo que sin ella `scenario.json` no cambia y las pruebas de
+    identidad no se tocan.
+  - **Formato y coordenadas.** Columnas separadas por
+    tabuladores, con una línea de cabecera con sus nombres (sin `#`, como
+    la tabla de tartamudeo). Coordenadas en la referencia final
+    (`reference.fa`: la simulada con lo plantado, o la suministrada), **en
+    base 1 y cerradas**, como la verdad, la tabla de tartamudeo,
+    `counts.microsatellites.planted_not_detected` y la lista de tramos de
+    homocigosis. *Alternativa descartada:* BED (base 0, semiabierto, sin cabecera),
+    que `bedtools` lee tal cual; se pasa de una forma a otra restando 1 al
+    inicio.
+  - **Columnas.** Todas salen de lo que el código ya sabe al clasificar
+    (`microsatellite::classify`, `src/microsatellite.rs`), que hasta la
+    0.6.0 solo publicaba los recuentos. `anchor` y `reference_units` se
+    deducen de las demás y se publican igual: unen con la tabla de
+    tartamudeo y evitan contar mal las unidades de un fundido (petición
+    10). *Alternativa descartada:* quitarlas.
+
+    | Columna | Qué es | De dónde sale |
+    |---|---|---|
+    | `sequence` | Secuencia de la referencia | El identificador en `reference.fa` de la secuencia del tracto (`Tract::seq`) |
+    | `anchor` | Base de anclaje: la anterior al tracto (F1-SSR-02), siempre `start − 1`. Es la `POS` del registro del microsatélite cuando tiene registro y no está fundido con un cambio que empieza antes, y la `repeat_position` de la tabla de tartamudeo (F1-LEC-11), con la que se une | `Tract::start` (la primera base del tracto en base 0 es el ancla en base 1) |
+    | `start` | Primera base del tracto | `Tract::start + 1` |
+    | `end` | Última base del tracto, incluida | `Tract::end` |
+    | `motif` | El motivo: el `RUS` del tracto en su registro | `Tract::motif` |
+    | `reference_units` | Unidades del tracto en la referencia, su longitud entre la del motivo, escritas como `RUC` (F1-SSR-06): el `RUC` del alelo de la referencia, decimal si no es entero | `Tract::units()`, con el formato de `RUC` (`repeat_info` en `src/vcf.rs`) |
+    | `fate` | `locus` si quedó como microsatélite de la verdad, tenga registro o no (los cuenta `counts.microsatellites.loci`); `retired` si se retiró (los cuenta `counts.microsatellites.retired`) | La marca de retirada de `classify`, con las cinco causas de la guía (5.4): un locus que lo toca sin caber, un locus que toca dos tractos (una inserción justo entre dos tractos pegados que cabe en los dos retira los dos), frecuencias absorbidas que suman más de 1, alelos dados por copia mezclados con sorteados, o más de 256 alelos dados por copia |
+    | `absorbed_sites` | Sitios de la matriz que absorbió como alelos suyos (F1-SSR-05), generados o suministrados; un locus compuesto cuenta sus sitios. 0 en un tracto retirado, cuyos sitios siguen en la matriz | Lo que `classify` suma en `counts.microsatellites.absorbed_sites`, contado por tracto |
+
+  - **Un tracto que absorbe sitios** sigue siendo `locus`, con sus sitios
+    en `absorbed_sites`: así las filas de `locus` cuadran con `loci` y la
+    suma de la columna con `absorbed_sites`. *Alternativa descartada:* un
+    tercer destino, `absorbed`, para los `locus` con algún sitio absorbido.
+  - **Orden de las filas:** el de la detección, que es el de la referencia
+    (las secuencias en el orden de `reference.fa` y, dentro, por `start`).
+    Dos tractos no se pisan (F1-SSR-01).
+  - **Recuentos que cuadran con `scenario.json`:** las filas son
+    `counts.microsatellites.detected`; las de `locus`, `loci`; las de
+    `retired`, `retired`; y la suma de `absorbed_sites`, `absorbed_sites`.
+  - **Cómo se une con la verdad** (lo dirá la guía). El registro de un
+    tracto `locus`, si lo tiene, es el registro con `RUS` cuyo `REF`
+    contiene el tracto entero (de `start` a `end`); dentro de `REF`, el
+    tracto ocupa las bases `start − POS + 1` a `end − POS + 1`, y con
+    `RN=2` el orden de `RUS` es el de las filas. Un registro con `RUS` es
+    **fundido** si su `POS` no es el `anchor` de su primer tracto (una
+    deleción que acaba en el ancla), si su `REF` acaba después del `end` de
+    su último tracto (una deleción anclada en la última base del tracto), si
+    algún `ALT` que no es `*` no empieza por la primera base de `REF` (un SNP
+    en el ancla) o si lleva más de un tracto (`RN > 1`). Son los que cuenta
+    `counts.vcf_fused_records` entre los registros con `RUS` (comprobado en
+    los casos 143 y 144 y en sus variantes); un sitio absorbido por el
+    tracto es alelo del microsatélite y no lo funde. Un tracto `locus` sin registro
+    con `RUS` es un microsatélite que todos llevan como la referencia
+    (guía, 5.3), y tartamudea igual.
+  - **Lo que no lleva** (contra la sobreingeniería; nadie lo pidió o ya
+    está en la salida): la causa de la retirada, los alelos o frecuencias
+    del abanico (están en la verdad), si el tracto se plantó, la `POS` del
+    registro que lo contiene (se deduce como en el punto anterior) y los
+    tractos plantados que no se detectaron (ya están en
+    `planted_not_detected`).
+  - **Casos límite 142 a 145**, con sus pruebas en la entrega 14: un tracto retirado, un microsatélite
+    fundido con una deleción que acaba en su ancla, dos tractos pegados y
+    una secuencia sin tractos.
+  - **Cómo se comprueba** (paso E14.2 del planteamiento): los casos de las
+    peticiones 9 y 10; los recuentos de arriba; dos jueces escritos aparte
+    del detector del programa: las listas de `pvc` (el oráculo externo de
+    F1-SSR-01, copiadas de su salida) frente al fichero, y un juez de la
+    regla de F1-SSR-01 y F1-SSR-02 sobre `reference.fa` (cada fila la
+    cumple y no falta ninguna repetición pura clara); sin la clave, todos
+    los ficheros iguales a los del programa sin la lista (salvo la clave
+    de `scenario.json`); el fichero igual con 1 y 8 hilos. Medido el
+    05/12/2026 en R0 con haplotipos y cadenas: sin la clave, los 204
+    ficheros idénticos byte a byte a los del código de antes de la lista
+    (ya en la 0.7.0, con el texto nuevo de F1-SSR-03); con ella, 68 filas,
+    igual con 1 y 8 hilos.
 
 ## 9. Lecturas
 

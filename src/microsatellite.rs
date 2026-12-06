@@ -31,7 +31,10 @@
 //! completa o una expansión llevaría el tracto más allá del tope de
 //! unidades, el paso no se aplica, no gasta azar y los que quedan tampoco
 //! (caso límite 35). La frecuencia de cada alelo es la proporción de linajes
-//! que acaban en él.
+//! que acaban en él, y cada copia sortea el suyo con esas frecuencias
+//! ([`Microsatellite::sample`]): con reemplazo, así que dos copias pueden
+//! tomar el mismo linaje. El abanico es uno por locus para todas las
+//! poblaciones.
 //!
 //! **Frecuencias por población (DTC-105).** Cada absorbido conserva su
 //! frecuencia de la matriz; el abanico llena el resto en proporción a sus
@@ -44,10 +47,14 @@
 //! el segundo con el individuo: añadir un microsatélite no cambia los demás
 //! (caso límite 38).
 //!
-//! **Limitaciones declaradas (DTC-095).** Sin ancestría compartida (cada copia
-//! deriva por su cuenta y el espectro sale más plano que el real); el número
-//! de pasos no es un proceso en el tiempo; la referencia puede llevar un alelo
-//! que ningún individuo tiene; un alelo absorbido no desliza.
+//! **Limitaciones declaradas (DTC-095).** Sin genealogía: cada copia sortea
+//! su alelo del abanico, con reemplazo, así que dos copias pueden compartirlo
+//! (corregido el 05/12/2026, petición 13 del estudio de evaluación: decía que
+//! cada copia derivaba por su cuenta), pero los individuos emparentados no
+//! comparten historia, todas las poblaciones sortean del mismo abanico y el
+//! espectro sale más plano que el real; el número de pasos no es un proceso
+//! en el tiempo; la referencia puede llevar un alelo que ningún individuo
+//! tiene; un alelo absorbido no desliza.
 
 use std::collections::BTreeMap;
 
@@ -67,8 +74,11 @@ pub const DEFAULT_EXPANSION_BIAS: f64 = 0.5;
 /// Las limitaciones del modelo de deslizamiento (DTC-095 y DTF-069), que
 /// `scenario.json` publica con los parámetros.
 pub const SLIPPAGE_LIMITATIONS: [&str; 4] = [
-    "no shared ancestry: every haplotype copy derives independently from the reference allele, \
-     so the frequency spectrum is flatter than a real population's",
+    "no genealogy: the alleles of a locus come from a fan of as many lineages as haplotype copies \
+     in the scenario, each starting from the reference allele, and every copy draws its allele \
+     from that fan with replacement, so copies can share an allele; related individuals share no \
+     history, all populations share the fan, and the frequency spectrum is flatter than a real \
+     population's",
     "the step count is not a process in time: a single initialisation draw, not generations",
     "the reference genome may carry an allele that no individual carries",
     "an allele absorbed from the SNV matrix does not slip",
@@ -105,6 +115,10 @@ pub struct RepeatReport {
     /// `counts.supplied.net_null_copies` (F1-VER-07, caso límite 116).
     pub absorbed_null_copies: u64,
     pub lineages: u64,
+    /// Abanicos sorteados: uno por microsatélite cuyo alelo sale del
+    /// deslizamiento (no los fijados por lo suministrado con genotipos por
+    /// copia, que no deslizan).
+    pub fans: u64,
     pub drawn_steps: u64,
     pub applied_steps: u64,
     pub unapplied_steps: u64,
@@ -205,6 +219,7 @@ fn slippage_fan(
         *fan.entry(delta).or_insert(0) += 1;
     }
     report.lineages += lineages;
+    report.fans += 1;
     Ok(fan)
 }
 
@@ -224,11 +239,22 @@ fn stepped(tract_bases: &[u8], period: usize, run_start: usize, delta: i64) -> V
     allele
 }
 
+/// Lo que fue de un tracto detectado (F1-VER-10): si se retiró y, si no,
+/// cuántos sitios de la matriz absorbió.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TractFate {
+    pub tract: Tract,
+    pub retired: bool,
+    pub absorbed_sites: u64,
+}
+
 /// Lo que deja la clasificación: la matriz sin los loci absorbidos, los
-/// microsatélites en orden y los recuentos.
+/// microsatélites en orden, lo que fue de cada tracto detectado, en el
+/// orden de la detección, y los recuentos.
 pub struct Classified {
     pub matrix: Matrix,
     pub repeats: Vec<Microsatellite>,
+    pub fates: Vec<TractFate>,
     pub report: RepeatReport,
 }
 
@@ -328,11 +354,18 @@ pub fn classify(
     }
     let mut remove = vec![false; matrix.loci.len()];
     let mut repeats = Vec::new();
+    let mut fates = Vec::with_capacity(tracts.len());
     for (index, tract) in tracts.into_iter().enumerate() {
         if retired[index] {
             report.retired += 1;
+            fates.push(TractFate {
+                tract,
+                retired: true,
+                absorbed_sites: 0,
+            });
             continue;
         }
+        let absorbed_before = report.absorbed_sites;
         let bases = &reference.sequences[tract.seq].bases;
         let reference_allele = bases[tract.start..tract.end].to_vec();
         let id = format!(
@@ -350,6 +383,11 @@ pub fn classify(
                 fixed_alleles(&matrix, &absorbed[index], bases, &tract)
             else {
                 report.retired += 1;
+                fates.push(TractFate {
+                    tract,
+                    retired: true,
+                    absorbed_sites: 0,
+                });
                 continue;
             };
             report.absorbed_null_copies += null;
@@ -358,6 +396,11 @@ pub fn classify(
                 let locus = &matrix.loci[*locus];
                 report.absorbed_sites += (locus.last - locus.first) as u64;
             }
+            fates.push(TractFate {
+                tract: tract.clone(),
+                retired: false,
+                absorbed_sites: report.absorbed_sites - absorbed_before,
+            });
             repeats.push(Microsatellite {
                 tract,
                 id,
@@ -438,6 +481,11 @@ pub fn classify(
                 Categorical::new(&weights)
             })
             .collect();
+        fates.push(TractFate {
+            tract: tract.clone(),
+            retired: false,
+            absorbed_sites: report.absorbed_sites - absorbed_before,
+        });
         repeats.push(Microsatellite {
             tract,
             id,
@@ -448,6 +496,7 @@ pub fn classify(
     Ok(Classified {
         matrix: matrix.without_loci(&remove),
         repeats,
+        fates,
         report,
     })
 }

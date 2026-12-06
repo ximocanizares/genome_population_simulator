@@ -20,6 +20,19 @@ función 1 por publicable.
 
 ## Deuda abierta
 
+- **Una deleción que acaba en el ancla y una inserción en el ancla, dadas
+  por copia, no se absorben** (revisión de la entrega 14, 05/12/2026; sin
+  corregir). Con genotipos suministrados (forma 2), una copia que lleva a la
+  vez una deleción que acaba en el ancla de un tracto y una inserción en ese
+  ancla deja el tracto como `locus 0`: no absorbe la inserción y el tracto
+  sigue deslizando. Los mismos dos sitios dados con frecuencias (TSV) forman
+  un locus compuesto que toca el tracto sin caber y lo retiran. Caso: tracto
+  `AG` en 2808-2831 de `s1` (fila `s1 2807 2808 2831 AG 12`), sitios
+  `s1:2801 GTCTGTC>G` y `s1:2807 C>CAG`, los dos en la copia 1 de `P1_3`;
+  con `genotypes` la fila es `locus 0` y el registro de la 2801 lleva el
+  tracto con sus alelos de deslizamiento; con `tsv`, `retired 0`. Falta
+  decidir cuál de los dos destinos es el bueno y dar el mismo en las dos
+  formas.
 - **Cero parejas sin aviso** (revisión de la entrega 12, 04/12/2026). Si
   ninguna longitud de inserto con peso representable cabe en ninguna
   secuencia (por ejemplo, una secuencia de 260 pb con `insert_mean = 450` e
