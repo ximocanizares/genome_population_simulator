@@ -5,6 +5,8 @@
   decisiones de la sección 3 según su recomendación (PE-1 a, PE-2 b, PE-3 a,
   PE-4 a con umbral del 1 %, PE-7 a, PE-9 a, PE-11 a, PE-12 a; orden 12, 13
   y 14). La entrega 12 empieza ese mismo día; la 13 y la 14, después.
+  **Petición 13 añadida el 05/12/2026** (sección 2.13): el responsable eligió
+  corregir los textos sin cambiar el modelo (PE-14); entra en la entrega 14.
 - **Qué cubre:** las doce peticiones de
   `simulator_evaluation/design/comprobaciones/peticiones-gps.md` (el
   «informe»), escritas por el estudio que evalúa llamadores de variantes con
@@ -42,6 +44,7 @@ el registro `101 T>CCT,CCTA,TA` y su atomización con dosis imposibles en la
 | Aviso que falta | 4 (y cubre también la 5) | Solo `stderr` |
 | Volver sobre una decisión ya tomada | 2 | Sí, la verdad |
 | Dato nuevo que publicar | 9 y 10 (un fichero opcional) | Solo con la opción nueva |
+| Error de la guía, la especificación y `scenario.json` (añadida el 05/12/2026) | 13 | Solo un texto de `scenario.json` |
 | Forma de la verdad que se puede deducir ya | 3 | No, si basta la guía |
 
 Tres matices al informe, que cambian cómo se responde:
@@ -83,6 +86,7 @@ línea cada una:
 | PE-9 | Publicar los microsatélites (detectados y retirados) | Fichero opcional con todos los tractos detectados y su destino |
 | PE-11 | `alternate_alleles_per_copy` no se rehace desde la verdad | Decirlo en la guía, con lo que sí se puede rehacer |
 | PE-12 | Suma exacta de SNP | Promesa en la guía, con su condición, y una prueba que la fije |
+| PE-14 | Linajes de microsatélites (añadida el 05/12/2026) | Corregir los textos al abanico que hace el código; no cambiar el modelo |
 
 Las peticiones 5, 6 y 8 no necesitan decisión: son frases de la guía.
 
@@ -90,7 +94,7 @@ Las peticiones 5, 6 y 8 no necesitan decisión: son frases de la guía.
 
 ### 1.1. Qué entra
 
-Las doce peticiones del informe, cada una con su destino: la guía, una
+Las doce peticiones del informe, y la 13, añadida el 05/12/2026, cada una con su destino: la guía, una
 entrega de código o «no se hace», con su motivo.
 
 ### 1.2. Qué no entra
@@ -354,6 +358,31 @@ con frecuencia 0 en todas las poblaciones (`counts.sites_dropped_all_zero`;
 semillas, una con un tracto retirado, y un caso con un SNP suministrado
 absorbido que demuestre la condición). Entrega 12.
 
+### 2.13. Las copias de un microsatélite comparten un abanico de linajes (petición 13)
+
+*Añadida el 05/12/2026.* El estudio observa, con un diploide y hexámeros
+plantados, un 8,4 % de loci sin cambio en ninguna copia: lo que da un abanico
+de dos linajes sorteado por las dos copias (8,7 %), no un linaje por copia
+(2,3 %).
+
+**Comprobado en el código.** La cabecera de `src/microsatellite.rs` describe
+el abanico (DTC-094 y DTC-095): tantos linajes como copias haplotípicas, y
+cada copia toma su alelo del abanico; `scenario.json` publica
+`counts.microsatellites.slippage_lineages_per_locus`. Pero la guía (sección
+7), F1-SSR-03 («un linaje por copia») y el primer texto de
+`SLIPPAGE_LIMITATIONS` (`src/microsatellite.rs`, línea 69, que
+`src/config.rs` copia en `parameters.microsatellites.slippage_limitations`
+de `scenario.json`: «no shared ancestry: every haplotype copy derives
+independently…») dicen que cada copia deriva por su cuenta.
+
+**Opciones.** (1) Corregir los tres textos al abanico. (2) Cambiar el código a
+un linaje por copia: cambia todos los escenarios con microsatélites.
+
+**Decidido por el responsable el 05/12/2026: (1)** (PE-14). El cambio de
+cada copia por separado sigue la distribución pedida en las dos lecturas (la
+promesa CU-P17 del estudio pasa); lo que faltaba es decir que las copias de un
+locus no son independientes. Entrega 14 (paso E14.4).
+
 ## 3. Decisiones que debe tomar el responsable
 
 ### PE-1. Duplicados de PCR (2.1)
@@ -402,6 +431,11 @@ y no cambia ningún byte de lo demás.
 (a) Promesa con su condición y una prueba. (b) Separar `absorbed_sites`.
 **Recomendado: (a).**
 
+### PE-14. Linajes de microsatélites (2.13)
+
+(1) Corregir la guía, F1-SSR-03 y `slippage_limitations`. (2) Cambiar el
+modelo. **Decidido el 05/12/2026: (1).**
+
 ### PE-13. Orden de las entregas
 
 **Recomendado:** 12, después 13 y 14. La 12 no depende de ninguna decisión
@@ -428,7 +462,7 @@ que más estorba hoy a la evaluación.
 |---|---|---|---|---|
 | **12. Guía y aviso del inserto** | Peticiones 1, 3, 5, 6, 7, 8, 9 (guía), 11, 12 y el aviso de la 4 | PE-1, PE-3, PE-4, PE-7, PE-11, PE-12 | No (solo un aviso nuevo en `stderr`) | 0.5.3 |
 | **13. Inserción separada en la verdad** | Petición 2 | Entrega 12; PE-2 = (b) | Sí: la verdad donde se daba la fusión | 0.6.0 |
-| **14. Fichero de microsatélites** | Peticiones 9 y 10 (dato) | Entrega 12; PE-9 = (a) | Solo con la opción nueva | 0.7.0 |
+| **14. Fichero de microsatélites** | Peticiones 9 y 10 (dato) y 13 (textos) | Entrega 12; PE-9 = (a); PE-14 = (1) | Con la opción nueva; sin ella, solo el texto de `slippage_limitations` en `scenario.json` | 0.7.0 |
 
 La subida de versión sigue E8-9 (cualquier cambio de la salida la sube; la
 12 la sube porque cambia lo que el programa escribe en `stderr`). Las pruebas
@@ -556,7 +590,7 @@ de identidad ya no dependen del campo `version` desde la entrega 9 (PP-6).
 
 ### 4.5. Pasos de la entrega 14
 
-- ☐ E14.1. La especificación define el fichero de microsatélites: la opción
+- ✅ E14.1. La especificación define el fichero de microsatélites: la opción
   que lo pide, su nombre, sus columnas y el destino de cada tracto.
   - Depende de: PE-9 = (a).
   - Procede de: peticiones 9 y 10; F1-SSR-01 a F1-SSR-06; sección 8.
@@ -565,7 +599,7 @@ de identidad ya no dependen del campo `version` desde la entrega 9 (PP-6).
     dos tractos pegados, secuencia sin tractos).
   - Se comprueba con: relectura del responsable. **Pausa**: no se implementa
     hasta que el responsable apruebe el formato.
-- ☐ E14.2. `gps run` escribe el fichero cuando se pide.
+- ✅ E14.2. `gps run` escribe el fichero cuando se pide.
   - Depende de: E14.1.
   - Procede de: E14.1.
   - Cambia: `src/microsatellite.rs` (el informe de detección ya sabe qué
@@ -577,14 +611,48 @@ de identidad ya no dependen del campo `version` desde la entrega 9 (PP-6).
     `counts.microsatellites` (`detected`, `loci`, `retired`); un juez escrito
     aparte busca los tractos en la referencia con la regla de detección de la
     especificación y los compara con el fichero; sin la opción, todos los
-    ficheros de salida son idénticos a los de la entrega 13; bytes idénticos
-    con 1 y 8 hilos.
-- ☐ E14.3. Versión 0.7.0, puertas enteras y filas del banco de R0 y R1 sin la
+    ficheros de salida son idénticos a los de la entrega 13 salvo la versión
+    y el texto de E14.4 en `scenario.json`; bytes idénticos con 1 y 8 hilos.
+- ✅ E14.4. La guía (sección 7), F1-SSR-03 y el primer texto de
+  `SLIPPAGE_LIMITATIONS` dicen que las copias de un locus sortean su alelo de
+  un abanico de tantos linajes como copias, y por eso pueden compartirlo.
+  - Depende de: PE-14 = (1). Independiente de E14.1 y E14.2.
+  - Procede de: petición 13; cabecera de `src/microsatellite.rs` (DTC-094,
+    DTC-095).
+  - Cambia: la guía, la especificación, `src/microsatellite.rs` (solo el
+    texto de la constante) y las huellas de `scenario.json` en las pruebas
+    que lo fijen.
+  - Se comprueba con: relectura contra el código del abanico (cómo se
+    sortea cada copia, con o sin reemplazo); ningún otro byte de salida
+    cambia salvo ese texto y la versión.
+  - **Detención:** si el código no hace lo que dice su cabecera, parar e
+    informar: entonces lo que falla es el código, no el texto.
+- ✅ E14.5. `counts.microsatellites.slippage_lineages_per_locus` cuenta solo
+  los microsatélites que deslizan. *Decidido por el responsable el
+  05/12/2026*, al ver en E14.4 que un tracto fijado por genotipos
+  suministrados por copia, que no tiene abanico, contaba en el divisor y la
+  cifra salía de menos (2 en vez de 4 con dos diploides y un tracto fijado
+  de dos).
+  - Depende de: ninguno.
+  - Procede de: hallazgo de E14.4; F1-SSR-03.
+  - Cambia: `src/microsatellite.rs` (cuenta los abanicos), `src/run.rs`
+    (divide entre ellos), la especificación (F1-SSR-03 define la clave) y
+    los casos límite (146).
+  - Se comprueba con: una prueba de regresión con 0, 1 y 2 tractos fijados
+    de dos (4, 4 y 0) que muere con el divisor viejo; ningún otro byte
+    cambia en escenarios sin tractos fijados.
+- ✅ E14.3. Versión 0.7.0, puertas enteras y filas del banco de R0 y R1 sin la
   opción (no deben cambiar).
   - Depende de: E14.2.
   - Procede de: E8-9.
   - Cambia: `Cargo.toml`, `Cargo.lock`.
   - Se comprueba con: las puertas de `CLAUDE.md` sección 7.
+  - Hecho (05/12/2026): las cinco puertas en verde. Las filas del banco
+    no se escribieron: la máquina estaba cargada (carga media de 10 a 13);
+    las midió el agente raíz con la máquina libre el mismo día: R0 5,3 s y
+    R1 80,2 s con 1 hilo, memoria 6 y 11 MiB (0.6.0: 5,4 s y 81,6 s).
+    Alternando 0.6.0 y 0.7.0 en orden cruzado, CPU de R0 5,16–5,35 frente a
+    4,99–5,12 s y de R1 77,7–78,9 frente a 77,6–78,1 s: sin regresión.
 
 > Revisión de la entrega 14. No continuar hasta confirmar el resultado.
 
@@ -616,4 +684,4 @@ dato ya está en la salida o lo dará el fichero de la entrega 14.
 |---|---|---|---|
 | 12 | Guía que responde a nueve peticiones; aviso del inserto; promesa de la suma de SNP | Casos del informe frente a la guía; pruebas de E12.2 a E12.4, que mueren con sus mutaciones | Que quien comprueba `gps` desde fuera tome por defecto un comportamiento correcto |
 | 13 | Inserción y cambio siguiente en registros separados | Caso del informe y del caso límite 18; atomización sin dosis imposibles; búsqueda larga del escritor; banco | Verdad atomizada con alelos que nadie lleva |
-| 14 | Fichero opcional con los tractos detectados y su destino | Recuentos que cuadran con `scenario.json`; juez de detección aparte; bytes iguales sin la opción | Tasas de tartamudeo sesgadas por tractos retirados; fundidos sin tracto localizable |
+| 14 | Fichero opcional con los tractos detectados y su destino; textos del abanico de linajes (petición 13) | Recuentos que cuadran con `scenario.json`; juez de detección aparte; bytes iguales sin la opción | Tasas de tartamudeo sesgadas por tractos retirados; fundidos sin tracto localizable |
