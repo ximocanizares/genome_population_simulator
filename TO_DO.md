@@ -17,6 +17,54 @@ función 1 por publicable.
   estructurales; el estándar los declara obsoletos. No impide nada hoy.
   Anotado el 14 de noviembre de 2026 al comprobar `INVDUP` contra el
   estándar.
+- **Generar los individuos con msprime: poblaciones con historia, ligamiento
+  y estructura.** Decidido por el responsable el 10/12/2026 como capacidad
+  futura de gps. Hoy gps sortea cada SNP por su cuenta: sus poblaciones no
+  tienen ligamiento ni comparten ascendencia, y ningún parámetro puede
+  dárselos. Solo los tiene si recibe una población hecha fuera, por los
+  genotipos suministrados (`[snvs] genotypes`, F1-SNV-07), que transmite tal
+  cual. Eso es lo que hace hoy el estudio `simulator_evaluation`, fuera de
+  gps: genera fundadores con msprime (`simeval gps fundadores generar`), los
+  ajusta a un dato real (`simeval gps fundadores ajustar`) o importa los de
+  fuera (`simeval gps fundadores importar`), y se los da a gps. La idea es
+  que gps lo haga por sí mismo, de tres maneras:
+  1. **A partir de un VCF real.** Se miden en el VCF las propiedades de la
+     población (SNP por ventana, heterocigosis, espectro de frecuencias,
+     curva de r² según la distancia, distancia entre pares de individuos) y
+     se buscan los parámetros de la historia con los que msprime las
+     reproduce. msprime no acepta las propiedades como entrada: hay que
+     probar valores en una rejilla, simular, medir igual que el real y
+     quedarse con los más parecidos. En el estudio, cada parámetro se guía
+     por la propiedad que más mueve (autofecundación, heterocigosis; tamaño,
+     densidad de SNP; separación entre poblaciones, estructura; cuello de
+     botella, espectro; recombinación, ligamiento), en dos pasadas.
+  2. **Con los parámetros de la historia dados directamente**: tamaños,
+     autofecundación, separaciones, cuellos de botella, migración,
+     recombinación y mutación, sacados de la bibliografía o del conocimiento
+     de la especie. No necesita ajuste ni datos reales.
+  3. **A partir de unas distribuciones objetivo** dadas en un fichero en
+     lugar de un VCF: las mismas propiedades de la manera 1, ya resumidas.
+     El ajuste no usa los genotipos, solo esos resúmenes, así que funciona
+     igual. La pega: las cifras deben estar medidas exactamente como mide el
+     ajuste (ventana, profundidad mínima, datos ausentes, frecuencia mínima
+     de los comunes); una heterocigosis o una curva de ligamiento de un
+     artículo casi nunca lo están, y el ajuste reproduciría cifras que no
+     son comparables.
+
+  Lo aprendido en el estudio con el tomate (628 accesiones de Blanca y col.
+  2022, 12 cromosomas): la forma del modelo se fija antes del ajuste, y el
+  ajuste solo mueve números dentro de ella. Una familia de grupos sin
+  migración (`sp`, y un linaje con cuello de botella que se parte en `slc`
+  y `sl`) reproduce el ligamiento, pero da grupos separados donde el tomate
+  real tiene un continuo de formas intermedias; para eso hace falta flujo
+  génico entre grupos. Conviene, pues, que gps admita migración en el
+  modelo. Material de partida en el estudio: la especificación de la
+  evaluación de gps (sección 7.6), su arquitectura (7.9 a 7.14) y los
+  módulos `generator.py`, `founders.py`, `founders_fit.py` y `trees.py` de
+  `src/simeval/gps_eval/`. Lo que gps tendría que resolver además: los
+  *indels* y microsatélites que genera no tienen ligamiento con los SNP de
+  msprime, y los fundadores a escala de cromosoma no se han medido (unos 5
+  min y 10 GB extrapolados de 5 Mb).
 
 ## Deuda abierta
 
