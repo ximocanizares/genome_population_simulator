@@ -1572,6 +1572,116 @@ pub(crate) mod tests {
         );
     }
 
+    /// **La regla de los registros que se anulan exige que las longitudes
+    /// cuadren** ([`TruthWriter::cancels`]; deuda de la revisión de cierre
+    /// de la entrega 13): sobre `GGATCCAGG`, la copia 1 lleva la deleción
+    /// `3 AT>A` y la deleción `5 CC>C`; la copia 0, el cambio `5 CC>CA`, que
+    /// ancla el registro de la derecha en la 5 (sin él, la deleción se
+    /// alinearía a la izquierda y pisaría la de la 3). Los grupos son
+    /// contiguos (2..4 y 4..6, base 0) y, en la copia 1, el alelo de la
+    /// izquierda (`A`) es prefijo del tramo `ATCC`, el hueco está vacío y el
+    /// de la derecha (`C`) es sufijo; pero `A` y `C` suman dos bases y el
+    /// tramo tiene cuatro: juntas quitan dos bases, no son la referencia.
+    /// Salen dos registros. Muere si se quita la igualdad de longitudes: se
+    /// funden en `4 TCC>C,TCA`. El prefijo y el hueco se cumplen, así que no
+    /// la caza quitar ninguna de las otras dos condiciones. De punta a punta
+    /// por el escritor, como las demás de la regla, para que la regla se
+    /// juzgue por los registros escritos y no por su valor de vuelta: lo que
+    /// importa es que la verdad no cambie.
+    #[test]
+    fn contiguous_records_whose_lengths_do_not_add_up_are_not_fused() {
+        let out = records(
+            b"GGATCCAGG",
+            vec![
+                site(3, "AT", "A", 0.3),
+                site(5, "CC", "C", 0.3),
+                site(5, "CC", "CA", 0.3),
+            ],
+            1,
+            &[&[2], &[0, 1]],
+        );
+        assert_eq!(
+            out,
+            [
+                (3, "AT".into(), "A".into(), vec!["0".into(), "1".into()]),
+                (5, "CC".into(), "C,CA".into(), vec!["2".into(), "1".into()]),
+            ]
+        );
+    }
+
+    /// **La regla de los registros que se anulan exige que el alelo de la
+    /// izquierda sea el principio del tramo** ([`TruthWriter::cancels`];
+    /// deuda de la revisión de cierre de la entrega 13): como
+    /// [`a_deletion_and_the_insertion_that_undoes_it_are_fused`], sobre
+    /// `GGATCTCAGG`, con la deleción de la copia 1 cambiada por `3 ATC>G`
+    /// (la `A` del ancla pasa a `G`). La copia 1 lleva `3 ATC>G` y
+    /// `6 T>TCT`; la copia 0, el SNP `6 T>C`, que ancla el registro de la
+    /// derecha. Los grupos son contiguos, el hueco está vacío, `G` y `TCT`
+    /// suman las cuatro bases del tramo `ATCT` y `TCT` es su sufijo; pero el
+    /// tramo empieza por `A`, no por `G`: juntas son el SNP `3 A>G`, no la
+    /// referencia. Salen dos registros. Muere si se quita el prefijo: se
+    /// funden en `3 ATCT>ATCC,GTCT`. Las longitudes y el hueco se cumplen,
+    /// así que no la caza quitar ninguna de las otras dos condiciones.
+    #[test]
+    fn contiguous_records_whose_left_allele_is_not_the_span_start_are_not_fused() {
+        let out = records(
+            b"GGATCTCAGG",
+            vec![
+                site(3, "ATC", "G", 0.3),
+                site(6, "T", "C", 0.3),
+                site(6, "T", "TCT", 0.3),
+            ],
+            1,
+            &[&[1], &[0, 2]],
+        );
+        assert_eq!(
+            out,
+            [
+                (3, "ATC".into(), "G".into(), vec!["0".into(), "1".into()]),
+                (6, "T".into(), "C,TCT".into(), vec!["1".into(), "2".into()]),
+            ]
+        );
+    }
+
+    /// **La regla de los registros que se anulan exige la referencia entre
+    /// los dos registros** ([`TruthWriter::cancels`]; deuda de la revisión
+    /// de cierre de la entrega 13): sobre `GGATCCAGG`, la copia 1 lleva la
+    /// deleción `3 AT>A` y la inserción `5 CC>CCC`; la copia 0, el cambio
+    /// `5 CC>CA`. Los dos de la derecha llegan con la `C` de la 5 como
+    /// contexto, como en la forma 2: su grupo empieza en la 5 (4..6, base
+    /// 0, contiguo al 2..4 de la deleción), pero su registro normalizado,
+    /// en la 6 (`C>A,CC`; el SNP lo ancla ahí), y entre los dos queda la
+    /// `C` de la 5 como hueco. En la copia 1, `A` es prefijo del tramo
+    /// `ATCC`, `CC` es su sufijo y `A`, el hueco y `CC` suman sus cuatro
+    /// bases; pero detrás de `A` el tramo sigue con `T`, no con el hueco:
+    /// juntas son el SNP `4 T>C`, no la referencia. Salen dos registros.
+    /// Muere si se quita el hueco: se funden en `4 TCC>CCC,TCA`. Las
+    /// longitudes y el prefijo se cumplen, así que no la caza quitar
+    /// ninguna de las otras dos condiciones. El hueco solo importa si el
+    /// alelo de la izquierda no mide lo que su referencia (si no, sigue a
+    /// la referencia de la izquierda, que el tramo lleva delante del hueco)
+    /// y el hueco no está vacío.
+    #[test]
+    fn contiguous_records_that_skip_the_reference_between_them_are_not_fused() {
+        let out = records(
+            b"GGATCCAGG",
+            vec![
+                site(3, "AT", "A", 0.3),
+                site(5, "CC", "CA", 0.3),
+                site(5, "CC", "CCC", 0.3),
+            ],
+            1,
+            &[&[1], &[0, 2]],
+        );
+        assert_eq!(
+            out,
+            [
+                (3, "AT".into(), "A".into(), vec!["0".into(), "1".into()]),
+                (6, "C".into(), "A,CC".into(), vec!["1".into(), "2".into()]),
+            ]
+        );
+    }
+
     /// **La retención de un pendiente que no acaba en una inserción**
     /// ([`TruthWriter::flush`], opción A′ del 05/12/2026): sobre
     /// `TTACACACACATT`, con un tracto `CA` en 6..11 (base 1; ancla `A` en la

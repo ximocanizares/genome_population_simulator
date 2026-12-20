@@ -180,13 +180,26 @@ función 1 por publicable.
     `14 CCCC>C`; la 0.5.3 daba un solo alelo `AC` y una copia nula. Verdad
     correcta, representación no mínima.
 - **Pruebas de la regla de anulación que faltan** (revisión de cierre de la
-  entrega 13, 05/12/2026): quitar de `cancels` (`src/vcf.rs`) la igualdad de
-  longitudes, el prefijo o el hueco de referencia no hace fallar ninguna
-  prueba, aunque cambia la verdad (en 875, 200 y 85 de 12 000 escenarios de
-  la forma 2). Bastan tres casos unitarios de «no se funden». En la guarda
-  estructural sobreviven dos mutaciones (mirar solo el alelo de la copia en
-  el registro izquierdo, o solo el tramo del derecho), sin escenario de
-  `gps run` conocido que las distinga (posible equivalencia práctica).
+  entrega 13, 05/12/2026): en la guarda estructural sobreviven dos
+  mutaciones (mirar solo el alelo de la copia en el registro izquierdo, o
+  solo el tramo del derecho), sin escenario de `gps run` conocido que las
+  distinga (posible equivalencia práctica). Las tres condiciones de
+  `cancels` (`src/vcf.rs`) que tampoco cazaba ninguna prueba, aunque
+  quitarlas cambiaba la verdad en 875, 200 y 85 de 12 000 escenarios de la
+  forma 2, quedaron cubiertas el 20/12/2026 con un caso de «no se funden»
+  cada una, que solo muere con su mutación: la igualdad de longitudes,
+  `contiguous_records_whose_lengths_do_not_add_up_are_not_fused`; el
+  prefijo, `contiguous_records_whose_left_allele_is_not_the_span_start_are_not_fused`;
+  el hueco de referencia,
+  `contiguous_records_that_skip_the_reference_between_them_are_not_fused`.
+  Sobreviven dos variantes debilitadas (revisión adversarial, 20/12/2026),
+  que cambian la verdad: la igualdad de longitudes como `>=` (caso: sobre
+  `TTGCATT`, ploidía 1, la copia 0 con `4 C>A` y la 1 con `3 G>GC` y
+  `4 C>GC`; sale `4 C>A,CGC` en lugar de `3 G>GC` y `4 C>A,GC`) y el
+  prefijo mirando solo la primera base (caso: sobre `GGATCTCAGG`, sitios
+  `3 ATC>AG`, `3 ATC>G`, `6 T>C` y `6 T>CT`, copias con los sitios 2, 0 y
+  3, y 1; sale `3 ATCT>AGCT,ATCC,GT` en lugar de `3 ATC>AG,G` y
+  `6 T>C,CT`). Bastaría un caso de «no se funden» más para cada una.
 
 ## Aceptado, no se corrige
 

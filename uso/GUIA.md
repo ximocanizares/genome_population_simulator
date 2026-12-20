@@ -349,8 +349,10 @@ se escribe.
   que no mide unidades enteras, o con un tracto de la referencia cuya
   longitud no es múltiplo del motivo (un FASTA propio con un tracto
   interrumpido, como `(AC)×40 T (AC)×8`, da `RUC=50.5`); el deslizamiento y
-  lo generado cambian unidades enteras, y con referencias simuladas y
-  tractos plantados no se ha visto ninguno decimal. La cabecera lo declara
+  lo generado cambian unidades enteras. También una referencia simulada
+  puede dar uno decimal, si trae por azar un tracto interrumpido: se ha
+  visto un tracto `CTT` de 35 pb con una interrupción (`TTTTC`), cuyo
+  alelo de 44 pb da `RUC=14.666666666666666`. La cabecera lo declara
   `Float`, y `bcftools query` lo lee en precisión simple (`9.66667`): para
   comparar, usa `RB` y `RUL`.
   Los alelos salen por **deslizamiento**: en un tracto con interrupciones,
@@ -843,12 +845,14 @@ microsatélite y no tartamudea.
 ## 6. Cuánto tarda y cuánto ocupa
 
 Medido en una máquina de 14 núcleos, con las calidades variables por
-omisión (desde la entrega 8b). La memoria se queda en unos MB: 6 en R0 y
-31 en R1. El banco está en `REPO/benchmarks/funcion-1/resultados.tsv`.
+omisión (desde la entrega 8b). La memoria máxima se queda en unos MiB
+(mebibytes, como la columna `memoria_mib` del banco): con 1 hilo, 6 en R0 y
+11 en R1; con 8 hilos, 13 en R0 y 31 en R1. El banco está en
+`REPO/benchmarks/funcion-1/resultados.tsv`.
 
 | Escenario | 1 hilo | 8 hilos | Disco |
 |---|---:|---:|---:|
-| R0: 100 kb, 50 individuos, 30×, microsatélites, PCR | 5,7 s | — | 111 MB |
+| R0: 100 kb, 50 individuos, 30×, microsatélites, PCR | 5,7 s | 1,2 s | 111 MB |
 | R1: 1 Mb, 100 individuos, 30×, microsatélites | 89 s | 20,7–22,5 s | 2,27 GB |
 | R2: 1 Mb, 1000 individuos, 10 000 SNV, sin lecturas | 2,0 s | 1,8–1,9 s | 5 MB |
 | R1 con todo activado, medido una vez con la curva fija | — | 18,3 s | 1,41 GB |
