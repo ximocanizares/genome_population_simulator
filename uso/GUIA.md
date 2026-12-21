@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.7.0`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.8.0`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -165,7 +165,7 @@ directorio del TOML; las posiciones van en base 1.
 | `[snvs]` | SNV compartidos: generados (`snps`, `snp_mean` o `snp_density`; ídem `indels`; perfil; `[[snvs.regions]]`) y suministrados (`tsv`, `vcf`, `genotypes`, `changes`). `snp_density` e `indel_density` van **por base elegible**, no por base de la referencia: A, C, G o T, con peso positivo según las regiones y fuera de lo suministrado; para un *indel*, además, ni la última base de la secuencia ni un microsatélite ni la base anterior a uno |
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding`, `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
 | `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20). `write_tracts = true` escribe la lista de los tractos detectados y su destino (sección 5.6) |
-| `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto (`insert_mean` e `insert_sd` de un normal **redondeado a enteros y truncado** a `[insert_min, insert_max]`, en el que cada longitud pesa además por las posiciones donde cabe en el haplotipo: en secuencias de pocos cientos de bases sale más corto, unas `σ² / (S − μ)` bases en una de `S`, 2,7 con 500 pb y el inserto por omisión; una media fuera de los límites o cerca de un borde se recorta; si la media esperada se aleja más de un 1 % de `insert_mean`, `gps run` avisa, sección 6), `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
+| `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto (`insert_mean` e `insert_sd` de un normal **redondeado a enteros y truncado** a `[insert_min, insert_max]`, en el que cada longitud pesa además por las posiciones donde cabe en el haplotipo: en secuencias de pocos cientos de bases sale más corto, unas `σ² / (S − μ)` bases en una de `S`, 2,7 con 500 pb y el inserto por omisión; una media fuera de los límites o cerca de un borde se recorta; si la media esperada se aleja más de un 1 % de `insert_mean`, `gps run` avisa, sección 6; si ninguna longitud con peso cabe en ninguna secuencia, no sale ninguna pareja y también avisa). La profundidad media es la pedida, pero con muchas secuencias cortas el interior de cada una queda por encima y sus extremos por debajo (sección 5.3); `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
 | `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `rates` es el **techo** de una curva por longitud del tracto, no la fracción de moléculas que tartamudean (ver abajo). `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
 | `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`; opcionales, `early_cycles`, `gc_curve` y `homopolymer_pcr_fold`). `duplicate_fraction` es la fracción **esperada de una biblioteca homogénea**, no la que sale: con `early_cycles` mayor que 0 (3 por omisión) y `efficiency` menor que 1, las familias salen desiguales y la realizada queda **por encima** (con eficiencia 0,9, de un 4 % a un 6 % más con fracciones de 0,02 a 0,3: 0,1 pedido da 0,104; con 0,5, 0,122); `gc_curve` no neutra la **baja**. Los dos efectos se suman: con los dos, el signo depende de cuál pese más (con los ciclos por omisión y una curva suave puede seguir por encima). Sin curva, con `efficiency = 1` o `early_cycles = 0`, centrada. La que vale es `counts.pcr.duplicate_fraction_realized` |
 | `[reads.chimeras]`, `[reads.index_hopping]`, `[reads.contamination]` | Quimeras; salto de índice (dos individuos o más); contaminación: al azar (`min` y `max`, dos o más por población, salvo en una cuyo único individuo tiene donante indicado) y con donante indicado (`[[reads.contamination.donors]]`, ver abajo) |
@@ -327,7 +327,19 @@ se escribe.
   si entre los dos queda alguna base (los genotipos `11 A>ATG` y
   `13 GTG>G`, con la 12 en medio), no se funden y la copia sigue llevando
   los dos alelos. Tampoco se funden si el registro fundido pisaría un
-  estructural de una copia que lleva alelo en él. Cuando se funden, las
+  estructural de una copia que lleva alelo en él, ni tres o más registros
+  que juntos dan la referencia en una copia sin que la den dos contiguos,
+  y una copia puede quedar repartida en dos registros que juntos no son
+  su alelo más corto. Estos dos últimos casos dependen de lo que llevan
+  las demás copias en esos registros: los mismos cambios en una copia sola
+  suelen salir en un registro, o en ninguno si se anulan. En todos estos
+  casos la verdad rehace bien cada copia (`bcftools consensus`); solo no es
+  la escritura más corta, y atomizada con `bcftools norm -a -m-` puede dar
+  a esa copia más alelos alternativos que su ploidía. Es una limitación
+  aceptada (21/12/2026): arreglarla tocaría el escritor de la verdad para
+  ganar solo una escritura más corta. Es rara: en una búsqueda del estudio
+  de evaluación, unas 150 copias en 6000 escenarios densos de `genotypes`,
+  8 en 20 000 de `changes` y ninguna en 2000 generales. Cuando se funden, las
   demás copias de ese registro que lleven una inserción y un cambio
   detrás salen en un alelo compuesto, como en la 0.5.3, y atomizado puede
   dar más alelos alternativos que la ploidía. Con cambios generados eso
@@ -582,6 +594,41 @@ Calidades Phred+33. R1 y R2 de una pareja llevan el **mismo nombre**, sin
   salida. Lo verás solo con identificadores de muchas decenas de
   caracteres: acórtalos.
 
+**Profundidad: cuánto sale en cada sitio.** El número de parejas de cada
+individuo sale de la cobertura y de la longitud total de las secuencias
+(`cobertura × L / (2 × longitud de lectura)`, con `L` la suma de las que
+alcanzan `insert_min`), así que la profundidad **media sobre todas sus
+bases** es la pedida. Pero cada fragmento se coloca
+entre las posiciones donde cabe entero: una secuencia de `S` bases recibe
+fragmentos de longitud `F` en proporción a `S − F + 1`, no a `S`, y
+ninguno más largo que ella. Por eso los extremos de cada secuencia (sus
+primeras y últimas `F` bases, unas 350) quedan por debajo de lo pedido, y
+el **interior**, en todas las secuencias por igual, por encima: en torno a
+`cobertura × Σ S / Σ (S − F + 1)`. Con secuencias largas no se nota; con
+muchas cortas (regiones de pocos kb), sí. Medido con la versión 0.8.0 a
+30×, con el inserto por omisión, contando la profundidad de cada individuo
+desde el origen de los nombres de lectura:
+
+| Referencia | Interior (a 450 pb o más de cada extremo) | 100 primeras y últimas bases | Media |
+|---|---:|---:|---:|
+| Una secuencia de 1 Mb | 30,0 | ≈ 5 (de 4,4 a 5,8 según la semilla: son solo 200 posiciones por individuo) | 30,0 |
+| 100 secuencias de 5000 pb | 32,2 | 5,5 | 30,0 |
+| 100 de 1000 pb y 20 de 10 000 pb | 34,9 (media de las cortas, 22,7; de las largas, 33,7) | 5,9 | 30,0 |
+| 500 secuencias de 1000 pb | 46,0 | 7,8 | 30,0 |
+
+Si vas a medir la cobertura en el interior de regiones cortas, cuenta con
+ese exceso; en esos cuatro casos la cuenta, con `F` la media del inserto,
+dio lo medido con una décima de diferencia como mucho. La profundidad de una posición es **casi de
+Poisson**: sin PCR, su varianza entre su media sale de 0,98 a 1,00 en esos
+escenarios. La PCR la dispersa (1,25 con `duplicate_fraction = 0.1`, 10
+ciclos y eficiencia 0,9, sin curva de GC), y una `gc_curve` no neutra la
+hace depender del GC de cada tramo: con la curva
+`[[0.35, 0.8], [0.5, 1.0], [0.65, 0.8]]` sobre una referencia de bloques
+de 10 kb con GC de 0,35, 0,50 y 0,65, la profundidad fue de 21, 48 y 21,
+y la razón de toda la secuencia, 6,6 (dentro de cada bloque, de 1,2 a 1,4).
+Aparte de la PCR y su curva de GC, el modelo no dispersa la profundidad:
+si tu dato real está más disperso, `gps` no lo imita.
+
 **Mapear las lecturas y compararlas con su origen.** `gps` no escribe BAM:
 mapea con tu mapeador, por ejemplo desde el lote, con `--after` (sección
 3.2). Con minimap2 y samtools, un BAM ordenado e indexado por individuo, con
@@ -727,7 +774,19 @@ cruza su borde), un locus toca dos tractos a la vez (por ejemplo, una
 inserción justo entre dos tractos pegados que cabe en los dos: se retiran
 los dos), las frecuencias de lo que absorberían suman más de 1 en alguna
 población, mezclan alelos dados por copia (`genotypes` o `changes`) con
-alelos sorteados, o, dados por copia, darían más de 256 alelos. Sus variantes
+alelos sorteados, o, dados por copia, darían más de 256 alelos. Con
+`genotypes` o `changes` se mira además cada cambio tal como lo das, como
+los sitios de `tsv`: **desde la versión 0.8.0**, una copia con una
+deleción que acaba en el ancla del tracto (que borra la base de antes) y
+una inserción en ese ancla lo retira, como ya hacían las frecuencias; hasta
+la 0.7.0 el tracto quedaba como `locus` y deslizaba. Lo mismo con un SNP
+en el ancla y una inserción en el ancla. Excepción: los cambios de una
+copia que se anulan entre sí (una inserción y la deleción que la deshace)
+dejan esa copia como la referencia y solo se miran si otra copia cambia
+esas mismas bases. Así, con una `86 A>ATCTC` y una `86 ATCTC>A` en una
+copia, delante de un `(CT)×6`, el tracto queda como `locus`; si otra
+copia lleva además un SNP en ese tramo, se retira. Con `tsv` se retira
+siempre. La verdad es correcta en los dos casos. Sus variantes
 siguen en la matriz como sitios corrientes (sus SNP cuentan en `snps`), sin
 registro de microsatélite ni `RUC`. Un tracto retirado **no desliza ni
 tartamudea en ningún individuo**, tampoco en las copias que lo llevan
@@ -906,6 +965,20 @@ no hay aviso; con `[reads]` se calcula igual aunque la cobertura sea 0. Si
 quieres otro inserto, mueve también `insert_min` e `insert_max` (como mucho
 1000).
 
+**Cero parejas** (desde la versión 0.8.0). Si ninguna longitud del inserto
+con peso cabe en ninguna secuencia de la referencia (una secuencia de 260 pb
+con `insert_mean = 450` e `insert_sd = 1`, cuya longitud más corta con peso
+es 412), no sale ninguna pareja, y el aviso del inserto no puede dar una
+media. `gps run` avisa en `stderr` con la causa y las cifras y simula igual,
+sin cambiar la salida; `counts.zero_coverage_sequences` lista las
+secuencias sin lecturas. Se calcula sobre la referencia: si los *indels* o
+los estructurales alargan alguna copia hasta esa longitud, pueden salir
+parejas de ella, siempre que su secuencia mida en la referencia
+`insert_min` o más (si ninguna lo alcanza, no sale ninguna pareja), y el
+aviso lo dice; al revés, si los acortan hasta que no cabe ninguna
+longitud, no sale ninguna pareja y el aviso calla. Sin `[reads]`, con `--no-reads` o con
+cobertura 0 no hay aviso.
+
 **Memoria con salto de índice o contaminación.** Cada pareja que sale de
 su fichero deja 24 bytes en memoria (y la pareja, sin comprimir, en un
 temporal de la salida) hasta el paso final, así que la memoria crece con la
@@ -1048,7 +1121,8 @@ Lecturas:
 
 ## 8. Errores frecuentes
 
-Comprobados con `gps` 0.5.2; el aviso del inserto, con la 0.5.3. Un error
+Comprobados con `gps` 0.5.2; el aviso del inserto, con la 0.5.3; el de
+cero parejas, con la 0.8.0. Un error
 de argumentos sale con código 2 y la ayuda; uno de configuración o de
 ejecución, con código 1 y `gps: error: …`.
 Un `gps run` que falla no deja directorio de salida, ni su temporal, ni los
@@ -1062,6 +1136,7 @@ directorios padres que creó para ella (si siguen vacíos).
 | `las secuencias simuladas suman más de 100000000 bases`; `size no puede pasar de 100000`; `el escenario no puede tener más de 100000 individuos` | Topes contra el agotamiento de la memoria, cien veces R1 y R2 (1 Mb y 1000 individuos): baja `length` o `size` |
 | `gps: aviso: la referencia suma … bases, más que el umbral de 10000000 (10 Mb)`; `gps: aviso: el escenario tiene … individuos, más que el umbral de 1000`; `gps: aviso: las lecturas sumarán unas … bases (cobertura × longitud de la referencia × individuos), más que el umbral de 30000000000` (en el lote, `gps: aviso en el escenario <id>: …`) | **No es un error**: el escenario se simula igual y la salida no cambia. Avisa de que el tiempo y el disco crecerán en proporción al tamaño (ver la sección 6). Si es lo que quieres, no hay nada que arreglar; el de las lecturas suele ser una errata en `coverage` |
 | `gps: aviso: la media esperada del inserto es 402.7 pb (calculada sobre las secuencias de la referencia, no sobre cada copia) y la pedida, 570 (insert_mean): se aleja de ella más de un 1 %, …` | **No es un error**: se simula igual. El inserto sale recortado o acortado (sección 6). Si quieres esa media, mueve `insert_min` e `insert_max` para que la contengan con margen |
+| `gps: aviso: ninguna longitud del inserto cabe en ninguna secuencia de la referencia: la más corta con peso mide 412 pb (insert_mean 450, insert_sd 1, truncado a [250, 450]) y la secuencia más larga, 260 pb; …` | **No es un error**, pero no saldrá ninguna pareja. Baja `insert_mean` (y `insert_min`) por debajo de la longitud de tus secuencias, o quita `[reads]` si no quieres lecturas (sección 6) |
 | `--threads necesita un entero de 1 a 1024: 1025` (o `--jobs`) | Error de argumentos (código 2): como mucho 1024 hilos o trabajos |
 | `el nombre de lectura de «…» puede medir hasta 260 caracteres, más que los 254 que admiten SAM y BAM` | Identificadores de individuo o de secuencia demasiado largos (sección 5.3): acórtalos |
 | `el FASTA tiene bases antes de la primera cabecera (línea 1)` | Si el FASTA está comprimido, descomprímelo: `gps` lo lee sin comprimir |

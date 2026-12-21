@@ -1146,7 +1146,10 @@ fn threads_and_jobs_go_up_to_1024() {
 
 /// Ejecuta `gps run` con lecturas sobre una secuencia de 200 bases (más
 /// corta que el inserto mínimo: no sale ninguna pareja, así que la prueba es
-/// rápida) y 10 individuos a la cobertura `coverage`; devuelve `stderr`.
+/// rápida) y 10 individuos a la cobertura `coverage`; devuelve `stderr` sin
+/// el aviso de cero parejas (caso límite 148), que desde la versión 0.8.0
+/// sale siempre con lecturas, porque ninguna longitud del inserto cabe en
+/// 200 bases: se exige que salga una vez con lecturas y ninguna sin ellas.
 fn run_read_volume(name: &str, coverage: &str, no_reads: bool) -> String {
     let dir = workdir(name);
     let config = dir.join("config.toml");
@@ -1176,7 +1179,17 @@ fn run_read_volume(name: &str, coverage: &str, no_reads: bool) -> String {
     let stderr = String::from_utf8(result.stderr).unwrap();
     assert!(result.status.success(), "{stderr}");
     assert_no_warning_in(&out);
+    let zero_pairs = "gps: aviso: ninguna longitud del inserto cabe";
+    assert_eq!(
+        stderr.lines().filter(|l| l.starts_with(zero_pairs)).count(),
+        usize::from(!no_reads),
+        "{stderr}"
+    );
     stderr
+        .lines()
+        .filter(|l| !l.starts_with(zero_pairs))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// **Caso límite 104, el aviso por volumen** (F1-LEC-01, decidido por el
@@ -1201,6 +1214,101 @@ fn a_read_volume_over_the_threshold_warns_and_runs_anyway() {
     );
     let no_reads = run_read_volume("cli_volume_no_reads", "15000001", true);
     assert!(no_reads.is_empty(), "{no_reads}");
+}
+
+/// **Caso límite 148, el aviso de cero parejas, de punta a punta** (PC-4 del
+/// responsable, 21/12/2026; F1-LEC-01). Una secuencia de 260 pb con
+/// `insert_mean = 450` e `insert_sd = 1`: no sale ninguna pareja, `gps run`
+/// avisa una vez en `stderr` con la causa y las cifras, se simula igual y el
+/// aviso no llega a ningún fichero. Con cobertura 0, con `--no-reads` o con
+/// una secuencia de 500 pb (donde cabe), no avisa. En `gps batch`, el aviso
+/// sale por el `stderr` del lote con el id del escenario, solo el de la
+/// fila corta. Muere si desaparece el aviso o si salta con cobertura 0.
+#[test]
+fn the_zero_pairs_warning_goes_to_stderr_with_its_figures() {
+    let dir = workdir("cli_zero_pairs");
+    let template = "seed = \"{{seed}}\"\n[reference]\nsequences = [{ id = \"s1\", length = {{length}} }]\n\
+                    [[populations]]\nid = \"P1\"\nsize = 2\n[reads]\ncoverage = {{coverage}}\n\
+                    insert_mean = 450.0\ninsert_sd = 1.0\n";
+    let warning = "ninguna longitud del inserto cabe en ninguna secuencia de la referencia: la \
+                   más corta con peso mide 412 pb (insert_mean 450, insert_sd 1, truncado a \
+                   [250, 450]) y la secuencia más larga, 260 pb; no saldrá ninguna pareja, \
+                   salvo de las copias que los indels o los estructurales alarguen hasta esa \
+                   longitud en una secuencia de 250 pb o más; se simula igual";
+    let run = |name: &str, length: usize, coverage: &str, no_reads: bool| {
+        let config = dir.join(format!("{name}.toml"));
+        fs::write(
+            &config,
+            template
+                .replace("{{seed}}", SEED)
+                .replace("{{length}}", &length.to_string())
+                .replace("{{coverage}}", coverage),
+        )
+        .unwrap();
+        let out = dir.join(name);
+        let mut args = vec![
+            "run",
+            config.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--threads",
+            "2",
+        ];
+        if no_reads {
+            args.push("--no-reads");
+        }
+        let result = gps(&args);
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{name}: {stderr}");
+        (out, stderr)
+    };
+    let (out, stderr) = run("short", 260, "30", false);
+    assert_eq!(stderr, format!("gps: aviso: {warning}\n"));
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    assert_eq!(scenario["counts"]["read_pairs"], 0, "{scenario}");
+    assert_no_warning_in(&out);
+    for (name, length, coverage, no_reads) in [
+        ("zero_coverage", 260, "0", false),
+        ("no_reads", 260, "30", true),
+        ("fits", 500, "30", false),
+    ] {
+        let (_, stderr) = run(name, length, coverage, no_reads);
+        assert!(stderr.is_empty(), "{name}: {stderr}");
+    }
+
+    let table = dir.join("table.tsv");
+    let batch_template = dir.join("template.toml");
+    fs::write(
+        &batch_template,
+        template.replace("seed = \"{{seed}}\"\n", ""),
+    )
+    .unwrap();
+    fs::write(
+        &table,
+        "scenario_id\tlength\tcoverage\nshort\t260\t30\nlong\t500\t30\n",
+    )
+    .unwrap();
+    let batch = dir.join("batch");
+    let result = gps(&[
+        "batch",
+        batch_template.to_str().unwrap(),
+        table.to_str().unwrap(),
+        "--output",
+        batch.to_str().unwrap(),
+        "--seed",
+        SEED,
+        "--jobs",
+        "2",
+    ]);
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(result.status.success(), "{stderr}");
+    let warnings: Vec<&str> = stderr.lines().filter(|l| l.contains("aviso")).collect();
+    assert_eq!(
+        warnings,
+        [format!("gps: aviso en el escenario short: {warning}")],
+        "{stderr}"
+    );
 }
 
 /// **Caso límite 139, el aviso del inserto, de punta a punta** (F1-LEC-01;

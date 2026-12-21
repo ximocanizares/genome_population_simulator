@@ -1756,6 +1756,98 @@ fn supplied_variants_pass_the_external_gate() {
     assert!(at("2000")[7].contains("RUS=A"));
 }
 
+/// **Caso límite 147, PC-2 del responsable (21/12/2026)**: una copia con una
+/// deleción que acaba en el ancla de un tracto (`201 GTCTGTC>G`, que borra
+/// la `C` de la 207) y una inserción en ese ancla (`207 C>CAG`), delante de
+/// un `(AG)×12` en 208-231. Con frecuencias (forma 1), con genotipos
+/// faseados (forma 2) y con cambios por copia (forma 3), el tracto se
+/// retira: `retired 0` en `microsatellites.tsv` y en
+/// `counts.microsatellites`, ningún registro de microsatélite, y la puerta
+/// externa rehace cada copia. Hasta la 0.7.0 las formas 2 y 3 lo dejaban
+/// como `locus 0` y deslizaba (con `mean_steps = 1`, alelos de más o menos
+/// `AG` fundidos en el registro de la 201). Muere si `classify` solo mira el
+/// alelo de cada copia (las formas 2 y 3).
+#[test]
+fn a_deletion_ending_at_the_anchor_and_an_insertion_on_it_retire_the_tract_in_every_form() {
+    check_versions();
+    let dir = workdir("gate_anchor_deletion_and_insertion");
+    let mut bases = random_bases(600, 1712);
+    bases[200..207].copy_from_slice(b"GTCTGTC");
+    bases[207..231].copy_from_slice(&b"AG".repeat(12));
+    bases[231] = b'T';
+    fs::write(
+        dir.join("ref.fa"),
+        format!(">s1\n{}\n", String::from_utf8_lossy(&bases)),
+    )
+    .unwrap();
+    let inputs = [
+        (
+            "tsv",
+            "contig\tposition\tref\talt\tpopulation_id\talt_af\n\
+             s1\t201\tGTCTGTC\tG\tP1\t0.3\n\
+             s1\t207\tC\tCAG\tP1\t0.3\n"
+                .to_owned(),
+        ),
+        (
+            "genotypes",
+            "##fileformat=VCFv4.5\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t\
+             P1_1\tP1_2\tP1_3\n\
+             s1\t201\t.\tGTCTGTC\tG\t.\t.\t.\tGT\t0|0\t0|0\t1|0\n\
+             s1\t207\t.\tC\tCAG\t.\t.\t.\tGT\t0|0\t0|0\t1|0\n"
+                .to_owned(),
+        ),
+        (
+            "changes",
+            "individual\tcopy\tcontig\tposition\tref\talt\n\
+             P1_3\t1\ts1\t201\tGTCTGTC\tG\n\
+             P1_3\t1\ts1\t207\tC\tCAG\n"
+                .to_owned(),
+        ),
+    ];
+    for (form, input) in inputs {
+        let case = dir.join(form);
+        fs::create_dir_all(&case).unwrap();
+        fs::copy(dir.join("ref.fa"), case.join("ref.fa")).unwrap();
+        fs::write(case.join("input"), input).unwrap();
+        fs::write(
+            case.join("config.toml"),
+            format!(
+                "seed = \"{SEED}\"\nploidy = 2\n[reference]\nfasta = \"ref.fa\"\n\
+                 [snvs]\n{form} = \"input\"\n[[populations]]\nid = \"P1\"\nsize = 3\n\
+                 [microsatellites]\nmean_steps = 1.0\nwrite_tracts = true\n\
+                 [output]\nhaplotypes = true\n"
+            ),
+        )
+        .unwrap();
+        let out = case.join("out");
+        run_ok(&case.join("config.toml"), &out, 2);
+        let list = fs::read_to_string(out.join("microsatellites.tsv")).unwrap();
+        let row = list
+            .lines()
+            .find(|line| line.starts_with("s1\t207\t208\t231\tAG\t"))
+            .unwrap_or_else(|| panic!("{form}: no row for the tract: {list}"));
+        assert_eq!(row, "s1\t207\t208\t231\tAG\t12\tretired\t0", "{form}");
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        let counts = &scenario["counts"]["microsatellites"];
+        let retired = list
+            .lines()
+            .filter(|line| line.split('\t').nth(6) == Some("retired"))
+            .count();
+        assert_eq!(retired, 1, "{form}: {list}");
+        assert_eq!(counts["retired"], 1, "{form}");
+        assert_eq!(counts["absorbed_sites"], 0, "{form}");
+        let truth = read_gz(&out.join("truth.vcf.gz"));
+        assert!(
+            vcf_records(&truth)
+                .iter()
+                .all(|record| !record.contains("RUS=")),
+            "{form}: {truth}"
+        );
+        gate(&out, 2);
+    }
+}
+
 /// La verdad releída como genotipos faseados (la ida y vuelta de la entrega
 /// 4) también pasa la puerta: el segundo escenario lee la referencia y la
 /// verdad del primero, con microsatélites y media de pasos 0.

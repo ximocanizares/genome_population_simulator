@@ -16,7 +16,10 @@
 //! retira el tracto cuyos absorbidos suman más de 1 en alguna población. Un
 //! sitio que no toca el tracto aunque comparta una base con su registro (un
 //! SNV en la base de anclaje, una deleción anclada en su última base, caso
-//! límite 24) no retira nada: sale fundido con él en el VCF.
+//! límite 24) no retira nada: sale fundido con él en el VCF. Un locus de
+//! genotipos por copia (formas 2 y 3) se juzga por el alelo de cada copia y,
+//! además, por cada cambio tal como se escribió, como los sitios de la forma
+//! 1 (PC-2 del responsable, 21/12/2026; ver [`classify`]).
 //!
 //! **Abanico (F1-SSR-03, DTC-094, DTC-095).** Tantos linajes como copias
 //! haplotípicas tiene el escenario; cada uno parte del tracto de la referencia
@@ -261,10 +264,23 @@ pub struct Classified {
 /// Clasifica la matriz frente a los tractos, genera los abanicos y prepara
 /// el sorteo de cada microsatélite. `lineages` son las copias haplotípicas
 /// del escenario y `populations`, cuántas hay.
+///
+/// `supplied_changes` son los cambios suministrados por copia (formas 2 y
+/// 3) tal como se escribieron, uno por `REF`/`ALT` llevado por alguna
+/// copia, en orden de secuencia y posición. Un locus fijado se juzga por el
+/// alelo de cada copia (sus sitios) **y** por cada uno de esos cambios, como
+/// se juzgan los sitios de la forma 1 (*decidido por el responsable el
+/// 21/12/2026*, PC-2; F1-SSR-05): el alelo de una copia con una deleción que
+/// acaba en el ancla del tracto y una inserción en el ancla no toca el
+/// tracto (sustituye bases de fuera), pero la inserción sí lo toca y la
+/// deleción queda fuera, así que no cabe y el tracto se retira, como con
+/// frecuencias. Hasta la 0.7.0 solo se miraba el alelo, y el tracto quedaba
+/// como locus y deslizaba.
 #[allow(clippy::too_many_arguments)]
 pub fn classify(
     tracts: Vec<Tract>,
     matrix: Matrix,
+    supplied_changes: &[Site],
     reference: &Reference,
     seed: RootSeed,
     slippage: Slippage,
@@ -283,7 +299,23 @@ pub fn classify(
         let mut touched_tracts: Vec<usize> = Vec::new();
         let mut fits = true;
         let mut apart = false;
-        for site in &matrix.sites[locus.first..locus.last] {
+        // Los cambios suministrados de un locus fijado: los que caen en su
+        // tramo (todos sus sitios lo cubren entero; lo de otras formas no
+        // comparte bases con él, F1-SNV-09).
+        let changes: &[Site] = match locus.draw {
+            Draw::Fixed(_) => {
+                let span = &matrix.sites[locus.first];
+                let first =
+                    supplied_changes.partition_point(|c| (c.seq, c.pos) < (span.seq, span.pos));
+                let count = supplied_changes[first..]
+                    .iter()
+                    .take_while(|c| c.seq == span.seq && c.pos < span.end())
+                    .count();
+                &supplied_changes[first..first + count]
+            }
+            _ => &[],
+        };
+        for site in matrix.sites[locus.first..locus.last].iter().chain(changes) {
             let relations = touched(site, &tracts);
             if relations.is_empty() {
                 apart = true;
@@ -661,6 +693,7 @@ mod tests {
         classify(
             tracts,
             matrix,
+            &[],
             &reference,
             RootSeed::from_bytes([41; 32]),
             slippage,
@@ -694,6 +727,144 @@ mod tests {
         crate::supplied::build_fixed(changes, &reference, &individuals, 2, &["c.tsv".to_owned()])
             .unwrap()
             .0
+    }
+
+    /// Como [`fixed_matrix`], y además los cambios tal como se escribieron,
+    /// en el orden en que los recibe [`classify`].
+    fn fixed_matrix_and_changes(bases: &[u8], rows: &str) -> (Matrix, Vec<Site>) {
+        fixed_matrix_and_changes_on(&reference_of(bases), rows)
+    }
+
+    fn fixed_matrix_and_changes_on(reference: &Reference, rows: &str) -> (Matrix, Vec<Site>) {
+        let individuals = ["A".to_owned(), "B".to_owned()];
+        let changes = crate::supplied::parse_changes(
+            &format!("{}\n{rows}", crate::supplied::CHANGES_HEADER),
+            reference,
+            &individuals,
+            2,
+            0,
+        )
+        .unwrap();
+        let mut sites: Vec<Site> = changes.iter().map(|c| c.site.clone()).collect();
+        sites.sort_unstable_by_key(|site| (site.seq, site.pos));
+        let (matrix, _) = crate::supplied::build_fixed(
+            changes,
+            reference,
+            &individuals,
+            2,
+            &["c.tsv".to_owned()],
+        )
+        .unwrap();
+        (matrix, sites)
+    }
+
+    /// **PC-2 del responsable (21/12/2026)**: con genotipos por copia, una
+    /// copia con una deleción que acaba en el ancla del tracto (`4 CTG>C`,
+    /// que borra la `G` de la 6) y una inserción en el ancla (`6 G>GCA`)
+    /// tiene el alelo `[5, 7) → CA`, que sustituye bases de fuera y, mirado
+    /// solo, no toca el tracto: hasta la 0.7.0 el tracto quedaba como locus
+    /// y deslizaba. Mirando cada cambio, como con frecuencias, la inserción
+    /// lo toca y la deleción queda fuera: no cabe y se retira, y los cambios
+    /// siguen en la matriz. Igual con un SNP en el ancla (`6 G>T`) en lugar
+    /// de la deleción. La inserción sola en el ancla cabe y se absorbe.
+    /// Muere si [`classify`] solo mira el alelo de cada copia.
+    #[test]
+    fn a_copy_changing_the_anchor_and_inserting_on_it_retires_the_tract() {
+        let mut bases = b"GATCTG".to_vec();
+        bases.extend_from_slice(&b"CA".repeat(12));
+        bases.extend_from_slice(b"TTGC");
+        assert_eq!(&bases[3..6], b"CTG");
+        let slippage = Slippage {
+            mean_steps: 3.0,
+            expansion_bias: 0.5,
+        };
+        let classify_rows = |rows: &str| {
+            let reference = reference_of(&bases);
+            let (matrix, changes) = fixed_matrix_and_changes(&bases, rows);
+            classify(
+                detect(&reference, &Criteria::default()),
+                matrix,
+                &changes,
+                &reference,
+                RootSeed::from_bytes([41; 32]),
+                slippage,
+                200,
+                4,
+                1,
+            )
+            .unwrap()
+        };
+        for rows in [
+            "A\t1\tchr1\t4\tCTG\tC\nA\t1\tchr1\t6\tG\tGCA\n",
+            "A\t1\tchr1\t6\tG\tT\nA\t1\tchr1\t6\tG\tGCA\n",
+        ] {
+            let out = classify_rows(rows);
+            assert_eq!(out.report.detected, 1, "{rows}");
+            assert_eq!(out.report.retired, 1, "{rows}");
+            assert!(out.repeats.is_empty(), "{rows}");
+            assert_eq!(out.report.absorbed_sites, 0, "{rows}");
+            assert_eq!(out.matrix.loci.len(), 1, "{rows}");
+        }
+        let alone = classify_rows("A\t1\tchr1\t6\tG\tGCA\n");
+        assert_eq!(alone.report.retired, 0);
+        assert_eq!(alone.report.absorbed_sites, 1);
+        assert!(alone.matrix.loci.is_empty());
+        assert_eq!(
+            alone.repeats[0].alleles,
+            [b"CA".repeat(12), b"CA".repeat(13)]
+        );
+    }
+
+    /// **PC-2, límites del recorte** (revisión de la entrega 15, hallazgo
+    /// menor m1): con un locus fijado solo se juzgan los cambios que caen en
+    /// su tramo y en su secuencia. Un SNP en la última base de un `(CA)×12`
+    /// (`30 A>G`) se absorbe aunque otra copia lleve un SNP pegado detrás
+    /// (`31 T>G`, otro locus: no comparten bases); muere si el recorte llega
+    /// a la base siguiente al tramo (`<=` en vez de `<`). Y un SNP en otra
+    /// secuencia (`chr2:5 C>T`) que va detrás en el orden de los cambios
+    /// tampoco cuenta; muere si se quita la comprobación de la secuencia.
+    #[test]
+    fn only_the_supplied_changes_inside_a_fixed_locus_are_judged_with_it() {
+        let mut bases = b"GATCTG".to_vec();
+        bases.extend_from_slice(&b"CA".repeat(12));
+        bases.extend_from_slice(b"TTGC");
+        assert_eq!(&bases[29..31], b"AT");
+        let mut two = reference_of(&bases);
+        two.sequences.push(crate::reference::Sequence {
+            id: "chr2".to_owned(),
+            bases: b"GATGCATGCTGA".to_vec(),
+        });
+        assert_eq!(two.sequences[1].bases[4], b'C');
+        for (reference, rows) in [
+            (
+                reference_of(&bases),
+                "A\t1\tchr1\t30\tA\tG\nA\t2\tchr1\t31\tT\tG\n",
+            ),
+            (two, "A\t1\tchr1\t20\tA\tG\nB\t1\tchr2\t5\tC\tT\n"),
+        ] {
+            let (matrix, changes) = fixed_matrix_and_changes_on(&reference, rows);
+            assert_eq!(matrix.loci.len(), 2, "{rows}");
+            let out = classify(
+                detect(&reference, &Criteria::default()),
+                matrix,
+                &changes,
+                &reference,
+                RootSeed::from_bytes([41; 32]),
+                Slippage {
+                    mean_steps: 3.0,
+                    expansion_bias: 0.5,
+                },
+                200,
+                4,
+                1,
+            )
+            .unwrap();
+            assert_eq!(out.report.detected, 1, "{rows}");
+            assert_eq!(out.report.retired, 0, "{rows}");
+            assert_eq!(out.report.absorbed_sites, 1, "{rows}");
+            assert_eq!(out.repeats.len(), 1, "{rows}");
+            assert_eq!(out.matrix.loci.len(), 1, "{rows}");
+        }
     }
 
     /// **D3 del responsable (hallazgo M2 de la revisión)**: un tracto con
@@ -745,6 +916,7 @@ mod tests {
         let out = classify(
             detect(&reference, &Criteria::default()),
             matrix,
+            &[],
             &reference,
             RootSeed::from_bytes([41; 32]),
             NO_SLIPPAGE,
@@ -776,6 +948,7 @@ mod tests {
         classify(
             detect(&reference, &Criteria::default()),
             matrix,
+            &[],
             &reference,
             RootSeed::from_bytes([41; 32]),
             slippage,
@@ -1093,6 +1266,7 @@ mod tests {
         let out = classify(
             tracts,
             matrix,
+            &[],
             &reference,
             RootSeed::from_bytes([42; 32]),
             slippage,

@@ -162,8 +162,10 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     ("duplications", "truth.vcf.gz", 0xdf6c193857cb7035),
     // Rehecha el 05/12/2026 con la versión 0.6.0: solo cambia el índice
     // (desplazamientos del fichero comprimido); el texto de la verdad tiene
-    // la huella de siempre.
-    ("duplications", "truth.vcf.gz.tbi", 0xbaab4bd81e293212),
+    // la huella de siempre. Rehecha el 21/12/2026 con la versión 0.8.0
+    // (entrega 15), por la misma causa: con el código de la entrega 15 y la
+    // versión aún en 0.7.0, la huella de antes pasa.
+    ("duplications", "truth.vcf.gz.tbi", 0x62c83b58dc357737),
 ];
 
 /// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de

@@ -690,10 +690,13 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     /// copia lo que lleva fuera del envoltorio del estructural, y el registro
     /// fundido detendría la escritura en [`Self::check_structural`]; cambiar
     /// el envoltorio cambiaría los haplotipos. En ese rincón no se funden y la
-    /// copia que se anula sigue con dos registros, como en la 0.5.3 (deuda en
-    /// `TO_DO.md`). Mira el tramo de los dos registros y de sus grupos; el
+    /// copia que se anula sigue con dos registros, como en la 0.5.3 (aceptado
+    /// el 21/12/2026, `TO_DO.md`). Mira el tramo de los dos registros y de sus grupos; el
     /// registro fundido, si se normalizara más a la izquierda, lo vigila
-    /// todavía [`Self::check_structural`].
+    /// todavía [`Self::check_structural`]. Dos versiones debilitadas pasan la
+    /// batería entera y no se conoce escenario que las distinga: mirar solo
+    /// el alelo de la copia en `left`, o solo el tramo de `right` (protección
+    /// sin prueba, `TO_DO.md`).
     fn fused_touches_structural(&self, left: &Built, right: &Built) -> bool {
         let Some(plan) = self.structural else {
             return false;
@@ -1678,6 +1681,81 @@ pub(crate) mod tests {
             [
                 (3, "AT".into(), "A".into(), vec!["0".into(), "1".into()]),
                 (6, "C".into(), "A,CC".into(), vec!["1".into(), "2".into()]),
+            ]
+        );
+    }
+
+    /// **La igualdad de longitudes no puede ser una cota** ([`TruthWriter::cancels`];
+    /// variante debilitada que sobrevivía a la revisión adversarial del
+    /// 20/12/2026, entrega 15): sobre `TTGCATT`, ploidía 1, la copia 0 lleva
+    /// `4 C>A` y la copia 1, `3 G>GC` y `4 C>GC`. Los grupos son contiguos y,
+    /// en la copia 1, `GC` es prefijo del tramo `GC`, el hueco está vacío y
+    /// `GC` es su sufijo; pero suman cuatro bases y el tramo tiene dos:
+    /// juntas insertan `GC`, no son la referencia. Salen dos registros.
+    /// Muere si la igualdad de longitudes se escribe como `>=`: se funden en
+    /// `4 C>A,CGC`. [`contiguous_records_whose_lengths_do_not_add_up_are_not_fused`]
+    /// no la caza porque allí los alelos suman menos que el tramo.
+    #[test]
+    fn contiguous_records_whose_alleles_are_longer_than_the_span_are_not_fused() {
+        let out = records(
+            b"TTGCATT",
+            vec![
+                site(3, "G", "GC", 0.3),
+                site(4, "C", "A", 0.3),
+                site(4, "C", "GC", 0.3),
+            ],
+            1,
+            &[&[1], &[0, 2]],
+        );
+        assert_eq!(
+            out,
+            [
+                (3, "G".into(), "GC".into(), vec!["0".into(), "1".into()]),
+                (4, "C".into(), "A,GC".into(), vec!["1".into(), "2".into()]),
+            ]
+        );
+    }
+
+    /// **El prefijo se mira entero, no por su primera base**
+    /// ([`TruthWriter::cancels`]; variante debilitada que sobrevivía a la
+    /// revisión adversarial del 20/12/2026, entrega 15): sobre
+    /// `GGATCTCAGG`, ploidía 1, la copia 0 lleva `6 T>C`; la copia 1,
+    /// `3 ATC>AG` y `6 T>CT`; la copia 2, `3 ATC>G`. Los grupos son
+    /// contiguos y, en la copia 1, `AG` y `CT` suman las cuatro bases del
+    /// tramo `ATCT`, el hueco está vacío y `CT` es su sufijo; `AG` empieza
+    /// por la `A` del tramo, pero el tramo sigue con `T`: juntas son el SNP
+    /// `4 T>G`, no la referencia. Salen dos registros. Muere si el prefijo
+    /// solo compara la primera base: se funden en `3 ATCT>AGCT,ATCC,GT`.
+    /// [`contiguous_records_whose_left_allele_is_not_the_span_start_are_not_fused`]
+    /// no la caza porque allí la primera base ya difiere.
+    #[test]
+    fn contiguous_records_whose_left_allele_only_shares_the_first_base_are_not_fused() {
+        let out = records(
+            b"GGATCTCAGG",
+            vec![
+                site(3, "ATC", "AG", 0.3),
+                site(3, "ATC", "G", 0.3),
+                site(6, "T", "C", 0.3),
+                site(6, "T", "CT", 0.3),
+            ],
+            1,
+            &[&[2], &[0, 3], &[1]],
+        );
+        assert_eq!(
+            out,
+            [
+                (
+                    3,
+                    "ATC".into(),
+                    "AG,G".into(),
+                    vec!["0".into(), "1".into(), "2".into()]
+                ),
+                (
+                    6,
+                    "T".into(),
+                    "C,CT".into(),
+                    vec!["1".into(), "2".into(), "0".into()]
+                ),
             ]
         );
     }
@@ -2709,7 +2787,7 @@ pub(crate) mod tests {
         /// ([`Cancel::Site`]). Con la regla ha de ser 0.
         cancelling: u64,
         /// Las que se anulan por otro camino ([`Cancel::Other`]), con la
-        /// regla: deuda (`TO_DO.md`), sin cota.
+        /// regla: aceptado (`TO_DO.md`, PC-3 del 21/12/2026), sin cota.
         cancelling_other: u64,
         /// Casos en que la regla cambia la verdad (con cambios al azar, casi
         /// ninguno: lo busca [`search_cancelling_case`]).
@@ -2738,7 +2816,7 @@ pub(crate) mod tests {
         /// el segundo o sin él. La excepción del microsatélite no la funde.
         Reverse,
         /// Cualquier otro: grupos no contiguos (el caso `c6` de la revisión,
-        /// deuda) o tres o más registros.
+        /// aceptado el 21/12/2026) o tres o más registros.
         Other,
     }
 
@@ -3212,8 +3290,8 @@ pub(crate) mod tests {
         // justo antes del ancla ya no se funde): las mismas cifras, ninguna
         // copia que se anule por el camino de la regla de los registros que
         // se anulan (que aquí no cambia ninguna verdad: lo busca
-        // [`search_cancelling_case`]) y 1 por otro (el caso 2090, deuda de
-        // `TO_DO.md`).
+        // [`search_cancelling_case`]) y 1 por otro (el caso 2090, aceptado
+        // en `TO_DO.md`).
         assert!(stats.accepted >= 8000, "{stats:?}");
         assert!(stats.unnormalized >= 20_000, "{stats:?}");
         assert!(stats.split_copies >= 5000, "{stats:?}");
@@ -3271,7 +3349,7 @@ pub(crate) mod tests {
         planted: u64,
         /// [`Cancel::Site`] y [`Cancel::Reverse`] con la regla: ha de ser 0.
         cancelling: u64,
-        /// [`Cancel::Other`] con la regla: deuda, sin cota.
+        /// [`Cancel::Other`] con la regla: aceptado (21/12/2026), sin cota.
         cancelling_other: u64,
         /// Casos en que la regla cambia la verdad.
         rule_changed: u64,
@@ -3624,7 +3702,7 @@ pub(crate) mod tests {
         /// excepción. Ha de ser 0.
         cancelling: u64,
         /// Las que se anulan por otro camino ([`Cancel::Other`]), con la
-        /// regla: deuda (`TO_DO.md`), sin cota.
+        /// regla: aceptado (`TO_DO.md`, PC-3 del 21/12/2026), sin cota.
         cancelling_other: u64,
         /// Casos en que la regla cambia la verdad (con la excepción).
         rule_changed: u64,

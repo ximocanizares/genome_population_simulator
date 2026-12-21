@@ -1489,6 +1489,20 @@ fn insert_probabilities(insert: InsertModel) -> Vec<f64> {
     concentrated
 }
 
+/// **La longitud de inserto más corta con peso**: la menor de `[min, max]`
+/// cuya probabilidad en el normal redondeado y truncado es representable
+/// (mayor que 0), o la cota a la que va toda la masa si ninguna lo es. Una
+/// plantilla más corta no da ninguna pareja (F1-LEC-01, aviso de cero
+/// parejas).
+#[must_use]
+pub fn shortest_insert(insert: InsertModel) -> usize {
+    let first = insert_probabilities(insert)
+        .iter()
+        .position(|probability| *probability > 0.0)
+        .expect("some insert length always carries the mass");
+    insert.min + first
+}
+
 /// **La media esperada del inserto** (F1-LEC-01, aviso del inserto): la de la
 /// longitud que sortea [`PairSampler`] sobre plantillas de `template_lengths`
 /// bases, con el peso de su tabla: la probabilidad de cada longitud del

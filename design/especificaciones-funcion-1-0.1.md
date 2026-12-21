@@ -27,6 +27,13 @@
   deja de contar los microsatélites fijados por lo suministrado. **Ampliada
   ese día** con F1-VER-10, la lista de microsatélites (peticiones 9 y 10),
   aprobada por el responsable el 05/12/2026.
+  **Enmendada el 21 de diciembre de 2026** (entrega 15 de
+  `design/planteamiento-cierre-version-1-0.1.md`, el «planteamiento del
+  cierre») con las decisiones PC-2 a PC-4 del responsable de ese día:
+  F1-SNV-09 y F1-SSR-05 (la deleción que acaba en el ancla y la inserción
+  en el ancla), F1-LEC-01 (el aviso de cero parejas y el reparto de las
+  parejas entre secuencias) y F1-VER-02 (lo que la regla de los registros
+  que se anulan no cubre, aceptado).
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -236,7 +243,8 @@
   la base de cada lado. **Con microsatélites** (F1-SSR-05): un tracto que
   solo tocan genotipos suministrados y en el que caben toma sus alelos de
   las copias, sin deslizamiento; si no caben o lo toca además un sitio
-  sorteado, se retira. Los tractos que nada suministrado toca deslizan como
+  sorteado, se retira (cada cambio suministrado se juzga además por
+  separado, como un sitio de la forma 1; F1-SSR-05). Los tractos que nada suministrado toca deslizan como
   siempre (con `mean_steps = 0` quedan como en la referencia, que es lo que
   pide la ida y vuelta de una verdad). **Decidido por el responsable el
   9/11/2026:**
@@ -465,6 +473,43 @@
 - **F1-SSR-05 (E2).** Un SNV de la matriz que toca un tracto y cabe en él se
   absorbe como un alelo más del microsatélite; lo que no cabe retira el tracto.
   *Origen:* REQ-IND-70; DTC-105.
+  **Con genotipos por copia, cada cambio cuenta** (*decidido por el
+  responsable el 21/12/2026*, PC-2 del planteamiento del cierre; caso límite
+  147). Con las formas 2 y 3 el locus suministrado lleva, en cada copia, el
+  alelo con todos sus cambios aplicados (F1-SNV-09), y el tracto se juzga
+  frente a esos alelos **y frente a cada cambio tal como se escribió**,
+  como los sitios de la forma 1: si alguno toca el tracto y otro del locus
+  no cabe o queda fuera, el tracto se retira. El caso que lo pidió: una
+  copia con una deleción que acaba en el ancla del tracto (`201 GTCTGTC>G`,
+  que borra la base 207, el ancla) y una inserción en ese ancla
+  (`207 C>CAG`), delante de un `(AG)×12` en 208-231. El alelo de la copia
+  (`[202, 207] → AG`) sustituye bases de fuera y, mirado solo, no toca el
+  tracto, así que hasta la 0.7.0 las formas 2 y 3 lo dejaban como locus y
+  deslizaba, con el registro fundido con la deleción; con frecuencias
+  (forma 1) los dos sitios forman un locus compuesto que toca el tracto sin
+  caber y lo retiraban. Desde la 0.8.0 se retira en las tres formas, que es
+  la regla general («lo que no cabe retira el tracto»). Lo mismo con un SNP
+  en el ancla y una inserción en el ancla de una copia. Los haplotipos con
+  lo suministrado no cambian: el tracto retirado ya no desliza (con
+  `mean_steps = 0`, el de la ida y vuelta de una verdad, cada copia sale
+  igual que antes) y los cambios siguen en la matriz con el alelo de cada
+  copia. Un solo registro de la forma 2 que lleve los dos cambios
+  (`201 GTCTGTC>GAG`) no se puede descomponer y se juzga como un cambio:
+  no toca el tracto. *Alternativa descartada:* dejar el tracto como locus
+  en las tres formas (absorber la inserción): con frecuencias, la deleción
+  queda fuera del tracto y el locus compuesto no cabe.
+  **Límite aceptado: los cambios que se anulan** (*decidido por el
+  responsable el 21/12/2026*, tras la revisión de la entrega 15). Los
+  cambios de una copia que se anulan entre sí la dejan como la referencia
+  (caso límite 19) y no forman locus por sí solos; se juzgan con el tracto
+  solo si otra copia deja un locus en esas bases. Por eso añadir un cambio
+  en otra copia puede retirar un tracto que sin él quedaba como locus: con
+  `86 A>ATCTC` y `86 ATCTC>A` en una copia, delante de un `(CT)×6` en
+  88-99, el tracto queda como locus y desliza; si otra copia lleva además
+  `89 T>G`, se retira. Con frecuencias (forma 1) se retira siempre. La
+  verdad es correcta en los dos casos. *Alternativa descartada:* juzgar
+  también los grupos de cambios que no dejan locus, que tocaría el código
+  de más riesgo por un caso rebuscado.
 - **F1-SSR-06 (E2).** En el VCF, cada microsatélite es un registro multialélico
   con alelos explícitos (nunca simbólicos), base de anclaje y tracto entero
   (F1-VER-02), y `RUS`, `RUL`, `RUC` y `RB` por alelo, que no cuentan la base
@@ -900,8 +945,8 @@
   en el fundido, igual a la referencia**, sea el primero una inserción o
   no. Vale también cuando el segundo es un registro de microsatélite. La
   copia queda como copia nula (casos límite 19, 102 y 117; F1-VER-07).
-  Dos matices (revisión de cierre de la entrega 13, 05/12/2026; deuda en
-  `TO_DO.md`): la condición se mira al fundir el registro con el primer
+  Dos matices (revisión de cierre de la entrega 13, 05/12/2026; aceptados,
+  ver abajo): la condición se mira al fundir el registro con el primer
   tracto de un registro de microsatélite, y si después se funde otro
   tracto pegado que añade un cambio a esa copia, el registro final queda
   fundido sin ninguna copia nula (2 de 60 000 escenarios diminutos; la
@@ -930,7 +975,7 @@
   allá, o una deleción y una inserción de la misma base en una tirada,
   desplazadas con la forma 2, que quedan con bases entre sus grupos), ni
   tres o más registros en que la copia se anula sin que se anule en dos
-  contiguos: deuda, en `TO_DO.md`. **Guarda** (*decidida por el responsable el
+  contiguos: aceptado, ver abajo. **Guarda** (*decidida por el responsable el
   05/12/2026*, opción 1): la regla no funde cuando el registro fundido
   pisaría la huella de un estructural de una copia que lleva alelo en él.
   Motivo: el envoltorio de F1-EST-06 no une una inserción con el
@@ -938,7 +983,30 @@
   copia la inserción, y el registro fundido detendría la escritura con
   «defecto interno»; cambiar el envoltorio cambiaría los haplotipos. En
   ese rincón la copia que se anula sigue con dos registros, como en la
-  0.5.3 (deuda en `TO_DO.md`).
+  0.5.3 (aceptado, ver abajo).
+  **Lo que la regla no cubre, aceptado** (*decidido por el responsable el
+  21/12/2026*, PC-3 del planteamiento del cierre; documenta lo que el código
+  hace, no cambia nada). En estos casos una copia sigue llevando, en
+  registros separados, alelos que juntos son la referencia: los grupos no
+  contiguos (con bases entre los dos, también con cambios generados junto
+  a un microsatélite), las tiras de tres o más registros en que la copia se
+  anula sin que se anule en dos contiguos, y la guarda junto a un
+  estructural. Lo mismo con los matices de arriba, y con la **cancelación
+  parcial en dos registros** (en el caso `sup2-100485` del estudio, con
+  otras copias que llevan cambios en esos registros, una copia con
+  `10 ACCC>AC`, `14 C>CCCC` y `15 CCCC>C` sale como `10 ACCC>ACCCC` y
+  `14 CCCC>C`, no como un solo alelo `AC` y una copia nula; la misma copia
+  sola sale en un registro, `10 ACC>A`). En todos, la verdad rehace bien cada copia
+  (`bcftools consensus` y la comprobación propia); solo no es la escritura
+  más corta, y atomizada con `bcftools norm -a -m-` puede dar a la copia más
+  alelos alternativos que su ploidía. En la búsqueda del estudio de
+  evaluación del 05/12/2026 contra la 0.5.3, 146 copias así en 6000
+  escenarios de la forma 2, 8 en 20 000 de la forma 3, 1 en 60 000
+  diminutos y 0 en 2000 generales. Motivo: ampliar la regla (fundir
+  registros no contiguos que se anulan, o buscar copias nulas en tiras de
+  registros) tocaría el escritor de la verdad, la parte con más defectos
+  graves, para ganar solo una escritura más corta. *Alternativa
+  descartada:* ampliarla.
 - **F1-VER-03 (E1).** Nunca un SNP con `REF=N` ni bases inventadas (REQ-VER-47).
 - **F1-VER-04 (E1).** Una copia cuyo sitio borró otra variante suya nunca
   aparece con el alelo de referencia en ese sitio. Entre SNV no hace falta el
@@ -1184,6 +1252,33 @@
   copia (F1-SSR-03, corrección del 05/12/2026); sin ellos no cambia. Y trae
   la lista de microsatélites (F1-VER-10), que solo cambia la salida con su
   clave.
+  **Versión 0.8.0** (21/12/2026, entrega 15 del planteamiento del cierre).
+  Sin variantes suministradas por copia, la salida es la de la 0.7.0 salvo
+  la versión (comparado el 21/12/2026 en R0 con haplotipos, cadenas y lista
+  de microsatélites, en `r0-verdad-lectura`, `r2-privadas`, `r1-completo`
+  sin lecturas y `uso/referencia.toml`: todos los ficheros iguales, índices
+  incluidos), y `gps run` puede escribir en `stderr` el aviso de cero
+  parejas (F1-LEC-01). Con las formas 2 o 3, cambia el destino de un tracto
+  que una copia toca con un cambio en el ancla (una deleción que la borra o
+  un SNP) y una inserción en el ancla: se retira (F1-SSR-05, PC-2), y deja
+  de deslizar. Y, en general, cualquier combinación de cambios de una copia
+  cuyo alelo ocultaba un cambio que toca el tracto sin caber en él o que
+  queda fuera (una deleción que cruza el borde derecho con una inserción en
+  la última base; la deleción del tracto entero con una inserción en el
+  ancla, que antes se absorbía como un alelo raro; una inserción entre dos
+  tractos pegados): tractos que antes eran locus, también con sitios
+  absorbidos, pasan a retirados, como con frecuencias. De los 87 escenarios
+  con las formas 2 o 3 de las pruebas, solo cambian los dos del caso límite
+  147; en una búsqueda de 263 escenarios con cambios por copia junto a un
+  `(AG)×10`, 31 pasan de `locus` a `retired`, ninguno al revés; en la de la
+  revisión adversarial (2983 escenarios con las tres formas), de 92 tractos
+  que dejan de absorber y se retiran, 21 son el caso del ancla y 71 las
+  otras combinaciones, todos con el mismo destino que con frecuencias, y
+  `bcftools consensus` rehace cada copia. En las pruebas de identidad solo cambia la
+  huella del índice `truth.vcf.gz.tbi` del escenario de duplicaciones de
+  `tests/private.rs`, por la versión: con el código nuevo y la versión aún
+  en 0.7.0, pasaba. Sube el número menor porque cambia la salida con lo
+  suministrado.
 - **F1-VER-08 (E1).** Se publica el índice `truth.vcf.gz.tbi` (lo piden
   `hap.py` y `rtg vcfeval`; decidido por el responsable el 09/11/2026).
 - **F1-VER-09 (E10). Correspondencia haplotipo → referencia (fichero
@@ -1565,8 +1660,8 @@
   con el id del escenario. Sin lecturas (sin `[reads]` o con `--no-reads`)
   no hay aviso; con `[reads]` se calcula igual aunque la cobertura sea 0.
   Tampoco lo hay si ninguna longitud con peso representable cabe en ninguna
-  secuencia: entonces no sale ninguna pareja y solo lo dice
-  `counts.zero_coverage_sequences` (deuda anotada en `TO_DO.md`). Se
+  secuencia, porque no hay media esperada: lo dice el aviso de cero
+  parejas, el siguiente. Se
   calcula sobre la referencia, no sobre cada copia, y el aviso lo dice: los
   *indels* y los estructurales de una copia no lo mueven, y con
   estructurales en secuencias de pocos cientos de bases lo que sale puede
@@ -1574,6 +1669,55 @@
   un inserto recortado a propósito, que es una configuración válida) y
   publicar la media realizada en `scenario.json` (el inserto de cada pareja
   ya está en su nombre). Caso límite 139.
+  **Aviso de cero parejas** (*decidido por el responsable el 21/12/2026*,
+  PC-4 del planteamiento del cierre; caso límite 148). Si ninguna longitud
+  del inserto con peso representable cabe en ninguna secuencia de la
+  referencia (una secuencia de 260 pb con `insert_mean = 450` e
+  `insert_sd = 1`, cuya longitud más corta con peso es 412), no sale
+  ninguna pareja y el aviso del inserto calla. Hasta la 0.7.0 solo lo decía
+  `counts.zero_coverage_sequences`. Desde la 0.8.0, con `[reads]` y
+  cobertura mayor que 0, `gps run` escribe un aviso en `stderr` con la
+  causa y las cifras (la longitud más corta con peso, el inserto pedido,
+  sus límites y la secuencia más larga) y simula igual. Como el del
+  inserto, se calcula sobre la referencia, una vez por escenario: si los
+  *indels* o los estructurales alargan alguna copia hasta esa longitud,
+  pueden salir parejas de ella, siempre que su secuencia alcance
+  `insert_min` en la referencia (si ninguna lo alcanza, el número de
+  parejas es 0), y el aviso lo dice; al revés, si los acortan hasta que no
+  cabe ninguna longitud, no sale ninguna pareja y este aviso calla
+  (*precisión de la revisión de la entrega 15*). Como los avisos de
+  tamaño: no cambia ningún byte de la salida ni de `scenario.json`; en el
+  lote sale por el `stderr` del lote con el id del escenario. Sin lecturas
+  (sin `[reads]` o con `--no-reads`) o con cobertura 0, no hay aviso.
+  *Alternativa descartada:* un error (una referencia con secuencias cortas
+  y un inserto largo no es una configuración inválida si las lecturas no
+  importan).
+  **Cómo se reparten las parejas entre secuencias** (*precisión del
+  21/12/2026*, a partir del informe de lecturas del estudio de evaluación;
+  documenta lo que el código hace, no cambia nada). Cada pareja sortea su
+  longitud de fragmento `F` y después una posición entre todas las de las
+  copias donde cabe: una secuencia de `S` bases recibe fragmentos de
+  longitud `F` en proporción a `S − F + 1`, no a `S`, y ninguno más largo
+  que ella. El número de parejas, en cambio, sale de `L`, la suma de las
+  `S` de las secuencias que alcanzan `insert_min`. Así, todas las bases de lectura caen dentro de las secuencias y la
+  profundidad media sobre todas las bases es la pedida, pero la de una
+  posición depende de dónde está: en el interior de cualquier secuencia (a
+  una longitud de fragmento o más de cada extremo) es la misma en todas, en
+  torno a `cobertura × Σ S / Σ (S − F + 1)`, por encima de lo pedido, y
+  baja en las `F` primeras y últimas bases de cada una. Con secuencias
+  largas la diferencia no se nota; con muchas cortas, sí. Medido el
+  21/12/2026 con la 0.8.0, a 30×, 4 diploides, inserto por omisión y
+  profundidad contada desde el origen de los nombres de lectura: con 500
+  secuencias de 1000 pb, 46,0 en el interior (la cuenta da 46,1), 7,8 en
+  las 100 primeras y últimas bases y 30,0 en media; con 100 de 5000 pb,
+  32,2 en el interior (32,3); con 100 de 1000 pb y 20 de 10 000 pb, 34,9 en
+  el interior de todas, 22,7 de media en las cortas y 33,7 en las largas; con
+  una de 1 Mb, 30,0. Sin PCR, la profundidad de una posición es casi de
+  Poisson (varianza entre media de 0,98 a 1,00 en esos escenarios); la PCR
+  la dispersa más (1,25 con `duplicate_fraction = 0.1`, 10 ciclos y
+  eficiencia 0,9), y una `gc_curve` no neutra la hace depender del GC de
+  cada tramo (F1-LEC-06). *Alternativa descartada:* repartir las parejas
+  en proporción a `S` (cambiaría las lecturas de todos los escenarios).
 - **F1-LEC-02 (E1).** Errores de secuenciación y calidades con la curva del
   perfil anterior; se pueden desactivar. Una N de la plantilla sale como `N` con
   calidad 0. *Origen:* REQ-DAT-72/73.

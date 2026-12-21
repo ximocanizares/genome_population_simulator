@@ -938,3 +938,30 @@ revisión adversarial de la entrega 14, con las pruebas ya corregidas.
 | F1-VER-10, locus compuesto | `a_compound_locus_counts_its_sites_in_the_list` (`311 A>G` y `311 A>T`, un locus compuesto, y `321 A>G`: `locus 3`) | Mueren las de coordenadas, los absorbidos de la fila siguiente y los loci contados en vez de los sitios (`src/microsatellite.rs` → 6a85883c3305) |
 | F1-VER-10, juez externo | `tests/detection_pvc.rs::the_tract_list_gives_the_loci_pvc_calls` (las listas de `pvc` frente al fichero, en los diez casos de interrupciones y el trozo de tomate) | Mueren las de coordenadas y el orden inverso |
 | F1-VER-10, identidad | `the_list_changes_nothing_else_and_does_not_depend_on_the_threads` (con lecturas y haplotipos; 1 y 8 hilos; con y sin la clave) | Mueren `write_tracts` siempre publicado y la clave que cambia el abanico (una copia más de linajes con la clave, `src/run.rs` → c9f948b226d6, que mata también la 146) |
+
+## Deuda del cierre de la versión 1.0 (entrega 15)
+
+Casos de la entrega 15 del planteamiento del cierre
+(`design/planteamiento-cierre-version-1-0.1.md`, 21 de diciembre de 2026),
+con las decisiones PC-2 y PC-4 del responsable de ese día y las dos pruebas
+que faltaban de la regla de los registros que se anulan.
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 147 | **Deleción que acaba en el ancla e inserción en el ancla, en una copia.** Delante de un `(AG)×12` en 208-231 (ancla `C` en la 207), una copia lleva `201 GTCTGTC>G`, que borra el ancla, y `207 C>CAG`. Con frecuencias (forma 1), con genotipos faseados (forma 2) y con cambios por copia (forma 3), la fila es `s1 207 208 231 AG 12 retired 0`, `counts.microsatellites.retired` es 1, la verdad no tiene registro de microsatélite y `bcftools consensus` rehace cada copia; hasta la 0.7.0 las formas 2 y 3 daban `locus 0` y el tracto deslizaba. Igual con un SNP en el ancla en lugar de la deleción; la inserción sola en el ancla se absorbe | E15 | PC-2; F1-SSR-05 |
+| 148 | **Cero parejas.** Una secuencia de 260 pb con `insert_mean = 450` e `insert_sd = 1` (la longitud más corta con peso mide 412): ninguna pareja, y un aviso en `stderr` con la causa y las cifras; ningún fichero lo lleva. Con cobertura 0, con `--no-reads` o con una secuencia en la que cabe (500 pb, o una de 412 entre otras cortas), no hay aviso. En el lote, `gps: aviso en el escenario <id>: …`, solo del escenario corto | E15 | PC-4; F1-LEC-01 |
+| 149 | **La regla de los registros que se anulan, mirada entera.** No se funden: sobre `TTGCATT`, ploidía 1, la copia 0 con `4 C>A` y la 1 con `3 G>GC` y `4 C>GC` (sus alelos miden más que el tramo); sobre `GGATCTCAGG`, las copias con `6 T>C`; `3 ATC>AG` y `6 T>CT`; y `3 ATC>G` (el alelo de la izquierda empieza por la base del tramo, pero no es su principio). Salen `3 G>GC` y `4 C>A,GC`, y `3 ATC>AG,G` y `6 T>C,CT` | E15 | Revisión adversarial del 20/12/2026; F1-VER-02, caso 18 |
+
+## Dónde está la prueba de cada caso de la entrega 15
+
+Cada mutación se hizo sobre el árbol de trabajo con la copia de seguridad
+fuera de git (en el directorio temporal del implementador) y se restauró
+desde ella, con la huella SHA-256 (12 primeras cifras) antes, mutada y
+restaurada; tras restaurar, el fichero recibe hora nueva. Todas se
+repitieron sobre el estado final de la entrega, antes de su revisión.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 147 | `microsatellite::tests::a_copy_changing_the_anchor_and_inserting_on_it_retires_the_tract` (deleción y SNP en el ancla con la inserción: retirado; la inserción sola: absorbida) y, de punta a punta, `tests/external_gate.rs::a_deletion_ending_at_the_anchor_and_an_insertion_on_it_retire_the_tract_in_every_form` (las tres formas, con la puerta externa) | Mueren las dos: `classify` mirando solo el alelo de cada copia (`src/microsatellite.rs` 39c22bd53e5a → b4a7fe84218a → 39c22bd53e5a). Muere la de punta a punta: `gps run` sin pasar los cambios a `classify` (`src/run.rs` d2fcd9f78bda → dea598f41bf1 → d2fcd9f78bda) |
+| 148 | `run::tests::the_zero_pairs_warning_fires_only_when_no_weighted_insert_fits` y, de punta a punta, `tests/cli.rs::the_zero_pairs_warning_goes_to_stderr_with_its_figures` (con el lote) | Mueren: el aviso con cobertura 0 (las dos; `src/run.rs` d2fcd9f78bda → a16538e5e525 → d2fcd9f78bda), el aviso mirando solo la primera secuencia (la unitaria; → 99327b9af492) y el aviso olvidado (la de punta a punta; → 713383de04d2) |
+| 149 | `vcf::tests::contiguous_records_whose_alleles_are_longer_than_the_span_are_not_fused` y `vcf::tests::contiguous_records_whose_left_allele_only_shares_the_first_base_are_not_fused` | Muere cada una con su variante: la igualdad de longitudes escrita `>=` (`src/vcf.rs` 6a0ab2740caf → 7040d09d649f → 6a0ab2740caf; sale `4 C>A,CGC`) y el prefijo mirando solo la primera base (→ cffdff3776a2; sale `3 ATCT>AGCT,ATCC,GT`) |

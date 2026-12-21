@@ -50,7 +50,7 @@ use crate::inbreeding::{self, Runs, individual_inbreeding};
 use crate::individual::{
     Edit, GenotypeSampler, PlacedRepeat, apply_edits, inbreeding_threshold, sites_per_copy,
 };
-use crate::matrix::{self, Draw, GenerateConfig, Matrix, Region, SiteKind};
+use crate::matrix::{self, Draw, GenerateConfig, Matrix, Region, Site, SiteKind};
 use crate::microsatellite::{Classified, Microsatellite, RepeatReport, TractFate, classify};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
@@ -58,6 +58,7 @@ use crate::private::{self, PrivateReport};
 use crate::reads::{
     ChimeraStats, InsertModel, MAX_READ_NAME, MateFiles, PairSampler, ReadStats,
     STUTTER_TABLE_HEADER, StutterTable, Template, expected_insert_mean, pair_count,
+    shortest_insert,
 };
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
@@ -247,10 +248,11 @@ fn load_reference(scenario: &Scenario, seed: RootSeed) -> Result<Reference, Stri
     }
 }
 
-/// La matriz, lo generado y lo suministrado para `scenario.json`, y, por
-/// secuencia, el último cambio suministrado por copia, de las formas 2 y 3
-/// ([`TruthWriter::hold_unnormalized`]).
-type LoadedMatrix = (Matrix, Value, Value, Vec<Option<usize>>);
+/// La matriz, los recuentos de lo generado y de lo suministrado, las
+/// posiciones que retiene el escritor de la verdad y los cambios
+/// suministrados por copia tal como se escribieron, en orden (los juzga
+/// [`classify`] frente a los tractos, PC-2).
+type LoadedMatrix = (Matrix, Value, Value, Vec<Option<usize>>, Vec<Site>);
 
 /// La matriz: lo suministrado de cada forma (que no puede chocar entre sí)
 /// y, si se pide, lo generado, que lo evita y rellena el resto (F1-SNV-09).
@@ -276,6 +278,7 @@ fn load_matrix(
     // 14/11/2026, caso límite 115). El cálculo, [`supplied::held_positions`],
     // es el mismo que usan las búsquedas adversariales del escritor.
     let mut held: Vec<Option<usize>> = vec![None; reference.sequences.len()];
+    let mut changes: Vec<Site> = Vec::new();
     if let Some(file) = &snvs.frequencies {
         let (path, sites) = match file {
             FrequencyFile::Tsv(tsv) => {
@@ -335,6 +338,8 @@ fn load_matrix(
             alleles.extend(read);
         }
         held = supplied::held_positions(&alleles, reference.sequences.len());
+        changes = alleles.iter().map(|allele| allele.site.clone()).collect();
+        changes.sort_unstable_by_key(|site| (site.seq, site.pos));
         let (fixed, report) =
             supplied::build_fixed(alleles, reference, &individuals, ploidy, &sources)?;
         supplied.insert("fixed_loci".to_owned(), json!(report.loci));
@@ -418,7 +423,7 @@ fn load_matrix(
     } else {
         Value::Object(supplied)
     };
-    Ok((matrix, generation, supplied, held))
+    Ok((matrix, generation, supplied, held, changes))
 }
 
 /// El nombre de un fichero suministrado para los mensajes: sin directorio.
@@ -620,6 +625,41 @@ fn insert_warning(
     })
 }
 
+/// **El aviso de cero parejas** (*decidido por el responsable el
+/// 21/12/2026*, PC-4; F1-LEC-01): con lecturas y cobertura mayor que 0, si
+/// ninguna longitud del inserto con peso cabe en ninguna secuencia de la
+/// referencia (la más corta con peso, [`shortest_insert`], mide más que la
+/// más larga), no sale ninguna pareja salvo de copias que los *indels* o
+/// los estructurales alarguen en una secuencia que alcance `insert_min`
+/// (el número de parejas solo cuenta esas, F1-LEC-01). Es justo el caso en que
+/// [`expected_insert_mean`] no tiene media y el aviso del inserto calla.
+/// Sin lecturas o con cobertura 0, ninguno. No cambia ningún byte de la
+/// salida.
+fn zero_pairs_warning(
+    insert: Option<InsertModel>,
+    coverage: Option<f64>,
+    sequence_lengths: &[usize],
+) -> Option<String> {
+    let insert = insert?;
+    if coverage? <= 0.0 || expected_insert_mean(insert, sequence_lengths).is_some() {
+        return None;
+    }
+    Some(format!(
+        "ninguna longitud del inserto cabe en ninguna secuencia de la referencia: la más \
+         corta con peso mide {} pb (insert_mean {}, insert_sd {}, truncado a [{}, {}]) y la \
+         secuencia más larga, {} pb; no saldrá ninguna pareja, salvo de las copias que los \
+         indels o los estructurales alarguen hasta esa longitud en una secuencia de {} pb o \
+         más; se simula igual",
+        shortest_insert(insert),
+        insert.mean,
+        insert.sd,
+        insert.min,
+        insert.max,
+        sequence_lengths.iter().max().copied().unwrap_or(0),
+        insert.min,
+    ))
+}
+
 /// Referencia, plantado, detección, matriz y clasificación; después, las
 /// variantes privadas, que no pisan nada de lo anterior y entran en la
 /// matriz antes de los estructurales para que estos las vean; la F de cada
@@ -648,6 +688,11 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
             &sequence_lengths,
             WARN_INSERT_DEVIATION,
         ))
+        .chain(zero_pairs_warning(
+            scenario.reads.as_ref().map(|reads| reads.profile.insert),
+            coverage,
+            &sequence_lengths,
+        ))
     {
         // Sin pánico si `stderr` está cerrado: el aviso no cambia nada y el
         // escenario sigue (hallazgo C-1 de la revisión de la versión 0.5.0;
@@ -665,7 +710,8 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         microsatellites.map_or_else(Vec::new, |config| detect(&reference, &config.criteria));
     let undetected: Vec<PlantedTract> =
         undetected(&planted, &tracts).into_iter().cloned().collect();
-    let (matrix, generation, supplied, held) = load_matrix(scenario, &reference, &tracts, seed)?;
+    let (matrix, generation, supplied, held, supplied_changes) =
+        load_matrix(scenario, &reference, &tracts, seed)?;
     let (matrix, repeats, fates, report) = match microsatellites {
         None => (matrix, Vec::new(), Vec::new(), None),
         Some(config) => {
@@ -678,6 +724,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
             } = classify(
                 tracts,
                 matrix,
+                &supplied_changes,
                 &reference,
                 seed,
                 config.slippage,
@@ -2415,6 +2462,54 @@ mod tests {
         assert!(read_volume_warning(Some(30.0), 1_000_000, 1001).is_some());
         assert!(read_volume_warning(Some(30.000_001), 1_000_000, 1000).is_some());
         assert_eq!(read_volume_warning(None, 1_000_000_000, 100_000), None);
+    }
+
+    /// **El aviso de cero parejas** (PC-4 del responsable, 21/12/2026;
+    /// caso límite 148): una secuencia de 260 pb con `insert_mean = 450` e
+    /// `insert_sd = 1` (la longitud más corta con peso mide 412 pb) avisa,
+    /// con la causa y las cifras; también con todas las secuencias más
+    /// cortas que `insert_min`. Con cobertura 0, sin lecturas o con una
+    /// secuencia en la que cabe alguna longitud con peso (412 pb), no. Es el
+    /// caso en que el aviso del inserto calla. Mueren: el aviso con cobertura
+    /// 0, el aviso mirando solo la primera secuencia (el caso de dos) y el
+    /// aviso olvidado.
+    #[test]
+    fn the_zero_pairs_warning_fires_only_when_no_weighted_insert_fits() {
+        let insert = InsertModel {
+            mean: 450.0,
+            sd: 1.0,
+            min: 250,
+            max: 450,
+        };
+        assert_eq!(shortest_insert(insert), 412);
+        let warning = zero_pairs_warning(Some(insert), Some(30.0), &[260]).unwrap();
+        assert_eq!(
+            warning,
+            "ninguna longitud del inserto cabe en ninguna secuencia de la referencia: la más \
+             corta con peso mide 412 pb (insert_mean 450, insert_sd 1, truncado a [250, 450]) \
+             y la secuencia más larga, 260 pb; no saldrá ninguna pareja, salvo de las copias \
+             que los indels o los estructurales alarguen hasta esa longitud en una secuencia \
+             de 250 pb o más; se simula igual"
+        );
+        assert_eq!(insert_warning(Some(insert), &[260], 0.01), None);
+        // La cifra es la de la secuencia más larga, no la de la primera ni
+        // la de la más corta (revisión de la entrega 15, hallazgo menor m1).
+        assert!(
+            zero_pairs_warning(Some(insert), Some(30.0), &[100, 411, 300])
+                .unwrap()
+                .contains("y la secuencia más larga, 411 pb;")
+        );
+        assert!(zero_pairs_warning(Some(insert), Some(0.5), &[200, 249]).is_some());
+        assert_eq!(zero_pairs_warning(Some(insert), Some(0.0), &[260]), None);
+        assert_eq!(zero_pairs_warning(None, None, &[260]), None);
+        assert_eq!(
+            zero_pairs_warning(Some(insert), Some(30.0), &[260, 412]),
+            None
+        );
+        assert_eq!(
+            zero_pairs_warning(Some(insert), Some(30.0), &[412, 260]),
+            None
+        );
     }
 
     /// **Caso límite 139, el aviso del inserto** (F1-LEC-01; PE-4 (a),

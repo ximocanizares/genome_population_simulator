@@ -96,19 +96,45 @@ Todo encargo a un subagente debe llevar:
 
 ## 4. Ciclo de trabajo por hito
 
-1. **Implementador** (Opus 5.5, esfuerzo alto).
-2. **Revisor adversarial** independiente, que no modifica el repositorio y
-   **reproduce cada hallazgo ejecutando**. Si no puede reproducir algo, lo
-   declara como sospecha; si no puede ejecutar una puerta, lo dice en vez de
-   darla por buena.
-3. Los hallazgos vuelven **al mismo implementador**, que los aplica él.
-4. El agente raíz verifica **por su cuenta** las puertas y la discriminación de
-   las regresiones, mutando y restaurando. Si la entrega mide filas del banco,
+Un **hito** es una entrega del plan (por ejemplo, la entrega 15); sus **pasos**
+son las líneas numeradas dentro de ella (E15.1, E15.2…).
+
+El ciclo completo se hace **una vez por hito, no por paso**. Los pasos de un
+hito se implementan seguidos, cada uno con la puerta rápida (sección 7); la
+revisión adversarial, las correcciones y la puerta completa llegan al final,
+sobre todos los pasos juntos. **Un paso no lleva revisión propia**, por grande
+que sea. Decidido por el responsable el 21/12/2026, siguiendo lo que el
+estudio `simulator_evaluation` decidió el 09/12/2026 al medir que el 70 % del
+tiempo de sus agentes se iba en verificar, sobre todo en repetir la batería
+completa. Aquí había pasado lo mismo: la skill de ejecutar planes pedía
+revisión en cada paso y se aplicaba así.
+
+1. **Implementador** (Opus 5.5, esfuerzo alto), con la puerta rápida en cada
+   paso. Verifica él mismo que sus pruebas de regresión fallan con la variante
+   defectuosa y entrega la lista (qué mutó, con qué huella antes y después, qué
+   prueba falló).
+2. **Revisor adversarial** independiente (Fable 5.2, alto), sobre el diff del
+   hito entero. No modifica el repositorio y **reproduce cada hallazgo
+   ejecutando**; si no puede reproducir algo, lo declara como sospecha; si no
+   puede ejecutar una puerta, lo dice en vez de darla por buena. Pasa la
+   puerta rápida y las pruebas de integración de lo que revisa, no la puerta
+   completa. **No repite las mutaciones del implementador**: muta solo donde
+   sospecha que una prueba no puede fallar.
+3. Los hallazgos vuelven **al mismo implementador**, que los aplica él con la
+   puerta rápida y las pruebas afectadas.
+4. El agente raíz pasa **por su cuenta** la puerta completa, **una sola vez**,
+   sobre el estado final ya corregido, y comprueba **por muestra** que las
+   regresiones discriminan: tres o cuatro mutaciones de las que más importan,
+   no la lista entera del implementador. Si la entrega mide filas del banco,
    las compara con las últimas del mismo escenario y explica en su informe
    cualquier subida de más de un 20 % en tiempo o memoria (decidido por el
    responsable el 14/11/2026: la puerta de rendimiento de la integración
    continua solo caza regresiones de orden de magnitud).
 5. Commit y push **solo con autorización explícita**.
+
+Un hito que sea solo texto (guía, especificación, `TO_DO.md`) no lleva
+implementador ni revisor adversarial: lo escribe y lo relee el agente raíz
+contra el código que cita.
 
 El implementador puede rechazar un arreglo propuesto por el revisor si demuestra
 que no basta; ha ocurrido y tenía razón. Lo que no puede es rechazarlo sin
@@ -144,7 +170,9 @@ mano junto al bucle en vez de contabilizada dentro; mutación que no muta.
 De ahí la disciplina, exigida en cada encargo y verificada de nuevo por el
 agente raíz:
 
-1. Toda regresión se verifica **fallando** contra la variante defectuosa.
+1. Toda regresión se verifica **fallando** contra la variante defectuosa. Lo
+   hace quien la escribe; el revisor y el agente raíz, por muestra (pasos 2 y
+   4 del ciclo).
 2. Se comprueba **que la mutación mutó** (SHA antes y después).
 3. La copia de seguridad va **fuera de git**. Nunca `git checkout --`: ya
    descartó una corrección sin commitear.
@@ -244,6 +272,21 @@ dejan de aparecer en la lista de skills, ese es el primer sitio donde mirar.
 
 
 ## 7. Puertas
+
+Dos niveles (responsable, 21/12/2026).
+
+**Puerta rápida**: en cada paso de un hito, en la revisión y tras las
+correcciones.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --lib --locked
+cargo test --locked --test <fichero de tests/ de lo tocado>   # uno por fichero
+```
+
+**Puerta completa**: **una vez por hito**, la pasa el agente raíz sobre el
+estado final ya corregido, en el árbol donde se hará el commit:
 
 ```bash
 cargo fmt --all -- --check

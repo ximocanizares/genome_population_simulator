@@ -197,7 +197,9 @@ mean_extra_copies = 5.0
 [reads]
 # Cobertura media por individuo, finita y no negativa, sin tope. Obligatoria.
 # Si cobertura × longitud de la referencia × individuos pasa de 3·10^10 bases
-# (diez veces R1), gps run avisa en stderr y simula igual.
+# (diez veces R1), gps run avisa en stderr y simula igual. Es la media sobre
+# todas las bases: con muchas secuencias cortas, el interior de cada una
+# queda por encima y sus extremos por debajo (guía, 5.3).
 coverage = 5
 # Longitud de cada lectura, de 1 a 150. Por omisión, 150.
 read_length = 150
@@ -208,7 +210,9 @@ read_length = 150
 # bases): una media fuera de los límites, o cerca de un borde, se recorta, y
 # en secuencias de pocos cientos de bases sale más corto (unas σ² / (S − μ)
 # bases; 2,7 con 500 pb). Si la media esperada se aleja de insert_mean más
-# de un 1 % de insert_mean, gps run avisa en stderr y simula igual.
+# de un 1 % de insert_mean, gps run avisa en stderr y simula igual. Si
+# ninguna longitud con peso cabe en ninguna secuencia, no sale ninguna
+# pareja y también avisa.
 insert_mean = 350.0
 insert_sd = 20.0
 # Inserto mínimo y máximo, con read_length ≤ insert_min ≤ insert_max ≤

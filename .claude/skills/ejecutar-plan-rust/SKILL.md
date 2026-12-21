@@ -1,19 +1,20 @@
 ---
 name: ejecutar-plan-rust
-description: Ejecutar paso a paso un plan escrito de implementación del simulador en Rust, integrando implementación, revisión, correcciones y validación. Usar cuando el usuario pida implementar un plan, un hito o una secuencia de pasos ya aprobados, conservando su trazabilidad y deteniéndose ante contradicciones de diseño o en las pausas de revisión.
+description: Ejecutar paso a paso un plan escrito de implementación del simulador en Rust, integrando implementación, validación rápida por paso y, una vez por hito, revisión adversarial, correcciones y puerta completa. Usar cuando el usuario pida implementar un plan, un hito o una secuencia de pasos ya aprobados, conservando su trazabilidad y deteniéndose ante contradicciones de diseño o en las pausas de revisión.
 ---
 
 # Ejecutar plan Rust
 
 ## Objetivo
 
-Llevar un plan aprobado hasta código Rust validado, un paso cada vez. Coordinar
-las habilidades del proyecto sin duplicar sus listas de comprobación:
+Llevar un plan aprobado hasta código Rust validado, un hito cada vez y, dentro
+de él, un paso cada vez. Coordinar las habilidades del proyecto sin duplicar
+sus listas de comprobación:
 
 1. `$implementar-funcionalidad-rust`;
 2. `$revisar-codigo-rust`;
 3. `$aplicar-correcciones-rust`;
-4. `$revisar-rendimiento-rust` cuando el paso tenga un requisito medible o
+4. `$revisar-rendimiento-rust` cuando el hito tenga un requisito medible o
    modifique un recorrido crítico.
 
 ## Condiciones previas
@@ -47,54 +48,51 @@ Detenerse y pedir una decisión cuando:
 No alterar silenciosamente el orden, fusionar pasos independientes, eliminar
 alcance ni inventar requisitos.
 
-## Ciclo por paso
+## Ciclo por hito
 
-### 1. Preparar
+El ciclo completo se hace **una vez por hito**, no por paso (`CLAUDE.md`,
+secciones 4 y 7; responsable, 21/12/2026). Los pasos de un hito se implementan
+seguidos, cada uno con la puerta rápida; la revisión, las correcciones y la
+puerta completa se hacen una vez, al final, sobre el diff del hito entero.
+**Un paso no lleva revisión propia.** El reparto de modelos y el ciclo
+implementador → revisor → implementador están en `CLAUDE.md` (secciones 1 y 4).
 
-- Confirmar identificador, resultado, dependencias, origen y comprobación.
-- Revisar el estado del directorio de trabajo y preservar cambios ajenos.
-- Identificar riesgos de referencia, coordenadas, fase, ploidía, semillas,
-  memoria y concurrencia.
+Por cada paso:
 
-### 2. Implementar
+1. **Preparar.** Confirmar identificador, resultado, dependencias, origen y
+   comprobación. Revisar el estado del directorio de trabajo y preservar
+   cambios ajenos. Identificar riesgos de referencia, coordenadas, fase,
+   ploidía, semillas, memoria y concurrencia.
+2. **Implementar** solo el paso actual con `$implementar-funcionalidad-rust`.
+   Añadir tipos, código y pruebas necesarios. Registrar cualquier adaptación
+   local. Verificar que cada prueba de regresión nueva falla con la variante
+   defectuosa y anotarlo (qué mutó, huella antes y después, qué prueba falló).
+3. **Validar** con la puerta rápida de `CLAUDE.md`, sección 7: formato,
+   clippy, pruebas unitarias y los ficheros de `tests/` de lo tocado. No
+   continuar con una validación roja ni atribuir al cambio fallos
+   preexistentes sin comprobarlo.
 
-Aplicar `$implementar-funcionalidad-rust` solo al paso actual. Añadir tipos,
-código y pruebas necesarios. Registrar cualquier adaptación local.
+Al terminar el último paso del hito:
 
-### 3. Validar
+4. **Revisar** el diff del hito entero con `$revisar-codigo-rust`, sin filtrar
+   los hallazgos. El revisor no repite las mutaciones del implementador: muta
+   donde sospecha que una prueba no puede fallar. Si el hito toca un recorrido
+   crítico, aplicar también `$revisar-rendimiento-rust` con una medida
+   representativa.
+5. **Corregir** con `$aplicar-correcciones-rust`, con la puerta rápida y las
+   pruebas afectadas. Pedir decisión para los hallazgos que cambien diseño o
+   comportamiento. Solo un hallazgo medio o grave reabre ronda (`CLAUDE.md`,
+   regla de corte).
+6. **Verificar** (agente raíz): la puerta completa, una sola vez, sobre el
+   estado final; y una muestra de tres o cuatro mutaciones de las regresiones
+   que más importan, no la lista entera.
+7. **Cerrar**: marcar `✅` los pasos solo con código, pruebas, revisión y
+   puerta completa; resumir archivos, pruebas, comandos y divergencias.
+   Commit solo si el usuario lo ha autorizado; si no, dejar el hito validado
+   y listo para confirmar.
 
-Ejecutar primero las pruebas específicas y después las comprobaciones generales
-disponibles:
-
-```text
-cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets --all-features
-```
-
-No continuar con una validación roja ni atribuir al cambio fallos preexistentes
-sin comprobarlo.
-
-### 4. Revisar
-
-Aplicar `$revisar-codigo-rust` al diff del paso. No filtrar previamente los
-hallazgos. Si el cambio toca un recorrido crítico, aplicar también
-`$revisar-rendimiento-rust` con una medida representativa.
-
-### 5. Corregir
-
-Aplicar `$aplicar-correcciones-rust` al informe. Resolver hallazgos claros y
-verificables; pedir decisión para los que cambien diseño o comportamiento.
-Repetir la validación tras las correcciones.
-
-### 6. Cerrar
-
-- Marcar el paso `✅` únicamente cuando código, pruebas y revisión estén
-  completos.
-- Resumir archivos, pruebas, comandos y divergencias.
-- Crear un commit solo si el usuario lo ha autorizado. Si no, dejar el paso
-  validado y listo para confirmar.
-- Empezar el paso siguiente únicamente después de cerrar el actual.
+Un hito que sea solo texto no lleva implementador ni revisor: lo escribe y lo
+relee el agente raíz contra el código que cita.
 
 ## Granularidad y pausas
 
@@ -118,7 +116,7 @@ Esperar la revisión del usuario antes de continuar.
 
 Al completar el último paso:
 
-1. ejecutar la validación completa en el entorno objetivo disponible;
+1. ejecutar la puerta completa de `CLAUDE.md`, sección 7;
 2. comprobar que todas las casillas y evidencias coinciden con el estado real;
 3. revisar que no queden hallazgos críticos sin destino;
 4. resumir los pasos, commits autorizados, pruebas y trabajo aplazado.
