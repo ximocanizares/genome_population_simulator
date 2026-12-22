@@ -168,7 +168,10 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     // versión aún en 0.7.0, la huella de antes pasa. Rehecha el 21/12/2026
     // con la versión 0.9.0 (entrega 16), por la misma causa: con el código
     // de la entrega 16 y la versión aún en 0.8.0, la huella de antes pasa.
-    ("duplications", "truth.vcf.gz.tbi", 0xbaab4bd81e293212),
+    // Rehecha el 22/12/2026 con la versión 1.0.0 (entrega 17), por la misma
+    // causa: con el código de la entrega 17 y la versión aún en 0.9.0, la
+    // huella de antes pasa.
+    ("duplications", "truth.vcf.gz.tbi", 0x62c83b58dc357737),
 ];
 
 /// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de

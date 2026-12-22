@@ -611,10 +611,9 @@ impl Structural {
 
     /// Si cabe en la referencia: [`Structural::check`] y, en una dispersa, su
     /// origen: dentro de su secuencia, sin contener el destino y con su
-    /// última base insertada distinta del ancla (F1-EST-07).
-    /// *Propuesto por el implementador de E6b, pendiente del responsable:* el
-    /// destino no puede caer dentro del origen (sí justo antes o justo
-    /// detrás).
+    /// última base insertada distinta del ancla (F1-EST-07). El destino (el
+    /// ancla, tras la que va lo insertado) no puede caer dentro del origen:
+    /// sí en la base anterior a él o en la primera después de él (F1-EST-08).
     pub fn fits(&self, reference: &Reference) -> Result<(), String> {
         let bases = &reference.sequences[self.seq].bases;
         self.check(bases)?;

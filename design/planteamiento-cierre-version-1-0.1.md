@@ -272,16 +272,60 @@ Lo de la sección 1, con el destino de la tabla del resumen.
 
 ### 4.4. Pasos de la entrega 17
 
-- E17.1. Revisión adversarial de cierre del programa entero, con Fable 5.2
+- ✅ E17.1. Revisión adversarial de cierre del programa entero, con Fable 5.2
   en esfuerzo alto, por áreas y de dos en dos como la del 15/11/2026:
   variantes pequeñas y microsatélites; estructurales, verdad y chain;
   lecturas; orquestación, configuración, lotes y guía. Cada revisor sobre
   una copia extraída con `git archive` y su propio directorio de
   compilación.
-- E17.2. Correcciones por un implementador Opus, con la regla de corte.
-- E17.3. Filas del banco de R0, R1 y R2 con 1 y 8 hilos, comparadas con las
+  - Resultado (22/12/2026): ningún grave, dos medios y once menores, más
+    seis observaciones. Medio del área de variantes pequeñas: con
+    genotipos por copia (formas 2 y 3), una inserción delante de una
+    tirada de bases iguales que sigue en el tracto retiraba un tracto que
+    ningún cambio toca, y con frecuencias no. Medio del área de
+    orquestación: un lote cortado mientras borraba los escenarios
+    obsoletos podía dejar uno a medio borrar que `batch.tsv` seguía dando
+    por terminado. El menor que rozaba lo medio, en estructurales: un
+    microsatélite entero cuyo ancla o tracto toca la huella o el origen
+    de un estructural de su copia no tartamudea en esa copia.
+  - Decisiones del responsable (22/12/2026): la inserción en la frontera,
+    corregida en el código; el tartamudeo junto a un estructural, solo
+    texto (límite aceptado en F1-EST-05, la guía y `TO_DO.md`).
+- ✅ E17.2. Correcciones por un implementador Opus, con la regla de corte.
+  - La inserción en la frontera de un tracto no decide: deciden los demás
+    cambios del locus (F1-SSR-05). El arreglo que proponía el revisor
+    (medir todo alineado a la izquierda) se descartó porque hacía abortar
+    al programa con un registro de la forma 2 sin normalizar y separaba
+    las formas en otro caso; búsqueda diferencial de 120 000 escenarios en
+    las tres formas sin ninguna caída. Los escenarios obsoletos de un lote
+    se apartan a `.work` con un renombrado antes de borrarlos (F1-LOT-03).
+    Mensaje del tracto con más de 256 alelos que dice cuántos vienen de
+    los sitios absorbidos; aserciones nuevas del `CN` con `*` y de la
+    pareja sustituida que no salta; comentarios y textos de los menores;
+    casos límite 74, 155 y 156.
+  - Verificación del agente raíz: cuatro mutaciones por muestra, todas
+    cazadas (sin la excepción de la frontera; la frontera una base más
+    allá; el borrado en su sitio; la sustituida que salta); puerta
+    completa (502 pasadas, 0 falladas, 2 ignoradas); la configuración de
+    referencia sin estructurales simbólicos, 1 y 8 hilos idéntica,
+    `bcftools norm --check-ref e` sin errores y `bcftools consensus` igual
+    al FASTA en las 14 copias. Sin segunda revisión (regla de corte).
+- ✅ E17.3. Filas del banco de R0, R1 y R2 con 1 y 8 hilos, comparadas con las
   últimas; la guía (sección 6) con las cifras nuevas; `TO_DO.md` repasado;
   versión 1.0.0; la especificación marcada como cerrada para la versión 1.
+  - Banco (22/12/2026, tarde, sin otro trabajo): R0 5,7 s y 2,6 s; R1
+    98,3 s y 39,9 s; R2 2,4 s y 2,1 s (1 y 8 hilos); misma memoria y
+    mismos bytes de salida que las filas anteriores. R0 y R1 con un hilo
+    pasan más de un 15 % de los de la mañana (4,9 y 84,8 s con la 0.9.0) y
+    con 8 hilos casi el doble de los del 15/11: medido el binario de la
+    0.9.0 a la vez (el mismo de la mañana, huella 5cd0091ab251), tarda lo
+    mismo que el de la 1.0.0 (R0 con un hilo, 4,9–6,0 s frente a 6,1–6,8
+    s; con 8, 2,1 frente a 2,0; R1 con un hilo, 106 frente a 97 s): es la
+    máquina, no el código. La guía da rangos y lo dice.
+  - Versión 1.0.0; la huella del índice de la verdad del escenario de
+    duplicaciones rehecha (solo cambia por la versión); la guía (versión y
+    errores frecuentes) y la especificación (cerrada para la versión 1.0)
+    al día; `TO_DO.md` sin deuda abierta.
 - E17.4. Con autorización: commit, `main` llevada a él, etiqueta `v1.0.0`,
   subida y comprobación de la integración continua.
 

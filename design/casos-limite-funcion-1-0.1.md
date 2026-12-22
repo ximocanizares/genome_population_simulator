@@ -136,7 +136,7 @@ de las entregas 7b y 7c.
 | 71 | Una inserción privada anclada justo antes del ancla de un sitio compartido de la misma copia sale en su propio registro, y el del sitio compartido no cambia (caso 18, desde la versión 0.6.0). Vale también en la dirección contraria: una inserción compartida anclada justo antes de una privada de su copia. Hasta la 0.5.3 salían fundidas, y el registro compartido cambiaba de forma, no de contenido (hallazgo menor de la revisión de la entrega 7) |
 | 72 | Las reglas de los *indels* generados valen para las privadas: la última base de una secuencia y una N nunca son ancla, una deleción nunca borra una N ni alcanza un tracto, y sin longitud posible el *indel* es inserción |
 | 73 | Un locus de privadas con más de 255 alelos alternativos se rechaza con un mensaje, antes de escribir nada |
-| 74 | Añadir un individuo no cambia ninguna privada de los demás ni ningún alelo compartido; activar las privadas no cambia ningún alelo compartido ni estructural. Hasta la versión 0.5.3, salvo la forma del registro cuando una privada se fundía con uno compartido por la regla del caso 18 (caso 71), que no cambiaba ningún alelo; desde la 0.6.0 esa regla ya no existe. Una privada pegada al ancla de un estructural no le quita a su copia el SNP del ancla (hallazgo medio de la revisión de la entrega 7: el envoltorio unía todo lo adyacente; ya ocurría en la entrega 6 con lo suministrado) |
+| 74 | Añadir un individuo no cambia ninguna privada de los demás ni ningún alelo compartido, **salvo en los microsatélites que deslizan**: su abanico tiene tantos linajes como copias el escenario (F1-SSR-03), así que añadir un individuo cambia los alelos de los demás en esos loci (revisión de cierre de la 1.0, menor m2 del área A1: con un plantado `CA` y `mean_steps = 2`, 49 de 59 registros de microsatélite cambian; ningún otro); activar las privadas no cambia ningún alelo compartido ni estructural. Hasta la versión 0.5.3, salvo la forma del registro cuando una privada se fundía con uno compartido por la regla del caso 18 (caso 71), que no cambiaba ningún alelo; desde la 0.6.0 esa regla ya no existe. Una privada pegada al ancla de un estructural no le quita a su copia el SNP del ancla (hallazgo medio de la revisión de la entrega 7: el envoltorio unía todo lo adyacente; ya ocurría en la entrega 6 con lo suministrado) |
 | 75 | Ploidía 1 y 3: las privadas valen en cualquier ploidía; F por individuo y tramos de homocigosis se rechazan fuera de ploidía 2 |
 | 76 | Escenario sin ninguna privada colocable: termina, con 0 colocadas |
 | 77 | F por individuo igual a 0 y ausente dan los mismos bytes; F = 1, todos los loci sorteados homocigotos |
@@ -1005,3 +1005,26 @@ salida idéntica: son atajos de la prueba exacta); `delta = 1 + a` en la BC
 solo cambia la salida en (0.9, 0.9), dentro del ruido. Las otras siete del
 revisor mueren. `sd = -0.0` se anota como `0.0`: lo comprueba
 `config::tests::the_beta_individual_inbreeding_is_validated`.
+
+## Correcciones de la revisión de cierre de la 1.0 (entrega 17)
+
+Casos de los dos hallazgos medios de la revisión de cierre de la 1.0
+(22 de diciembre de 2026): el de los microsatélites (área A1) y el del
+lote (área C).
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 155 | **Inserción pegada al ancla de un tracto, sin tocarlo.** Un `(CT)×9` en 31-48 (ancla `C` en la 30) con `26 TCACC>T` en una copia (acaba en el ancla) y `28 A>ACCC` en otra (delante de la tirada `C29 C30 C31`); y un `(AC)×13` en 28-53 (ancla `A` en la 27) con `26 CA>C` y `26 C>CAAA` en la misma copia. Ningún cambio toca el tracto: en las tres formas queda como `locus 0` y desliza igual; la verdad de la forma 3 releída como genotipos deja el mismo destino. Hasta la 0.9.0 las formas 2 y 3 lo retiraban: el alelo de la copia, recortado empezando por el principio, dejaba la inserción pegada al tracto. Y lo que no es esa inserción se sigue juzgando como se aplica: con `6 CCA>C` y `6 C>CA` en una copia delante de un `(CA)×8` con ancla `C`, el alelo `CCA>CA` borra una `C` dentro del tracto y se absorbe (alineado a la izquierda borraría el ancla); un registro de la forma 2 sin normalizar `30 CCT>CT` delante del `(CT)×9`, igual. Y la inserción ambigua no decide: con `5 ATT>A` y `5 A>AATT` en una copia delante de un `T×9` con ancla `A`, los dos cambios caben y el alelo `ATT>AATT` (una `A` insertada, dentro o delante del ancla según se alinee) se absorbe | E17 | Revisión de cierre, M1 del área A1; F1-SSR-05, F1-SNV-09, caso 23 |
+| 156 | **Lote cortado mientras borra los escenarios que hay que rehacer.** El directorio de un escenario cambiado no puede quedar a medio borrar con su nombre mientras `batch.tsv` lo sigue dando por `complete`: se aparta a `lote/.work` con un renombrado y se borra allí. Con un subdirectorio sin permiso de escritura dentro del escenario (el borrado falla a medias, de forma determinista), el lote termina bien y rehace el escenario; al deshacer el cambio, lo rehace otra vez idéntico al primero | E17 | Revisión de cierre, M1 del área C; F1-LOT-03 |
+
+## Dónde está la prueba de cada caso de la entrega 17
+
+Cada mutación se hizo sobre una copia del árbol de trabajo (fuera de git,
+en el directorio temporal del implementador, con su propio directorio de
+compilación), con la huella SHA-256 (12 primeras cifras) antes y mutada, y
+restaurada desde la copia de seguridad.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 155 | `microsatellite::tests::an_insertion_next_to_the_anchor_in_a_fixed_locus_does_not_touch_the_tract` (los dos casos: el alelo recortado por el principio cae en el tracto, alineado a la izquierda no; el tracto queda, sin absorber, y desliza), `microsatellite::tests::an_ambiguous_allele_defers_to_its_written_changes`, `microsatellite::tests::a_deletion_in_a_run_reaching_the_tract_is_judged_as_applied` y, de punta a punta, `tests/external_gate.rs::an_insertion_next_to_the_anchor_leaves_the_tract_sliding_in_every_form` (las tres formas, con la puerta externa, recuentos iguales, la ida y vuelta y la deleción sin normalizar de la forma 2) | Sobre `src/microsatellite.rs` (95b2e567b3c8): sin el caso de la inserción ambigua, como hasta la 0.9.0 (→ 216e1e6aeb9a), mueren la primera y la de punta a punta; la inserción ambigua contada como fuera (→ 791faa1b5111), muere la segunda; contada como dentro (→ 04b9d1c961a6), la primera y la de punta a punta; todo cambio medido alineado a la izquierda (→ bc6c6f38136d), que fue el primer arreglo del implementador y lo descartó la búsqueda diferencial, mueren la segunda, la tercera y la de punta a punta (con «defecto interno: dos cambios de la misma copia se pisan») |
+| 156 | `tests/batch.rs::a_stale_scenario_that_cannot_be_fully_deleted_is_moved_aside_and_redone` | Muere: borrar el obsoleto en su sitio, como hasta la 0.9.0 (`src/batch.rs` c55fe893220b → 65b91b40616b; el lote sale con «no se puede borrar … Permission denied»). Con privilegios de administrador el permiso no impide borrar y la prueba no puede fallar por esto (lo avisa) |

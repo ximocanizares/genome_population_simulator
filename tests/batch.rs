@@ -1367,3 +1367,78 @@ fn a_complete_scenario_without_its_directory_is_redone() {
     assert_eq!(tree(&out.join("a")), reference);
     assert_eq!(summary(&out)["a"]["status"], "complete");
 }
+
+/// Devuelve el permiso de escritura a los directorios `locked` que deja
+/// [`a_stale_scenario_that_cannot_be_fully_deleted_is_moved_aside_and_redone`],
+/// aunque la prueba falle, para que se puedan borrar después.
+struct Unlock(PathBuf);
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut pending = vec![self.0.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() && !path.is_symlink() {
+                    if entry.file_name() == "locked" {
+                        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
+                    }
+                    pending.push(path);
+                }
+            }
+        }
+    }
+}
+
+/// **Un escenario obsoleto sale de su sitio antes de borrarse** (revisión
+/// de cierre de la 1.0, hallazgo M1 del área C; F1-LOT-03). Hasta la 0.9.0
+/// el lote borraba en su sitio los directorios de los escenarios que había
+/// que rehacer, antes de reescribir `batch.tsv`: un corte (o un borrado que
+/// falla a medias) dejaba `lote/<id>` con ficheros de menos y `batch.tsv`
+/// dándolo por `complete`; al deshacer el cambio y relanzar, el lote lo
+/// saltaba para siempre. Ahora cada obsoleto se renombra a `lote/.work`
+/// (un solo paso) y se borra allí.
+///
+/// Un corte no se puede provocar a tiempo sin sondeo; aquí el borrado falla
+/// a medias de forma determinista: `a` lleva un subdirectorio sin permiso
+/// de escritura con un fichero dentro. Se cambia la fila de `a`: el lote
+/// termina bien y rehace `a`; se deshace el cambio: `a` se rehace otra vez,
+/// idéntico al de la primera ejecución. Muere si el obsoleto se borra en su
+/// sitio (el segundo lote sale con «no se puede borrar» y deja `a` a
+/// medias). Con privilegios de administrador el permiso no impide borrar y
+/// la prueba no puede fallar por esto: lo avisa por `stderr`.
+#[test]
+fn a_stale_scenario_that_cannot_be_fully_deleted_is_moved_aside_and_redone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = workdir("batch_stale_moved_aside");
+    let (template, table_path) = inputs(&dir, &[("a", 30), ("b", 40)]);
+    let out = dir.join("lote");
+    batch_ok(&template, &table_path, &out, &[]);
+    let reference = tree(&out.join("a"));
+    let first = summary(&out);
+    let _unlock = Unlock(out.clone());
+    let locked = out.join("a").join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("file"), "x").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(locked.join("probe"), "").is_ok() {
+        eprintln!("privileged user: the locked directory does not stop the deletion");
+    }
+
+    fs::write(&table_path, table(&[("a", 31), ("b", 40)])).unwrap();
+    batch_ok(&template, &table_path, &out, &[]);
+    let changed = summary(&out);
+    assert_eq!(changed["a"]["status"], "complete");
+    assert_ne!(changed["a"]["config_hash"], first["a"]["config_hash"]);
+    assert!(!locked.exists());
+    assert!(out.join("a").join("scenario.json").is_file());
+    assert_eq!(changed["b"], first["b"]);
+
+    fs::write(&table_path, table(&[("a", 30), ("b", 40)])).unwrap();
+    batch_ok(&template, &table_path, &out, &[]);
+    assert_eq!(tree(&out.join("a")), reference);
+    let undone = summary(&out);
+    assert_eq!(undone["a"]["status"], "complete");
+    assert_eq!(undone["a"]["config_hash"], first["a"]["config_hash"]);
+}

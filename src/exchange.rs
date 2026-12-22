@@ -203,8 +203,11 @@ impl Exchange {
 struct Contamination {
     fraction: f64,
     rng: LocalRng,
-    /// Los receptores posibles de las parejas del donante (los otros
-    /// individuos de su población) y su probabilidad acumulada.
+    /// Los receptores posibles de las parejas del donante y su probabilidad
+    /// acumulada: los receptores al azar de su población (los otros
+    /// individuos, sin los que tienen donante indicado) y los receptores
+    /// indicados de este donante, que pueden ser de otra población
+    /// (F1-LEC-10).
     receptors: Vec<usize>,
     cumulative: Vec<f64>,
 }

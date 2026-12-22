@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.9.0`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 1.0.0`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -104,7 +104,10 @@ gps batch REPO/uso/lote/plantilla.toml REPO/uso/lote/tabla.tsv --output lote \
 - `--jobs N`: escenarios a la vez (por omisión, los núcleos); `--threads`:
   hilos de cada uno (por omisión, 1); los dos, de 1 a 1024; `--no-reads`:
   sin lecturas.
-- Antes de lanzar nada, rellena y valida **todas** las filas.
+- Antes de lanzar nada, rellena y valida la configuración de **todas** las
+  filas. Los ficheros de entrada (FASTA, listas, variantes) no se abren
+  hasta ejecutar cada fila: uno que no existe deja esa fila `failed`, y el
+  lote sigue con las demás.
 - Los avisos de cada escenario (los de tamaño grande, por ejemplo) salen
   por el `stderr` del lote con su id, `gps: aviso en el escenario <id>: …`,
   una vez por ejecución; un escenario saltado al reanudar no avisa.
@@ -240,9 +243,17 @@ individual	copy	contig	position	class	length	copies	source_contig	source_positio
 P1_1	1	chr1	1000	DEL	100	.	.	.	.
 ```
 
-Con `position = 1001` se borrarían de 1002 a 1101, sin ningún aviso:
-cualquier posición vale, y la verdad sale coherente con lo escrito (su
-registro, en `POS = 1000`). Las demás columnas: `copy` va de 1 a la
+La verdad sale coherente con lo escrito (su registro, en `POS = 1000`).
+**No toda posición vale:** los estructurales de la lista deben venir
+normalizados, como los dejaría `bcftools norm`. Una `DEL` o una `DUP` cuya
+ancla es igual a la última base del cuerpo no está alineada a la izquierda
+(lo mismo cabe una base antes) y se rechaza con la posición buena; una
+`INV` cuyos extremos son complementarios, también (recortada sería más
+corta). Con bases al azar, se rechaza más o menos una de cada cinco
+posiciones de `DEL`, `DUP` o `INV`; las `INS`, nunca (los dos mensajes, en
+la sección 8). Con la referencia de `REPO/uso/referencia.toml`, por
+ejemplo, la fila de arriba vale y la misma con `position = 1001` se
+rechaza: su ancla buena sería la 1000. Las demás columnas: `copy` va de 1 a la
 ploidía; `length` es lo borrado o invertido, lo insertado, el cuerpo que se
 duplica o, en `DISP`, el origen; `copies` es el número de copias del cuerpo
 **tras** duplicar en `DUP` (2 por omisión: una copia de más) y `.` en las
@@ -805,7 +816,10 @@ los sitios de `tsv`: **desde la versión 0.8.0**, una copia con una
 deleción que acaba en el ancla del tracto (que borra la base de antes) y
 una inserción en ese ancla lo retira, como ya hacían las frecuencias; hasta
 la 0.7.0 el tracto quedaba como `locus` y deslizaba. Lo mismo con un SNP
-en el ancla y una inserción en el ancla. Excepción: los cambios de una
+en el ancla y una inserción en el ancla. Una inserción delante de una
+tirada de bases iguales que sigue en la primera base del tracto no lo toca,
+en ninguna forma (hasta la 0.9.0, con `genotypes` o `changes` lo retiraba,
+y con `tsv` no). Excepción: los cambios de una
 copia que se anulan entre sí (una inserción y la deleción que la deshace)
 dejan esa copia como la referencia y solo se miran si otra copia cambia
 esas mismas bases. Así, con una `86 A>ATCTC` y una `86 ATCTC>A` en una
@@ -936,21 +950,25 @@ omisión (desde la entrega 8b). La memoria máxima se queda en unos MiB
 
 | Escenario | 1 hilo | 8 hilos | Disco |
 |---|---:|---:|---:|
-| R0: 100 kb, 50 individuos, 30×, microsatélites, PCR | 5,7 s | 1,2 s | 111 MB |
-| R1: 1 Mb, 100 individuos, 30×, microsatélites | 89 s | 20,7–22,5 s | 2,27 GB |
-| R2: 1 Mb, 1000 individuos, 10 000 SNV, sin lecturas | 2,0 s | 1,8–1,9 s | 5 MB |
+| R0: 100 kb, 50 individuos, 30×, microsatélites, PCR | 4,9–6,1 s | 1,2–2,6 s | 111 MB |
+| R1: 1 Mb, 100 individuos, 30×, microsatélites | 85–98 s | 21–40 s | 2,27 GB |
+| R2: 1 Mb, 1000 individuos, 10 000 SNV, sin lecturas | 2,0–2,4 s | 1,8–2,2 s | 5 MB |
 | R1 con todo activado, medido una vez con la curva fija | — | 18,3 s | 1,41 GB |
 | Lote de 100 escenarios tipo R0, `--jobs 8`, con la curva fija | — | 94 s | 6,7 GB |
 
-«—»: sin medir. Las tres primeras filas son con las calidades variables;
+«—»: sin medir. Los rangos de las tres primeras filas son de medidas con
+la máquina libre entre noviembre y la versión 1.0.0 (22/12/2026): el mismo
+binario puede tardar un 20 % más de una medida a otra, y con 8 hilos hasta
+el doble, según el estado de la máquina; la salida no cambia. Las tres
+primeras filas son con las calidades variables;
 las dos últimas, **de antes**, con la curva fija: con las calidades
 variables, cuenta con unas 1,4 veces ese tiempo (R0 pasó de 3,9 a 5,5 s) y
 1,6 veces ese disco (extrapolado de R0 y R1).
 
 **La tabla de tartamudeo y el chain** (secciones 5.2 y 5.3) cuestan poco:
 en R0, con las dos activadas, de 5,2 a 6,2 s con 1 hilo (frente a 5,2–5,5 s
-sin ellas) y de 1,3 a 1,4 s con 8 (frente a 1,2), la misma memoria, y 134 KB más de
-disco (84 KB de tablas y 50 KB de chains, para 50 individuos). Sin ellas no
+sin ellas) y de 1,3 a 1,4 s con 8 (frente a 1,2), la misma memoria, y 146 KB más de
+disco (95 KB de tablas y 50 KB de chains, para 50 individuos). Sin ellas no
 cuestan nada.
 
 Casi todo el tiempo y el disco son las lecturas. **Regla aproximada**
@@ -1043,7 +1061,10 @@ Población y verdad:
   con `p` la probabilidad de que un linaje acabe sin cambio neto). El
   cambio de cada copia, mirada sola, sigue la distribución de un linaje.
   Cuántos linajes tiene el abanico de cada locus lo dice
-  `counts.microsatellites.slippage_lineages_per_locus`.
+  `counts.microsatellites.slippage_lineages_per_locus`. Como el abanico
+  depende del número de copias, **añadir un individuo cambia los alelos de
+  los demás en los microsatélites que deslizan** (con `mean_steps = 0` o en
+  los demás loci, no cambia nada de los demás).
   Los individuos emparentados no comparten historia, todas las poblaciones
   sortean del mismo abanico y el espectro es más plano que el real; el número
   de pasos es un sorteo único, no un proceso en el tiempo; la referencia
@@ -1073,10 +1094,25 @@ Población y verdad:
   `gps` (y puede dejar el temporal, como al matarlo; en un lote, el
   escenario queda `failed` y el lote sigue). Calcula antes cuánto añade cada
   copia: `mean × longitud media` en inserciones y dispersas, por las copias
-  de más en las de tándem.
+  de más en las de tándem. Tampoco hay tope de tiempo: cada estructural
+  sorteado se compara con todos los ya colocados en su copia, así que el
+  sorteo crece con el cuadrado de la media. En 1 Mb, un diploide y
+  deleciones de 50 pb, `mean = 10000` tarda 2 s y `mean = 100000`, 81 s
+  por individuo (la mayoría ya no cabe); con `mean = 1000000` serían del
+  orden de 15 minutos por individuo, sin ningún aviso. En 1 Mb no caben más
+  de unas 20 000.
 - Un estructural anula las variantes pequeñas de su copia que toca
   (`small_alleles_cancelled`); dentro de una inversión, el microsatélite de
   esa copia queda con el alelo de referencia.
+- Un microsatélite cuyo ancla o tracto toca la huella o el origen de un
+  estructural de su copia **no tartamudea en las lecturas de esa copia**,
+  aunque siga entero en el haplotipo: por ejemplo, si el origen de una
+  duplicación dispersa acaba en mitad del tracto (el tracto original no
+  cambia), si el cuerpo de una en tándem acaba en su última base (el
+  original queda entero detrás de lo insertado), o con una inserción
+  estructural anclada justo delante de su primera base. La verdad, los
+  haplotipos y la tabla de tartamudeo son coherentes; solo faltan esos
+  tartamudeos.
 - La divergencia de una duplicación **simbólica** no está en el VCF, solo en
   el FASTA de haplotipos y en su chain (`counts.structural` la cuenta); su
   orientación, sí (`INVDUP`, sección 5.1).
@@ -1146,8 +1182,9 @@ Lecturas:
 
 ## 8. Errores frecuentes
 
-Comprobados con `gps` 0.5.2; el aviso del inserto, con la 0.5.3; el de
-cero parejas, con la 0.8.0. Un error
+Comprobados con `gps` 0.9.0 en la revisión de cierre de la versión 1.0;
+los dos de la lista de estructurales, al corregir la guía tras esa
+revisión. Un error
 de argumentos sale con código 2 y la ayuda; uno de configuración o de
 ejecución, con código 1 y `gps: error: …`.
 Un `gps run` que falla no deja directorio de salida, ni su temporal, ni los
@@ -1168,7 +1205,7 @@ directorios padres que creó para ella (si siguen vacíos).
 | `el FASTA empieza con una marca de orden de bytes (BOM …)` | Guárdalo sin ella (en muchos editores, «UTF-8» en vez de «UTF-8 con BOM») |
 | `la secuencia «chr1» del FASTA está vacía; el fichero tiene finales de línea solo CR …` | FASTA de un Mac antiguo: convierte los finales a LF (`tr '\r' '\n'`) |
 | `falta la semilla: escribe seed en la configuración o usa --seed` | Añade una de las dos |
-| `la semilla debe tener exactamente 64 cifras hexadecimales` | 64 cifras `0-9a-f` |
+| `la semilla debe tener exactamente 64 cifras hexadecimales` | 64 cifras `0-9a-f` (también valen en mayúsculas, `A-F`, y dan la misma salida) |
 | `unknown field snp, expected one of …` (con línea) | Clave mal escrita: usa una de la lista |
 | `missing field cycles` (con la línea de la sección) | Falta una clave obligatoria |
 | `la población «P1» necesita frequencies porque la matriz se genera` | Añade `frequencies = { model = "uniform", min = 0.05, max = 0.5 }` |
@@ -1183,6 +1220,8 @@ directorios padres que creó para ella (si siguen vacíos).
 | `… solo se admite en diploides` (`[roh]`, endogamia) | `ploidy = 2` o quita la sección |
 | `la población «P1»: individual_inbreeding con la beta necesita sd² < mean × (1 − mean)` (u otro límite o clave de `individual_inbreeding`) | Baja `sd`; para una F fija, `sd = 0` o la uniforme con `min = max` |
 | `hace falta 50 ≤ min_length ≤ max_length` | Por debajo de 50 pb, usa *indels* de `[snvs]` |
+| `estructurales.tsv: línea 2 de la lista de estructurales: no está alineada a la izquierda: su ancla y la última base del cuerpo son iguales; alineada, su ancla sería la base 1000` | Una `DEL` o una `DUP` de la lista sin normalizar: pon la posición que da el mensaje (cambia las mismas bases) |
+| `estructurales.tsv: línea 2 de la lista de estructurales: los extremos de la inversión son complementarios (A y T): recortada sería más corta; elige otros extremos` | Una `INV` de la lista: mueve su `position` o cambia su `length` |
 | `ref «G» no coincide con la referencia en chrA:1000 («C»)` | Pon la base de la referencia |
 | `chrA:2001 CC>C no está normalizado; su forma normal es chrA:1998 GC>G` | Usa la forma que da el mensaje |
 | `la primera línea del TSV de sitios debe ser «contig<tab>…»` | Cabecera exacta, con tabuladores |

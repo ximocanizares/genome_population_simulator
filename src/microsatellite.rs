@@ -133,6 +133,33 @@ enum Relation {
     Apart,
     Fits,
     DoesNotFit,
+    /// Una inserción que cae en la primera base del tracto o delante de
+    /// él según cómo se alinee: no decide ([`relation`]).
+    Undecided,
+}
+
+/// El cambio de un sitio sin sus bases comunes **alineado a la izquierda**,
+/// como `(inicio, fin, bases nuevas)` en base 0: se quita primero el sufijo
+/// común y después el prefijo de lo que queda, al revés que [`Site::edit`].
+/// En un sitio normalizado los dos coinciden.
+fn left_aligned_edit(site: &Site) -> (usize, usize, &[u8]) {
+    let (reference, alternate) = (&site.reference, &site.alternate);
+    let suffix = reference
+        .iter()
+        .rev()
+        .zip(alternate.iter().rev())
+        .take_while(|(r, a)| r == a)
+        .count();
+    let prefix = reference[..reference.len() - suffix]
+        .iter()
+        .zip(&alternate[..alternate.len() - suffix])
+        .take_while(|(r, a)| r == a)
+        .count();
+    (
+        site.pos + prefix,
+        site.end() - suffix,
+        &alternate[prefix..alternate.len() - suffix],
+    )
 }
 
 /// La relación se mide sobre el cambio del sitio sin sus bases comunes
@@ -141,12 +168,31 @@ enum Relation {
 /// `[i, f)` corta `[s, e)`, y cabe si queda dentro sin borrar el tracto
 /// entero. En un sitio normalizado es la regla de la cabecera: SNV con
 /// `a ∈ [s, e)`, inserción con `a ∈ [s−1, e−1]`, deleción por sus bases.
+///
+/// **Una inserción en la primera base del tracto que, alineada a la
+/// izquierda ([`left_aligned_edit`]), queda delante de él no decide**
+/// (`Undecided`): [`Site::edit`] lleva una inserción en una tirada de bases
+/// iguales hasta el final de la tirada, pegada al tracto si la tirada
+/// sigue en él. Pasa con el alelo de una copia en un locus fijado (formas 2
+/// y 3: el tramo entero con todos sus cambios) o con un registro de la
+/// forma 2 sin normalizar. Deciden los demás sitios y cambios escritos del
+/// locus, que [`classify`] juzga con él: si ninguno toca el tracto, no se
+/// toca, como con frecuencias; si caben, el alelo se absorbe con
+/// [`Site::edit`], que cae en el tracto (revisión de cierre de la 1.0,
+/// hallazgo M1 del área A1). Si el tracto queda sin absorberlo, el sitio se
+/// aplica aparte con [`Site::edit`]: una inserción en la frontera va
+/// delante del alelo del tracto y no lo pisa. Por eso no se alinea ningún
+/// otro cambio: una deleción de una base de la tirada, alineada a la
+/// izquierda, caería fuera, y aplicada pisaría el tracto.
 fn relation(site: &Site, tract: &Tract) -> Relation {
     if site.seq != tract.seq {
         return Relation::Apart;
     }
     let (s, e) = (tract.start, tract.end);
     let (start, end, bases) = site.edit();
+    if start == end && start == s && left_aligned_edit(site).0 < s {
+        return Relation::Undecided;
+    }
     if start == end {
         return if (s..=e).contains(&start) {
             Relation::Fits
@@ -321,6 +367,9 @@ pub fn classify(
                 apart = true;
             }
             for (tract, relation) in relations {
+                if relation == Relation::Undecided {
+                    continue;
+                }
                 fits &= relation == Relation::Fits;
                 if !touched_tracts.contains(&tract) {
                     touched_tracts.push(tract);
@@ -482,9 +531,24 @@ pub fn classify(
         alleles.dedup();
         alleles.insert(0, reference_allele);
         if alleles.len() > 256 {
+            // Cuántos vienen de los sitios absorbidos y cuántos del
+            // abanico, para que el consejo apunte a lo que sobra.
+            let mut absorbed_alleles: Vec<&Vec<u8>> = matrix_alleles
+                .iter()
+                .map(|(allele, _)| allele)
+                .filter(|allele| **allele != alleles[0])
+                .collect();
+            absorbed_alleles.sort();
+            absorbed_alleles.dedup();
+            let from_sites = absorbed_alleles.len();
             return Err(format!(
-                "el microsatélite {id} tiene {} alelos (máximo 256); baje la media de pasos",
-                alleles.len()
+                "el microsatélite {id} tiene {} alelos (máximo 256): la referencia, {from_sites} \
+                 de los {} sitios de la matriz que absorbe y {} del deslizamiento; baje la \
+                 media de pasos o, si sobran los absorbidos, la densidad de SNV o el número \
+                 de sitios suministrados dentro del tracto",
+                alleles.len(),
+                matrix_alleles.len(),
+                alleles.len() - 1 - from_sites
             ));
         }
         let position = |allele: &Vec<u8>| {
@@ -867,6 +931,186 @@ mod tests {
         }
     }
 
+    /// **Una inserción pegada al ancla no toca el tracto** (revisión de
+    /// cierre de la 1.0, hallazgo M1 del área A1; F1-SSR-05, F1-SNV-09). Con
+    /// genotipos por copia, el alelo de un locus fijado es el tramo entero
+    /// con los cambios de la copia; recortado empezando por el prefijo, una
+    /// inserción en una tirada que sigue en la primera base del tracto queda
+    /// pegada a él y parecía tocarlo. Dos casos que encontró la revisión,
+    /// con ningún cambio escrito que toque el tracto:
+    ///
+    /// - un `(CT)×9` en 31-48 con el ancla `C` en la 30: A#1 lleva
+    ///   `26 TCACC>T` (borra 27-30, acaba en el ancla) y B#1 `28 A>ACCC`
+    ///   (inserta delante de la tirada `C29 C30 C31`); el alelo de B#1,
+    ///   `TCACC>TCACCCCC`, recortado por el prefijo es una inserción en la
+    ///   31;
+    /// - un `(AC)×13` en 28-53 con el ancla `A` en la 27: A#2 lleva
+    ///   `26 CA>C` y `26 C>CAAA`, y su alelo `CA>CAAA` recortado por el
+    ///   prefijo es una inserción en la 28.
+    ///
+    /// El tracto queda como locus, sin absorber nada, y desliza (como con
+    /// frecuencias, forma 1). Muere si [`relation`] mide con
+    /// [`Site::edit`]: el tracto se retira.
+    #[test]
+    fn an_insertion_next_to_the_anchor_in_a_fixed_locus_does_not_touch_the_tract() {
+        let slippage = Slippage {
+            mean_steps: 1.0,
+            expansion_bias: 0.5,
+        };
+        for (bases, rows, tract) in [
+            (
+                "TCCTGTTATGAGGTTTTATTAATTTTCACCCTCTCTCTCTCTCTCTCTATTTACTCCTAGATTTCAATCATCCAAGAT",
+                "A\t1\tchr1\t26\tTCACC\tT\nB\t1\tchr1\t28\tA\tACCC\n",
+                (30, 48),
+            ),
+            (
+                "AGGCCTCCGCGATTAGTATTGAACACAACACACACACACACACACACACACACCACAACAACAAGTGTTAGAAACCAAGCGG",
+                "A\t2\tchr1\t26\tCA\tC\nA\t2\tchr1\t26\tC\tCAAA\n",
+                (27, 53),
+            ),
+        ] {
+            let reference = reference_of(bases.as_bytes());
+            let tracts = detect(&reference, &Criteria::default());
+            assert_eq!(tracts.len(), 1, "{rows}");
+            assert_eq!((tracts[0].start, tracts[0].end), tract, "{rows}");
+            let (matrix, changes) = fixed_matrix_and_changes(bases.as_bytes(), rows);
+            assert_eq!(matrix.loci.len(), 1, "{rows}");
+            let locus = &matrix.loci[0];
+            let locus_site = matrix.sites[locus.first..locus.last]
+                .iter()
+                .find(|site| site.alternate.len() > site.reference.len())
+                .expect("the inserting copy's allele");
+            // El alelo recortado por el prefijo cae en el tracto; alineado a
+            // la izquierda, no.
+            let (start, end, _) = locus_site.edit();
+            assert_eq!((start, end), (tract.0, tract.0), "{rows}");
+            let (start, end, _) = left_aligned_edit(locus_site);
+            assert!(start == end && start < tract.0, "{rows}");
+            let out = classify(
+                tracts,
+                matrix,
+                &changes,
+                &reference,
+                RootSeed::from_bytes([41; 32]),
+                slippage,
+                200,
+                4,
+                1,
+            )
+            .unwrap();
+            assert_eq!(out.report.retired, 0, "{rows}");
+            assert_eq!(out.report.absorbed_sites, 0, "{rows}");
+            assert_eq!(out.matrix.loci.len(), 1, "{rows}");
+            assert_eq!(out.repeats.len(), 1, "{rows}");
+            assert!(
+                matches!(out.repeats[0].draw, Draw::Sampled(_)),
+                "{rows}: the tract slides"
+            );
+            assert_eq!(out.report.fans, 1, "{rows}");
+        }
+    }
+
+    /// **Solo la inserción en la frontera se alinea a la izquierda**
+    /// (revisión de cierre de la 1.0, hallazgo M1 del área A1). Un `(CA)×8`
+    /// con el ancla `C` en la 6: una copia lleva `6 CCA>C` (borra la `CA`
+    /// de 7-8) y `6 C>CA` (inserta una `A` tras el ancla); los dos caben, y
+    /// su alelo `CCA>CA` borra una `C` de la tirada `C6 C7`. Recortado por
+    /// el prefijo, como se aplica, borra la 7, dentro del tracto; alineado a
+    /// la izquierda borraría el ancla. El tracto queda con su alelo
+    /// absorbido, como con frecuencias. Muere si todo cambio se mide
+    /// alineado a la izquierda: el alelo queda fuera mientras los cambios
+    /// caben, y el tracto se retira (y un registro de la forma 2 `6 CCA>CA`
+    /// solo, juzgado fuera, se aplicaría dentro del tracto deslizado: el
+    /// programa aborta con un defecto interno).
+    #[test]
+    fn a_deletion_in_a_run_reaching_the_tract_is_judged_as_applied() {
+        let mut bases = b"GATCTC".to_vec();
+        bases.extend_from_slice(&b"CA".repeat(8));
+        bases.extend_from_slice(b"TTGC");
+        let reference = reference_of(&bases);
+        let tracts = detect(&reference, &Criteria::default());
+        assert_eq!(tracts.len(), 1);
+        assert_eq!((tracts[0].start, tracts[0].end), (6, 22));
+        let (matrix, changes) =
+            fixed_matrix_and_changes(&bases, "A\t1\tchr1\t6\tCCA\tC\nA\t1\tchr1\t6\tC\tCA\n");
+        assert_eq!(matrix.loci.len(), 1);
+        let allele = &matrix.sites[matrix.loci[0].first];
+        assert_eq!(
+            (allele.reference.as_slice(), allele.alternate.as_slice()),
+            (&b"CCA"[..], &b"CA"[..])
+        );
+        assert_eq!(left_aligned_edit(allele).0, 5, "the anchor, aligned left");
+        assert_eq!(allele.edit().0, 6, "inside, as applied");
+        let out = classify(
+            tracts,
+            matrix,
+            &changes,
+            &reference,
+            RootSeed::from_bytes([41; 32]),
+            Slippage {
+                mean_steps: 3.0,
+                expansion_bias: 0.5,
+            },
+            200,
+            4,
+            1,
+        )
+        .unwrap();
+        assert_eq!(out.report.retired, 0);
+        assert_eq!(out.report.absorbed_sites, 1);
+        assert!(out.matrix.loci.is_empty());
+        let mut shorter = b"CA".repeat(8);
+        shorter.remove(0);
+        assert_eq!(out.repeats[0].alleles, [b"CA".repeat(8), shorter]);
+    }
+
+    /// **El alelo ambiguo no decide; deciden los cambios** (revisión de
+    /// cierre de la 1.0, hallazgo M1 del área A1). Un `T×9` en 6-14 con el
+    /// ancla `A` en la 5: una copia lleva `5 ATT>A` (borra 6-7) y
+    /// `5 A>AATT` (inserta `ATT` tras el ancla); los dos caben. Su alelo,
+    /// `ATT>AATT`, es una `A` insertada: recortada por el prefijo, en la 6
+    /// (dentro); alineada a la izquierda, delante del ancla (fuera). Como
+    /// con frecuencias, el tracto queda y absorbe el alelo. Muere si la
+    /// inserción ambigua cuenta como fuera (el tracto se retira); si cuenta
+    /// como dentro, muere
+    /// `an_insertion_next_to_the_anchor_in_a_fixed_locus_does_not_touch_the_tract`.
+    #[test]
+    fn an_ambiguous_allele_defers_to_its_written_changes() {
+        let mut bases = b"GCGCA".to_vec();
+        bases.extend_from_slice(&[b'T'; 9]);
+        bases.extend_from_slice(b"GCGCA");
+        let reference = reference_of(&bases);
+        let tracts = detect(&reference, &Criteria::default());
+        assert_eq!(tracts.len(), 1);
+        assert_eq!((tracts[0].start, tracts[0].end), (5, 14));
+        let (matrix, changes) =
+            fixed_matrix_and_changes(&bases, "A\t1\tchr1\t5\tATT\tA\nA\t1\tchr1\t5\tA\tAATT\n");
+        let allele = &matrix.sites[matrix.loci[0].first];
+        assert_eq!(
+            (allele.reference.as_slice(), allele.alternate.as_slice()),
+            (&b"ATT"[..], &b"AATT"[..])
+        );
+        assert_eq!(allele.edit().0, 5);
+        assert!(left_aligned_edit(allele).0 < 5);
+        let out = classify(
+            tracts,
+            matrix,
+            &changes,
+            &reference,
+            RootSeed::from_bytes([41; 32]),
+            NO_SLIPPAGE,
+            200,
+            4,
+            1,
+        )
+        .unwrap();
+        assert_eq!(out.report.retired, 0);
+        assert_eq!(out.report.absorbed_sites, 1);
+        let mut longer = vec![b'A'];
+        longer.extend_from_slice(&[b'T'; 9]);
+        assert_eq!(out.repeats[0].alleles, [vec![b'T'; 9], longer]);
+    }
+
     /// **D3 del responsable (hallazgo M2 de la revisión)**: un tracto con
     /// alelos fijados que pasan de 256 se retira, como lo que no cabe, en vez
     /// de abortar, y cada copia conserva su alelo en la matriz. Cinco SNP en
@@ -1114,6 +1358,10 @@ mod tests {
         assert_eq!(sites.len(), 300);
         let error = try_classify(&bases, sites, NO_SLIPPAGE, 10).err().unwrap();
         assert!(error.contains("301 alelos"), "{error}");
+        assert!(
+            error.contains("300 de los 300 sitios") && error.contains("y 0 del deslizamiento"),
+            "{error}"
+        );
     }
 
     /// Caso límite 26: un SNV dentro del tracto se absorbe como un alelo más

@@ -1375,7 +1375,8 @@ fn shifted_masses(sd: f64, shift: f64) -> (i32, Vec<f64>) {
 /// valor posible no gasta azar. Una tabla guía de 256 casillas da, para los
 /// 8 bits altos del uniforme, el primer valor posible, y desde él se avanza:
 /// el mismo resultado que la búsqueda binaria, en uno o dos pasos (se
-/// sortea una vez por base).
+/// sortea una vez por compañera, para el desplazamiento de la lectura; el
+/// de cada base sale de filas precalculadas).
 #[derive(Clone, Debug, PartialEq)]
 struct OffsetTable {
     /// El desplazamiento del primer valor.

@@ -1,6 +1,6 @@
 # genome-population-simulator (`gps`)
 
-> **Estado: en desarrollo.** Software experimental, ofrecido «tal cual», sin
+> **Estado: versión 1.0.** Software experimental, ofrecido «tal cual», sin
 > garantía de ningún tipo (véase [LICENSE](LICENSE)). Su interfaz, su
 > configuración y sus salidas pueden cambiar sin aviso entre versiones. Antes
 > de usarlo en un análisis que vaya a publicarse, valida por tu cuenta que

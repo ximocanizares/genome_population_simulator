@@ -1848,6 +1848,145 @@ fn a_deletion_ending_at_the_anchor_and_an_insertion_on_it_retire_the_tract_in_ev
     }
 }
 
+/// **Una inserción pegada al ancla no retira el tracto en ninguna forma**
+/// (revisión de cierre de la 1.0, hallazgo M1 del área A1; F1-SSR-05,
+/// F1-SNV-09). Dos casos sin ningún cambio que toque el tracto:
+///
+/// - un `(CT)×9` en 31-48 (ancla `C` en la 30), con `26 TCACC>T` en una
+///   copia (acaba en el ancla) y `28 A>ACCC` en otra (delante de la tirada
+///   `C29 C30 C31`);
+/// - un `(AC)×13` en 28-53 (ancla `A` en la 27), con `26 CA>C` y
+///   `26 C>CAAA` en la misma copia.
+///
+/// Con frecuencias (forma 1), con genotipos faseados (forma 2) y con cambios
+/// por copia (forma 3), el tracto queda como `locus 0` y desliza igual: los
+/// recuentos de `counts.microsatellites` coinciden en las tres formas, con
+/// cuatro linajes (un tracto fijado por lo suministrado no tiene ninguno). Y la verdad de la forma 3 con `mean_steps = 0`, releída como
+/// genotipos (la ida y vuelta), deja el mismo destino. Hasta la 0.9.0 las
+/// formas 2 y 3 lo retiraban, porque el alelo de la copia, recortado
+/// empezando por el prefijo, dejaba la inserción pegada al tracto. Y una
+/// deleción sin normalizar de la forma 2 en la tirada que sigue en el
+/// tracto se sigue absorbiendo (solo la inserción en la frontera se alinea
+/// a la izquierda). Cada salida pasa la puerta externa.
+#[test]
+fn an_insertion_next_to_the_anchor_leaves_the_tract_sliding_in_every_form() {
+    check_versions();
+    let dir = workdir("gate_insertion_next_to_the_anchor");
+    let header = "##fileformat=VCFv4.5\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\t\
+                  FORMAT\tP1_1\tP1_2\n";
+    let cases = [
+        (
+            "run_of_c",
+            "TCCTGTTATGAGGTTTTATTAATTTTCACCCTCTCTCTCTCTCTCTCTATTTACTCCTAGATTTCAATCATCCAAGAT",
+            "s1\t30\t31\t48\tCT\t9\t",
+            [
+                "contig\tposition\tref\talt\tpopulation_id\talt_af\n\
+                 s1\t26\tTCACC\tT\tP1\t0.5\n\
+                 s1\t28\tA\tACCC\tP1\t0.5\n"
+                    .to_owned(),
+                format!(
+                    "{header}s1\t26\t.\tTCACC\tT\t.\t.\t.\tGT\t1|0\t0|0\n\
+                     s1\t28\t.\tA\tACCC\t.\t.\t.\tGT\t0|0\t1|0\n"
+                ),
+                "individual\tcopy\tcontig\tposition\tref\talt\n\
+                 P1_1\t1\ts1\t26\tTCACC\tT\n\
+                 P1_2\t1\ts1\t28\tA\tACCC\n"
+                    .to_owned(),
+            ],
+        ),
+        (
+            "run_of_a",
+            "AGGCCTCCGCGATTAGTATTGAACACAACACACACACACACACACACACACACCACAACAACAAGTGTTAGAAACCAAGCGG",
+            "s1\t27\t28\t53\tAC\t13\t",
+            [
+                "contig\tposition\tref\talt\tpopulation_id\talt_af\n\
+                 s1\t26\tCA\tC\tP1\t0.5\n\
+                 s1\t26\tC\tCAAA\tP1\t0.5\n"
+                    .to_owned(),
+                format!(
+                    "{header}s1\t26\t.\tCA\tC\t.\t.\t.\tGT\t0|0\t0|1\n\
+                     s1\t26\t.\tC\tCAAA\t.\t.\t.\tGT\t0|0\t0|1\n"
+                ),
+                "individual\tcopy\tcontig\tposition\tref\talt\n\
+                 P1_2\t2\ts1\t26\tCA\tC\n\
+                 P1_2\t2\ts1\t26\tC\tCAAA\n"
+                    .to_owned(),
+            ],
+        ),
+    ];
+    let run = |case: &Path, form: &str, input: &str, mean_steps: &str| {
+        fs::create_dir_all(case).unwrap();
+        fs::copy(dir.join("ref.fa"), case.join("ref.fa")).unwrap();
+        fs::write(case.join("input"), input).unwrap();
+        fs::write(
+            case.join("config.toml"),
+            format!(
+                "seed = \"{SEED}\"\nploidy = 2\n[reference]\nfasta = \"ref.fa\"\n\
+                 [snvs]\n{form} = \"input\"\n[[populations]]\nid = \"P1\"\nsize = 2\n\
+                 [microsatellites]\nmean_steps = {mean_steps}\nwrite_tracts = true\n\
+                 [output]\nhaplotypes = true\n"
+            ),
+        )
+        .unwrap();
+        let out = case.join("out");
+        run_ok(&case.join("config.toml"), &out, 2);
+        gate(&out, 2);
+        let list = fs::read_to_string(out.join("microsatellites.tsv")).unwrap();
+        let scenario: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+        (list, scenario["counts"]["microsatellites"].clone(), out)
+    };
+    let run_of_c = cases[0].1;
+    for (name, bases, tract, inputs) in cases {
+        fs::write(dir.join("ref.fa"), format!(">s1\n{bases}\n")).unwrap();
+        let mut counts = Vec::new();
+        for (form, input) in ["tsv", "genotypes", "changes"].into_iter().zip(&inputs) {
+            let (list, form_counts, _) = run(&dir.join(name).join(form), form, input, "1.0");
+            let row = list
+                .lines()
+                .find(|line| line.starts_with(tract))
+                .unwrap_or_else(|| panic!("{name} {form}: no row for the tract: {list}"));
+            assert_eq!(row, format!("{tract}locus\t0"), "{name} {form}");
+            assert_eq!(form_counts["retired"], 0, "{name} {form}");
+            assert_eq!(
+                form_counts["slippage_lineages_per_locus"], 4,
+                "{name} {form}: the tract slides"
+            );
+            counts.push(form_counts);
+        }
+        assert_eq!(counts[0], counts[1], "{name}: frequencies and genotypes");
+        assert_eq!(counts[0], counts[2], "{name}: frequencies and changes");
+        // La ida y vuelta, sin deslizamiento: la verdad de la forma 3
+        // releída como genotipos.
+        let (list, _, out) = run(&dir.join(name).join("still"), "changes", &inputs[2], "0.0");
+        assert!(list.contains(&format!("{tract}locus\t0")), "{name}: {list}");
+        let truth = out.join("truth.vcf.gz");
+        let (list, _, _) = run(
+            &dir.join(name).join("round_trip"),
+            "genotypes",
+            &read_gz(&truth),
+            "0.0",
+        );
+        assert!(
+            list.contains(&format!("{tract}locus\t0")),
+            "{name} round trip: {list}"
+        );
+    }
+    // Una deleción de la forma 2 sin normalizar en la tirada que sigue en el
+    // tracto (`30 CCT>CT`, borra una `C`) se juzga como se aplica, dentro
+    // del tracto: se absorbe. Juzgada alineada a la izquierda (en el ancla)
+    // quedaría fuera, se aplicaría dentro del tracto deslizado y el
+    // programa abortaría con un defecto interno.
+    fs::write(dir.join("ref.fa"), format!(">s1\n{run_of_c}\n")).unwrap();
+    let (list, _, _) = run(
+        &dir.join("unnormalized_deletion"),
+        "genotypes",
+        &format!("{header}s1\t30\t.\tCCT\tCT\t.\t.\t.\tGT\t1|0\t0|0\n"),
+        "2.0",
+    );
+    assert!(list.contains("s1\t30\t31\t48\tCT\t9\tlocus\t1"), "{list}");
+}
+
 /// La verdad releída como genotipos faseados (la ida y vuelta de la entrega
 /// 4) también pasa la puerta: el segundo escenario lee la referencia y la
 /// verdad del primero, con microsatélites y media de pasos 0.

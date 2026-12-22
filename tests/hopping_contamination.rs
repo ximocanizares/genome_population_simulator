@@ -697,6 +697,44 @@ fn hopping_and_contamination_together_add_up() {
     assert!(fractions.iter().any(|f| (f - mean).abs() > 0.01));
     assert!(close(&counts["contamination"]["fraction_drawn_mean"], mean));
     assert!(hop_sent > 50 && contaminant_received > 50);
+
+    // **Una pareja sustituida no salta** (F1-LEC-09; menor m3 de la
+    // revisión de cierre de la 1.0: las cuentas de arriba cierran igual si
+    // salta, porque cuenta como un salto más). Las sustituidas son las que
+    // faltan de su fichero con contaminación sola (el reparto de la
+    // contaminación no depende del salto); con los dos, cada una está en los
+    // mismos ficheros que con contaminación sola: solo en el de su copia
+    // contaminante, si la tiene, y en ningún fichero de un salto. Muere si
+    // la sustituida salta (`src/exchange.rs`, `let hop = if replaced …`).
+    let alone = all_pairs(&run_named(&dir, "contamination", &with(CONTAMINATION), 2));
+    let sets = |files: &BTreeMap<&'static str, Vec<Pair>>| -> Vec<(&'static str, BTreeSet<Pair>)> {
+        files
+            .iter()
+            .map(|(id, file)| (*id, file.iter().cloned().collect()))
+            .collect()
+    };
+    let (alone_sets, both_sets) = (sets(&alone), sets(&both));
+    let holders = |files: &[(&'static str, BTreeSet<Pair>)], pair: &Pair| -> Vec<&'static str> {
+        files
+            .iter()
+            .filter(|(_, file)| file.contains(pair))
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let mut replaced = 0;
+    for (id, _) in INDIVIDUALS {
+        let own: BTreeSet<&Pair> = alone[id].iter().filter(|p| p.individual() == *id).collect();
+        for pair in plain[id].iter().filter(|pair| !own.contains(pair)) {
+            replaced += 1;
+            assert_eq!(
+                holders(&both_sets, pair),
+                holders(&alone_sets, pair),
+                "{id}: la sustituida {} salta",
+                pair.name()
+            );
+        }
+    }
+    assert!(replaced > 50, "{replaced}");
 }
 
 /// **Cada pareja está donde su donante decidió**: la suerte de la pareja

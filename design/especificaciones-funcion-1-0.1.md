@@ -37,6 +37,14 @@
   **Ampliada el 21 de diciembre de 2026** (entrega 16 del planteamiento
   del cierre, decisión PC-5) con la F por individuo sacada de una beta
   (F1-IND-06 y F1-IND-07), **aprobada por el responsable ese día**.
+  **Corregida el 22 de diciembre de 2026** (entrega 17 del planteamiento
+  del cierre) tras la revisión de cierre de la versión 1.0, con las
+  decisiones del responsable de ese día: F1-SSR-05 (la inserción en la
+  frontera de un tracto no decide), F1-EST-05 (límite
+  aceptado del tartamudeo junto a un estructural), F1-EST-08 (redacción) y
+  F1-LOT-03 (los escenarios obsoletos se apartan antes de borrarlos).
+  **Cerrada para la versión 1.0** (`gps` 1.0.0): lo que cambie a partir de
+  aquí es de una versión posterior.
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -532,7 +540,22 @@
   alelo con todos sus cambios aplicados (F1-SNV-09), y el tracto se juzga
   frente a esos alelos **y frente a cada cambio tal como se escribió**,
   como los sitios de la forma 1: si alguno toca el tracto y otro del locus
-  no cabe o queda fuera, el tracto se retira. El caso que lo pidió: una
+  no cabe o queda fuera, el tracto se retira. **Una inserción en la
+  frontera, ambigua, no decide**: la que, recortada empezando por el
+  principio, cae justo delante de la primera base del tracto y, alineada a
+  la izquierda, delante del ancla (una tirada de bases iguales que sigue en
+  el tracto). Pasa con el alelo de una copia o con un registro de la forma
+  2 sin normalizar. Deciden los demás sitios y cambios escritos del locus:
+  si ninguno toca el tracto, no se toca; si caben, se absorbe, como con
+  frecuencias (*corregido tras la revisión de cierre de la 1.0*, hallazgo
+  M1 del área A1: hasta la 0.9.0, con `26 TCACC>T` en una copia y
+  `28 A>ACCC` en otra delante de un `(CT)×9` en 31-48, las formas 2 y 3
+  retiraban el tracto y la forma 1 lo dejaba deslizar; caso límite 155).
+  Solo esa inserción: cualquier otro cambio o alelo se mide como se aplica,
+  porque lo que no toca el tracto se aplica aparte y no puede pisarlo (una
+  deleción de una base de la tirada, alineada a la izquierda, caería en el
+  ancla, y aplicada pisaría el tracto); una inserción en la frontera va
+  delante del alelo del tracto y no lo pisa. El caso que lo pidió: una
   copia con una deleción que acaba en el ancla del tracto (`201 GTCTGTC>G`,
   que borra la base 207, el ancla) y una inserción en ese ancla
   (`207 C>CAG`), delante de un `(AG)×12` en 208-231. El alelo de la copia
@@ -620,6 +643,23 @@
     germinal no cambia: dentro de una inversión el microsatélite sigue con el
     alelo de referencia y sin deslizamiento, y la duplicación copia el alelo
     de la copia. Un tracto cortado por un estructural no tartamudea.
+    **Límite aceptado** (*decidido por el responsable el 22/12/2026*, tras
+    la revisión de cierre de la 1.0, menor 1 del área A2): tampoco
+    tartamudea en esa copia un tracto cuyo envoltorio (ancla y tracto) toca
+    la huella o el origen de un estructural de la copia, esté cortado o no.
+    El estructural anula el alelo de la copia (F1-EST-06) y, sin alelo, el
+    tracto no se coloca para las lecturas aunque siga entero en el
+    haplotipo: por ejemplo, cuando el origen de una duplicación dispersa
+    acaba en mitad del tracto (el tracto original no cambia) o cuando el
+    cuerpo de una en tándem acaba en su última base (el tracto original
+    queda entero detrás de lo insertado); también con una inserción
+    estructural anclada justo delante de su primera base o una deleción
+    anclada en su última base. La verdad, los haplotipos, el chain y la
+    tabla de tartamudeo siguen coherentes entre sí; solo faltan los
+    tartamudeos de las lecturas de esa copia en ese tracto. *Alternativa
+    descartada por ahora:* separar «alelo anulado» de «tracto no colocado»
+    (dejar el alelo de la referencia cuando lo anulado es el cuerpo de una
+    en tándem o el origen de una dispersa), anotada en `TO_DO.md`.
 - **F1-EST-06 (E6). Detalles.** *Propuesto por el implementador de E6
   y aceptado por el responsable el 10/11/2026:*
   - **Normalizado de origen.** La deleción y la duplicación exigen ancla y
@@ -779,7 +819,10 @@
   - **Origen y destino.** El origen cuenta como una huella más: no comparte
     bases con la huella ni con el origen de otro estructural de su copia. El
     destino no puede caer dentro de su propio origen (sí justo delante o
-    detrás). Para lo que anula en su copia, el origen es como el cuerpo de
+    detrás: el destino es el ancla, tras la que va lo insertado, así que
+    vale el ancla en la base anterior al origen o en la primera base
+    después de él; en la última base del origen se rechaza, con «el
+    destino cae dentro del origen»). Para lo que anula en su copia, el origen es como el cuerpo de
     una duplicación (sin ancla) y el destino, como una inserción. Una
     inserción pequeña de la copia anclada justo antes del cuerpo o del origen
     (o en su última base) no se copia: queda solo en su sitio (hallado al
@@ -2462,7 +2505,14 @@
     ejemplo) no se puede leer sin consumirla: su escenario no se salta
     nunca.
   - **Reanudación:** todo lo que no se salta (fallido, a medias, cambiado o
-    sin directorio) se borra, si `batch.tsv` lo anota, y se rehace.
+    sin directorio) se borra, si `batch.tsv` lo anota, y se rehace. Para
+    borrarlo, cada directorio se aparta primero a `lote/.work` con un solo
+    renombrado y se borra allí: un corte (o un borrado que falla a medias)
+    nunca deja con el nombre de un escenario un directorio a medio borrar
+    que `batch.tsv` sigue dando por `complete` (*corregido tras la revisión
+    de cierre de la 1.0*, hallazgo M1 del área C: hasta la 0.9.0 se
+    borraba en su sitio y, al deshacer el cambio y relanzar, el escenario a
+    medias se saltaba para siempre).
   - **D2. Escenarios que ya no están en la tabla** (*decidido por el
     responsable el 10/11/2026*): sus filas se conservan en `batch.tsv`, sin
     tocarlas, al final, y su directorio no se toca; si vuelven a la tabla

@@ -118,10 +118,31 @@ nada falso. Cada una lleva su motivo; si el motivo deja de valer, se reabre.
   verdad descomprimida. Un cambio involuntario en cómo se comprime
   `truth.vcf.gz` lo cazan la puerta externa (`bcftools` y `tabix` leen el
   fichero) y la reproducibilidad byte a byte.
-- **Sin tope de memoria para los estructurales** (revisión de la 0.5.0): la
-  guía avisa del consumo con medias y longitudes muy grandes, pero no hay un
-  error claro antes de agotar la memoria. Ponerlo exige elegir un límite,
-  que sería una decisión de diseño nueva.
+- **Sin tope de memoria ni de tiempo para los estructurales** (revisión de
+  la 0.5.0; el tiempo, revisión de cierre de la 1.0, menor 2 del área A2):
+  la guía avisa del consumo con medias y longitudes muy grandes, pero no hay
+  un error claro antes de agotar la memoria. Ponerlo exige elegir un límite,
+  que sería una decisión de diseño nueva. El sorteo es además cuadrático en
+  el número de estructurales de una copia (`structural::draw` compara cada
+  candidato con todos los ya colocados): en 1 Mb, `mean = 100000` tarda
+  81 s por individuo y `mean = 1000000`, del orden de 15 minutos, sin aviso;
+  con medias realistas no se nota. Buscar el solape en las huellas
+  ordenadas lo quitaría sin cambiar la salida; la guía lo dice entre las
+  limitaciones.
+- **Un microsatélite pegado a un estructural de su copia no tartamudea en
+  esa copia aunque siga entero** (revisión de cierre de la 1.0, menor 1 del
+  área A2; decidido por el responsable el 22/12/2026: solo texto, en
+  F1-EST-05 y en la guía, sección 7). Cuando el envoltorio del tracto (ancla
+  y tracto) toca la huella o el origen de un estructural de la copia, el
+  estructural anula su alelo y, sin alelo, el tracto no se coloca para las
+  lecturas, también cuando sigue entero en el haplotipo (el borde del
+  origen de una dispersa, la última base del cuerpo de una en tándem, una
+  inserción estructural anclada delante del tracto). **Motivo:** no falsea
+  ninguna verdad (verdad, haplotipos, chain y tabla de tartamudeo son
+  coherentes) y solo quita los tartamudeos de esa copia en ese tracto, un
+  caso raro. El arreglo de fondo, separar «alelo anulado» de «tracto no
+  colocado» en `Plan::cancel_individual`, toca la anulación de los
+  estructurales y se deja para cuando haga falta.
 
 ### Registros que se anulan: lo que la regla no cubre
 

@@ -215,6 +215,47 @@ fn hand_written_structural_cases_reach_haplotypes_and_truth() {
     assert_eq!(structural["small_alleles_cancelled"], 4, "{structural}");
 }
 
+/// **F1-EST-06, `*` en una duplicación** (revisión de cierre de la 1.0,
+/// menor 3 del área A2): una duplicación en tándem de I1 en la 1000 (80 pb,
+/// tres copias) y una deleción de I2 en la 950 que borra la 1000: en el
+/// registro de la duplicación, la copia de I2 lleva `*`, y `SVLEN` y `CN`
+/// llevan `.` para él. Hasta aquí, el `.` de `CN` solo lo sostenía una
+/// huella congelada. Muere si se quita el `.` de `CN` o el de `SVLEN`.
+#[test]
+fn a_duplication_record_with_a_star_has_no_length_or_copies_for_it() {
+    let dir = workdir("structural_duplication_star");
+    fs::write(
+        dir.join("ref.fa"),
+        format!(
+            ">chr1\n{}\n",
+            String::from_utf8_lossy(&common::lcg_bases(3000, 5))
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sv.tsv"),
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\n\
+         I1\t1\tchr1\t1000\tDUP\t80\t3\n\
+         I2\t1\tchr1\t950\tDEL\t100\t.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n[[populations]]\n\
+             id = \"P\"\nindividual_ids = [\"I1\", \"I2\"]\n[structural]\nlist = \"sv.tsv\"\n"
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 1);
+    let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+    let [_, alt, info, i1, i2] = record(&records, 1000, true);
+    assert!(alt.ends_with(",*"), "{alt}");
+    assert_eq!(info, "SVTYPE=DUP;SVLEN=80,.;CN=3,.");
+    assert_eq!((i1.as_str(), i2.as_str()), ("1|0", "2|0"));
+}
+
 /// **F1-EST-04**: las lecturas salen de la copia con el estructural
 /// aplicado, de modo que el punto de ruptura aparece en ellas. Sin errores,
 /// alguna lectura de la copia 1 de I1 contiene la unión de la deleción

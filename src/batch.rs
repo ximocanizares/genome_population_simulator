@@ -724,12 +724,23 @@ pub fn batch(options: &BatchOptions) -> Result<(), String> {
                     dir.display()
                 ));
             }
-            stale.push(dir);
+            stale.push((dir, id));
         }
     }
-    for dir in stale {
-        fs::remove_dir_all(&dir)
-            .map_err(|e| format!("no se puede borrar {}: {e}", dir.display()))?;
+    // Los obsoletos salen de su sitio de un solo renombrado a `.work`, que
+    // se vacía después: ni un corte ni un borrado que falla a medias dejan
+    // con el nombre de un escenario un directorio a medio borrar que
+    // `batch.tsv` sigue dando por terminado (hasta la 0.9.0 se borraban en
+    // su sitio; revisión de cierre de la 1.0, hallazgo M1 del área C).
+    let work = output.join(WORK);
+    if !stale.is_empty() {
+        fs::create_dir_all(&work)
+            .map_err(|e| format!("no se puede crear {}: {e}", work.display()))?;
+    }
+    for (dir, id) in stale {
+        let target = work.join(format!("{id}.{}.stale", unique_tag()));
+        fs::rename(&dir, &target)
+            .map_err(|e| format!("no se puede apartar {}: {e}", dir.display()))?;
     }
     // Los escenarios anotados que ya no están en la tabla se conservan, sin
     // tocarlos, al final.
@@ -742,9 +753,9 @@ pub fn batch(options: &BatchOptions) -> Result<(), String> {
             .map(Some),
     );
     write_records(&summary, &records)?;
-    // Lo que haya en `.work` es de intentos anteriores; si un huérfano sigue
-    // escribiendo allí, no se puede borrar del todo, y no importa.
-    let work = output.join(WORK);
+    // Lo que haya en `.work` es de intentos anteriores o de los obsoletos;
+    // si un huérfano sigue escribiendo allí, no se puede borrar del todo, y
+    // no importa.
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).map_err(|e| format!("no se puede crear {}: {e}", work.display()))?;
 
