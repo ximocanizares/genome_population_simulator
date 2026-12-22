@@ -190,6 +190,96 @@ pub fn log_uniform(rng: &mut impl WordSource, min: f64, max: f64) -> f64 {
     value
 }
 
+/// **Beta(`a0`, `b0`)**, con `a0` y `b0` positivos y `a0 + b0` finito, por
+/// el algoritmo de Cheng (1978, *Communications of the ACM* 21, 317–322):
+/// la variante BB si los dos pasan de 1 y la BC si no (F1-IND-07). Cada
+/// intento gasta dos uniformes de `rng`; cuántos intentos hacen falta
+/// depende de los rechazos. Las constantes son las que publica el artículo
+/// (las mismas que usa `rbeta` de R).
+///
+/// `W = a × e^V` se acota en el mayor `f64` finito cuando desborda, como en
+/// `rbeta` de R: con `a0` o `b0` diminutos (desviación cerca de su máximo),
+/// `V` puede pasar de 709 y sin la cota saldría `∞ / ∞ = NaN`. Con ella, el
+/// resultado está siempre en `[0, 1]` y nunca es `NaN`; puede ser 0 o 1
+/// exactos.
+///
+/// **Límite de precisión** (revisión de la entrega 16): con `a0` y `b0` por
+/// encima de unos 10¹⁵ (desviación por debajo de unas 10⁻⁸), `a + r − w`
+/// de la variante BB resta números de ese orden y el resultado es ruido de
+/// redondeo: la aceptación queda casi al azar y la desviación realizada
+/// puede pasar de la pedida hasta un 28 %. Termina y sigue en `[0, 1]`.
+pub fn beta(rng: &mut impl WordSource, a0: f64, b0: f64) -> f64 {
+    // ln 4 y 1 + ln 5, tal como los imprime Cheng.
+    const LN_4: f64 = 1.386_294_4;
+    const ONE_PLUS_LN_5: f64 = 2.609_438;
+    let w_of = |a: f64, v: f64| {
+        let w = a * libm::exp(v);
+        if w.is_finite() { w } else { f64::MAX }
+    };
+    if a0.min(b0) > 1.0 {
+        // Algoritmo BB: `a` es el menor de los dos parámetros.
+        let (a, b) = (a0.min(b0), a0.max(b0));
+        let alpha = a + b;
+        // `√((α − 2) / (2ab − α))`, con numerador y denominador divididos
+        // por `α`: así `2ab` no desborda con parámetros enormes (con `ν` de
+        // 10³⁰⁰, una `sd` de 10⁻¹⁵⁰), donde saldría `β = 0` y `NaN` sin fin.
+        let beta = libm::sqrt((1.0 - 2.0 / alpha) / (2.0 * a * (b / alpha) - 1.0));
+        let gamma = a + 1.0 / beta;
+        let w = loop {
+            let u1 = open_unit(rng);
+            let u2 = open_unit(rng);
+            let v = beta * libm::log(u1 / (1.0 - u1));
+            let w = w_of(a, v);
+            let z = u1 * u1 * u2;
+            let r = gamma * v - LN_4;
+            let s = a + r - w;
+            if s + ONE_PLUS_LN_5 >= 5.0 * z {
+                break w;
+            }
+            let t = libm::log(z);
+            if s > t || r + alpha * libm::log(alpha / (b + w)) >= t {
+                break w;
+            }
+        };
+        if a == a0 { w / (b + w) } else { b / (b + w) }
+    } else {
+        // Algoritmo BC: `a` es el mayor de los dos parámetros.
+        let (a, b) = (a0.max(b0), a0.min(b0));
+        let alpha = a + b;
+        let beta = 1.0 / b;
+        let delta = 1.0 + a - b;
+        let k1 = delta * (0.013_888_9 + 0.041_666_7 * b) / (a * beta - 0.777_778);
+        let k2 = 0.25 + (0.5 + 0.25 / delta) * b;
+        let w = loop {
+            let u1 = open_unit(rng);
+            let u2 = open_unit(rng);
+            let z = if u1 < 0.5 {
+                let y = u1 * u2;
+                let z = u1 * y;
+                if 0.25 * u2 + z - y >= k1 {
+                    continue;
+                }
+                z
+            } else {
+                let z = u1 * u1 * u2;
+                if z <= 0.25 {
+                    break w_of(a, beta * libm::log(u1 / (1.0 - u1)));
+                }
+                if z >= k2 {
+                    continue;
+                }
+                z
+            };
+            let v = beta * libm::log(u1 / (1.0 - u1));
+            let w = w_of(a, v);
+            if alpha * (libm::log(alpha / (b + w)) + v) - LN_4 >= libm::log(z) {
+                break w;
+            }
+        };
+        if a == a0 { w / (b + w) } else { b / (b + w) }
+    }
+}
+
 /// Ensayo de Bernoulli (`bernoulli-v1` del programa viejo): con probabilidad
 /// 0 o 1 no consume azar; si no, una palabra, comparada con `p × 2^53`.
 pub fn bernoulli(rng: &mut impl WordSource, probability: f64) -> bool {

@@ -51,7 +51,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 0.8.0`) y `gps --help` resume órdenes,
+`gps --version` da la versión (`gps 0.9.0`) y `gps --help` resume órdenes,
 salida y nombre de lectura. No hace falta nada más para ejecutarlo:
 `bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
 
@@ -163,7 +163,7 @@ directorio del TOML; las posiciones van en base 1.
 | `seed`, `ploidy` | Semilla (64 cifras hexadecimales) y copias por individuo |
 | `[reference]` | Referencia simulada (`composition`, `sequences`, que suman como mucho 10⁸ bases) o suministrada (`fasta`, sin comprimir). Por encima de 10 Mb, simulada o suministrada, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a la longitud (10 Mb con 100 individuos a 30× y 8 hilos: unos 4 min y 22 GB) |
 | `[snvs]` | SNV compartidos: generados (`snps`, `snp_mean` o `snp_density`; ídem `indels`; perfil; `[[snvs.regions]]`) y suministrados (`tsv`, `vcf`, `genotypes`, `changes`). `snp_density` e `indel_density` van **por base elegible**, no por base de la referencia: A, C, G o T, con peso positivo según las regiones y fuera de lo suministrado; para un *indel*, además, ni la última base de la secuencia ni un microsatélite ni la base anterior a uno |
-| `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding`, `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
+| `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding` (la F propia de cada individuo, que sustituye a `inbreeding`; ver abajo), `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
 | `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20). `write_tracts = true` escribe la lista de los tractos detectados y su destino (sección 5.6) |
 | `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto (`insert_mean` e `insert_sd` de un normal **redondeado a enteros y truncado** a `[insert_min, insert_max]`, en el que cada longitud pesa además por las posiciones donde cabe en el haplotipo: en secuencias de pocos cientos de bases sale más corto, unas `σ² / (S − μ)` bases en una de `S`, 2,7 con 500 pb y el inserto por omisión; una media fuera de los límites o cerca de un borde se recorta; si la media esperada se aleja más de un 1 % de `insert_mean`, `gps run` avisa, sección 6; si ninguna longitud con peso cabe en ninguna secuencia, no sale ninguna pareja y también avisa). La profundidad media es la pedida, pero con muchas secuencias cortas el interior de cada una queda por encima y sus extremos por debajo (sección 5.3); `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
 | `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `rates` es el **techo** de una curva por longitud del tracto, no la fracción de moléculas que tartamudean (ver abajo). `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
@@ -173,6 +173,31 @@ directorio del TOML; las posiciones van en base 1.
 | `[private]` | Variantes privadas por copia y portadores extra |
 | `[roh]` | Tramos de homocigosis: sorteados (`mean`, `min_length`, `max_length`), de una lista (`list`) o las dos cosas |
 | `[output]` | `haplotypes = true` escribe el FASTA de cada copia; `chain = true`, su correspondencia con la referencia (sección 5.2) |
+
+**F por individuo** (`individual_inbreeding`, solo en diploides). Cada
+individuo saca su F de su propio flujo de azar, así que añadir uno no
+cambia la de los demás, y `scenario.json` la anota en
+`individuals[i].inbreeding`. Dos formas:
+
+- `{ model = "uniform", min, max }`, uniforme entre `min` y `max`, con
+  `0 ≤ min ≤ max ≤ 1`; con `min = max`, esa F fija.
+- `{ model = "beta", mean, sd }` (**desde la versión 0.9.0**), una beta con
+  esa media y esa desviación típica, con `0 < mean < 1`, `sd ≥ 0` y
+  `sd² < mean × (1 − mean)`. Se pasa a los parámetros de la beta con
+  `ν = mean (1 − mean) / sd² − 1`, `α = mean ν` y `β = (1 − mean) ν`
+  (`mean = 0.1` y `sd = 0.05` dan `α = 3.5` y `β = 31.5`), y se sortea con
+  el algoritmo de Cheng (1978). Con `sd = 0`, la F es `mean`, sin sorteo
+  (lo mismo que la uniforme con `min = max = mean`). Con la desviación
+  cerca de su máximo (`sd = 0.4999` con `mean = 0.5`), la beta es casi una
+  moneda y muchas F salen 0 o 1 exactos, que son F válidas. Con una
+  desviación diminuta, por debajo de `10⁻⁸`, la desviación de las F
+  sorteadas puede pasar de la pedida hasta un 28 % por precisión numérica,
+  y por debajo de unos `10⁻¹⁵⁴` todas valen `mean`; a esa escala no tiene
+  efecto. Para una F fija de 0 o 1, la uniforme con `min = max`.
+
+Las claves de un modelo no valen en el otro, y una que falte o un valor
+fuera de sus límites es un error que nombra la población y la clave o la
+condición.
 
 Los individuos se llaman `<población>_<n>` con ceros a la izquierda según
 el tamaño (`P1_1` con 3 individuos, `P1_03` con 50, `P1_003` con 100), salvo
@@ -1156,6 +1181,7 @@ directorios padres que creó para ella (si siguen vacíos).
 | `el motivo «AC» no cabe en la secuencia … baje la densidad` | Baja `per_mb` |
 | `el locus compuesto que empieza en chr1:5 tiene 264 alelos alternativos (máximo 255); baje …` | Matriz generada demasiado densa: baja `snps`, `indels` o su media o densidad |
 | `… solo se admite en diploides` (`[roh]`, endogamia) | `ploidy = 2` o quita la sección |
+| `la población «P1»: individual_inbreeding con la beta necesita sd² < mean × (1 − mean)` (u otro límite o clave de `individual_inbreeding`) | Baja `sd`; para una F fija, `sd = 0` o la uniforme con `min = max` |
 | `hace falta 50 ≤ min_length ≤ max_length` | Por debajo de 50 pb, usa *indels* de `[snvs]` |
 | `ref «G» no coincide con la referencia en chrA:1000 («C»)` | Pon la base de la referencia |
 | `chrA:2001 CC>C no está normalizado; su forma normal es chrA:1998 GC>G` | Usa la forma que da el mensaje |

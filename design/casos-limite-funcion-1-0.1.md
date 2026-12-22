@@ -965,3 +965,43 @@ repitieron sobre el estado final de la entrega, antes de su revisión.
 | 147 | `microsatellite::tests::a_copy_changing_the_anchor_and_inserting_on_it_retires_the_tract` (deleción y SNP en el ancla con la inserción: retirado; la inserción sola: absorbida) y, de punta a punta, `tests/external_gate.rs::a_deletion_ending_at_the_anchor_and_an_insertion_on_it_retire_the_tract_in_every_form` (las tres formas, con la puerta externa) | Mueren las dos: `classify` mirando solo el alelo de cada copia (`src/microsatellite.rs` 39c22bd53e5a → b4a7fe84218a → 39c22bd53e5a). Muere la de punta a punta: `gps run` sin pasar los cambios a `classify` (`src/run.rs` d2fcd9f78bda → dea598f41bf1 → d2fcd9f78bda) |
 | 148 | `run::tests::the_zero_pairs_warning_fires_only_when_no_weighted_insert_fits` y, de punta a punta, `tests/cli.rs::the_zero_pairs_warning_goes_to_stderr_with_its_figures` (con el lote) | Mueren: el aviso con cobertura 0 (las dos; `src/run.rs` d2fcd9f78bda → a16538e5e525 → d2fcd9f78bda), el aviso mirando solo la primera secuencia (la unitaria; → 99327b9af492) y el aviso olvidado (la de punta a punta; → 713383de04d2) |
 | 149 | `vcf::tests::contiguous_records_whose_alleles_are_longer_than_the_span_are_not_fused` y `vcf::tests::contiguous_records_whose_left_allele_only_shares_the_first_base_are_not_fused` | Muere cada una con su variante: la igualdad de longitudes escrita `>=` (`src/vcf.rs` 6a0ab2740caf → 7040d09d649f → 6a0ab2740caf; sale `4 C>A,CGC`) y el prefijo mirando solo la primera base (→ cffdff3776a2; sale `3 ATCT>AGCT,ATCC,GT`) |
+
+## F por individuo con una beta (entrega 16)
+
+Casos de la entrega 16 del planteamiento del cierre
+(`design/planteamiento-cierre-version-1-0.1.md`), con la decisión PC-5 del
+responsable del 21 de diciembre de 2026 (F1-IND-07, «F por individuo con
+una beta»).
+
+| # | Caso | Entrega | Fuente |
+|---|---|---|---|
+| 150 | **La beta sorteada es la pedida.** 20 000 F del sorteo, en tres juegos de parámetros con función de distribución exacta: `α = 2, β = 6` (`mean = 0.25`, `sd² = 0.1875 / 9`; variante BB), `α = 1, β = 4` (`mean = 0.2`, `sd² = 0.16 / 6`; BC, `P(F ≤ x) = 1 − (1 − x)⁴`) y `α = β = 0.5` (`mean = 0.5`, `sd² = 0.125`; BC, `P(F ≤ x) = (2/π) arcsin √x`). La media muestral, dentro de 5 errores típicos (`sd / √n`) de `mean`; la fracción de F por debajo de 0.1, 0.25, 0.5 y 0.75, dentro de 5 errores típicos binomiales de la función de distribución exacta (para `α = 2, β = 6`, `P(F ≤ x) = P(Binomial(7, x) ≥ 2)`). Cotas escritas en la prueba, no a ojo | E16 | F1-IND-07 |
+| 151 | **Desviación nula.** `mean = 0.3, sd = 0`: todos los individuos con F = 0.3 exacta, sin gastar azar; haplotipos, verdad y lecturas idénticos a los de `uniform` con `min = max = 0.3` | E16 | F1-IND-07 |
+| 152 | **Límites.** `mean` 0, 1 o negativa; `sd` negativa o no finita; `sd² = mean × (1 − mean)` exacto (`mean = 0.5, sd = 0.5`); `min` con `beta`; `mean` con `uniform`; falta `sd`: cada uno, error de configuración que nombra la población y la condición o la clave | E16 | F1-IND-07 |
+| 153 | **Desviación cerca de su máximo.** `mean = 0.5, sd = 0.4999` (`α = β ≈ 0.0002`): todas las F en `[0, 1]`, ninguna `NaN`, y `gps run` termina | E16 | F1-IND-07 |
+| 154 | **Identidad y reproducibilidad.** Con la uniforme, la salida de la 0.8.0 byte a byte salvo la versión (huella ya fijada en las pruebas); con la beta, mismos bytes con 1 y 8 hilos; la F de `individuals[].inbreeding` es la que usa el sorteo de genotipos; añadir un individuo no cambia la F de los demás | E16 | F1-IND-07 |
+
+
+## Dónde está la prueba de cada caso de la entrega 16
+
+Cada mutación se hizo sobre una copia del árbol de trabajo (fuera de git,
+en el directorio temporal del implementador, con su propio directorio de
+compilación), con la huella SHA-256 (12 primeras cifras) antes, mutada y
+restaurada.
+
+| # | Prueba | Mutaciones |
+|---|---|---|
+| 150 | `inbreeding::tests::the_drawn_beta_is_the_requested_one` (20 000 F por el camino de `gps run`, tres juegos, media y función de distribución a menos de 5 errores típicos, cotas calculadas en la prueba), `inbreeding::tests::mean_and_sd_become_the_beta_parameters` (el paso a `α` y `β`, con el ejemplo de la especificación) y `inbreeding::tests::cheng_variant_and_orientation_follow_the_paper` (la variante y la orientación, con dos uniformes fijas y el valor calculado con las fórmulas del artículo) | Mueren las dos primeras: `ν` sin el `− 1` (`src/inbreeding.rs` 7cc0f758e0ef → 63441a41c89e → 7cc0f758e0ef) y `α` y `β` intercambiados (→ 6f1ff480da1e). Mueren la primera y la tercera: BB también con los dos parámetros por debajo de 1 (`src/rng.rs` 656bbc0eecf0 → 6fe106b08e94 → 656bbc0eecf0), siempre BC (→ ce7f69915606) y la salida de BB orientada al revés (→ 12cc7625e8e7). BB con un parámetro por encima de 1 (`(1, 4)` pasa a BB, → 19d5d4608412) solo lo caza la tercera: con 20 000 F, BB en la frontera no se distingue de BC |
+| 151 | `inbreeding::tests::a_zero_sd_gives_the_mean_without_drawing` (sin leer ninguna palabra) y, de punta a punta, `tests/private.rs::a_beta_with_zero_sd_is_the_fixed_uniform` (haplotipos, verdad y lecturas iguales a los de la uniforme con `min = max = 0.3`) | Mueren las dos: `sd = 0` sorteando una uniforme (`src/inbreeding.rs` 7cc0f758e0ef → 330d8bd9ba28 → 7cc0f758e0ef). `sd = 0` gastando una palabra y devolviendo `mean` (→ a0e1c8b94425) solo lo caza la unitaria: el flujo `inbreeding` solo sirve para la F, así que de punta a punta no se ve (dicho en la prueba) |
+| 152 | `config::tests::the_beta_individual_inbreeding_is_validated` (cada límite y cada clave, con la población nombrada) y, de punta a punta, `tests/private.rs::a_beta_out_of_its_limits_stops_the_run` | Muere la unitaria sin el límite de `mean` (`src/config.rs` 79464b0c1c4e → 4a704d9dd911 → 79464b0c1c4e), sin el de `sd` (→ 54568e131f52), con las claves del otro modelo admitidas (→ 674dcbb8fbb3), con la falta de una clave admitida (→ d96dfdf2fcd7) y con los parámetros de la beta cruzados en `scenario.json` (→ 35f17e54ee21, que mata también la de punta a punta del caso 151). Mueren las dos sin `sd² < mean × (1 − mean)` (→ bf4fc98595ca) |
+| 153 | `inbreeding::tests::a_sd_near_its_maximum_gives_valid_inbreeding` (4000 F con `sd = 0.4999` y el sorteo con parámetros de 10⁻³⁰⁰ a 10³⁰⁰) y, de punta a punta, `tests/private.rs::a_beta_with_sd_near_its_maximum_runs_and_gives_valid_inbreeding` | Mueren las dos con `W` sin acotar al desbordar (`src/rng.rs` 656bbc0eecf0 → e482581c7324 → 656bbc0eecf0). La fórmula de BB sin reescribir (`2ab` desborda con parámetros enormes) deja colgada la unitaria (`src/rng.rs` 656bbc0eecf0 → 1e2c771667a9 → 656bbc0eecf0; parada a los 240 s): la prueba no termina en vez de fallar, pero no pasa |
+| 154 | Identidad con la uniforme: `tests/chimeras.rs::without_chimeras_or_with_rate_zero_the_output_is_that_of_entrega_7` (huellas congeladas de un escenario con la F uniforme) y `tests/private.rs::without_the_new_options_the_output_is_that_of_entrega_6b`. La F anotada es la usada: `tests/private.rs::each_individual_follows_its_published_inbreeding` (uniforme y beta). Añadir un individuo: `tests/private.rs::adding_an_individual_changes_nothing_of_the_others` (uniforme y beta). 1 y 8 hilos: `tests/private.rs::the_new_options_give_identical_bytes_with_one_and_eight_threads` (la población B, con la beta) | Muere la de las huellas con la uniforme de otro flujo (`src/inbreeding.rs` 7cc0f758e0ef → ab10368b569c → 7cc0f758e0ef). Muere la de la F anotada si `scenario.json` anota la F de otro individuo (`src/run.rs` 99081655f7bf → 59007afd36cf → 99081655f7bf) y si, con la beta, anota `mean` (→ fafaed398e78). Muere la de añadir un individuo si el flujo depende del tamaño de la población (`src/inbreeding.rs` 7cc0f758e0ef → 29d35c666a23 → 7cc0f758e0ef) |
+
+**Mutaciones del sorteo que sobreviven** (revisión adversarial de la
+entrega 16, 21/12/2026), sobre `src/rng.rs` de una copia: quitar el
+rechazo rápido `≥ k1` de la variante BC y el atajo `s > t` de la BB son
+**equivalentes** (300 000 sorteos en siete juegos de parámetros dan la
+salida idéntica: son atajos de la prueba exacta); `delta = 1 + a` en la BC
+solo cambia la salida en (0.9, 0.9), dentro del ruido. Las otras siete del
+revisor mueren. `sd = -0.0` se anota como `0.0`: lo comprueba
+`config::tests::the_beta_individual_inbreeding_is_validated`.

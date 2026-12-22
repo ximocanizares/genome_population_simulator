@@ -126,9 +126,13 @@ id = "P2"
 # Nombres de los individuos (con las reglas de los identificadores; únicos en
 # todo el escenario). Si se escribe también size, debe coincidir.
 individual_ids = ["madre", "hija"]
-# F propia de cada individuo, uniforme entre min y max (con min = max, fija),
-# que sustituye a inbreeding. Solo el modelo "uniform"; 0 ≤ min ≤ max ≤ 1;
-# solo en diploides. Sin ella, cada individuo tiene la F de su población.
+# F propia de cada individuo, que sustituye a inbreeding; solo en
+# diploides. Sin ella, cada individuo tiene la F de su población. Modelo
+# "uniform": uniforme entre min y max, con 0 ≤ min ≤ max ≤ 1 (con
+# min = max, fija). Modelo "beta" (desde la 0.9.0): una beta con esa media y
+# esa desviación típica, con 0 < mean < 1, sd ≥ 0 y sd² < mean × (1 − mean);
+# con sd = 0, la F es mean (ejemplo en la población P3). Las claves de un
+# modelo no valen en el otro.
 individual_inbreeding = { model = "uniform", min = 0.0, max = 0.2 }
 # Modelo "human_1000g_approx": el espectro humano aproximado de 1000
 # Genomes; no lleva más claves.
@@ -137,6 +141,9 @@ frequencies = { model = "human_1000g_approx" }
 [[populations]]
 id = "P3"
 size = 2
+# F por individuo de una beta de media 0,1 y desviación típica 0,05
+# (α = 3,5 y β = 31,5).
+individual_inbreeding = { model = "beta", mean = 0.1, sd = 0.05 }
 # Modelo "spectrum": mezcla de componentes con peso (finito, no negativo; la
 # suma, mayor que 0). Cada componente es un valor fijo (fixed, en [0, 1]) o
 # un intervalo uniforme (min y max, 0 ≤ min < max ≤ 1), en escala lineal o

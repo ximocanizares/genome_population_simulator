@@ -33,16 +33,59 @@ use crate::config::Population;
 use crate::matrix::{Draw, Matrix, Site};
 use crate::microsatellite::Microsatellite;
 use crate::reference::Reference;
-use crate::rng::{RootSeed, linear_uniform, poisson, uniform_below};
+use crate::rng::{RootSeed, WordSource, beta, linear_uniform, poisson, uniform_below};
 
-/// La F de un individuo: la suya si su población la da (uniforme entre
-/// `min` y `max`, o `min` si son iguales) o, si no, la de su población.
+/// La F propia de los individuos de una población (`individual_inbreeding`,
+/// F1-IND-06 y F1-IND-07), que sustituye a la `inbreeding` de la población.
+/// La configuración la valida antes de construirla.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IndividualInbreeding {
+    /// Uniforme en `[min, max)`, con `0 ≤ min ≤ max ≤ 1`; con `min = max`,
+    /// esa F exacta, sin sorteo.
+    Uniform { min: f64, max: f64 },
+    /// Beta con esa media y esa desviación típica (desde la 0.9.0), con
+    /// `0 < mean < 1`, `sd ≥ 0` y `sd² < mean × (1 − mean)`; con `sd = 0`,
+    /// `mean` exacta, sin sorteo.
+    Beta { mean: f64, sd: f64 },
+}
+
+impl IndividualInbreeding {
+    /// Sortea una F de `rng`. Con `min = max`, o con una beta sin forma
+    /// ([`beta_shape`] da `None`), no gasta azar.
+    pub fn draw(self, rng: &mut impl WordSource) -> f64 {
+        match self {
+            Self::Uniform { min, max } if min == max => min,
+            Self::Uniform { min, max } => linear_uniform(rng, min, max),
+            Self::Beta { mean, sd } => match beta_shape(mean, sd) {
+                None => mean,
+                Some((a, b)) => beta(rng, a, b),
+            },
+        }
+    }
+}
+
+/// **Paso de la media y la desviación a los parámetros de la beta**
+/// (F1-IND-07): `ν = mean × (1 − mean) / sd² − 1`, `α = mean × ν` y
+/// `β = (1 − mean) × ν`. Devuelve `None` si `α + β` no es finito: con
+/// `sd = 0` (la F es `mean`, sin sorteo) y también si `sd` es tan pequeña
+/// (por debajo de 10⁻¹⁵⁴, más o menos) que `ν` no cabe en un `f64`, donde la
+/// beta ya no se distingue de `mean`. Con `sd² ≥ mean × (1 − mean)`, `α` y
+/// `β` saldrían nulos o negativos: la configuración lo rechaza.
+#[must_use]
+pub fn beta_shape(mean: f64, sd: f64) -> Option<(f64, f64)> {
+    let nu = mean * (1.0 - mean) / (sd * sd) - 1.0;
+    let (alpha, beta) = (mean * nu, (1.0 - mean) * nu);
+    (alpha + beta).is_finite().then_some((alpha, beta))
+}
+
+/// La F de un individuo: la suya si su población la da
+/// ([`IndividualInbreeding`]), del flujo del individuo (ámbito
+/// `inbreeding`), o, si no, la de su población.
 #[must_use]
 pub fn individual_inbreeding(seed: RootSeed, id: &str, population: &Population) -> f64 {
     match population.individual_inbreeding {
         None => population.inbreeding,
-        Some((min, max)) if min == max => min,
-        Some((min, max)) => linear_uniform(&mut seed.stream("inbreeding", &[id]), min, max),
+        Some(model) => model.draw(&mut seed.stream("inbreeding", &[id])),
     }
 }
 
@@ -282,6 +325,7 @@ impl Runs {
 mod tests {
     use super::*;
     use crate::reference::Sequence;
+    use crate::rng::tests::Scripted;
 
     fn reference(lengths: &[usize]) -> Reference {
         Reference {
@@ -399,15 +443,249 @@ mod tests {
         };
         let seed = RootSeed::from_bytes([6; 32]);
         assert_eq!(individual_inbreeding(seed, "a", &population), 0.25);
-        population.individual_inbreeding = Some((1.0, 1.0));
+        population.individual_inbreeding =
+            Some(IndividualInbreeding::Uniform { min: 1.0, max: 1.0 });
         assert_eq!(individual_inbreeding(seed, "a", &population), 1.0);
-        population.individual_inbreeding = Some((0.1, 0.4));
+        population.individual_inbreeding =
+            Some(IndividualInbreeding::Uniform { min: 0.1, max: 0.4 });
         let values: Vec<f64> = (0..50)
             .map(|i| individual_inbreeding(seed, &i.to_string(), &population))
             .collect();
         assert!(values.iter().all(|f| (0.1..0.4).contains(f)));
         let mean = values.iter().sum::<f64>() / 50.0;
         assert!((mean - 0.25).abs() < 0.05, "{mean}");
+    }
+
+    /// Una población con la F por individuo `model` y nada más.
+    fn population_with(model: IndividualInbreeding) -> Population {
+        Population {
+            id: "P".to_owned(),
+            individuals: Vec::new(),
+            inbreeding: 0.0,
+            individual_inbreeding: Some(model),
+            spectrum: None,
+            model: None,
+        }
+    }
+
+    /// **Paso a los parámetros de la beta** (F1-IND-07): el ejemplo de la
+    /// especificación (`mean = 0,1` y `sd = 0,05` dan `α = 3,5` y
+    /// `β = 31,5`) y los tres juegos del caso límite 150; sin forma con
+    /// `sd = 0` y con una `sd` cuyo cuadrado no cabe en un `f64`. Muere si
+    /// `ν` pierde el `− 1` (daría 3,6 y 32,4), si `α` y `β` se cambian, o si
+    /// `sd = 0` da una forma.
+    #[test]
+    fn mean_and_sd_become_the_beta_parameters() {
+        let close = |(a, b): (f64, f64), (x, y): (f64, f64)| {
+            assert!(
+                (a - x).abs() < 1e-9 && (b - y).abs() < 1e-9,
+                "{a} {b} vs {x} {y}"
+            );
+        };
+        close(beta_shape(0.1, 0.05).unwrap(), (3.5, 31.5));
+        close(
+            beta_shape(0.25, (0.1875_f64 / 9.0).sqrt()).unwrap(),
+            (2.0, 6.0),
+        );
+        close(
+            beta_shape(0.2, (0.16_f64 / 6.0).sqrt()).unwrap(),
+            (1.0, 4.0),
+        );
+        close(beta_shape(0.5, 0.125_f64.sqrt()).unwrap(), (0.5, 0.5));
+        assert_eq!(beta_shape(0.3, 0.0), None);
+        assert_eq!(beta_shape(0.3, 1e-160), None);
+    }
+
+    /// **Caso límite 151, sin gastar azar**: con `sd = 0` la F es `mean`
+    /// exacta y no se lee ninguna palabra (la fuente fija vacía entra en
+    /// pánico si se le pide una); lo mismo la uniforme con `min = max`. Una
+    /// beta de verdad sí gasta. Muere si `sd = 0` sortea (saldría `NaN` o
+    /// pediría palabras) o devuelve otra cosa que `mean`.
+    #[test]
+    fn a_zero_sd_gives_the_mean_without_drawing() {
+        let mut empty = Scripted::new(&[]);
+        assert_eq!(
+            IndividualInbreeding::Beta { mean: 0.3, sd: 0.0 }.draw(&mut empty),
+            0.3
+        );
+        assert_eq!(
+            IndividualInbreeding::Uniform { min: 0.3, max: 0.3 }.draw(&mut empty),
+            0.3
+        );
+        assert_eq!(empty.consumed, 0);
+        let seed = RootSeed::from_bytes([8; 32]);
+        let fixed = population_with(IndividualInbreeding::Beta { mean: 0.3, sd: 0.0 });
+        assert!((0..20).all(|i| individual_inbreeding(seed, &i.to_string(), &fixed) == 0.3));
+        let mut words = Scripted::new(&[1 << 63; 64]);
+        let drawn = IndividualInbreeding::Beta { mean: 0.3, sd: 0.1 }.draw(&mut words);
+        assert!(words.consumed >= 2 && drawn != 0.3, "{drawn}");
+    }
+
+    /// Una palabra que [`open_unit`](crate::rng::open_unit) convierte en
+    /// `u`, redondeada a su rejilla de 2⁻⁵², y ese valor exacto.
+    fn word_for(u: f64) -> (u64, f64) {
+        let k = (u * 4_503_599_627_370_496.0) as u64;
+        (k << 12, (k as f64 + 0.5) / 4_503_599_627_370_496.0)
+    }
+
+    /// **Variante de Cheng elegida y orientación del resultado**, con dos
+    /// uniformes fijas (`U1 ≈ 0,7`, `U2 ≈ 0,1`) que aceptan en el primer
+    /// intento en las dos variantes. El valor esperado se calcula aquí con
+    /// las fórmulas del artículo: BB para `(2, 6)` (`β = √(6/16)`,
+    /// `γ = a + 1/β`, aceptación en el paso 2, `X = W/(b + W)`) y su
+    /// complemento para `(6, 2)`; BC para `(0,5, 0,5)` y `(1, 4)`
+    /// (`β = 1/b`, aceptación en el paso 3 porque `Z ≤ 0,25`). Con BC, `(2, 6)`
+    /// daría 0,179 en vez de 0,359. Muere si la variante se elige al revés
+    /// para `(2, 6)`, si la salida no se orienta por cuál de los dos
+    /// parámetros es `a0`, o si un intento gasta otra cosa que dos palabras.
+    #[test]
+    fn cheng_variant_and_orientation_follow_the_paper() {
+        let ((w1, u1), (w2, u2)) = (word_for(0.7), word_for(0.1));
+        let logit = libm::log(u1 / (1.0 - u1));
+        let draw = |a0: f64, b0: f64| {
+            let mut words = Scripted::new(&[w1, w2]);
+            let value = crate::rng::beta(&mut words, a0, b0);
+            assert_eq!(words.consumed, 2, "{a0} {b0}");
+            value
+        };
+        // BB, (2, 6): a = 2, b = 6.
+        let (a, b) = (2.0_f64, 6.0_f64);
+        let bb = libm::sqrt((a + b - 2.0) / (2.0 * a * b - a - b));
+        let v = bb * logit;
+        let w = a * libm::exp(v);
+        let s = a + (a + 1.0 / bb) * v - 1.386_294_4 - w;
+        assert!(s + 2.609_438 >= 5.0 * u1 * u1 * u2, "el paso 2 acepta");
+        let expected = w / (b + w);
+        assert!((expected - 0.359).abs() < 1e-3, "{expected}");
+        assert!((draw(2.0, 6.0) - expected).abs() < 1e-12);
+        assert!((draw(6.0, 2.0) - b / (b + w)).abs() < 1e-12);
+        // BC, (0,5, 0,5) y (1, 4): a es el mayor, b el menor.
+        assert!(u1 >= 0.5 && u1 * u1 * u2 <= 0.25, "el paso 3 acepta");
+        for (a0, b0) in [(0.5, 0.5), (1.0, 4.0), (4.0, 1.0)] {
+            let (a, b) = (f64::max(a0, b0), f64::min(a0, b0));
+            let w = a * libm::exp(logit / b);
+            let expected = if a == a0 { w / (b + w) } else { b / (b + w) };
+            assert!((draw(a0, b0) - expected).abs() < 1e-12, "{a0} {b0}");
+        }
+    }
+
+    /// **Caso límite 150: la beta sorteada es la pedida.** 20 000 F por el
+    /// camino de `gps run` (un flujo `inbreeding` por individuo), en tres
+    /// juegos con función de distribución exacta: `α = 2, β = 6` (BB;
+    /// `P(F ≤ x) = P(Binomial(7, x) ≥ 2)`), `α = 1, β = 4` (BC;
+    /// `1 − (1 − x)⁴`) y `α = β = 0,5` (BC; `(2/π) arcsin √x`). La media
+    /// muestral cae a menos de 5 errores típicos (`sd / √n`) de `mean`, y la
+    /// fracción de F que no pasa de 0,1, 0,25, 0,5 y 0,75, a menos de 5
+    /// errores típicos binomiales (`√(p (1 − p) / n)`) de la exacta. Las
+    /// cotas se calculan aquí, no a ojo.
+    ///
+    /// **Falsos fallos.** Con n = 20 000 cada estadístico es normal en muy
+    /// buena aproximación, y salir de 5 errores típicos tiene una
+    /// probabilidad de 5,7 × 10⁻⁷; con 15 comprobaciones, menos de 10⁻⁵ en
+    /// total. La semilla es fija, así que la prueba da siempre lo mismo: esa
+    /// es la probabilidad de que una implementación correcta tuviera la mala
+    /// suerte de fallar con esta semilla.
+    ///
+    /// Muere si `ν` pierde el `− 1` (con `α = β = 0,5` saldría la uniforme:
+    /// 0,10 en vez de 0,20 bajo 0,1), si `α` y `β` se intercambian (medias
+    /// 0,75 y 0,8), si la salida de BB se orienta al revés, si se usa BC
+    /// con los dos parámetros por encima de 1 o BB con los dos por debajo.
+    /// Usar BB con `(1, 4)`, en la frontera, no la hace fallar (con 20 000
+    /// F no se distingue de BC); eso lo caza
+    /// [`cheng_variant_and_orientation_follow_the_paper`].
+    #[test]
+    fn the_drawn_beta_is_the_requested_one() {
+        let pi = std::f64::consts::PI;
+        let n = 20_000;
+        type Cdf = fn(f64) -> f64;
+        let cases: [(f64, f64, Cdf); 3] = [
+            (0.25, (0.1875_f64 / 9.0).sqrt(), |x| {
+                1.0 - (1.0 - x).powi(7) - 7.0 * x * (1.0 - x).powi(6)
+            }),
+            (0.2, (0.16_f64 / 6.0).sqrt(), |x| 1.0 - (1.0 - x).powi(4)),
+            (0.5, 0.125_f64.sqrt(), |x| {
+                2.0 / std::f64::consts::PI * x.sqrt().asin()
+            }),
+        ];
+        assert!((cases[2].2(0.5) - 0.5).abs() < 1e-12 && pi > 3.0);
+        let seed = RootSeed::from_bytes([11; 32]);
+        for (mean, sd, cdf) in cases {
+            let population = population_with(IndividualInbreeding::Beta { mean, sd });
+            let values: Vec<f64> = (0..n)
+                .map(|i| individual_inbreeding(seed, &format!("I{i}"), &population))
+                .collect();
+            let n = f64::from(n);
+            let sample = values.iter().sum::<f64>() / n;
+            let bound = 5.0 * sd / n.sqrt();
+            assert!(
+                (sample - mean).abs() < bound,
+                "{mean} {sd}: {sample} ± {bound}"
+            );
+            for x in [0.1, 0.25, 0.5, 0.75] {
+                let exact = cdf(x);
+                let below = values.iter().filter(|f| **f <= x).count() as f64 / n;
+                let bound = 5.0 * (exact * (1.0 - exact) / n).sqrt();
+                assert!(
+                    (below - exact).abs() < bound,
+                    "{mean} {sd} x={x}: {below} vs {exact} ± {bound}"
+                );
+            }
+        }
+    }
+
+    /// **Caso límite 153: desviación cerca de su máximo.** Con `mean = 0,5` y
+    /// `sd = 0,4999` (`α = β ≈ 0,0002`), 4000 F: todas en `[0, 1]`, ninguna
+    /// `NaN`, casi todas 0 o 1 (la beta es casi una moneda) y su media a
+    /// menos de 5 errores típicos (`sd / √n`) de 0,5, de modo que la cota del
+    /// desbordamiento no tuerce el sorteo hacia un lado. Además, el sorteo
+    /// directo con parámetros extremos (de 10⁻³⁰⁰ a 10³⁰⁰, combinados) acaba y
+    /// da siempre un valor en `[0, 1]`. Muere si `W = a e^V` no se acota al
+    /// desbordar (sale `∞ / ∞ = NaN`).
+    #[test]
+    fn a_sd_near_its_maximum_gives_valid_inbreeding() {
+        let seed = RootSeed::from_bytes([12; 32]);
+        let population = population_with(IndividualInbreeding::Beta {
+            mean: 0.5,
+            sd: 0.4999,
+        });
+        let values: Vec<f64> = (0..4000)
+            .map(|i| individual_inbreeding(seed, &format!("I{i}"), &population))
+            .collect();
+        assert!(
+            values.iter().all(|f| (0.0..=1.0).contains(f)),
+            "NaN o fuera"
+        );
+        let extreme = values
+            .iter()
+            .filter(|f| **f < 1e-6 || **f > 1.0 - 1e-6)
+            .count();
+        assert!(extreme > 3900, "{extreme}");
+        let mean = values.iter().sum::<f64>() / 4000.0;
+        assert!(
+            (mean - 0.5).abs() < 5.0 * 0.4999 / 4000_f64.sqrt(),
+            "{mean}"
+        );
+        let grid = [
+            1e-300,
+            1e-16,
+            2e-4,
+            0.5,
+            1.0,
+            1.000_000_1,
+            2.0,
+            1e8,
+            1e150,
+            1e300,
+        ];
+        let mut rng = seed.stream("beta-extremes", &[]);
+        for a in grid {
+            for b in grid {
+                for _ in 0..50 {
+                    let f = crate::rng::beta(&mut rng, a, b);
+                    assert!((0.0..=1.0).contains(&f), "{a} {b}: {f}");
+                }
+            }
+        }
     }
 
     /// Caso límite 79, de forma determinista: los tramos que se solapan **o

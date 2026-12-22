@@ -1,5 +1,6 @@
 //! Variantes privadas, endogamia por individuo y tramos de homocigosis
-//! (entrega 7, F1-PRIV-01/02 y F1-IND-04 a 06), de punta a punta.
+//! (entrega 7, F1-PRIV-01/02 y F1-IND-04 a 06), de punta a punta; desde la
+//! entrega 16, también la F por individuo de una beta (F1-IND-07).
 
 mod common;
 
@@ -164,8 +165,10 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     // (desplazamientos del fichero comprimido); el texto de la verdad tiene
     // la huella de siempre. Rehecha el 21/12/2026 con la versión 0.8.0
     // (entrega 15), por la misma causa: con el código de la entrega 15 y la
-    // versión aún en 0.7.0, la huella de antes pasa.
-    ("duplications", "truth.vcf.gz.tbi", 0x62c83b58dc357737),
+    // versión aún en 0.7.0, la huella de antes pasa. Rehecha el 21/12/2026
+    // con la versión 0.9.0 (entrega 16), por la misma causa: con el código
+    // de la entrega 16 y la versión aún en 0.8.0, la huella de antes pasa.
+    ("duplications", "truth.vcf.gz.tbi", 0xbaab4bd81e293212),
 ];
 
 /// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de
@@ -399,9 +402,22 @@ fn activating_private_variants_changes_no_shared_genotype() {
 /// depende del número de copias del escenario. Muere si el azar de las
 /// privadas, de la F o de los tramos depende del orden o del número de
 /// individuos.
+///
+/// **Con la beta** (caso límite 154, entrega 16), lo mismo: la F de los tres
+/// primeros no cambia al añadir un cuarto. Muere si el sorteo de la beta
+/// sale de otro flujo que el del individuo.
 #[test]
 fn adding_an_individual_changes_nothing_of_the_others() {
-    let dir = workdir("private_add_individual");
+    for (name, model) in [
+        ("uniform", r#"model = "uniform", min = 0.0, max = 0.8"#),
+        ("beta", r#"model = "beta", mean = 0.3, sd = 0.2"#),
+    ] {
+        adding_an_individual_changes_nothing_with(name, model);
+    }
+}
+
+fn adding_an_individual_changes_nothing_with(name: &str, model: &str) {
+    let dir = workdir(&format!("private_add_individual_{name}"));
     let config = |size: usize| {
         format!(
             r#"
@@ -414,7 +430,7 @@ fn adding_an_individual_changes_nothing_of_the_others() {
             [[populations]]
             id = "A"
             size = {size}
-            individual_inbreeding = {{ model = "uniform", min = 0.0, max = 0.8 }}
+            individual_inbreeding = {{ {model} }}
             frequencies = {{ model = "uniform", min = 0.05, max = 0.5 }}
             [private]
             snp_mean = 10
@@ -444,10 +460,16 @@ fn adding_an_individual_changes_nothing_of_the_others() {
         for key in ["private", "roh", "inbreeding"] {
             assert_eq!(
                 small["individuals"][index][key], large["individuals"][index][key],
-                "{key}"
+                "{name}: {key}"
             );
         }
     }
+    // Las F sorteadas son de verdad distintas: si todas fueran iguales, la
+    // comparación no diría nada.
+    let inbreeding: BTreeSet<String> = (0..4)
+        .map(|index| large["individuals"][index]["inbreeding"].to_string())
+        .collect();
+    assert_eq!(inbreeding.len(), 4, "{name}: {inbreeding:?}");
 }
 
 /// **Caso límite 73**: un locus de privadas con más de 255 alelos
@@ -754,9 +776,23 @@ fn an_individual_inbreeding_of_one_makes_every_locus_homozygous() {
 /// 6000 sitios, la desviación es como mucho 0,013), y las F sorteadas
 /// difieren entre individuos. Muere si la verdad usa otra F que la
 /// publicada o la de la población.
+///
+/// **Con la beta** (caso límite 154, entrega 16: la F de
+/// `individuals[].inbreeding` es la que usa el sorteo de genotipos), lo
+/// mismo con `mean = 0,4` y `sd = 0,25`. Muere si `scenario.json` anota otra
+/// F que la usada (por ejemplo, `mean`).
 #[test]
 fn each_individual_follows_its_published_inbreeding() {
-    let dir = workdir("inbreeding_realized");
+    for (name, model) in [
+        ("uniform", r#"model = "uniform", min = 0.0, max = 0.8"#),
+        ("beta", r#"model = "beta", mean = 0.4, sd = 0.25"#),
+    ] {
+        each_individual_follows_its_published_inbreeding_with(name, model);
+    }
+}
+
+fn each_individual_follows_its_published_inbreeding_with(name: &str, model: &str) {
+    let dir = workdir(&format!("inbreeding_realized_{name}"));
     let out = run_named(
         &dir,
         "run",
@@ -771,7 +807,7 @@ fn each_individual_follows_its_published_inbreeding() {
             id = "P"
             size = 24
             inbreeding = 0.5
-            individual_inbreeding = {{ model = "uniform", min = 0.0, max = 0.8 }}
+            individual_inbreeding = {{ {model} }}
             frequencies = {{ model = "spectrum", components = [{{ fixed = 0.5, weight = 1 }}] }}
             "#
         ),
@@ -796,17 +832,18 @@ fn each_individual_follows_its_published_inbreeding() {
         let estimate = 1.0 - heterozygous[column] as f64 / (0.5 * sites);
         assert!(
             (estimate - f).abs() < 4.0 / sites.sqrt(),
-            "{column}: {estimate} vs {f}"
+            "{name} {column}: {estimate} vs {f}"
         );
     }
     let spread = published.iter().fold(0.0_f64, |m, f| m.max(*f))
         - published.iter().fold(1.0_f64, |m, f| m.min(*f));
-    assert!(spread > 0.4, "{published:?}");
+    assert!(spread > 0.4, "{name}: {published:?}");
 }
 
 /// **Reproducibilidad con lo nuevo**: con privadas, portadores extra, F por
 /// individuo y tramos sobre el escenario sorteado de la entrega 6b, 1 y 8
-/// hilos dan los mismos bytes en todas las salidas.
+/// hilos dan los mismos bytes en todas las salidas. Desde la entrega 16
+/// (caso límite 154), la población A lleva la F uniforme y la B, la beta.
 #[test]
 fn the_new_options_give_identical_bytes_with_one_and_eight_threads() {
     let dir = workdir("private_reproducibility");
@@ -814,6 +851,10 @@ fn the_new_options_give_identical_bytes_with_one_and_eight_threads() {
         .replace(
             "size = 7\n",
             "size = 7\nindividual_inbreeding = { model = \"uniform\", min = 0.0, max = 0.6 }\n",
+        )
+        .replace(
+            "size = 4\n",
+            "size = 4\nindividual_inbreeding = { model = \"beta\", mean = 0.3, sd = 0.2 }\n",
         )
         .replace(
             "[output]",
@@ -832,6 +873,10 @@ fn the_new_options_give_identical_bytes_with_one_and_eight_threads() {
     }
     let scenario: serde_json::Value =
         serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
+    assert_eq!(
+        scenario["parameters"]["populations"][1]["individual_inbreeding"]["model"],
+        "beta"
+    );
     assert!(
         scenario["counts"]["private"]["extra_carriers"]
             .as_u64()
@@ -1187,6 +1232,121 @@ fn a_wrong_listed_run_stops_the_run_with_file_and_line() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         stderr.contains("tramos.tsv") && stderr.contains("línea 3") && stderr.contains("«Z_9»"),
+        "{stderr}"
+    );
+    assert!(!target.exists());
+}
+
+/// **Caso límite 151: desviación nula.** Una beta con `mean = 0,3` y
+/// `sd = 0` da a la población A la F 0,3 exacta, sin sorteo: haplotipos,
+/// verdad y lecturas salen idénticos byte a byte a los de la uniforme con
+/// `min = max = 0,3`, y en `scenario.json` solo cambian los parámetros de
+/// `individual_inbreeding` de A (cada individuo anota 0,3). Muere si
+/// `sd = 0` sortea (saldría otra F o `NaN`) o si la F es otra que `mean`.
+/// Que no se gaste azar no se ve aquí, porque el flujo `inbreeding` solo
+/// sirve para la F: lo comprueba la prueba unitaria
+/// `a_zero_sd_gives_the_mean_without_drawing`.
+#[test]
+fn a_beta_with_zero_sd_is_the_fixed_uniform() {
+    let dir = workdir("inbreeding_beta_zero_sd");
+    let with = |model: &str| {
+        shared_scenario("[reads]\ncoverage = 2\n").replace(
+            "size = 6\n",
+            &format!("size = 6\n        individual_inbreeding = {{ {model} }}\n"),
+        )
+    };
+    let uniform = run_named(
+        &dir,
+        "uniform",
+        &with(r#"model = "uniform", min = 0.3, max = 0.3"#),
+        2,
+    );
+    let beta = run_named(
+        &dir,
+        "beta",
+        &with(r#"model = "beta", mean = 0.3, sd = 0.0"#),
+        2,
+    );
+    let (before, after) = (tree(&uniform), tree(&beta));
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>()
+    );
+    assert!(before.keys().any(|path| path.starts_with("reads")));
+    for (path, bytes) in &before {
+        if path != Path::new("scenario.json") {
+            assert!(bytes == &after[path], "{}", path.display());
+        }
+    }
+    let (mut first, mut second) = (scenario_json(&uniform), scenario_json(&beta));
+    assert_eq!(
+        second["parameters"]["populations"][0]["individual_inbreeding"],
+        serde_json::json!({"model": "beta", "mean": 0.3, "sd": 0.0})
+    );
+    for index in 0..6 {
+        assert_eq!(second["individuals"][index]["inbreeding"], 0.3);
+    }
+    for document in [&mut first, &mut second] {
+        document["parameters"]["populations"][0]["individual_inbreeding"] = serde_json::Value::Null;
+    }
+    assert_eq!(first, second);
+}
+
+/// **Caso límite 153: desviación cerca de su máximo.** Con `mean = 0,5` y
+/// `sd = 0,4999` (`α = β ≈ 0,0002`), `gps run` termina y cada individuo
+/// anota una F numérica en `[0, 1]` (un `NaN` saldría como `null`); casi
+/// todas son 0 o 1 exactos, y hay de las dos. Con 40 individuos, que todos
+/// caigan del mismo lado tiene probabilidad 2⁻³⁹. Muere si el sorteo da
+/// `NaN` o se sale de `[0, 1]`.
+#[test]
+fn a_beta_with_sd_near_its_maximum_runs_and_gives_valid_inbreeding() {
+    let dir = workdir("inbreeding_beta_extreme");
+    let out = run_named(
+        &dir,
+        "run",
+        &shared_scenario("").replace(
+            "size = 6\n",
+            "size = 40\n        individual_inbreeding = { model = \"beta\", mean = 0.5, sd = 0.4999 }\n",
+        ),
+        2,
+    );
+    let scenario = scenario_json(&out);
+    let values: Vec<f64> = scenario["individuals"].as_array().unwrap()[..40]
+        .iter()
+        .map(|i| i["inbreeding"].as_f64().expect("a number, not NaN"))
+        .collect();
+    assert!(values.iter().all(|f| (0.0..=1.0).contains(f)), "{values:?}");
+    let low = values.iter().filter(|f| **f < 1e-6).count();
+    let high = values.iter().filter(|f| **f > 1.0 - 1e-6).count();
+    assert!(low + high >= 38 && low > 0 && high > 0, "{values:?}");
+}
+
+/// **Caso límite 152, de punta a punta**: una beta fuera de sus límites
+/// para `gps run` con un error de configuración que nombra la población y
+/// la condición, sin salida.
+#[test]
+fn a_beta_out_of_its_limits_stops_the_run() {
+    let dir = workdir("inbreeding_beta_error");
+    let config = dir.join("bad.toml");
+    fs::write(
+        &config,
+        shared_scenario("").replace(
+            "size = 6\n",
+            "size = 6\n        individual_inbreeding = { model = \"beta\", mean = 0.5, sd = 0.5 }\n",
+        ),
+    )
+    .unwrap();
+    let target = dir.join("bad");
+    let result = gps(&[
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        target.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("la población «A»") && stderr.contains("sd² < mean × (1 − mean)"),
         "{stderr}"
     );
     assert!(!target.exists());

@@ -221,7 +221,7 @@ Lo de la sección 1, con el destino de la tabla del resumen.
 
 ### 4.3. Pasos de la entrega 16
 
-- E16.1. La especificación define la beta: `individual_inbreeding = { model
+- ✅ E16.1. La especificación define la beta: `individual_inbreeding = { model
   = "beta", mean, sd }`, con sus límites (`0 < mean < 1`,
   `0 < sd² < mean (1 − mean)`; qué hacen `sd = 0` y los extremos), cómo se
   pasa a los parámetros de la beta, el algoritmo de muestreo con nombre y
@@ -229,15 +229,46 @@ Lo de la sección 1, con el destino de la tabla del resumen.
   dependencias nuevas salvo que no haya otra) y el flujo por individuo
   (el mismo ámbito `inbreeding` que la uniforme). F1-IND-07.
   - **Pausa**: el responsable aprueba el texto antes de implementar.
-- E16.2. `gps run` sortea la F de cada individuo de la beta.
+  - Hecho por el agente raíz: F1-IND-06 y F1-IND-07, casos límite 150 a
+    154; **aprobado por el responsable el 21/12/2026**.
+- ✅ E16.2. `gps run` sortea la F de cada individuo de la beta.
   - Se comprueba con: media y desviación de muchas F sorteadas dentro de su
     error frente a lo pedido (prueba estadística con cota escrita, no a
     ojo); la F anotada en `scenario.json` es la usada; con la uniforme,
     bytes idénticos a los de 0.8.0 salvo `version`; mismos bytes con 1 y 8
     hilos; los límites inválidos dan error de configuración con la causa.
-- E16.3. Guía, `uso/referencia.toml`, versión 0.9.0 y puerta completa.
+  - Hecho por el implementador: `individual_inbreeding` pasa a ser un tipo
+    con las dos formas (`src/inbreeding.rs`), validado en
+    `src/config.rs` con mensajes que nombran la población y la clave o la
+    condición; sorteo de Cheng BB y BC en `src/rng.rs`, con `W` acotado al
+    desbordar y la fórmula de BB reescrita para que `2ab` no desborde.
+    Casos límite 150 a 154 con pruebas (tabla «Dónde está la prueba de
+    cada caso de la entrega 16» de los casos límite).
+- ✅ E16.3. Guía, `uso/referencia.toml`, versión 0.9.0 y puerta completa.
+  - Hecho por el implementador: la guía explica las dos formas de la F por
+    individuo (tras la tabla de claves) y el error de la beta;
+    `uso/referencia.toml` lleva una beta activa en la población P3;
+    versión 0.9.0; puerta completa y reproducibilidad con 1 y 8 hilos.
 
 > Revisión de la entrega 16.
+>
+> **Resultado (21/12/2026):** ningún hallazgo grave ni medio; cuatro
+> menores, aplicados por el agente raíz: el límite de precisión con
+> desviaciones diminutas (por debajo de 10⁻⁸ la desviación realizada puede
+> pasar hasta un 28 % de la pedida) y la F fija con `sd` por debajo de
+> 10⁻¹⁵⁴, dichos en la especificación, la guía y el código; `sd = -0.0`
+> se anota como `0.0`, con su prueba; y tres mutaciones del sorteo que
+> sobreviven (dos equivalentes), anotadas en los casos límite. El juez
+> independiente del revisor: 41 juegos de parámetros con hasta 2·10⁶
+> sorteos, peor |z| = 3,1; ningún par admitido con α o β no positivos en
+> 279 178; identidad con la 0.8.0 salvo la versión. Verificación del agente
+> raíz: cuatro mutaciones por muestra, todas cazadas; puerta completa (496
+> pasadas, 0 falladas, 2 ignoradas); R0 con la beta, 1 y 8 hilos idéntico,
+> `bcftools norm --check-ref e` sin errores y `bcftools consensus` igual al
+> FASTA en las 100 copias; la configuración de referencia, 1 y 8 hilos
+> idéntica. Banco con un hilo y la máquina libre (22/12/2026): R0 4,9 s y R1
+> 84,8 s (4,8 y 80,8 en la 0.8.0), misma memoria y mismos bytes de salida:
+> sin regresión. **Entrega 16 cerrada.**
 
 ### 4.4. Pasos de la entrega 17
 

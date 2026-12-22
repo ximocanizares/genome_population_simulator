@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::detection::{Criteria, DEFAULT_MAX_UNITS, DEFAULT_MIN_COPIES, MOTIF_LENGTHS};
-use crate::inbreeding::{RohConfig, RohDraw};
+use crate::inbreeding::{IndividualInbreeding, RohConfig, RohDraw};
 use crate::matrix::{
     Component, Count, DEFAULT_INSERTION_FRACTION, DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH,
     Spectrum, SubstitutionProfile,
@@ -79,8 +79,10 @@ struct RawRoh {
 #[serde(deny_unknown_fields)]
 struct RawIndividualInbreeding {
     model: String,
-    min: f64,
-    max: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+    mean: Option<f64>,
+    sd: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -368,9 +370,9 @@ pub struct Population {
     pub id: String,
     pub individuals: Vec<String>,
     pub inbreeding: f64,
-    /// La F propia de cada individuo, uniforme entre los dos valores (fija
-    /// si son iguales), que sustituye a `inbreeding` (F1-IND-06).
-    pub individual_inbreeding: Option<(f64, f64)>,
+    /// La F propia de cada individuo, uniforme o de una beta, que sustituye
+    /// a `inbreeding` (F1-IND-06 y F1-IND-07).
+    pub individual_inbreeding: Option<IndividualInbreeding>,
     /// Espectro de frecuencias, solo con la matriz generada.
     pub spectrum: Option<Spectrum>,
     /// Nombre del modelo tal como se escribió, para `scenario.json`.
@@ -447,6 +449,81 @@ pub struct Scenario {
     /// Escribir el fichero chain de cada individuo (`chain` de `[output]`,
     /// F1-VER-09).
     pub chain: bool,
+}
+
+/// `individual_inbreeding` de la población `population` (F1-IND-06 y
+/// F1-IND-07): el modelo, sus claves (las del otro modelo no valen y la
+/// falta de una es un error, con la clave nombrada) y sus límites, con la
+/// condición que falla.
+fn individual_model(
+    population: &str,
+    raw: RawIndividualInbreeding,
+) -> Result<IndividualInbreeding, String> {
+    let fail = |detail: String| {
+        error(format!(
+            "la población «{population}»: individual_inbreeding {detail}"
+        ))
+    };
+    let (own, foreign) = match raw.model.as_str() {
+        "uniform" => (
+            [("min", raw.min), ("max", raw.max)],
+            [("mean", raw.mean), ("sd", raw.sd)],
+        ),
+        "beta" => (
+            [("mean", raw.mean), ("sd", raw.sd)],
+            [("min", raw.min), ("max", raw.max)],
+        ),
+        other => {
+            return fail(format!(
+                "admite los modelos «uniform» y «beta», no «{other}»"
+            ));
+        }
+    };
+    if let Some((key, _)) = foreign.iter().find(|(_, value)| value.is_some()) {
+        return fail(format!(
+            "con el modelo «{}» no admite la clave `{key}`",
+            raw.model
+        ));
+    }
+    let mut values = [0.0; 2];
+    for (slot, (key, value)) in values.iter_mut().zip(own) {
+        match value {
+            Some(value) => *slot = value,
+            None => {
+                return fail(format!(
+                    "con el modelo «{}» necesita la clave `{key}`",
+                    raw.model
+                ));
+            }
+        }
+    }
+    let [first, second] = values;
+    if raw.model == "uniform" {
+        let (min, max) = (first, second);
+        if !min.is_finite() || !max.is_finite() || min < 0.0 || min > max || max > 1.0 {
+            return fail("necesita 0 ≤ min ≤ max ≤ 1".to_owned());
+        }
+        return Ok(IndividualInbreeding::Uniform { min, max });
+    }
+    let (mean, sd) = (first, second);
+    if !(mean > 0.0 && mean < 1.0) {
+        return fail(format!("con la beta necesita 0 < mean < 1; mean = {mean}"));
+    }
+    if !(sd.is_finite() && sd >= 0.0) {
+        return fail(format!(
+            "con la beta necesita una sd finita y sd ≥ 0; sd = {sd}"
+        ));
+    }
+    // Con `sd² < mean × (1 − mean)`, el cociente de `ν` redondea al menos a
+    // `1 + 2⁻⁵²` (la división de IEEE 754 redondea bien), así que `α` y `β`
+    // salen positivos.
+    if sd * sd >= mean * (1.0 - mean) {
+        return fail(format!(
+            "con la beta necesita sd² < mean × (1 − mean); mean = {mean}, sd = {sd}"
+        ));
+    }
+    // `sd = -0.0` pasa `sd >= 0.0`; se publica como `0.0`, no como `-0.0`.
+    Ok(IndividualInbreeding::Beta { mean, sd: sd.abs() })
 }
 
 fn error<T>(detail: impl Into<String>) -> Result<T, String> {
@@ -630,9 +707,15 @@ impl Scenario {
                 });
                 // Las claves nuevas solo con lo nuevo: sin ello, la salida es
                 // la de antes byte a byte.
-                if let Some((min, max)) = p.individual_inbreeding {
-                    population["individual_inbreeding"] =
-                        json!({"model": "uniform", "min": min, "max": max});
+                if let Some(model) = p.individual_inbreeding {
+                    population["individual_inbreeding"] = match model {
+                        IndividualInbreeding::Uniform { min, max } => {
+                            json!({"model": "uniform", "min": min, "max": max})
+                        }
+                        IndividualInbreeding::Beta { mean, sd } => {
+                            json!({"model": "beta", "mean": mean, "sd": sd})
+                        }
+                    };
                 }
                 population
             }).collect::<Vec<_>>(),
@@ -1325,27 +1408,14 @@ fn parse_population(
     let individual_inbreeding = match raw.individual_inbreeding {
         None => None,
         Some(distribution) => {
-            if distribution.model != "uniform" {
-                return error(format!(
-                    "la población «{}»: individual_inbreeding solo admite el modelo «uniform» \
-                     (con min = max, una F fija)",
-                    raw.id
-                ));
-            }
-            let (min, max) = (distribution.min, distribution.max);
-            if !min.is_finite() || !max.is_finite() || min < 0.0 || min > max || max > 1.0 {
-                return error(format!(
-                    "la población «{}»: individual_inbreeding necesita 0 ≤ min ≤ max ≤ 1",
-                    raw.id
-                ));
-            }
+            let model = individual_model(&raw.id, distribution)?;
             if ploidy != 2 {
                 return error(format!(
                     "la población «{}»: el coeficiente de endogamia solo se admite en diploides",
                     raw.id
                 ));
             }
-            Some((min, max))
+            Some(model)
         }
     };
     let (spectrum, model) = match (raw.frequencies, generated) {
@@ -2867,7 +2937,7 @@ mod tests {
         assert!(scenario.effective_json()["roh"].get("list").is_none());
         assert_eq!(
             scenario.populations[0].individual_inbreeding,
-            Some((0.2, 0.2))
+            Some(IndividualInbreeding::Uniform { min: 0.2, max: 0.2 })
         );
         let parameters = scenario.effective_json();
         assert_eq!(parameters["private"]["max_extra_carriers"], 3);
@@ -2931,13 +3001,122 @@ mod tests {
             (
                 MINIMAL.replace(
                     "size = 3",
-                    "size = 3\nindividual_inbreeding = { model = \"beta\", min = 0.0, max = 0.1 }",
+                    "size = 3\nindividual_inbreeding = { model = \"gamma\", min = 0.0, max = 0.1 }",
                 ),
-                "solo admite el modelo",
+                "admite los modelos «uniform» y «beta», no «gamma»",
             ),
         ] {
             let error = parse(&text).unwrap_err();
             assert!(error.contains(expected), "{expected}: {error}");
+        }
+    }
+
+    /// **Caso límite 152 y la beta en los parámetros** (F1-IND-07): una
+    /// beta válida se lee y `scenario.json` la anota como
+    /// `{"model": "beta", "mean", "sd"}`; `sd = 0` vale. Cada límite roto
+    /// (`mean` 0, 1, negativa o `NaN`; `sd` negativa, infinita o `NaN`;
+    /// `sd² = mean × (1 − mean)` exacto; las claves del otro modelo; la
+    /// falta de una clave; triploides) da un error que nombra la población
+    /// y la condición o la clave. Muere si se quita cualquiera de esas
+    /// comprobaciones (la configuración pasaría) o si los parámetros anotan
+    /// otra cosa.
+    #[test]
+    fn the_beta_individual_inbreeding_is_validated() {
+        let with = |model: &str| {
+            MINIMAL.replace(
+                "size = 3",
+                &format!("size = 3\nindividual_inbreeding = {{ {model} }}"),
+            )
+        };
+        let parse = |text: &str| Scenario::parse(text, Path::new("/x"));
+        let scenario = parse(&with("model = \"beta\", mean = 0.1, sd = 0.05")).unwrap();
+        let population = &scenario.populations[0];
+        assert_eq!(
+            population.individual_inbreeding,
+            Some(IndividualInbreeding::Beta {
+                mean: 0.1,
+                sd: 0.05
+            })
+        );
+        assert_eq!(
+            scenario.effective_json()["populations"][0]["individual_inbreeding"],
+            json!({"model": "beta", "mean": 0.1, "sd": 0.05})
+        );
+        assert!(parse(&with("model = \"beta\", mean = 0.3, sd = 0.0")).is_ok());
+        let negative_zero = parse(&with("model = \"beta\", mean = 0.3, sd = -0.0")).unwrap();
+        let published =
+            &negative_zero.effective_json()["populations"][0]["individual_inbreeding"]["sd"];
+        assert!(
+            published.as_f64().is_some_and(f64::is_sign_positive),
+            "sd = -0.0 se publica como 0.0, no {published}"
+        );
+        assert!(parse(&with("model = \"beta\", mean = 0.5, sd = 0.4999")).is_ok());
+        let id = &population.id;
+        let triploid = with("model = \"beta\", mean = 0.3, sd = 0.1")
+            .replace("[reference]", "ploidy = 3\n[reference]");
+        for (text, expected) in [
+            (
+                with("model = \"beta\", mean = 0.0, sd = 0.1"),
+                "0 < mean < 1",
+            ),
+            (
+                with("model = \"beta\", mean = 1.0, sd = 0.1"),
+                "0 < mean < 1",
+            ),
+            (
+                with("model = \"beta\", mean = -0.2, sd = 0.1"),
+                "0 < mean < 1",
+            ),
+            (
+                with("model = \"beta\", mean = nan, sd = 0.1"),
+                "0 < mean < 1",
+            ),
+            (with("model = \"beta\", mean = 0.3, sd = -0.1"), "sd ≥ 0"),
+            (with("model = \"beta\", mean = 0.3, sd = inf"), "sd ≥ 0"),
+            (with("model = \"beta\", mean = 0.3, sd = nan"), "sd ≥ 0"),
+            (
+                with("model = \"beta\", mean = 0.5, sd = 0.5"),
+                "sd² < mean × (1 − mean)",
+            ),
+            (
+                with("model = \"beta\", mean = 0.2, sd = 0.45"),
+                "sd² < mean × (1 − mean)",
+            ),
+            (
+                with("model = \"beta\", mean = 0.3, sd = 0.1, min = 0.0"),
+                "con el modelo «beta» no admite la clave `min`",
+            ),
+            (
+                with("model = \"beta\", mean = 0.3, sd = 0.1, max = 0.5"),
+                "con el modelo «beta» no admite la clave `max`",
+            ),
+            (
+                with("model = \"uniform\", min = 0.0, max = 0.5, mean = 0.3"),
+                "con el modelo «uniform» no admite la clave `mean`",
+            ),
+            (
+                with("model = \"uniform\", min = 0.0, max = 0.5, sd = 0.3"),
+                "con el modelo «uniform» no admite la clave `sd`",
+            ),
+            (
+                with("model = \"beta\", mean = 0.3"),
+                "con el modelo «beta» necesita la clave `sd`",
+            ),
+            (
+                with("model = \"beta\", sd = 0.1"),
+                "con el modelo «beta» necesita la clave `mean`",
+            ),
+            (
+                with("model = \"uniform\", max = 0.5"),
+                "con el modelo «uniform» necesita la clave `min`",
+            ),
+            (triploid, "solo se admite en diploides"),
+        ] {
+            let error = parse(&text).unwrap_err();
+            assert!(
+                error.contains(&format!("la población «{id}»")) && error.contains(expected),
+                "{expected}: {error}"
+            );
         }
     }
 

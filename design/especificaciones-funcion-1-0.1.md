@@ -34,6 +34,9 @@
   en el ancla), F1-LEC-01 (el aviso de cero parejas y el reparto de las
   parejas entre secuencias) y F1-VER-02 (lo que la regla de los registros
   que se anulan no cubre, aceptado).
+  **Ampliada el 21 de diciembre de 2026** (entrega 16 del planteamiento
+  del cierre, decisión PC-5) con la F por individuo sacada de una beta
+  (F1-IND-06 y F1-IND-07), **aprobada por el responsable ese día**.
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -293,7 +296,8 @@
   `design/planteamiento-entrega-7-0.1.md`, decisiones E7-6 a E7-10):
   - La F del individuo **sustituye** a la de su población, que queda como
     valor por omisión. Se da fija o uniforme entre dos valores, con la misma
-    forma que las frecuencias. Solo en diploides. `scenario.json` anota la F
+    forma que las frecuencias, o, desde la 0.9.0, de una beta con su media y
+    su desviación (F1-IND-07). Solo en diploides. `scenario.json` anota la F
     usada por cada individuo.
   - Los tramos de homocigosis son **independientes de F**. Sección `[roh]`
     (solo diploides): número de tramos por individuo con recuento de
@@ -322,6 +326,55 @@
     ella, el documento sale idéntico al de antes y la F de cada población
     está en los parámetros). *Alternativas:* un número para la fija; anotar
     siempre la F de cada individuo.
+  - **F por individuo con una beta** (desde la 0.9.0; entrega 16 del
+    planteamiento del cierre, decisión PC-5; **texto aprobado por el
+    responsable el 21/12/2026**). Responde a la
+    petición del estudio de evaluación del 09/12/2026: una F por individuo
+    que no sea uniforme. `individual_inbreeding = { model = "beta", mean,
+    sd }`: la F de cada individuo sale de una beta con esa media y esa
+    desviación típica. Sustituye a la `inbreeding` de la población, como la
+    uniforme.
+    - **Límites:** `0 < mean < 1`, `sd ≥ 0` y `sd² < mean × (1 − mean)`;
+      fuera de ellos, error de configuración que nombra la población y la
+      condición que falla. Los extremos quedan fuera porque ahí no hay
+      beta: con `mean` 0 o 1 la F es fija (se escribe con la uniforme y
+      `min = max`), y con `sd² = mean × (1 − mean)` sería una moneda que da
+      0 o 1. Con `sd = 0`, la F es `mean` exacta, sin sorteo y sin gastar
+      azar, como la uniforme con `min = max`. Las claves de un modelo no
+      valen en el otro (`min` o `max` con `beta`; `mean` o `sd` con
+      `uniform`) y la falta de una da error; los dos mensajes nombran la
+      clave.
+    - **Paso a los parámetros de la beta:** `ν = mean × (1 − mean) / sd² −
+      1`, `α = mean × ν`, `β = (1 − mean) × ν`. Con ellos, la media y la
+      desviación de la beta son exactamente las pedidas. Ejemplo: `mean =
+      0.1` y `sd = 0.05` dan `ν = 35`, `α = 3.5` y `β = 31.5`.
+    - **Sorteo:** algoritmo de Cheng (1978), en su variante BB si `α` y `β`
+      pasan de 1 y BC si no, del flujo del individuo (ámbito `inbreeding`,
+      el mismo de la uniforme), con `exp` y `log` de `libm`, como los demás
+      sorteos: reproducible entre plataformas y sin dependencias nuevas.
+      Cuántos números aleatorios gasta depende de los rechazos, pero el
+      flujo es del individuo: no mueve el azar de nadie más. La F sorteada
+      está siempre en `[0, 1]` y nunca es `NaN`; con `α` o `β` muy pequeños
+      (desviación cerca de su máximo) puede salir 0 o 1 exactos, que son F
+      válidas. **Desviaciones diminutas** (revisión de la entrega 16,
+      21/12/2026): por debajo de `sd ≈ 10⁻⁸`, `α` y `β` pasan de unos 10¹⁵
+      y la prueba de aceptación de la variante BB pierde precisión: la
+      desviación realizada puede pasar de la pedida hasta un 28 % (sin
+      `NaN`, siempre en `[0, 1]` y terminando). Si `sd` es tan pequeña que
+      `α + β` no cabe en un `f64` (por debajo de unos 10⁻¹⁵⁴), la F es
+      `mean` sin sorteo, como con `sd = 0`. A esas escalas la F varía en la
+      novena cifra o más allá, sin efecto práctico. `sd = -0.0` vale como
+      `0` y se anota como `0`.
+    - **`scenario.json`:** los parámetros anotan
+      `individual_inbreeding = {"model": "beta", "mean": …, "sd": …}`, e
+      `individuals[].inbreeding` la F sorteada de cada individuo, como con
+      la uniforme.
+    - **La uniforme no cambia:** con ella, la salida es la de la 0.8.0 byte
+      a byte, salvo la versión.
+    - *Alternativas:* dar `α` y `β` directamente (el estudio piensa en
+      media y desviación); una lista explícita de F por individuo (no
+      pedida); sortear la beta con dos gammas (Marsaglia y Tsang), que
+      necesita además un sorteo normal que el programa no tiene.
   - **`[roh]`:** `mean` (media de Poisson de tramos por individuo en todo su
     genoma), `min_length` y `max_length` (pb, obligatorias: no hay una
     longitud por omisión que sirva a genomas de 10 kb y de 1 Mb). La
