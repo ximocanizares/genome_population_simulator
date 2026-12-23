@@ -224,15 +224,20 @@ normativos se usan como siempre: allí son la referencia exacta.
 
 ## 6. Este proyecto
 
-Simulador de poblaciones genómicas en Rust 2024, en su **función 1**: genomas
+Simulador de poblaciones genómicas en Rust 2024. La **función 1** (genomas
 de menos de 1 Mb, muchos individuos y miles de escenarios para probar
-llamadores de variantes, rápido. `#![forbid(unsafe_code)]` en los dos raíces de
-crate (`src/lib.rs` y `src/main.rs`). Binario `gps`.
+llamadores de variantes, rápido) está cerrada en la versión 1.0.0. Ahora se
+prepara la **versión 2**: individuos generados con msprime a partir de una
+historia demográfica. `#![forbid(unsafe_code)]` en los dos raíces de crate
+(`src/lib.rs` y `src/main.rs`). Binario `gps`.
 
-- **Rama `funcion-1`.** El programa viejo está congelado en la etiqueta
-  `v0.2.0-alfa-f5` y en la rama `desarrollo`, que no se tocan. Lo que se
-  trasplanta se recupera en su entrega con `git show v0.2.0-alfa-f5:<ruta>`,
-  junto con sus pruebas unitarias.
+- **Rama `version-2`**, creada el 23/12/2026 desde el planteamiento de la
+  versión 2. La versión 1 está congelada en la etiqueta `v1.0.0`, que es
+  también `main`, y en la rama `funcion-1`; no se tocan salvo para una
+  corrección de la 1.x que el responsable pida. El programa anterior a la
+  función 1 está congelado en la etiqueta `v0.2.0-alfa-f5` y en la rama
+  `desarrollo`, que tampoco se tocan; lo que se trasplante de él se recupera
+  con `git show v0.2.0-alfa-f5:<ruta>`, junto con sus pruebas unitarias.
 - **Castellano** en documentos, planes, informes, comentarios y conversación.
   **Inglés** en el código y en los nombres de las pruebas.
 - **Contra la sobreingeniería.** «¿No sería más fácil...?» es una corrección,
@@ -242,6 +247,7 @@ crate (`src/lib.rs` y `src/main.rs`). Binario `gps`.
 
 | Qué | Dónde |
 |---|---|
+| Planteamiento de la versión 2 (msprime) y sus decisiones | `design/planteamiento-version-2-msprime-0.1.md` |
 | Requisitos de la función 1 | `design/especificaciones-funcion-1-0.1.md` |
 | Plan por entregas y decisiones del responsable | `design/propuesta-replanteamiento-funcion-1-0.1.md`, sección 8 y tabla de la sección 9 |
 | Casos límite que deben ser pruebas | `design/casos-limite-funcion-1-0.1.md` |
