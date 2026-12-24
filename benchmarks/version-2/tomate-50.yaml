@@ -1,0 +1,34 @@
+# Copia de simulator_evaluation/disenos/gps-fundadores/tomate-50/modelo.yaml (24/12/2026).
+# Familia de grupos de los fundadores del tomate, para el genoma entero (G15.2;
+# especificación 7.4 y FU-7; arquitectura 7.12). Copia de la del piloto repetido
+# con D24 (`../piloto/grupos-d24/familia.yaml`), sin cambios en la forma:
+# un ancestro de tamaño 150000 se parte hace 2000 generaciones en
+# sp (S. pimpinellifolium), del mismo tamaño, y un linaje con cuello de
+# botella (100): el de slc al salir de sp, el más fuerte. Hace 1500
+# generaciones ese linaje se parte en slc (S. lycopersicum var. cerasiforme,
+# con formas cultivadas y silvestres) y sl (S. lycopersicum var.
+# lycopersicum), los dos del tamaño del cuello. Sin migración. Tamaños
+# efectivos (arquitectura, 7.11).
+time_units: generations
+demes:
+  - name: ANC0
+    epochs:
+      - end_time: 2000
+        start_size: 150000
+  - name: sp
+    ancestors: [ANC0]
+    epochs:
+      - start_size: 150000
+  - name: ANC1
+    ancestors: [ANC0]
+    epochs:
+      - end_time: 1500
+        start_size: 100
+  - name: slc
+    ancestors: [ANC1]
+    epochs:
+      - start_size: 100
+  - name: sl
+    ancestors: [ANC1]
+    epochs:
+      - start_size: 100
