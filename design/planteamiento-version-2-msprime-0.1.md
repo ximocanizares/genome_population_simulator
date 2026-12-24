@@ -1,9 +1,12 @@
 # Planteamiento de la versión 2: individuos generados con msprime 0.1
 
-- **Fecha:** 22 de diciembre de 2026.
-- **Estado:** planteamiento para que el responsable decida. **No es
-  normativo**: no cambia la especificación ni el código. Las decisiones de la
-  sección 5 están abiertas; cada una lleva una recomendación.
+- **Fecha:** 22 de diciembre de 2026. **Revisado el 24/12/2026:** la
+  decisión V2-5 cambia de recomendación (todo lo heredado, ligado), a
+  propuesta del responsable.
+- **Estado:** las diez decisiones de la sección 5 **tomadas por el
+  responsable el 24/12/2026**, cada una anotada en su apartado. **No es
+  normativo**: no cambia la especificación ni el código; lo normativo será la
+  especificación de la entrega 18.
 - **Origen:** decisión del responsable del 10/12/2026 («generar los
   individuos con msprime», `TO_DO.md`, «Después de la función 1») y del
   21/12/2026 («msprime será la versión 2», decisión PC-1 de
@@ -40,9 +43,13 @@ frecuencias, el ligamiento y la diferenciación entre poblaciones salen de la
 historia simulada.
 
 **Lo que no cambia.** Sin `[founders]`, gps 2 da los mismos bytes que gps 1
-(salvo la versión). Los *indels* pequeños, los microsatélites y los
-estructurales siguen generándose como hoy, **sin ligamiento con los SNP de
-msprime** (msprime solo da SNV); se dice como límite.
+(salvo la versión).
+
+**Todo lo heredado, ligado** (V2-5, revisada el 24/12/2026). Con
+`[founders]`, los *indels*, las estructurales pequeñas y los microsatélites
+salen de la misma genealogía que los SNP: los primeros, convirtiendo algunos
+alelos derivados de los sitios de msprime; los microsatélites, con los
+modelos de mutación de microsatélites que trae msprime.
 
 **Decisiones:** diez, en la sección 5. Las que más pesan son cómo se llama a
 msprime (V2-1), cómo se describe la historia (V2-2) y si el ajuste a un VCF
@@ -137,7 +144,7 @@ proyecto.
 2. **Hace falta migración** para el continuo de formas intermedias.
 3. **La escritura del VCF en Python es el cuello de botella**, no msprime.
 4. **Los *indels* y microsatélites de gps no tienen ligamiento** con los SNP
-   de los fundadores.
+   de los fundadores. En gps 2 se resuelve (V2-5).
 5. **La reproducibilidad depende de las versiones** de msprime, tskit y
    numpy: el manifiesto las guarda.
 
@@ -155,18 +162,23 @@ config.toml ──► [founders] ──► ayudante Python (msprime) ──► s
 1. gps lee `[founders]` y valida lo que pueda sin msprime (claves, límites,
    que cada población del modelo tenga su `[[populations]]`).
 2. gps lanza un **ayudante en Python**, que viaja dentro del binario, con la
-   descripción del modelo y una semilla derivada de la raíz. El ayudante
-   llama a msprime y devuelve, por secuencia, los sitios (posición y número de
-   alelos derivados) y la matriz de genotipos, en un formato binario simple,
-   sin VCF intermedio.
+   descripción del modelo, una semilla derivada de la raíz y la posición,
+   las repeticiones y la tasa de cada microsatélite plantado. El ayudante
+   llama a msprime y devuelve, por secuencia, los sitios (posición y número
+   de alelos derivados), las repeticiones de cada copia en cada
+   microsatélite y la matriz de genotipos, en un formato binario simple, sin
+   VCF intermedio.
 3. gps pone las bases (la de la referencia es la ancestral; los derivados,
-   otras bases sorteadas), aplica la autofecundación si la hay, y entrega el
-   resultado al mismo código que hoy carga `[snvs] genotypes`.
+   otras bases sorteadas), convierte algunos alelos derivados en *indels* o
+   estructurales pequeñas (V2-5), escribe los tractos con sus repeticiones,
+   aplica la autofecundación si la hay, y entrega el resultado al mismo
+   código que hoy carga `[snvs] genotypes`.
 4. `scenario.json` anota el modelo, la semilla del ayudante y las versiones
    de Python, msprime y tskit.
 
-Lo nuevo en Rust es poco: lanzar el ayudante, leer su salida, poner bases y
-la autofecundación. Lo demás es reutilizar.
+Lo nuevo en Rust es poco: lanzar el ayudante, leer su salida, poner bases,
+convertir alelos en *indels*, escribir tractos y la autofecundación. Lo
+demás es reutilizar.
 
 **El VCF lo escribe gps, en Rust**, así que el cuello de botella del estudio
 (escribir el VCF en Python, sección 3.3) no se da aquí.
@@ -197,6 +209,8 @@ leyendo con popnei el VCF que escribe gps.
 individuos con msprime»), aprovecha lo que el estudio ya ha probado y deja
 en Rust lo que es rápido (leer la matriz y escribir la verdad).
 
+**Decidido por el responsable el 24/12/2026: (a).**
+
 ### V2-2. ¿Cómo se describe la historia?
 
 | Opción | Consecuencia |
@@ -208,6 +222,9 @@ en Rust lo que es rápido (leer la matriz y escribir la verdad).
 sencillo (una población de tamaño constante, cinco líneas). Cada población
 del modelo que se muestrea debe tener su `[[populations]]` con el mismo
 nombre; su `size` es el número de individuos muestreados.
+
+**Decidido por el responsable el 24/12/2026: (a), con ejemplos en la
+guía.**
 
 ### V2-3. ¿Entra en gps el ajuste a un VCF real?
 
@@ -224,6 +241,11 @@ fichero) se descarta: las cifras de un artículo casi nunca están medidas
 como las mide el ajuste, y el resultado no sería comparable (lo dejó escrito
 el propio responsable el 10/12/2026).
 
+**Decidido por el responsable el 24/12/2026: (a).** Y como criterio de
+alcance: simular poblaciones reales o concretas (ajustar la historia a unos
+datos) se hace en otro programa que usa gps; gps simula con los parámetros
+que se le dan.
+
 ### V2-4. ¿Autofecundación?
 
 | Opción | Consecuencia |
@@ -236,28 +258,106 @@ lo suministrado (F, F por individuo, `[roh]`) sigan sin actuar sobre los
 fundadores, dicho en la guía: la autofecundación de msprime es la que
 manda.
 
+**Decidido por el responsable el 24/12/2026: (a).** Límite que publica la
+guía: el retoque iguala la secuencia entera, no tramos; es razonable con
+secuencias cortas (menos de 1 Mb) y tosco con secuencias largas.
+
 ### V2-5. ¿Qué genera msprime y qué sigue generando gps?
 
-msprime solo da SNV (con hasta tres alternativos por sitio).
+msprime da SNV (con hasta tres alternativos por sitio) y, desde su versión
+1.3, microsatélites: modelos de mutación cuyo alelo es el número de
+repeticiones (SMM, un paso arriba o abajo; TPM, con saltos de varios
+pasos; EL2, con una tasa que depende de la longitud). Ninguno de los dos
+modelos sabe de *indels* ni de estructurales, pero no les hace falta: la
+genealogía de un sitio es la misma sea cual sea el cambio.
 
-**Recomendación:** con `[founders]`, los SNP salen de msprime y se
-rechaza la generación de SNP de `[snvs]` (densidad y frecuencias), que
-duplicaría los SNP sin ligamiento; los *indels* generados, los
-microsatélites, los estructurales y las variantes privadas siguen como
-hoy, **sin ligamiento** con los SNP de msprime, dicho como límite. Lo
-suministrado (formas 1, 2 y 3) se mezcla con los fundadores con las mismas
-reglas que hoy con la forma 2: lo suministrado fija su sitio.
+**Recomendación (revisada el 24/12/2026, a propuesta del responsable): todo
+lo heredado sale ligado de la genealogía de msprime.**
 
-*Alternativa:* *indels* con ligamiento haciendo que una fracción de las
-mutaciones de msprime sean *indels*. msprime no lo hace; habría que
-inventar el modelo. **No en la 2.0.**
+- **SNP, *indels* y estructurales pequeñas.** msprime simula con la tasa
+  total, y gps convierte en *indel* o estructural pequeña **cada alelo
+  derivado** de un sitio con la probabilidad que dan las tasas; los demás
+  alelos del sitio siguen siendo SNP. Longitudes, fracción de inserciones y
+  secuencias, con los generadores que gps ya tiene. Un sitio con varios
+  alelos no es un problema: la forma 2 ya admite registros con alternativos
+  de tipos mezclados (`TT>CT,T,TG`, puerta externa en
+  `tests/external_gate.rs`). Es el modelo «*indel* como SNP totalmente
+  ligado» que propuso el responsable: los *indels* y estructurales pequeñas
+  son mendelianos y se heredan como un SNP.
+- **La deleción manda sobre lo que borra.** Si una deleción borra bases
+  donde hay otro sitio de msprime, las copias que llevan la deleción
+  pierden ese otro alelo (la base no existe); las demás lo conservan, y el
+  registro sale fundido como hoy. gps lo resuelve antes de entrar en el
+  camino de la forma 2, que rechaza dos cambios de una copia que se pisan
+  (decisión D2 del 9/11/2026).
+- **Microsatélites.** gps decide dónde van y planta el motivo en la
+  referencia, como hoy; msprime pone en cada uno mutaciones de su modelo de
+  microsatélites, con el número de repeticiones del antepasado igual al de
+  la referencia (coherente con V2-7) y una tasa por locus del orden de
+  1e-3 a 1e-4 por generación, que puede depender del motivo o de la
+  longitud. gps escribe el tracto de cada copia con sus repeticiones. En
+  los tractos y sus bases de anclaje la tasa de SNP es cero, para que
+  ningún sitio los toque (gps retiraría el tracto). Comprobado con msprime
+  1.4.5 el 24/12/2026 (100 kb, 50 individuos, dos tractos de 10 y 15
+  repeticiones: alelos de 5 a 20 y de 8 a 16 repeticiones).
+- **Lo que no cambia.** El tartamudeo de PCR de las lecturas es un error de
+  laboratorio, no una mutación heredada, y sigue como hoy. Las variantes
+  privadas siguen como hoy.
+- **Con `[founders]` se rechaza** la generación de SNP, *indels* y
+  deslizamiento de `[snvs]` y `[microsatellites]` que duplicaría lo que da
+  la genealogía sin ligamiento. Lo suministrado (formas 1, 2 y 3) se mezcla
+  con los fundadores con las mismas reglas que hoy con la forma 2: lo
+  suministrado fija su sitio.
+
+**Límite que se publicaría:** si en un sitio hubo una mutación después de
+la que gps convirtió en deleción, la genealogía la da como un alelo más,
+aunque biológicamente no puede ocurrir sobre una base borrada. Es raro y
+se acepta.
+
+**Por decidir en la especificación (entrega 18):** las claves de las
+tasas de *indels*, estructurales pequeñas y microsatélites, y cuáles se
+reutilizan de las secciones de hoy; el modelo de microsatélite por omisión
+(SMM o TPM) y sus límites de repeticiones; hasta qué tamaño una
+estructural es «pequeña», y si las grandes (duplicaciones e inversiones
+largas) pueden ir por el mismo camino, que depende de que gps admita sus
+genotipos por individuo.
+
+*Alternativa descartada:* que msprime dé solo los SNP y gps siga generando
+*indels*, microsatélites y estructurales sin ligamiento con ellos (la
+recomendación del 22/12/2026). Más simple, pero pierde justo lo que un
+llamador de variantes con ligamiento querría probar.
+
+**Decidido por el responsable el 24/12/2026: la recomendación revisada,
+tal como está escrita.**
 
 ### V2-6. ¿Recombinación con tasa o con mapa?
 
-**Recomendación:** tasa uniforme por base en la 2.0, como el estudio. El mapa
-genético (que msprime admite como `RateMap`) queda para después: hace falta
-elegir su formato y sus coordenadas, y sin un uso concreto sería ingeniería
-de más. Sin mapa no hay puntos calientes: dicho en la guía.
+*Recomendación del 22/12/2026:* tasa uniforme por base en la 2.0, como el
+estudio, y el mapa genético para después, porque «hace falta elegir su
+formato y sus coordenadas». El responsable preguntó el 24/12/2026 por qué no
+el formato que msprime ya acepta, y la objeción no se sostenía: msprime
+lee mapas en formato HapMap (`RateMap.read_hapmap`, comprobado en la 1.4.5:
+texto por columnas con la posición en pb y la tasa en cM/Mb o la posición
+en cM; hace él la conversión de unidades, lo que quita uno de los riesgos de
+error silencioso de la sección 6).
+
+**Decidido por el responsable el 24/12/2026:** tasa uniforme por omisión y
+**mapa en formato HapMap opcional**, que gps pasa al ayudante y lee msprime
+directamente. Detalles:
+
+- **Un fichero, partido por secuencia.** msprime ignora la columna del
+  cromosoma y espera un fichero por contig; el usuario da uno solo, con el
+  nombre de la secuencia de gps en esa columna, y el ayudante lo parte.
+- **Debe caber en su secuencia.** Un mapa que pase del final de su
+  secuencia se rechaza con mensaje claro (el de un cromosoma real hay que
+  recortarlo a la ventana simulada); tras su último punto la tasa es cero,
+  como hace msprime.
+- **Tramos de tasa desconocida** (el formato permite marcar así el
+  principio): se rechazan.
+- **Con autofecundación** (V2-4), el mapa entero se multiplica por 1−F, como
+  la tasa uniforme.
+- **Entrega 20**, con una prueba de que el ligamiento cae más deprisa en un
+  punto caliente.
 
 ### V2-7. ¿Cómo se ponen las bases?
 
@@ -273,6 +373,11 @@ cada uno; las bases que sortea no tienen por qué coincidir con la referencia.
 gps ya sabe hacer. La composición de los alelos derivados sigue la de la
 referencia (o uniforme: a fijar en la especificación).
 
+**Decidido por el responsable el 24/12/2026: (a)**, y las bases derivadas
+se sortean con el perfil de sustituciones que gps ya tiene
+(`substitution_profile`: uniforme o la aproximación humana), no con la
+composición de la referencia.
+
 ### V2-8. ¿Qué Python y cómo se garantiza la reproducibilidad?
 
 | Opción | Consecuencia |
@@ -286,6 +391,9 @@ las probadas. En los dos casos, `scenario.json` anota las versiones, y la
 guía dice que la misma semilla da los mismos bytes **con las mismas
 versiones** de msprime y tskit.
 
+**Decidido por el responsable el 24/12/2026: (a) por omisión, con la clave
+`python` como alternativa.**
+
 ### V2-9. ¿Se publica la genealogía?
 
 **Recomendación:** sí, opcional (`[output] trees = true`): el ayudante guarda
@@ -295,6 +403,13 @@ usuario que quiera calcular otros estadísticos, y es un juez barato: los
 genotipos de gps deben coincidir con los del `.trees`. Antes de la
 autofecundación, eso sí: el retoque de la segunda copia no está en el
 `.trees`, y la guía lo dice.
+
+**Decidido por el responsable el 24/12/2026: sí, opcional.** La guía dice
+las tres cosas que el `.trees` no recoge: las bases (gps las sortea, V2-7),
+los alelos convertidos en *indels* o estructurales (V2-5) y el retoque de la
+autofecundación (V2-4). El juez de identidad compara qué copias llevan cada
+alelo derivado, no las bases, y antes del retoque; los microsatélites sí
+están en el `.trees`, con sus repeticiones.
 
 ### V2-10. ¿A qué escala?
 
@@ -307,6 +422,9 @@ msprime y el camino completo de gps con 1, 10 y 50 Mb, 100, 1000 y 5000
 individuos, con los parámetros del tomate y con unos humanos de referencia.
 Con las cifras se fijan los avisos (como los de 10 Mb y 1000 individuos de
 hoy) y se dice en la guía qué es razonable.
+
+**Decidido por el responsable el 24/12/2026: medir primero, con esos
+tamaños.** Antes de medir se avisa al estudio, que comparte la máquina.
 
 ---
 
@@ -323,7 +441,10 @@ variante defectuosa.
    tasa de falsa alarma declarada: número de sitios segregantes (Watterson),
    espectro de frecuencias, F realizada con autofecundación (s/(2−s)),
    ligamiento nulo entre secuencias, diferenciación entre dos poblaciones
-   que se separaron. Mutar la tasa por un factor 2 debe hacerlos fallar.
+   que se separaron; con V2-5, la proporción de *indels* entre los alelos
+   derivados, el ligamiento entre un *indel* y los SNP vecinos y la
+   varianza de repeticiones de cada microsatélite. Mutar la tasa por un
+   factor 2 debe hacerlos fallar.
 3. **Contra el estudio**: el estudio puede generar los mismos fundadores con
    su generador y con gps 2 y comparar sus distribuciones con su propia
    medida. Es un juez independiente que ya existe; se le pediría como
@@ -348,8 +469,9 @@ msprime deben **fallar** si falta, no saltarse.
 |---|---|---|---|
 | **18. Medida y especificación** | Medidas de V2-10 (msprime solo y el camino completo por la forma 2); especificación de la sección de fundadores, con las decisiones tomadas | No | — |
 | **19. Una población** | Sección `[founders]` con un modelo demes, el ayudante con uv, lectura binaria de sitios y genotipos, bases (V2-7), verdad y lecturas por el camino de la forma 2; `scenario.json` con modelo y versiones; identidad contra el `.trees` (V2-9); pruebas estadísticas de una población | No | 2.0.0-alfa.1 |
-| **20. Varias poblaciones** | Divisiones, migración y cambios de tamaño del modelo demes (msprime los hace; lo nuevo es el reparto en `[[populations]]` y sus pruebas); huecos `{{nombre}}` y su uso en `gps batch` | No | 2.0.0-alfa.2 |
-| **21. Autofecundación** | `selfing` por población (V2-4), con su prueba de la F realizada | No | 2.0.0-alfa.3 |
+| **19b. Todo ligado** | *Indels* y estructurales pequeñas convertidos desde alelos de msprime, «la deleción manda», microsatélites con el modelo de msprime (V2-5); sus pruebas | No | 2.0.0-alfa.2 |
+| **20. Varias poblaciones** | Divisiones, migración y cambios de tamaño del modelo demes (msprime los hace; lo nuevo es el reparto en `[[populations]]` y sus pruebas); huecos `{{nombre}}` y su uso en `gps batch`; mapa de recombinación HapMap opcional (V2-6) | No | 2.0.0-alfa.3 |
+| **21. Autofecundación** | `selfing` por población (V2-4), con su prueba de la F realizada | No | 2.0.0-alfa.4 |
 | **22. Cierre** | Guía (sección nueva y ejemplos, empezando por el del tomate), banco con fundadores, revisión de cierre, correcciones | No | **2.0.0** |
 
 Cada entrega sigue el ciclo por hito de `CLAUDE.md`: implementador Opus,
@@ -358,16 +480,18 @@ puerta completa por el agente raíz. La entrega 18 es de texto y medida: la
 hace el agente raíz.
 
 **Lo que se deja fuera de la 2.0**, con destino: ajuste a un VCF real (el
-estudio; V2-3); mapa genético (cuando haya un uso; V2-6); *indels* y
-microsatélites con ligamiento (sin modelo; V2-5); selección (msprime no la
-hace; necesitaría SLiM); conversión génica.
+estudio; V2-3); estructurales
+grandes ligadas, si gps no admite sus genotipos por individuo (se comprueba
+en la entrega 18; V2-5); selección (msprime no la hace; necesitaría SLiM);
+conversión génica.
 
 ---
 
 ## 8. Qué necesito del responsable
 
-1. Las diez decisiones de la sección 5 (aceptar las recomendaciones o
-   cambiar las que no le convenzan).
+1. ~~Las diez decisiones de la sección 5~~: tomadas el 24/12/2026 (V2-5 y
+   V2-6 con cambios respecto a la recomendación inicial; V2-7 con el perfil
+   de sustituciones de gps).
 2. Si el estudio debe saberlo ya: si gps 2 le sirve, podría dejar de
    mantener su generador y pasar a ser el juez independiente (sección 6,
    nivel 3). Su lote largo sigue con gps 0.7.0 y no se toca.
