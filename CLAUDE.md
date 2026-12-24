@@ -67,6 +67,17 @@ documentación, puertas y seguimiento.
 - **No más de dos subagentes Opus activos a la vez.** Confirmado por el
   responsable el 22 de septiembre de 2026; hasta entonces el documento decía
   uno, heredado literalmente de la política de Codex.
+  **Excepción para el desarrollo de la versión 2** (decidida por el
+  responsable el 24/12/2026): no hay número máximo. Se lanza un agente por
+  cada pieza que sea **independiente** (no necesita el resultado de otra en
+  curso), cuyo encargo diga **qué ficheros son suyos y cuáles no puede
+  tocar**, y que trabaje en **su propia copia** del repositorio (un árbol de
+  trabajo de git aparte, con su propio directorio de compilación), sin
+  commit. El agente raíz junta las piezas una a una, resuelve los conflictos
+  y pasa las puertas. No cambian la revisión adversarial única por hito,
+  sobre el hito ya juntado, ni la puerta completa del agente raíz. Si dos
+  piezas comparten un formato o una interfaz, uno lo fija por escrito
+  primero y los demás parten de ese texto.
 - **Y nunca dos sobre el mismo estado mutable.** No es lo mismo que el límite
   anterior y protege de otra cosa: dos agentes que trabajen a la vez sobre el
   árbol de trabajo se pisan. El 21 de septiembre un revisor y un implementador
@@ -309,7 +320,9 @@ Desde la entrega 1, además:
   haplotipo (con la excepción de los microsatélites que fija la
   especificación);
 - **reproducibilidad**: dos ejecuciones con la misma semilla dan bytes
-  idénticos, con distinto número de hilos;
+  idénticos, con distinto número de hilos, salvo los `.trees` de la
+  genealogía de la versión 2 (tskit anota fecha e identificador), que se
+  comparan por sus tablas;
 - **fila del banco** para R0, R1 y R2 con `benchmarks/funcion-1/run.sh`. Una
   ejecución cada vez, con `ulimit -v 12582912`, como mucho 70 minutos y sin
   otro trabajo pesado en paralelo. Una cifra no medida se marca como
@@ -327,9 +340,19 @@ Antes de dar por buena una cifra de pruebas, comprobar con qué entorno se midi�
   pruebas sin información de depuración por el disco del runner. Estuvo en
   rojo del 12/09 al 25/10/2026 sin que nadie lo viera: **comprobar la CI
   después de cada push**.
-- **Python no es dependencia de ninguna puerta.** Solo lo usa el generador de
-  entradas del banco del programa viejo, que se limita a la biblioteca
-  estándar.
+- **uv (0.9.30 o posterior) y Python son dependencias de las puertas**
+  desde la entrega 19 de la versión 2 (24/12/2026). Las pruebas de los
+  fundadores (`tests/founders_*.rs` y las de `[founders]` en `examples.rs`,
+  `reproducibility.rs` y `external_gate.rs`) ejecutan el ayudante de
+  msprime con uv, que prepara el entorno fijado por
+  `helper/environment.py.lock` (Python 3.13.12, msprime 1.4.5, tskit
+  1.0.4, demes 0.2.3, numpy 2.5.5 y sus dependencias, con huella) y lo
+  guarda en `~/.cache/gps` y en su caché. La primera vez necesita red. Si
+  falta uv o es anterior, esas pruebas **fallan**, no se saltan. En este
+  puesto, uv 0.14.0 está en `~/.local/bin`, por delante en el PATH (el
+  0.4.19 de `/usr/local/bin` es viejo y no sirve). La integración continua
+  instala uv 0.14.0 con huella fijada. El generador de entradas del banco
+  del programa viejo sigue usando solo la biblioteca estándar.
 - **Desde esta sesión no hay clave SSH**: el push se hace por HTTPS con la
   credencial de `gh` (`git -c credential.helper='!gh auth git-credential' push
   https://github.com/ximocanizares/genome_population_simulator.git ...`).

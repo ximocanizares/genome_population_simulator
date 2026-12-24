@@ -1,0 +1,13 @@
+seed = "5eed00000000000000000000000000000000000000000000000000000000e019"
+ploidy = 2
+[reference]
+sequences = [{ id = "chr1", length = 50000000 }]
+[[populations]]
+id = "P"
+size = 5000
+[founders]
+model = "humano.yaml"
+snp_rate = 1.25e-8
+recombination_rate = 1e-8
+[output]
+haplotypes = false

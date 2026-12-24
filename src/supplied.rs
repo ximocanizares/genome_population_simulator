@@ -42,6 +42,27 @@
 //! Los locus fijados no gastan azar: cada individuo copia sus alelos
 //! ([`crate::individual`]). Lo generado los evita (F1-SNV-09).
 //!
+//! **Memoria: en flujo y secuencia a secuencia** (V2-ESC-04, entrega 19). El
+//! VCF de la forma 2 no se carga entero: [`read_genotype_vcf`] lo lee línea
+//! a línea, con los mismos mensajes de error y en el mismo orden de
+//! prioridad que antes, y entrega cada alelo a un [`FixedBuilder`], que
+//! reúne en loci los de cada secuencia en cuanto llega la siguiente (si el
+//! VCF no viene agrupado por secuencia, se vuelve a leer reuniéndolo todo al
+//! final). Así solo se guardan a la vez los portadores de una secuencia, y
+//! los loci reunidos guardan el alelo de cada copia empaquetado
+//! ([`crate::matrix::FixedAlleles`], un bit por copia en un locus
+//! bialélico). La salida es la misma, byte a byte.
+//!
+//! **Otras fuentes de genotipos por copia.** [`FixedBuilder`] es la entrada
+//! de cualquier fuente, no solo del VCF: una que no sea un VCF (los
+//! fundadores de la versión 2, que llegan por secuencia con la posición, la
+//! base de referencia y los alternativos de cada sitio y el índice del alelo
+//! de cada copia) crea el reunidor, le pasa con [`FixedBuilder::push`] un
+//! [`FixedAllele`] por cada alternativo que lleve alguna copia, secuencia a
+//! secuencia, y lo cierra con [`FixedBuilder::finish`], que devuelve la
+//! matriz de loci fijados, sus recuentos y la retención del escritor de la
+//! verdad.
+//!
 //! **Efecto nulo entre loci.** Aquí el efecto nulo se cuenta dentro de un
 //! locus. Con cambios normalizados (forma 3) una inserción y una deleción
 //! que se anulan comparten siempre el ancla y caen en el mismo locus; con
@@ -59,10 +80,11 @@
 //! copia.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
-use crate::matrix::{Draw, LOCUS_ALTERNATE_LIMIT, Locus, Matrix, Site, check_row};
+use crate::matrix::{Draw, FixedAlleles, LOCUS_ALTERNATE_LIMIT, Locus, Matrix, Site, check_row};
 use crate::reference::Reference;
 
 /// Cabecera exacta del TSV de cambios por copia (forma 3).
@@ -88,10 +110,106 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Un VCF abierto: las muestras de la línea `#CHROM` y las líneas que
-/// siguen, con su número (base 1).
+/// Un fallo al leer una línea de [`TextLines`], con el mensaje de
+/// [`read_text`].
+#[derive(Debug)]
+enum ReadFailure {
+    /// No se puede leer o descomprimir: manda sobre todo lo demás.
+    Io(String),
+    /// La línea no es UTF-8: manda sobre los errores del contenido.
+    NotUtf8(String),
+}
+
+/// **Las líneas de un fichero de texto, plano o BGZF, leídas en flujo**
+/// (V2-ESC-04), con los mensajes de [`read_text`]: lo que antes se leía
+/// entero (con los fundadores, un VCF de 6 GB) se lee línea a línea.
+struct TextLines {
+    reader: Box<dyn BufRead>,
+    line: Vec<u8>,
+    number: usize,
+    path: String,
+    bgzf: bool,
+}
+
+impl TextLines {
+    fn open(path: &Path) -> Result<Self, String> {
+        let unreadable = |e: std::io::Error| format!("no se puede leer {}: {e}", path.display());
+        let mut file = BufReader::with_capacity(1 << 20, File::open(path).map_err(unreadable)?);
+        let bgzf = file
+            .fill_buf()
+            .map_err(unreadable)?
+            .starts_with(&[0x1f, 0x8b]);
+        let reader: Box<dyn BufRead> = if bgzf {
+            Box::new(noodles_bgzf::io::Reader::new(file))
+        } else {
+            Box::new(file)
+        };
+        Ok(Self {
+            reader,
+            line: Vec::new(),
+            number: 0,
+            path: path.display().to_string(),
+            bgzf,
+        })
+    }
+}
+
+/// Una fuente de líneas: `(número base 1, línea)`, sin el salto.
+trait LineSource {
+    fn next_line(&mut self) -> Result<Option<(usize, &str)>, ReadFailure>;
+}
+
+/// Las líneas de un texto ya leído.
+struct TextOf<'a>(std::iter::Enumerate<std::str::Lines<'a>>);
+
+impl LineSource for TextOf<'_> {
+    fn next_line(&mut self) -> Result<Option<(usize, &str)>, ReadFailure> {
+        Ok(self.0.next().map(|(index, line)| (index + 1, line)))
+    }
+}
+
+impl LineSource for TextLines {
+    fn next_line(&mut self) -> Result<Option<(usize, &str)>, ReadFailure> {
+        self.line.clear();
+        let read = self.reader.read_until(b'\n', &mut self.line);
+        let undecodable = |e: &dyn std::fmt::Display| {
+            format!(
+                "{}: no se puede descomprimir ({e}); debe ser texto o BGZF (bgzip)",
+                self.path
+            )
+        };
+        match read {
+            Err(e) if self.bgzf => return Err(ReadFailure::Io(undecodable(&e))),
+            Err(e) => {
+                return Err(ReadFailure::Io(format!(
+                    "no se puede leer {}: {e}",
+                    self.path
+                )));
+            }
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
+        }
+        self.number += 1;
+        if self.line.last() == Some(&b'\n') {
+            self.line.pop();
+        }
+        match std::str::from_utf8(&self.line) {
+            Ok(line) => Ok(Some((self.number, line))),
+            // Lo que decía `read_to_string` del lector BGZF.
+            Err(_) if self.bgzf => Err(ReadFailure::NotUtf8(undecodable(
+                &"stream did not contain valid UTF-8",
+            ))),
+            Err(_) => Err(ReadFailure::NotUtf8(format!(
+                "{}: no es texto UTF-8",
+                self.path
+            ))),
+        }
+    }
+}
+
+/// Un VCF de frecuencias abierto: las líneas que siguen a la cabecera
+/// `#CHROM`, con su número (base 1).
 struct Vcf<'a> {
-    samples: Vec<&'a str>,
     body: Vec<(usize, &'a str)>,
 }
 
@@ -101,30 +219,19 @@ const VCF_COLUMNS: [&str; 8] = [
 
 fn open_vcf(text: &str) -> Result<Vcf<'_>, String> {
     let mut lines = text.lines().enumerate();
-    let mut samples = None;
+    let mut header = false;
     for (index, raw) in lines.by_ref() {
         let line = raw.trim_end_matches('\r');
         if line.starts_with("##") {
             continue;
         }
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() < 8 || fields[..8] != VCF_COLUMNS {
-            return Err(format!(
-                "línea {}: se esperaba la cabecera «#CHROM POS ID REF ALT QUAL FILTER INFO» \
-                 (separada por tabuladores) antes de los registros",
-                index + 1
-            ));
-        }
-        if fields.len() > 8 && fields[8] != "FORMAT" {
-            return Err(format!(
-                "línea {}: la novena columna de la cabecera debe ser FORMAT",
-                index + 1
-            ));
-        }
-        samples = Some(fields.get(9..).unwrap_or_default().to_vec());
+        header_samples(line, index + 1)?;
+        header = true;
         break;
     }
-    let samples = samples.ok_or("falta la cabecera «#CHROM…» del VCF")?;
+    if !header {
+        return Err(MISSING_HEADER.to_owned());
+    }
     let mut body = Vec::new();
     for (index, raw) in lines {
         let line = raw.trim_end_matches('\r');
@@ -132,14 +239,34 @@ fn open_vcf(text: &str) -> Result<Vcf<'_>, String> {
             continue;
         }
         if line.starts_with('#') {
-            return Err(format!(
-                "línea {}: una línea de cabecera después de los registros",
-                index + 1
-            ));
+            return Err(header_after_records(index + 1));
         }
         body.push((index + 1, line));
     }
-    Ok(Vcf { samples, body })
+    Ok(Vcf { body })
+}
+
+const MISSING_HEADER: &str = "falta la cabecera «#CHROM…» del VCF";
+
+fn header_after_records(line: usize) -> String {
+    format!("línea {line}: una línea de cabecera después de los registros")
+}
+
+/// Las muestras de la línea `#CHROM` (la `line`, base 1), comprobada.
+fn header_samples(header: &str, line: usize) -> Result<Vec<&str>, String> {
+    let fields: Vec<&str> = header.split('\t').collect();
+    if fields.len() < 8 || fields[..8] != VCF_COLUMNS {
+        return Err(format!(
+            "línea {line}: se esperaba la cabecera «#CHROM POS ID REF ALT QUAL FILTER INFO» \
+             (separada por tabuladores) antes de los registros"
+        ));
+    }
+    if fields.len() > 8 && fields[8] != "FORMAT" {
+        return Err(format!(
+            "línea {line}: la novena columna de la cabecera debe ser FORMAT"
+        ));
+    }
+    Ok(fields.get(9..).unwrap_or_default().to_vec())
 }
 
 /// Las columnas fijas de un registro ya comprobadas: secuencia, posición
@@ -366,7 +493,9 @@ pub struct FixedAllele {
 }
 
 /// El fichero (índice en la lista de fuentes de [`build_fixed`]) y la línea
-/// (base 1) de un cambio suministrado.
+/// (base 1) de un cambio suministrado. Una fuente sin líneas, como los
+/// fundadores de la versión 2, da la línea 0, y los mensajes la nombran solo
+/// por la secuencia y la posición (V2-MUT-06).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin {
     pub source: usize,
@@ -389,6 +518,9 @@ pub struct GenotypeReport {
 /// 9/11/2026). Cada `GT` lleva `ploidy` alelos separados por `|` (un
 /// homocigoto con `/` también vale), sin alelos ausentes. `source` es el
 /// índice del fichero en la lista de fuentes.
+///
+/// Lee un texto ya cargado, con el mismo lector que [`read_genotype_vcf`]
+/// usa en flujo; lo usan las pruebas.
 pub fn parse_genotype_vcf(
     text: &str,
     reference: &Reference,
@@ -396,9 +528,245 @@ pub fn parse_genotype_vcf(
     ploidy: usize,
     source: usize,
 ) -> Result<(Vec<FixedAllele>, GenotypeReport), String> {
-    let vcf = open_vcf(text)?;
+    let mut alleles = Vec::new();
+    let mut lines = TextOf(text.lines().enumerate());
+    let report = stream_genotypes(
+        &mut lines,
+        reference,
+        individuals,
+        ploidy,
+        source,
+        &mut |allele| {
+            alleles.push(allele);
+            Flow::Continue
+        },
+    )
+    .map_err(|failure| match failure {
+        Failure::Read(e) | Failure::Content(e) => e,
+    })?
+    .expect("collecting never restarts");
+    Ok((alleles, report))
+}
+
+/// **Forma 2 en flujo** (V2-ESC-04): lee el VCF de `path` (texto o BGZF)
+/// línea a línea, sin cargarlo entero, y entrega cada alelo leído a
+/// `builder`, que reúne lo fijado secuencia a secuencia. Devuelve lo leído,
+/// o `None` si `builder` pide volver a empezar porque una secuencia que ya
+/// cerró vuelve a aparecer ([`FixedBuilder::push`]). Los errores salen con
+/// los mismos mensajes y en el mismo orden de prioridad que leyendo antes
+/// el fichero entero ([`read_text`]) y comprobándolo después: primero que
+/// se pueda leer o descomprimir, después que sea UTF-8, después una línea
+/// de cabecera entre los registros y por último el primer registro mal
+/// formado. Por eso, tras el primer error, se lee el resto del fichero
+/// buscando uno de más prioridad.
+pub fn read_genotype_vcf(
+    path: &Path,
+    reference: &Reference,
+    individuals: &[String],
+    ploidy: usize,
+    source: usize,
+    builder: &mut FixedBuilder<'_>,
+) -> Result<Option<GenotypeReport>, String> {
+    let mut lines = TextLines::open(path)?;
+    stream_genotypes(
+        &mut lines,
+        reference,
+        individuals,
+        ploidy,
+        source,
+        &mut |allele| builder.push(allele),
+    )
+    .map_err(|failure| match failure {
+        Failure::Read(e) => e,
+        Failure::Content(e) => format!("{}: {e}", path.display()),
+    })
+}
+
+/// Qué hace el lector de la forma 2 tras entregar un alelo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    /// Volver a leer desde el principio ([`FixedBuilder::push`]).
+    Restart,
+}
+
+/// Un fallo de la lectura de la forma 2: del fichero (ya con su nombre) o
+/// de su contenido (sin él).
+enum Failure {
+    Read(String),
+    Content(String),
+}
+
+/// El lector de la forma 2 sobre una fuente de líneas. Ver
+/// [`read_genotype_vcf`].
+fn stream_genotypes(
+    lines: &mut dyn LineSource,
+    reference: &Reference,
+    individuals: &[String],
+    ploidy: usize,
+    source: usize,
+    sink: &mut dyn FnMut(FixedAllele) -> Flow,
+) -> Result<Option<GenotypeReport>, Failure> {
+    // Los errores, por orden de prioridad: el primero de lectura sale en
+    // cuanto aparece; los demás se guardan hasta el final del fichero.
+    let mut not_utf8: Option<String> = None;
+    let mut late_header: Option<String> = None;
+    let mut first: Option<String> = None;
+    // Desde la línea `#CHROM`: las muestras, la columna de cada individuo y
+    // lo leído.
+    let mut body: Option<(usize, Vec<usize>, GenotypeReport)> = None;
+    let mut fields: Vec<(usize, usize)> = Vec::new();
+    let mut copy_alleles: Vec<u32> = Vec::new();
+    loop {
+        let (number, raw) = match lines.next_line() {
+            Err(ReadFailure::Io(e)) => return Err(Failure::Read(e)),
+            Err(ReadFailure::NotUtf8(e)) => {
+                not_utf8.get_or_insert(e);
+                continue;
+            }
+            Ok(None) => break,
+            Ok(Some(line)) => line,
+        };
+        if not_utf8.is_some() {
+            continue;
+        }
+        let line = raw.trim_end_matches('\r');
+        let Some((samples, columns, report)) = &mut body else {
+            // Antes de la cabecera: tras un error solo se busca uno de
+            // lectura.
+            if first.is_some() || line.starts_with("##") {
+                continue;
+            }
+            match header_samples(line, number) {
+                Err(e) => first = Some(e),
+                Ok(samples) => match genotype_columns(&samples, individuals) {
+                    Ok(columns) => body = Some(columns),
+                    Err(e) => {
+                        // Una cabecera entre los registros manda sobre las
+                        // muestras repetidas o que faltan: se sigue
+                        // buscando, sin leer los registros.
+                        first = Some(e);
+                        body = Some((samples.len(), Vec::new(), GenotypeReport::default()));
+                    }
+                },
+            }
+            continue;
+        };
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('#') {
+            late_header.get_or_insert_with(|| header_after_records(number));
+            continue;
+        }
+        if first.is_some() || late_header.is_some() {
+            continue;
+        }
+        let at = |detail: String| format!("línea {number} del VCF: {detail}");
+        fields.clear();
+        let mut start = 0;
+        for (index, byte) in line.bytes().enumerate() {
+            if byte == b'\t' {
+                fields.push((start, index));
+                start = index + 1;
+            }
+        }
+        fields.push((start, line.len()));
+        if fields.len() != 9 + *samples {
+            first = Some(at(format!(
+                "se esperan {} columnas (9 y una por muestra) y hay {}",
+                9 + *samples,
+                fields.len()
+            )));
+            continue;
+        }
+        let field = |index: usize| &line[fields[index].0..fields[index].1];
+        let head: Vec<&str> = (0..9).map(field).collect();
+        let fixed = match fixed_columns(&head, reference, true) {
+            Ok(fixed) => fixed,
+            Err(e) => {
+                first = Some(at(e));
+                continue;
+            }
+        };
+        report.records += 1;
+        let Some(gt) = head[8].split(':').position(|key| key == "GT") else {
+            first = Some(at("FORMAT no lleva GT".to_owned()));
+            continue;
+        };
+        copy_alleles.clear();
+        let mut wrong = None;
+        for (individual, column) in individuals.iter().zip(columns.iter()) {
+            let value = field(9 + column).split(':').nth(gt).unwrap_or("");
+            if let Err(e) = parse_gt(value, ploidy, fixed.alternates.len(), &mut copy_alleles) {
+                wrong = Some(at(format!("el genotipo «{value}» de «{individual}»: {e}")));
+                break;
+            }
+        }
+        if wrong.is_some() {
+            first = wrong;
+            continue;
+        }
+        for (index, alternate) in fixed.alternates.iter().enumerate() {
+            let wanted = index as u32 + 1;
+            // Con la capacidad justa: con los fundadores, los portadores
+            // de una secuencia son cientos de millones.
+            let count = copy_alleles
+                .iter()
+                .filter(|allele| **allele == wanted)
+                .count();
+            if count == 0 {
+                continue;
+            }
+            let mut carriers = Vec::with_capacity(count);
+            carriers.extend(
+                copy_alleles
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, allele)| **allele == wanted)
+                    .map(|(copy, _)| copy as u32),
+            );
+            report.alleles += 1;
+            let allele = FixedAllele {
+                site: Site {
+                    seq: fixed.seq,
+                    pos: fixed.pos,
+                    reference: fixed.reference.clone(),
+                    alternate: alternate.clone(),
+                    frequencies: Vec::new(),
+                },
+                carriers,
+                origin: Origin {
+                    source,
+                    line: number,
+                },
+            };
+            if sink(allele) == Flow::Restart {
+                return Ok(None);
+            }
+        }
+    }
+    if let Some(e) = not_utf8 {
+        return Err(Failure::Read(e));
+    }
+    if let Some(e) = late_header.or(first) {
+        return Err(Failure::Content(e));
+    }
+    match body {
+        Some((_, _, report)) => Ok(Some(report)),
+        None => Err(Failure::Content(MISSING_HEADER.to_owned())),
+    }
+}
+
+/// Lo que sale de la línea `#CHROM` de la forma 2: cuántas muestras hay, la
+/// columna de muestra de cada individuo del escenario y lo leído, con las
+/// muestras ignoradas.
+fn genotype_columns(
+    samples: &[&str],
+    individuals: &[String],
+) -> Result<(usize, Vec<usize>, GenotypeReport), String> {
     let mut column_of: BTreeMap<&str, usize> = BTreeMap::new();
-    for (column, sample) in vcf.samples.iter().enumerate() {
+    for (column, sample) in samples.iter().enumerate() {
         if column_of.insert(sample, column).is_some() {
             return Err(format!("la muestra «{sample}» está repetida en el VCF"));
         }
@@ -414,73 +782,19 @@ pub fn parse_genotype_vcf(
             missing.join(", ")
         ));
     }
-    let columns: Vec<usize> = individuals
+    let columns = individuals
         .iter()
         .map(|id| column_of[id.as_str()])
         .collect();
-    let mut report = GenotypeReport {
-        ignored_samples: vcf
-            .samples
+    let report = GenotypeReport {
+        ignored_samples: samples
             .iter()
             .filter(|sample| !individuals.iter().any(|id| id == *sample))
             .map(|sample| (*sample).to_owned())
             .collect(),
         ..GenotypeReport::default()
     };
-    let mut alleles = Vec::new();
-    let mut fields: Vec<&str> = Vec::new();
-    let mut copy_alleles: Vec<u32> = Vec::new();
-    for (line, record) in &vcf.body {
-        let at = |detail: String| format!("línea {line} del VCF: {detail}");
-        fields.clear();
-        fields.extend(record.split('\t'));
-        if fields.len() != 9 + vcf.samples.len() {
-            return Err(at(format!(
-                "se esperan {} columnas (9 y una por muestra) y hay {}",
-                9 + vcf.samples.len(),
-                fields.len()
-            )));
-        }
-        let fixed = fixed_columns(&fields, reference, true).map_err(at)?;
-        report.records += 1;
-        let gt = fields[8]
-            .split(':')
-            .position(|key| key == "GT")
-            .ok_or_else(|| at("FORMAT no lleva GT".to_owned()))?;
-        copy_alleles.clear();
-        for (individual, column) in individuals.iter().zip(&columns) {
-            let value = fields[9 + column].split(':').nth(gt).unwrap_or("");
-            parse_gt(value, ploidy, fixed.alternates.len(), &mut copy_alleles)
-                .map_err(|e| at(format!("el genotipo «{value}» de «{individual}»: {e}")))?;
-        }
-        for (index, alternate) in fixed.alternates.iter().enumerate() {
-            let carriers: Vec<u32> = copy_alleles
-                .iter()
-                .enumerate()
-                .filter(|(_, allele)| **allele == index as u32 + 1)
-                .map(|(copy, _)| copy as u32)
-                .collect();
-            if carriers.is_empty() {
-                continue;
-            }
-            report.alleles += 1;
-            alleles.push(FixedAllele {
-                site: Site {
-                    seq: fixed.seq,
-                    pos: fixed.pos,
-                    reference: fixed.reference.clone(),
-                    alternate: alternate.clone(),
-                    frequencies: Vec::new(),
-                },
-                carriers,
-                origin: Origin {
-                    source,
-                    line: *line,
-                },
-            });
-        }
-    }
-    Ok((alleles, report))
+    Ok((samples.len(), columns, report))
 }
 
 /// Lee un `GT` y añade a `out` el alelo de cada copia.
@@ -655,13 +969,25 @@ fn is_ambiguous(site: &Site) -> bool {
 /// **Hasta dónde se retiene la escritura de la verdad** (F1-SNV-07; casos
 /// límite 105 y 115): por secuencia (`sequences` en total), la posición
 /// (base 0) del último de los cambios suministrados por copia `alleles`
-/// (formas 2 y 3), si tiene alguno. Es lo que recibe
+/// (formas 2 y 3) **que alteran la longitud** (`REF` y `ALT` de longitudes
+/// distintas), si tiene alguno. Es lo que recibe
 /// [`crate::vcf::TruthWriter::hold_unnormalized`]; lo usan el programa y las
 /// búsquedas adversariales del escritor.
+///
+/// **Acotado en la versión 2** (enmienda de F1-SNV-07, decidida por el
+/// responsable el 24/12/2026, entrega 19): solo un cambio que altera la
+/// longitud se alinea a la izquierda de su posición, y los casos límite 105
+/// y 115 necesitan uno; un cambio de igual longitud nunca empieza antes de
+/// su posición. Con la regla anterior, todos los cambios contaban, y una
+/// secuencia de fundadores (solo SNP) retenía todos sus registros hasta el
+/// final. Retrasar menos no cambia ningún registro escrito.
 #[must_use]
 pub fn held_positions(alleles: &[FixedAllele], sequences: usize) -> Vec<Option<usize>> {
     let mut held: Vec<Option<usize>> = vec![None; sequences];
-    for allele in alleles {
+    for allele in alleles
+        .iter()
+        .filter(|allele| allele.site.reference.len() != allele.site.alternate.len())
+    {
         let last = &mut held[allele.site.seq];
         *last = Some(last.map_or(allele.site.pos, |pos| pos.max(allele.site.pos)));
     }
@@ -689,6 +1015,192 @@ pub fn build_fixed(
     build_carried(alleles, reference, individuals, ploidy, sources, false)
 }
 
+/// **Lo fijado, reunido secuencia a secuencia** (V2-ESC-04): recibe los
+/// alelos de lo fijado por copia en el orden en que se leen
+/// ([`Self::push`]) y reúne los de cada secuencia en loci ([`build_fixed`])
+/// en cuanto llega otra, de modo que solo guarda a la vez los alelos de una
+/// secuencia; los loci reunidos ocupan un bit por copia y alelo
+/// ([`FixedAlleles`]). El resultado ([`Self::finish`]) es el mismo que
+/// reuniendo todo de una vez.
+///
+/// **Es la entrada de cualquier fuente de genotipos por copia**, no solo
+/// del VCF de la forma 2 ([`read_genotype_vcf`]). Una fuente que no es un
+/// VCF (los fundadores de la versión 2, que llegan por secuencia con la
+/// posición, la base de referencia y los alternativos de cada sitio y el
+/// índice del alelo de cada copia) hace lo mismo que el lector del VCF:
+/// crea el reunidor con [`Self::new`], llama a [`Self::push`] con un
+/// [`FixedAllele`] por cada alternativo que lleva alguna copia (el sitio
+/// con `REF` y ese `ALT`, sus portadores en orden de copia del escenario,
+/// individuo × ploidía + copia, y un [`Origin`] que nombre su fuente en
+/// `sources` para los mensajes), una secuencia detrás de otra, y termina
+/// con [`Self::finish`]. Puede mezclarse con lo de la forma 3 (`extra`).
+pub struct FixedBuilder<'a> {
+    reference: &'a Reference,
+    individuals: &'a [String],
+    ploidy: usize,
+    sources: &'a [String],
+    /// Los alelos que no llegan por [`Self::push`] (los de la forma 3), en
+    /// orden de secuencia: se suman a los de cada secuencia al reunirla.
+    extra: &'a [FixedAllele],
+    /// Si cada secuencia se reúne en cuanto llega otra; si no, todas al
+    /// final.
+    grouped: bool,
+    /// Si se guardan los sitios de todos los alelos (los necesita la
+    /// clasificación de los microsatélites).
+    keep_changes: bool,
+    current: Option<usize>,
+    /// Los alelos de cada secuencia aún sin reunir.
+    pending: Vec<Vec<FixedAllele>>,
+    done: Vec<bool>,
+    parts: Vec<Option<Matrix>>,
+    report: FixedReport,
+    held: Vec<Option<usize>>,
+    changes: Vec<Vec<Site>>,
+    /// El error de reunir la secuencia de menor índice que ha fallado: es
+    /// el que daría reunirlo todo de una vez.
+    error: Option<(usize, String)>,
+}
+
+/// Lo fijado por copia ya reunido ([`FixedBuilder::finish`]).
+pub struct LoadedFixed {
+    pub matrix: Matrix,
+    pub report: FixedReport,
+    /// Por secuencia, la posición del último alelo que altera la longitud,
+    /// si tiene alguno ([`held_positions`]).
+    pub held: Vec<Option<usize>>,
+    /// Los sitios de todos los alelos, en orden de secuencia y posición;
+    /// vacío si no se pidieron.
+    pub changes: Vec<Site>,
+}
+
+impl<'a> FixedBuilder<'a> {
+    /// `extra` va en orden de secuencia. Con `grouped`, cada secuencia se
+    /// reúne en cuanto llega otra y [`Self::push`] pide volver a empezar si
+    /// una ya reunida vuelve a aparecer; sin él, todas se reúnen al final.
+    #[must_use]
+    pub fn new(
+        reference: &'a Reference,
+        individuals: &'a [String],
+        ploidy: usize,
+        sources: &'a [String],
+        extra: &'a [FixedAllele],
+        grouped: bool,
+        keep_changes: bool,
+    ) -> Self {
+        debug_assert!(extra.is_sorted_by_key(|allele| allele.site.seq));
+        let sequences = reference.sequences.len();
+        Self {
+            reference,
+            individuals,
+            ploidy,
+            sources,
+            extra,
+            grouped,
+            keep_changes,
+            current: None,
+            pending: vec![Vec::new(); sequences],
+            done: vec![false; sequences],
+            parts: vec![None; sequences],
+            report: FixedReport::default(),
+            held: vec![None; sequences],
+            changes: vec![Vec::new(); sequences],
+            error: None,
+        }
+    }
+
+    /// Añade un alelo. Si es de otra secuencia que el anterior, reúne
+    /// antes la anterior; si su secuencia ya está reunida (la fuente no
+    /// viene agrupada por secuencia), pide volver a empezar
+    /// ([`Flow::Restart`]) con un reunidor sin `grouped`.
+    pub fn push(&mut self, allele: FixedAllele) -> Flow {
+        let seq = allele.site.seq;
+        if self.grouped && self.current != Some(seq) {
+            if let Some(previous) = self.current {
+                self.close(previous);
+            }
+            if self.done[seq] {
+                return Flow::Restart;
+            }
+            self.current = Some(seq);
+        }
+        self.pending[seq].push(allele);
+        Flow::Continue
+    }
+
+    /// Reúne la secuencia `seq` con sus alelos y los de `extra`.
+    fn close(&mut self, seq: usize) {
+        self.done[seq] = true;
+        let mut alleles = std::mem::take(&mut self.pending[seq]);
+        let first = self.extra.partition_point(|allele| allele.site.seq < seq);
+        alleles.extend(
+            self.extra[first..]
+                .iter()
+                .take_while(|allele| allele.site.seq == seq)
+                .cloned(),
+        );
+        if alleles.is_empty() {
+            return;
+        }
+        self.held[seq] = held_positions(&alleles, self.reference.sequences.len())[seq];
+        if self.keep_changes {
+            let changes = &mut self.changes[seq];
+            changes.extend(alleles.iter().map(|allele| allele.site.clone()));
+            changes.sort_unstable_by_key(|site| site.pos);
+        }
+        match build_fixed(
+            alleles,
+            self.reference,
+            self.individuals,
+            self.ploidy,
+            self.sources,
+        ) {
+            Ok((matrix, report)) => {
+                self.parts[seq] = Some(matrix);
+                self.report.loci += report.loci;
+                self.report.net_null_copies += report.net_null_copies;
+            }
+            Err(e) => {
+                if self.error.as_ref().is_none_or(|(other, _)| seq < *other) {
+                    self.error = Some((seq, e));
+                }
+            }
+        }
+    }
+
+    /// Reúne lo que falta y junta las secuencias en orden, o devuelve el
+    /// error de la primera secuencia que no se pudo reunir.
+    pub fn finish(mut self) -> Result<LoadedFixed, String> {
+        for seq in 0..self.done.len() {
+            if !self.done[seq] {
+                self.close(seq);
+            }
+        }
+        if let Some((_, e)) = self.error {
+            return Err(e);
+        }
+        let mut matrix = Matrix {
+            sites: Vec::new(),
+            loci: Vec::new(),
+            dropped_all_zero: 0,
+        };
+        for part in self.parts.into_iter().flatten() {
+            let offset = matrix.sites.len();
+            matrix.loci.extend(part.loci.into_iter().map(|locus| Locus {
+                first: locus.first + offset,
+                last: locus.last + offset,
+                draw: locus.draw,
+            }));
+            matrix.sites.extend(part.sites);
+        }
+        Ok(LoadedFixed {
+            matrix,
+            report: self.report,
+            held: self.held,
+            changes: self.changes.into_iter().flatten().collect(),
+        })
+    }
+}
+
 /// **Reúne las variantes privadas** (F1-PRIV-02) en loci de portadores
 /// ([`Draw::Owned`]), con las mismas reglas que [`build_fixed`]: las de
 /// copias distintas que comparten bases forman un locus, y una copia lleva en
@@ -707,7 +1219,7 @@ pub(crate) fn build_owned(
 }
 
 /// [`build_fixed`] y [`build_owned`]: con `owned`, cada locus guarda solo
-/// sus portadores; si no, un byte por copia del escenario.
+/// sus portadores; si no, el alelo de cada copia del escenario, empaquetado.
 fn build_carried(
     mut alleles: Vec<FixedAllele>,
     reference: &Reference,
@@ -736,16 +1248,21 @@ fn build_carried(
                 right.origin.line,
             ))
     });
+    // Una fuente sin líneas (los fundadores, V2-MUT-06) se nombra sin ella:
+    // su origen es la secuencia y la posición, que ya van delante.
     let describe = |allele: &FixedAllele| {
         let site = &allele.site;
+        let line = match allele.origin.line {
+            0 => String::new(),
+            line => format!(", línea {line}"),
+        };
         format!(
-            "{}:{} {}>{} («{}», línea {})",
+            "{}:{} {}>{} («{}»{line})",
             reference.sequences[site.seq].id,
             site.pos + 1,
             String::from_utf8_lossy(&site.reference),
             String::from_utf8_lossy(&site.alternate),
             sources[allele.origin.source],
-            allele.origin.line
         )
     };
     let mut report = FixedReport::default();
@@ -883,11 +1400,11 @@ fn build_carried(
                     .collect(),
             )
         } else {
-            let mut row = vec![0_u8; copies];
-            for (copy, allele) in &per_copy {
-                row[*copy as usize] = index_of[allele];
-            }
-            Draw::Fixed(row)
+            let carriers: Vec<(u32, u8)> = per_copy
+                .iter()
+                .map(|(copy, allele)| (*copy, index_of[allele]))
+                .collect();
+            Draw::Fixed(FixedAlleles::from_carriers(copies, &carriers))
         };
         for allele in &distinct {
             sites.push(Site {
@@ -1405,11 +1922,11 @@ mod tests {
         )
     }
 
-    fn row(matrix: &Matrix, locus: usize) -> &[u8] {
+    fn row(matrix: &Matrix, locus: usize) -> Vec<u8> {
         let Draw::Fixed(row) = &matrix.loci[locus].draw else {
             panic!("fixed");
         };
-        row
+        row.to_vec()
     }
 
     /// **Caso límite 19**: una inserción y una deleción de la misma copia que
@@ -1612,6 +2129,226 @@ mod tests {
         let error = build(256).unwrap_err();
         assert!(
             error.contains("256 alelos alternativos distintos (máximo 255)"),
+            "{error}"
+        );
+    }
+
+    /// **Secuencia a secuencia, lo mismo que de una vez** (V2-ESC-04): en
+    /// tres secuencias, cambios al azar de varias copias (SNP, deleciones e
+    /// inserciones, que a menudo se pisan en una copia) de dos fuentes, la
+    /// segunda como la forma 3 (`extra`). Agrupados por secuencia y
+    /// reunidos en cuanto llega otra, o en el orden en que salen y reunidos
+    /// al final, dan la misma matriz (sitios, loci y el alelo de cada
+    /// copia), los mismos recuentos, las mismas retenciones y los mismos
+    /// cambios que [`build_fixed`] con todo, y el mismo error, el de la
+    /// primera secuencia que falla, aunque falle antes otra posterior. Una
+    /// secuencia ya reunida que vuelve a aparecer pide volver a empezar.
+    /// Muere si una secuencia se reúne sin lo de la forma 3, si los loci no
+    /// se desplazan al juntar las secuencias, si gana el primer error que
+    /// aparece o el último, o si no se pide volver a empezar.
+    #[test]
+    fn a_builder_fed_sequence_by_sequence_gives_what_one_build_gives() {
+        use crate::reference::Sequence;
+        use crate::rng::{RootSeed, uniform_below};
+        let seed = RootSeed::from_bytes([19; 32]);
+        let mut rng = seed.stream("builder", &[]);
+        let reference = Reference {
+            sequences: (0..3)
+                .map(|index| Sequence {
+                    id: format!("chr{}", index + 1),
+                    bases: (0..60)
+                        .map(|_| b"ACGT"[uniform_below(&mut rng, 4) as usize])
+                        .collect(),
+                })
+                .collect(),
+        };
+        let individuals = names(&["A", "B", "C"]);
+        let sources = names(&["g.vcf", "c.tsv"]);
+        let debug = |loaded: &Result<LoadedFixed, String>| match loaded {
+            Ok(loaded) => {
+                let mut changes: Vec<String> = loaded
+                    .changes
+                    .iter()
+                    .map(|site| format!("{site:?}"))
+                    .collect();
+                assert!(
+                    loaded.changes.is_sorted_by_key(|site| (site.seq, site.pos)),
+                    "changes in order"
+                );
+                changes.sort_unstable();
+                format!(
+                    "{:?} {:?} {:?} {changes:?}",
+                    loaded.matrix, loaded.report, loaded.held
+                )
+            }
+            Err(e) => e.clone(),
+        };
+        let (mut built, mut failed, mut later_first) = (0, 0, 0);
+        for case in 0..300 {
+            let mut alleles = Vec::new();
+            for line in 0..1 + uniform_below(&mut rng, 30) as usize {
+                let seq = uniform_below(&mut rng, 3) as usize;
+                let bases = &reference.sequences[seq].bases;
+                let pos = uniform_below(&mut rng, 55) as usize;
+                let (reference_allele, alternate) = match uniform_below(&mut rng, 3) {
+                    0 => (
+                        vec![bases[pos]],
+                        vec![if bases[pos] == b'A' { b'C' } else { b'A' }],
+                    ),
+                    1 => (bases[pos..pos + 3].to_vec(), vec![bases[pos]]),
+                    _ => (vec![bases[pos]], vec![bases[pos], b'T']),
+                };
+                let mut carriers: Vec<u32> =
+                    (0..6).filter(|_| uniform_below(&mut rng, 3) == 0).collect();
+                if carriers.is_empty() {
+                    carriers.push(uniform_below(&mut rng, 6) as u32);
+                }
+                alleles.push(FixedAllele {
+                    site: Site {
+                        seq,
+                        pos,
+                        reference: reference_allele,
+                        alternate,
+                        frequencies: Vec::new(),
+                    },
+                    carriers,
+                    origin: Origin {
+                        source: uniform_below(&mut rng, 2) as usize,
+                        line: line + 1,
+                    },
+                });
+            }
+            let whole = build_fixed(alleles.clone(), &reference, &individuals, 2, &sources).map(
+                |(matrix, report)| LoadedFixed {
+                    matrix,
+                    report,
+                    held: held_positions(&alleles, 3),
+                    changes: {
+                        let mut changes: Vec<Site> =
+                            alleles.iter().map(|allele| allele.site.clone()).collect();
+                        changes.sort_unstable_by_key(|site| (site.seq, site.pos));
+                        changes
+                    },
+                },
+            );
+            let expected = debug(&whole);
+            if whole.is_ok() {
+                built += 1;
+            } else {
+                failed += 1;
+            }
+            let (mut read, mut extra): (Vec<FixedAllele>, Vec<FixedAllele>) = alleles
+                .iter()
+                .cloned()
+                .partition(|allele| allele.origin.source == 0);
+            extra.sort_by_key(|allele| allele.site.seq);
+            // Desordenado, reunido al final.
+            let mut builder =
+                FixedBuilder::new(&reference, &individuals, 2, &sources, &extra, false, true);
+            for allele in read.clone() {
+                assert_eq!(builder.push(allele), Flow::Continue);
+            }
+            assert_eq!(debug(&builder.finish()), expected, "case {case}, ungrouped");
+            // Agrupado por secuencia, en orden inverso, reunido al llegar otra.
+            read.sort_by_key(|allele| std::cmp::Reverse(allele.site.seq));
+            let mut builder =
+                FixedBuilder::new(&reference, &individuals, 2, &sources, &extra, true, true);
+            for allele in read.clone() {
+                assert_eq!(builder.push(allele), Flow::Continue);
+            }
+            let error_seq = builder.error.as_ref().map(|(seq, _)| *seq);
+            let grouped = builder.finish();
+            assert_eq!(debug(&grouped), expected, "case {case}, grouped");
+            // Un error de una secuencia posterior, visto antes que el de la
+            // primera que falla.
+            if grouped.is_err() && error_seq.is_some_and(|seq| seq > 0) {
+                later_first += 1;
+            }
+        }
+        assert!(built > 50 && failed > 50, "{built} built, {failed} failed");
+        assert!(later_first > 5, "{later_first}");
+        // Una secuencia ya reunida que vuelve a aparecer.
+        let snp = |seq: usize, pos: usize| FixedAllele {
+            site: Site {
+                seq,
+                pos,
+                reference: vec![reference.sequences[seq].bases[pos]],
+                alternate: vec![if reference.sequences[seq].bases[pos] == b'A' {
+                    b'C'
+                } else {
+                    b'A'
+                }],
+                frequencies: Vec::new(),
+            },
+            carriers: vec![0],
+            origin: Origin { source: 0, line: 1 },
+        };
+        let mut builder =
+            FixedBuilder::new(&reference, &individuals, 2, &sources, &[], true, false);
+        assert_eq!(builder.push(snp(0, 3)), Flow::Continue);
+        assert_eq!(builder.push(snp(1, 3)), Flow::Continue);
+        assert_eq!(builder.push(snp(0, 9)), Flow::Restart);
+    }
+
+    /// **La retención acotada** (enmienda de F1-SNV-07, 24/12/2026): solo
+    /// cuentan los cambios que alteran la longitud. Una secuencia con solo
+    /// SNP (como las de los fundadores) no retiene nada; con un *indel*, se
+    /// retiene hasta él aunque haya SNP después; un cambio complejo de igual
+    /// longitud (`AC>GT`) tampoco cuenta. Muere sin el filtro de longitudes
+    /// (la primera secuencia retendría hasta su último SNP).
+    #[test]
+    fn only_changes_that_alter_the_length_hold_the_truth_writer() {
+        let allele = |seq, pos, reference: &[u8], alternate: &[u8]| FixedAllele {
+            site: Site {
+                seq,
+                pos,
+                reference: reference.to_vec(),
+                alternate: alternate.to_vec(),
+                frequencies: Vec::new(),
+            },
+            carriers: vec![0],
+            origin: Origin { source: 0, line: 1 },
+        };
+        let alleles = [
+            allele(0, 3, b"A", b"C"),
+            allele(0, 9, b"AC", b"GT"),
+            allele(1, 2, b"A", b"AT"),
+            allele(1, 7, b"G", b"T"),
+            allele(2, 4, b"CA", b"C"),
+        ];
+        assert_eq!(
+            held_positions(&alleles, 4),
+            vec![None, Some(2), Some(4), None]
+        );
+    }
+
+    /// Un alelo sin línea de origen (los fundadores de la versión 2) se
+    /// nombra por la secuencia y la posición, sin «línea 0» (V2-MUT-06).
+    /// Muere si el mensaje vuelve a escribir la línea.
+    #[test]
+    fn an_origin_without_a_line_is_named_by_its_sequence_and_position() {
+        let reference = reference_of(b"ACGTACGTAC");
+        let allele = FixedAllele {
+            site: Site {
+                seq: 0,
+                pos: 4,
+                reference: b"A".to_vec(),
+                alternate: b"G".to_vec(),
+                frequencies: Vec::new(),
+            },
+            carriers: vec![1],
+            origin: Origin { source: 0, line: 0 },
+        };
+        let error = build_fixed(
+            vec![allele.clone(), allele],
+            &reference,
+            &names(&["A"]),
+            2,
+            &names(&["los fundadores"]),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("lleva dos veces el cambio: chr1:5 A>G («los fundadores») y chr1:5 A>G («los fundadores»)"),
             "{error}"
         );
     }

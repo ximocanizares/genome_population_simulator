@@ -1,0 +1,13 @@
+seed = "5eed00000000000000000000000000000000000000000000000000000000e019"
+ploidy = 2
+[reference]
+sequences = [{ id = "chr1", length = 10000000 }]
+[[populations]]
+id = "sp"
+size = 5000
+[founders]
+model = "../tomate-50.yaml"
+snp_rate = 7e-9
+recombination_rate = 2.6087e-8
+[output]
+haplotypes = false

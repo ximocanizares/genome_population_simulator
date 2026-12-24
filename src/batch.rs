@@ -64,14 +64,14 @@ pub struct BatchOptions {
 
 /// Un trozo de la plantilla.
 #[derive(Debug, Eq, PartialEq)]
-enum Piece {
+pub(crate) enum Piece {
     Text(String),
     Hole(String),
 }
 
 /// Parte la plantilla en texto y huecos `{{nombre}}` (se admiten espacios
 /// dentro: `{{ nombre }}`). No hay escape: toda `{{` abre un hueco.
-fn parse_template(text: &str) -> Result<Vec<Piece>, String> {
+pub(crate) fn parse_template(text: &str) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -395,6 +395,15 @@ fn plan(options: &BatchOptions, executable_hash: &str) -> Result<Plan, String> {
         }
         let scenario = Scenario::parse(&filled, &base)
             .map_err(|e| format!("{} (escenario {id}): {e}", here()))?;
+        // Los fundadores en un lote necesitan que la huella de reanudación
+        // incluya el modelo y el entorno de Python (V2-LOT-03), que aún no
+        // existe: hasta entonces, un error claro.
+        if scenario.founders.is_some() {
+            return Err(format!(
+                "plantilla {template_name}: [founders] aún no está disponible en gps batch en \
+                 esta versión de gps; usa gps run con cada escenario"
+            ));
+        }
         template_seed |= scenario.seed.is_some();
         let mut hasher = blake3::Hasher::new();
         hasher.update(format!("no_reads {}\n", options.no_reads).as_bytes());

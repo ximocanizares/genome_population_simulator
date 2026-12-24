@@ -1,0 +1,6 @@
+description: humano, tamaño constante
+time_units: generations
+demes:
+  - name: P
+    epochs:
+      - start_size: 10000

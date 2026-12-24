@@ -170,17 +170,139 @@ impl Categorical {
 
 /// Cómo sale el alelo de cada copia en un locus: sorteado con las
 /// frecuencias de su población, **fijado** por lo suministrado con
-/// genotipos por copia (formas 2 y 3, F1-SNV-07 y F1-SNV-08): un byte por
-/// copia de todo el escenario, individuo a individuo y copia a copia, sin
-/// gastar azar; o **de sus portadores**, las variantes privadas
-/// (F1-PRIV-02): solo las copias que lo llevan, `(copia del escenario,
-/// alelo)` en orden de copia, y la referencia todas las demás, sin gastar
-/// azar ni guardar nada por cada copia del escenario (F1-RAP-01).
+/// genotipos por copia (formas 2 y 3, F1-SNV-07 y F1-SNV-08): el alelo de
+/// cada copia de todo el escenario, individuo a individuo y copia a copia,
+/// empaquetado ([`FixedAlleles`]), sin gastar azar; o **de sus portadores**,
+/// las variantes privadas (F1-PRIV-02): solo las copias que lo llevan,
+/// `(copia del escenario, alelo)` en orden de copia, y la referencia todas
+/// las demás, sin gastar azar ni guardar nada por cada copia del escenario
+/// (F1-RAP-01).
 #[derive(Clone, Debug)]
 pub enum Draw {
     Sampled(Vec<Categorical>),
-    Fixed(Vec<u8>),
+    Fixed(FixedAlleles),
     Owned(Vec<(u32, u8)>),
+}
+
+/// **Los alelos fijados de un locus, empaquetados** (V2-ESC-04): el índice
+/// del alelo de cada copia del escenario (0 es la referencia e `i` el sitio
+/// `i` del locus) con 1, 2, 4 u 8 bits por copia, los que pide el mayor
+/// índice del locus. Un locus bialélico, el caso de casi todos los
+/// genotipos suministrados, ocupa un bit por copia: con los fundadores del
+/// tomate de 10 Mb y 5000 individuos (unos 320 000 sitios y 10 000 copias),
+/// unos 400 MB en vez de los 3,2 GB de un byte por copia.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixedAlleles {
+    /// Copias del escenario.
+    copies: usize,
+    /// Bits por copia: 1, 2, 4 u 8 (divisores de 64: una copia nunca
+    /// queda partida entre dos palabras).
+    width: u32,
+    words: Vec<u64>,
+}
+
+impl FixedAlleles {
+    /// Las copias `copies` con la referencia salvo las de `carriers`
+    /// (`(copia, alelo)`, alelo de 1 a 255, en cualquier orden).
+    #[must_use]
+    pub fn from_carriers(copies: usize, carriers: &[(u32, u8)]) -> Self {
+        let highest = carriers
+            .iter()
+            .map(|(_, allele)| *allele)
+            .max()
+            .unwrap_or(0);
+        let width = match highest {
+            0..=1 => 1,
+            2..=3 => 2,
+            4..=15 => 4,
+            _ => 8,
+        };
+        let mut fixed = Self {
+            copies,
+            width,
+            words: vec![0; (copies * width as usize).div_ceil(64)],
+        };
+        for (copy, allele) in carriers {
+            let copy = *copy as usize;
+            assert!(copy < copies, "copy {copy} of {copies}");
+            let bit = copy * width as usize;
+            fixed.words[bit / 64] |= u64::from(*allele) << (bit % 64);
+        }
+        fixed
+    }
+
+    /// Copias del escenario.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.copies
+    }
+
+    /// Si el locus no tiene ninguna copia (solo en pruebas sin individuos).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.copies == 0
+    }
+
+    /// El alelo de la copia `copy`.
+    #[must_use]
+    pub fn get(&self, copy: usize) -> u8 {
+        debug_assert!(copy < self.copies);
+        let bit = copy * self.width as usize;
+        let mask = (1_u64 << self.width) - 1;
+        ((self.words[bit / 64] >> (bit % 64)) & mask) as u8
+    }
+
+    /// Los alelos de las copias, en orden.
+    pub fn iter(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..self.copies).map(|copy| self.get(copy))
+    }
+
+    /// Las copias que no llevan la referencia, `(copia, alelo)` en orden de
+    /// copia, saltando de una vez las palabras sin ningún portador.
+    pub fn carriers(&self) -> impl Iterator<Item = (u32, u8)> + '_ {
+        let per_word = 64 / self.width as usize;
+        self.words
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| **word != 0)
+            .flat_map(move |(index, _)| {
+                let first = index * per_word;
+                (first..(first + per_word).min(self.copies)).filter_map(|copy| {
+                    let allele = self.get(copy);
+                    (allele > 0).then_some((copy as u32, allele))
+                })
+            })
+    }
+
+    /// Añade a `out` los alelos de las copias `first..first + count`.
+    pub fn extend_copies(&self, first: usize, count: usize, out: &mut Vec<u8>) {
+        out.extend((first..first + count).map(|copy| self.get(copy)));
+    }
+
+    /// Un byte por copia, en orden.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<u8> {
+        self.iter().collect()
+    }
+}
+
+impl From<Vec<u8>> for FixedAlleles {
+    /// Empaqueta un byte por copia.
+    fn from(row: Vec<u8>) -> Self {
+        let carriers: Vec<(u32, u8)> = row
+            .iter()
+            .enumerate()
+            .filter(|(_, allele)| **allele > 0)
+            .map(|(copy, allele)| (copy as u32, *allele))
+            .collect();
+        Self::from_carriers(row.len(), &carriers)
+    }
+}
+
+impl PartialEq<[u8]> for FixedAlleles {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.copies == other.len() && self.iter().eq(other.iter().copied())
+    }
 }
 
 /// Un locus compuesto: los sitios `first..last` de la matriz y el sorteo
@@ -2135,5 +2257,51 @@ pub(crate) mod tests {
         spectrum.check("P1").unwrap();
         let weights = substitution_weights(SubstitutionProfile::HumanHarris2017, b'C', b"AGT");
         assert!(weights[2] > weights[0] && weights[2] > weights[1]);
+    }
+
+    /// **Los alelos fijados empaquetados** (V2-ESC-04): con el mayor índice
+    /// de alelo 1, 3, 15 y 255, cada copia ocupa 1, 2, 4 y 8 bits, y las
+    /// copias a ambos lados del borde entre palabras (63 y 64, 127 y 128) y
+    /// la última de una palabra a medias (130 de 131) devuelven su alelo,
+    /// igual que la fila de un byte por copia de la que salen; los
+    /// portadores salen en orden de copia y sin las de la referencia. Un
+    /// locus bialélico de 10 000 copias ocupa 157 palabras: un bit por
+    /// copia. Muere si el ancho no basta para el mayor índice, si una copia
+    /// se lee de la palabra o del desplazamiento de otra, o si los
+    /// portadores se saltan una palabra con alguno.
+    #[test]
+    fn fixed_alleles_pack_each_copy_in_the_bits_its_locus_needs() {
+        let copies = 131;
+        for (highest, width) in [(1_u8, 1_u32), (3, 2), (15, 4), (255, 8)] {
+            let mut row = vec![0_u8; copies];
+            for (index, copy) in [0, 1, 63, 64, 100, 127, 128, 130].into_iter().enumerate() {
+                row[copy] = if index % 2 == 0 {
+                    highest
+                } else {
+                    1 + index as u8 % highest
+                };
+            }
+            let carriers: Vec<(u32, u8)> = row
+                .iter()
+                .enumerate()
+                .filter(|(_, allele)| **allele > 0)
+                .map(|(copy, allele)| (copy as u32, *allele))
+                .rev()
+                .collect();
+            let fixed = FixedAlleles::from_carriers(copies, &carriers);
+            assert_eq!(fixed.width, width, "highest {highest}");
+            assert_eq!(fixed.to_vec(), row, "highest {highest}");
+            assert_eq!(fixed, FixedAlleles::from(row.clone()));
+            assert!(fixed == *row.as_slice());
+            let mut sorted = carriers.clone();
+            sorted.sort_unstable();
+            assert_eq!(fixed.carriers().collect::<Vec<_>>(), sorted);
+            let mut out = Vec::new();
+            fixed.extend_copies(63, 2, &mut out);
+            assert_eq!(out, row[63..65]);
+        }
+        let biallelic = FixedAlleles::from_carriers(10_000, &[(9_999, 1)]);
+        assert_eq!(biallelic.words.len(), 157);
+        assert_eq!(biallelic.carriers().collect::<Vec<_>>(), [(9_999, 1)]);
     }
 }

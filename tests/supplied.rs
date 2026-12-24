@@ -1100,3 +1100,198 @@ fn supplied_changes_that_cancel_inside_an_absorbing_repeat_count_as_a_null_copy(
         }
     }
 }
+
+/// Un escenario de dos individuos sobre dos secuencias de 300 bases, con
+/// `genotypes` (y `changes`, si se da) escritos en `dir`.
+fn two_sequence_case(dir: &Path, genotypes: &[u8], changes: Option<&str>) -> (Vec<u8>, Vec<u8>) {
+    let chr1 = random_bases(300, 19);
+    let chr2 = random_bases(300, 1919);
+    write_fasta(&dir.join("ref.fa"), &[("chr1", &chr1), ("chr2", &chr2)]);
+    fs::write(dir.join("g.vcf"), genotypes).unwrap();
+    let mut keys = "genotypes = \"g.vcf\"".to_owned();
+    if let Some(changes) = changes {
+        fs::write(dir.join("c.tsv"), changes).unwrap();
+        keys.push_str("\nchanges = \"c.tsv\"");
+    }
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\n{keys}\n\
+             [[populations]]\nid = \"P\"\nindividual_ids = [\"A\", \"B\"]\n\
+             [output]\nhaplotypes = true\n"
+        ),
+    )
+    .unwrap();
+    (chr1, chr2)
+}
+
+const TWO_SAMPLES: &str = "##fileformat=VCFv4.3\n\
+    #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\n";
+
+/// Un SNP de `seq` en `pos` (base 1) con los genotipos de A y B.
+fn snp_record(seq: &str, bases: &[u8], pos: usize, a: &str, b: &str) -> String {
+    format!(
+        "{seq}\t{pos}\t.\t{}\t{}\t.\t.\t.\tGT\t{a}\t{b}\n",
+        char::from(bases[pos - 1]),
+        other(bases[pos - 1])
+    )
+}
+
+/// **La forma 2 se reúne secuencia a secuencia en cualquier orden**
+/// (V2-ESC-04): el VCF se lee en flujo y cada secuencia se reúne en cuanto
+/// llega otra; si una ya reunida vuelve a aparecer, se lee otra vez
+/// reuniéndolo todo al final. Con los mismos registros en orden, con las
+/// secuencias intercaladas, con ellas al revés y comprimido con BGZF, y con
+/// un cambio de la forma 3 en cada secuencia, todas las salidas son
+/// idénticas byte a byte. Muere si la secuencia que vuelve a aparecer no
+/// hace volver a leer (sus registros de después se pierden).
+#[test]
+fn genotypes_in_any_order_of_sequences_give_the_same_bytes() {
+    let dir = workdir("supplied_any_order");
+    let (chr1, chr2) = two_sequence_case(&dir, b"", None);
+    let gts = ["0|1", "1|1", "1|0", "0|0"];
+    let first: Vec<String> = (0..30)
+        .map(|i| snp_record("chr1", &chr1, 10 + 9 * i, gts[i % 4], gts[(i + 1) % 3]))
+        .collect();
+    let second: Vec<String> = (0..20)
+        .map(|i| snp_record("chr2", &chr2, 12 + 13 * i, gts[(i + 2) % 3], gts[i % 4]))
+        .collect();
+    let changes = format!(
+        "{}\nB\t2\tchr2\t5\t{}\t{}\nA\t1\tchr1\t3\t{}\t{}\n",
+        "individual\tcopy\tcontig\tposition\tref\talt",
+        char::from(chr2[4]),
+        other(chr2[4]),
+        char::from(chr1[2]),
+        other(chr1[2])
+    );
+    let orders = [
+        [&first[..], &second[..]].concat(),
+        [&first[..10], &second[..10], &first[10..], &second[10..]].concat(),
+        [&second[..], &first[..]].concat(),
+    ];
+    let mut trees = Vec::new();
+    for (index, records) in orders.iter().enumerate() {
+        let text = format!("{TWO_SAMPLES}{}", records.concat());
+        two_sequence_case(&dir, text.as_bytes(), Some(&changes));
+        let out = dir.join(format!("out{index}"));
+        run_ok(&dir.join("config.toml"), &out, 2);
+        trees.push(tree(&out));
+    }
+    let mut compressed = noodles_bgzf::io::Writer::new(Vec::new());
+    std::io::Write::write_all(
+        &mut compressed,
+        format!("{TWO_SAMPLES}{}", orders[1].concat()).as_bytes(),
+    )
+    .unwrap();
+    two_sequence_case(&dir, &compressed.finish().unwrap(), Some(&changes));
+    let out = dir.join("out_bgzf");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    trees.push(tree(&out));
+    let truth = read_gz(&dir.join("out0/truth.vcf.gz"));
+    assert_eq!(vcf_records(&truth).len(), 52);
+    for (index, other) in trees.iter().enumerate().skip(1) {
+        assert!(*other == trees[0], "order {index} gives other bytes");
+    }
+}
+
+/// **Los errores de la forma 2 leída en flujo salen como antes** (V2-ESC-04),
+/// cuando se leía el fichero entero y se comprobaba después: con un
+/// registro mal formado al principio, manda un error que aparece más
+/// adelante si es de más prioridad (que no sea UTF-8, en texto o en BGZF;
+/// que el BGZF esté cortado; una línea de cabecera entre los registros);
+/// entre dos errores de reunir lo fijado manda el de la primera secuencia
+/// de la referencia, aunque en el VCF venga antes el de la otra; y un error
+/// de la forma 2 manda sobre uno de la forma 3, que ahora se lee antes. Los
+/// mensajes son los de la versión 1.0.0. Muere si el flujo devuelve el
+/// primer error que encuentra o si sale antes el de la forma 3.
+#[test]
+fn a_streamed_genotype_vcf_keeps_the_order_of_its_errors() {
+    let dir = workdir("supplied_streamed_errors");
+    let (chr1, chr2) = two_sequence_case(&dir, b"", None);
+    let bad = "chr1\t5\t.\tN\tA\t.\t.\t.\tGT\t0|1\t0|0\n";
+    let bgzf = |bytes: &[u8]| {
+        let mut writer = noodles_bgzf::io::Writer::new(Vec::new());
+        std::io::Write::write_all(&mut writer, bytes).unwrap();
+        writer.finish().unwrap()
+    };
+    let not_utf8 = [
+        format!("{TWO_SAMPLES}{bad}").as_bytes(),
+        b"chr1\t30\t\xff\n",
+    ]
+    .concat();
+    let long: String = (0..400)
+        .map(|i| snp_record("chr1", &chr1, 20 + i % 250, "0|1", "1|0"))
+        .collect();
+    let mut cut = bgzf(format!("{TWO_SAMPLES}{bad}{long}").as_bytes());
+    cut.truncate(cut.len() / 2);
+    // Dos cambios de la copia 2 de A que se pisan (una deleción y un SNP en
+    // la base que borra), en chr2 y después en chr1.
+    let clash = |seq: &str, bases: &[u8], pos: usize| {
+        format!(
+            "{seq}\t{pos}\t.\t{}\t{}\t.\t.\t.\tGT\t0|1\t0|0\n{}",
+            String::from_utf8_lossy(&bases[pos - 1..pos + 2]),
+            char::from(bases[pos - 1]),
+            snp_record(seq, bases, pos + 1, "0|1", "0|0")
+        )
+    };
+    let path = dir.join("g.vcf");
+    let path = path.display();
+    let bad_changes = "individual\tcopy\tcontig\tposition\tref\talt\nA\t1\tchrZ\t10\tA\tC\n";
+    let cases: [(Vec<u8>, String); 6] = [
+        (
+            format!("{TWO_SAMPLES}{bad}chr1\t9\n#x\n").into_bytes(),
+            format!("{path}: línea 5: una línea de cabecera después de los registros"),
+        ),
+        (not_utf8.clone(), format!("{path}: no es texto UTF-8")),
+        (
+            bgzf(&not_utf8),
+            format!(
+                "{path}: no se puede descomprimir (stream did not contain valid UTF-8); debe \
+                 ser texto o BGZF (bgzip)"
+            ),
+        ),
+        (
+            cut,
+            format!(
+                "{path}: no se puede descomprimir (failed to fill whole buffer); debe ser texto \
+                 o BGZF (bgzip)"
+            ),
+        ),
+        (
+            format!(
+                "{TWO_SAMPLES}{}{}",
+                clash("chr2", &chr2, 50),
+                clash("chr1", &chr1, 60)
+            )
+            .into_bytes(),
+            format!(
+                "la copia 2 de «A» lleva dos cambios que se pisan: chr1:61 {}>{} («g.vcf», \
+                 línea 6) y chr1:60 {}>{} («g.vcf», línea 5)",
+                char::from(chr1[60]),
+                other(chr1[60]),
+                String::from_utf8_lossy(&chr1[59..62]),
+                char::from(chr1[59])
+            ),
+        ),
+        (
+            format!("{TWO_SAMPLES}{bad}").into_bytes(),
+            format!(
+                "{path}: línea 3 del VCF: ALT «A» cambia la N de REF «N» (una N no puede ser \
+                 ancla ni SNP, salvo como primera base de REF que todos los ALT conservan)"
+            ),
+        ),
+    ];
+    for (index, (content, expected)) in cases.into_iter().enumerate() {
+        two_sequence_case(&dir, &content, (index == 5).then_some(bad_changes));
+        let out = dir.join(format!("out{index}"));
+        let result = gps(&[
+            "run",
+            dir.join("config.toml").to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "case {index}");
+        assert_eq!(stderr, format!("gps: error: {expected}\n"), "case {index}");
+    }
+}

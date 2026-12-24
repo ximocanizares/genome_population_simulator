@@ -1,0 +1,8 @@
+# 24/12/2026, gps 2.0.0-alfa.1 (entrega 19) con [founders], --no-reads, sin haplotipos, ulimit -v 12582912, una medida cada vez, máquina sin otro trabajo.
+# Tiempo de pared con el reloj crudo (CLOCK_MONOTONIC_RAW), de gps entero (ayudante de msprime incluido). Memoria: máximo residente de gps o de su hijo de Python, el mayor (/usr/bin/time).
+# Tomate: modelo tomate-50.yaml, 5000 individuos muestreados del deme sp (Ne 150 000, el de más diversidad; la entrega 19 muestrea un solo deme), snp_rate 7e-9, recombinación 1e-7·(1−F) con s = 0,85.
+# Configuraciones y guion en entrega-19/ (los TOML del tomate usan ../tomate-50.yaml; medir.sh espera el binario gps y los TOML en su mismo directorio).
+caso	sitios	segundos	memoria_MB	nota
+tomate 10 Mb, una secuencia, 5000	401822	1302.3	2767	objetivo de V2-ESC-04: 4 GB; cumple. El tiempo es casi todo msprime
+tomate 10 Mb en 100 de 100 kb, 5000	403474	239.2	804	objetivo de V2-ESC-04: 4 GB; cumple
+humano 50 Mb, una secuencia, 5000	242562	139.1	1668	antes (1.0.0 por la forma 2): msprime 13 s + gps 223 s y 8,5 GB

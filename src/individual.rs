@@ -26,7 +26,7 @@
 //! portadores** (una variante privada, F1-PRIV-02): lo llevan sus copias y
 //! las demás llevan la referencia.
 
-use crate::matrix::{Categorical, Draw, Matrix, Site};
+use crate::matrix::{Categorical, Draw, FixedAlleles, Matrix, Site};
 use crate::rng::{LocalRng, RootSeed, WordSource};
 
 const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
@@ -77,9 +77,7 @@ impl GenotypeSampler {
                     self.ploidy,
                     out,
                 ),
-                Draw::Fixed(copies) => {
-                    out.extend_from_slice(fixed_copies(copies, self.column, self.ploidy))
-                }
+                Draw::Fixed(copies) => fixed_copies(copies, self.column, self.ploidy, out),
                 Draw::Owned(carriers) => owned_copies(carriers, self.column, self.ploidy, out),
             }
         }
@@ -110,10 +108,10 @@ pub(crate) fn draw_copies(
     }
 }
 
-/// Los alelos fijados de las copias del individuo de la columna `column`.
-#[must_use]
-pub fn fixed_copies(copies: &[u8], column: usize, ploidy: usize) -> &[u8] {
-    &copies[column * ploidy..(column + 1) * ploidy]
+/// Añade a `out` los alelos fijados de las copias del individuo de la
+/// columna `column`.
+pub fn fixed_copies(copies: &FixedAlleles, column: usize, ploidy: usize, out: &mut Vec<u8>) {
+    copies.extend_copies(column * ploidy, ploidy, out);
 }
 
 /// Añade a `out` los alelos de las copias del individuo de la columna
@@ -362,7 +360,7 @@ mod tests {
             .map(|i| crate::matrix::Locus {
                 first: i,
                 last: i + 1,
-                draw: Draw::Fixed(vec![1, 0]),
+                draw: Draw::Fixed(vec![1, 0].into()),
             })
             .collect();
         let fixed = Matrix {

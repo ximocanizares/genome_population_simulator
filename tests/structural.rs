@@ -1207,7 +1207,10 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     ("cases", "reads/I2_R2.fastq.gz", 0x2af005045a936989),
     ("cases", "reference.fa", 0x8cee85bab8161071),
     ("cases", "truth.vcf.gz", 0x8fb4413fbc1663a8),
-    ("cases", "truth.vcf.gz.tbi", 0x23939e225900cb26),
+    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
+    // cambia el índice, por la longitud de la versión en la cabecera; el
+    // mismo árbol con la versión 1.0.0 da la huella de antes.
+    ("cases", "truth.vcf.gz.tbi", 0x56aaab031eea04dd),
     ("drawn", "haplotypes/A_1.fa", 0x42cf1161203e4e9d),
     ("drawn", "haplotypes/A_2.fa", 0xc43b59115f75848d),
     ("drawn", "haplotypes/A_3.fa", 0xd4ef3a70764d5e25),
@@ -1243,7 +1246,10 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     ("drawn", "reads/B_4_R2.fastq.gz", 0xb21554486602a251),
     ("drawn", "reference.fa", 0x4fb5ccffcd0ea6e7),
     ("drawn", "truth.vcf.gz", 0x3c0a0550e90f23d6),
-    ("drawn", "truth.vcf.gz.tbi", 0x7288e952fd9dacd5),
+    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
+    // cambia el índice, por la longitud de la versión en la cabecera; el
+    // mismo árbol con la versión 1.0.0 da la huella de antes.
+    ("drawn", "truth.vcf.gz.tbi", 0x7732c865d3b4681a),
 ];
 
 /// **Sin divergencia, sin dispersas y sin invertidas, la salida es la de la

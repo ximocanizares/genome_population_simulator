@@ -42,8 +42,10 @@
 //! pueden alinearse juntos más a la izquierda que cada uno (`2 A>C` y
 //! `3 CC>C` sobre `GACC` son `1 GA>G`; caso límite 105, refutado en la
 //! entrega 9). Por eso, mientras quede por delante un locus con cambios de
-//! la forma 2, no se escribe nada de su secuencia
-//! ([`TruthWriter::hold_unnormalized`]; F1-SNV-07). Un registro con
+//! la forma 2 que alteran la longitud, no se escribe nada de su secuencia
+//! ([`TruthWriter::hold_unnormalized`]; F1-SNV-07; acotado a esos cambios en
+//! la versión 2, porque uno de igual longitud nunca empieza antes de su
+//! posición). Un registro con
 //! microsatélite tampoco se normaliza y, al fundirse con un grupo pendiente,
 //! empieza donde empieza el grupo en bruto, que puede quedar a la izquierda
 //! de su registro normalizado: por eso tampoco se escribe un registro que
@@ -384,8 +386,10 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     /// **Retiene la escritura con lo suministrado por copia** (F1-SNV-07,
     /// decidido por el responsable el 14/11/2026; casos límite 105 y 115).
     /// `held[seq]` es la posición (base 0) del último cambio de las formas 2
-    /// y 3 en la secuencia `seq`, si tiene alguno
-    /// ([`crate::supplied::held_positions`]). Dos cambios sin normalizar
+    /// y 3 **que altera la longitud** en la secuencia `seq`, si tiene alguno
+    /// ([`crate::supplied::held_positions`]; acotado así en la versión 2,
+    /// enmienda de F1-SNV-07 del 24/12/2026: un cambio de igual longitud
+    /// nunca empieza antes de su posición). Dos cambios sin normalizar
     /// de una copia en loci distintos pueden alinearse juntos más a la
     /// izquierda que cada uno (`2 A>C` y `3 CC>C` sobre `GACC` son `1 GA>G`);
     /// con la forma 3, normalizada, pasa lo mismo cuando los cambios de una
@@ -2704,7 +2708,7 @@ pub(crate) mod tests {
             },
             id: "r".to_owned(),
             alleles: vec![bases[5..25].to_vec(), b"CA".to_vec()],
-            draw: Draw::Fixed(Vec::new()),
+            draw: Draw::Fixed(Vec::new().into()),
         }];
         let insertion = Structural {
             class: Class::Insertion,
@@ -3051,7 +3055,7 @@ pub(crate) mod tests {
             let crate::matrix::Draw::Fixed(row) = &locus.draw else {
                 unreachable!("only fixed loci");
             };
-            writer.push_locus(index, row)?;
+            writer.push_locus(index, &row.to_vec())?;
         }
         let (out, groups) = writer.finish_with_groups()?;
         Ok((String::from_utf8(out).expect("UTF-8"), groups))
@@ -3982,7 +3986,7 @@ pub(crate) mod tests {
                     tract: tract.clone(),
                     id: String::new(),
                     alleles,
-                    draw: Draw::Fixed(Vec::new()),
+                    draw: Draw::Fixed(Vec::new().into()),
                 }
             })
             .collect();
@@ -4042,7 +4046,7 @@ pub(crate) mod tests {
                     let Draw::Fixed(row) = &matrix.loci[*index].draw else {
                         unreachable!("only fixed loci");
                     };
-                    writer.push_locus(*index, row)?;
+                    writer.push_locus(*index, &row.to_vec())?;
                 } else {
                     writer.push_repeat(*index, &columns[*index])?;
                 }
@@ -4176,9 +4180,9 @@ pub(crate) mod tests {
                     let Draw::Fixed(row) = &locus.draw else {
                         unreachable!("only fixed loci");
                     };
-                    (row[copy] > 0).then(|| {
+                    (row.get(copy) > 0).then(|| {
                         let (start, end, new) =
-                            matrix.sites[locus.first + usize::from(row[copy]) - 1].edit();
+                            matrix.sites[locus.first + usize::from(row.get(copy)) - 1].edit();
                         (start, end, new.to_vec())
                     })
                 })

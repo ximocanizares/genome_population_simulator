@@ -8,12 +8,13 @@
 //!
 //! Las rutas relativas se resuelven desde el directorio del TOML.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::batch::{Piece, parse_template};
 use crate::detection::{Criteria, DEFAULT_MAX_UNITS, DEFAULT_MIN_COPIES, MOTIF_LENGTHS};
 use crate::inbreeding::{IndividualInbreeding, RohConfig, RohDraw};
 use crate::matrix::{
@@ -54,6 +55,20 @@ struct RawConfig {
     private: Option<RawPrivate>,
     roh: Option<RawRoh>,
     output: Option<RawOutput>,
+    founders: Option<RawFounders>,
+}
+
+/// `[founders]`, los fundadores generados con msprime (V2-FUN-01). Las claves
+/// de entregas posteriores no son campos: las rechaza antes
+/// [`check_later_founders_keys`] con un mensaje propio.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFounders {
+    model: String,
+    snp_rate: f64,
+    recombination_rate: Option<f64>,
+    python: Option<String>,
+    parameters: Option<toml::Table>,
 }
 
 #[derive(Deserialize)]
@@ -284,6 +299,7 @@ struct RawPcr {
 struct RawOutput {
     haplotypes: Option<bool>,
     chain: Option<bool>,
+    trees: Option<bool>,
 }
 
 /// De dónde sale la referencia.
@@ -432,6 +448,30 @@ pub struct MicrosatelliteConfig {
     pub write_tracts: bool,
 }
 
+/// La sección `[founders]` validada: los fundadores que genera msprime a
+/// partir de una historia demográfica (V2-FUN-01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Founders {
+    /// El fichero demes, resuelto contra el directorio del TOML.
+    pub model_path: PathBuf,
+    /// El texto del fichero demes tal como se leyó, con sus huecos.
+    pub model_template: String,
+    /// El texto del modelo con los huecos ya rellenados (V2-FUN-06). gps no
+    /// lo interpreta: lo valida el ayudante.
+    pub model: String,
+    /// Los valores de `[founders.parameters]`, por nombre, con el texto que
+    /// se insertó en cada hueco.
+    pub parameters: BTreeMap<String, String>,
+    /// Tasa de mutación que da SNP, por base y generación, en (0, 10⁻²].
+    pub snp_rate: f64,
+    /// Tasa de recombinación uniforme, por base y generación, en [0, 0,5].
+    pub recombination_rate: f64,
+    /// El intérprete de Python que sustituye a uv (V2-AYU-02). Un nombre sin
+    /// separador de directorios se queda tal cual, para buscarlo en `PATH`;
+    /// una ruta relativa se resuelve contra el directorio del TOML.
+    pub python: Option<PathBuf>,
+}
+
 /// Un escenario validado.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scenario {
@@ -449,6 +489,11 @@ pub struct Scenario {
     /// Escribir el fichero chain de cada individuo (`chain` de `[output]`,
     /// F1-VER-09).
     pub chain: bool,
+    /// Los fundadores generados con msprime; `None` sin `[founders]`.
+    pub founders: Option<Founders>,
+    /// Escribir la genealogía de cada secuencia, `trees/<secuencia>.trees`
+    /// (`trees` de `[output]`, V2-SAL-02); solo con `[founders]`.
+    pub trees: bool,
 }
 
 /// `individual_inbreeding` de la población `population` (F1-IND-06 y
@@ -559,17 +604,37 @@ impl Scenario {
         files.extend(self.snvs.changes.as_deref());
         files.extend(self.structural.as_ref().and_then(|s| s.list.as_deref()));
         files.extend(self.roh.as_ref().and_then(|r| r.list.as_deref()));
+        files.extend(self.founders.as_ref().map(|f| f.model_path.as_path()));
         files
     }
 
     /// Valida el texto TOML; `base` es el directorio de las rutas relativas.
     pub fn parse(text: &str, base: &Path) -> Result<Self, String> {
-        let raw: RawConfig =
+        // Un TOML sintácticamente inválido no pasa de aquí y da abajo el
+        // mismo error de siempre.
+        if let Ok(table) = text.parse::<toml::Table>() {
+            check_later_founders_keys(&table)?;
+        }
+        let mut raw: RawConfig =
             toml::from_str(text).map_err(|e| format!("configuración inválida: {e}"))?;
         let seed = raw.seed.as_deref().map(RootSeed::parse).transpose()?;
         let ploidy = raw.ploidy.unwrap_or(2);
         if !(1..=10).contains(&ploidy) {
             return error(format!("ploidy debe estar entre 1 y 10; vale {ploidy}"));
+        }
+        let founders = match raw.founders.take() {
+            None => None,
+            Some(founders) => {
+                check_founders_compatibility(&raw)?;
+                Some(parse_founders(founders, base)?)
+            }
+        };
+        let trees = raw.output.as_ref().and_then(|o| o.trees).unwrap_or(false);
+        if trees && founders.is_none() {
+            return error(
+                "[output] trees = true necesita la sección [founders]: la genealogía solo \
+                 existe con fundadores generados",
+            );
         }
         let reference = parse_reference(raw.reference, base)?;
         let snvs = match raw.snvs {
@@ -646,6 +711,8 @@ impl Scenario {
                 .and_then(|o| o.haplotypes)
                 .unwrap_or(false),
             chain: raw.output.and_then(|o| o.chain).unwrap_or(false),
+            founders,
+            trees,
         })
     }
 
@@ -777,6 +844,13 @@ impl Scenario {
         }
         if self.chain {
             parameters["chain"] = json!(true);
+        }
+        // La genealogía, solo si se pide, y solo puede pedirse con
+        // `[founders]`: sin fundadores, la salida es la de antes byte a byte
+        // (V2-SAL-02). El bloque `founders` (V2-SAL-01) lo escribe quien
+        // ejecuta los fundadores.
+        if self.trees {
+            parameters["trees"] = json!(true);
         }
         // La lista de microsatélites, solo si se pide: sin ella, la salida es
         // la de antes byte a byte (F1-VER-10).
@@ -1159,6 +1233,254 @@ fn spectrum_json(model: Option<&str>, spectrum: &Spectrum) -> Value {
                 json!({"min": min, "max": max, "weight": weight, "log": log}),
         }).collect::<Vec<_>>(),
     })
+}
+
+/// Las claves de `[founders]` que llegan en entregas posteriores de la
+/// versión 2 (V2-FUN-01), con qué son y qué hacer mientras tanto. No son
+/// claves desconocidas: el error dice que aún no están disponibles.
+const LATER_FOUNDERS_KEYS: [(&str, &str); 6] = [
+    (
+        "recombination_map",
+        "el mapa de recombinación; de momento, da una tasa uniforme con recombination_rate",
+    ),
+    (
+        "selfing",
+        "la autofecundación; de momento, los fundadores no se autofecundan",
+    ),
+    (
+        "indel_rate",
+        "los indels ligados; de momento, todos los alelos de los fundadores son SNP",
+    ),
+    (
+        "structural_rate",
+        "los estructurales ligados; de momento, todos los alelos de los fundadores son SNP",
+    ),
+    (
+        "structural",
+        "los estructurales ligados; de momento, todos los alelos de los fundadores son SNP",
+    ),
+    (
+        "microsatellite_rate",
+        "los microsatélites ligados; de momento, [microsatellites] no se admite con [founders]",
+    ),
+];
+
+/// Rechaza, con su propio mensaje, las claves de `[founders]` que aún no
+/// están disponibles. Se mira en el TOML sin tipar, antes de leerlo en las
+/// estructuras `Raw…`, para que esas claves no sean campos.
+fn check_later_founders_keys(table: &toml::Table) -> Result<(), String> {
+    let Some(toml::Value::Table(founders)) = table.get("founders") else {
+        return Ok(());
+    };
+    for (key, what) in LATER_FOUNDERS_KEYS {
+        if founders.contains_key(key) {
+            let name = if key == "structural" {
+                "[founders.structural]".to_owned()
+            } else {
+                format!("[founders] {key}")
+            };
+            return error(format!(
+                "{name} ({what}) aún no está disponible en esta versión de gps"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Lo que no se admite junto a `[founders]` (V2-SUM-01, V2-AUT-03,
+/// V2-FUN-03), comprobado sobre el TOML leído y antes de validar nada más,
+/// para que el mensaje diga qué hacer con los fundadores y no otra cosa.
+fn check_founders_compatibility(raw: &RawConfig) -> Result<(), String> {
+    if let Some(snvs) = &raw.snvs {
+        let snp_count = "la tasa de SNP de los fundadores es [founders] snp_rate";
+        let indel_count = "quítala: los indels ligados de los fundadores aún no están disponibles";
+        let density = "quítala: con [founders], dónde caen las variantes lo decide la genealogía";
+        let generated = [
+            ("`snps`", snvs.snps.is_some(), snp_count),
+            ("`snp_mean`", snvs.snp_mean.is_some(), snp_count),
+            ("`snp_density`", snvs.snp_density.is_some(), snp_count),
+            ("`indels`", snvs.indels.is_some(), indel_count),
+            ("`indel_mean`", snvs.indel_mean.is_some(), indel_count),
+            ("`indel_density`", snvs.indel_density.is_some(), indel_count),
+            ("`outside_weight`", snvs.outside_weight.is_some(), density),
+            ("[[snvs.regions]]", snvs.regions.is_some(), density),
+        ];
+        if let Some((key, _, what)) = generated.iter().find(|(_, present, _)| *present) {
+            return error(format!(
+                "[snvs] {key} no se admite con [founders]: duplicaría, sin ligamiento, lo que da \
+                 la genealogía; {what}"
+            ));
+        }
+    }
+    if raw.populations.len() > 1 {
+        return error(format!(
+            "con [founders], el escenario muestrea un solo deme del modelo: hace falta una sola \
+             [[populations]] y hay {}; varias poblaciones aún no están disponibles en esta \
+             versión de gps",
+            raw.populations.len()
+        ));
+    }
+    for population in &raw.populations {
+        let id = &population.id;
+        check_identifier("el identificador de población", id)?;
+        // Las reglas de gps (letras y cifras ASCII y `_ . | + -`) y las de
+        // demes (un identificador válido de Python, `str.isidentifier()` en
+        // demes 0.2.3) a la vez: letras y cifras ASCII y `_`, sin empezar
+        // por cifra.
+        if id.starts_with(|c: char| c.is_ascii_digit())
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return error(format!(
+                "la población «{id}»: con [founders], su id nombra un deme del modelo y debe \
+                 ser también un nombre válido de demes: solo letras y cifras ASCII y `_`, sin \
+                 empezar por cifra"
+            ));
+        }
+        let selfing = "toda la endogamia de los fundadores saldrá de la autofecundación, \
+                       [founders] selfing, que aún no está disponible en esta versión de gps";
+        if population.inbreeding.is_some() {
+            return error(format!(
+                "la población «{id}»: `inbreeding` no se admite con [founders]; {selfing}"
+            ));
+        }
+        if population.individual_inbreeding.is_some() {
+            return error(format!(
+                "la población «{id}»: `individual_inbreeding` no se admite con [founders]; \
+                 {selfing}"
+            ));
+        }
+        if population.frequencies.is_some() {
+            return error(format!(
+                "la población «{id}»: `frequencies` no se admite con [founders]: las \
+                 frecuencias salen de la genealogía (solo se usa con la matriz generada)"
+            ));
+        }
+    }
+    if raw.roh.is_some() {
+        return error(
+            "[roh] no se admite con [founders]: publicaría tramos de homocigosis que no existen; \
+             la endogamia de los fundadores sale de la genealogía",
+        );
+    }
+    if raw.microsatellites.is_some() {
+        return error(
+            "[microsatellites] aún no se admite con [founders] en esta versión de gps: los \
+             microsatélites ligados de los fundadores aún no están disponibles",
+        );
+    }
+    Ok(())
+}
+
+/// `[founders]`: las tasas con sus límites, el intérprete y el modelo demes
+/// leído y con los huecos rellenados (V2-FUN-01, V2-FUN-06).
+fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
+    if !(raw.snp_rate > 0.0 && raw.snp_rate <= 1e-2) {
+        return error(format!(
+            "[founders] snp_rate debe estar en (0, 0.01]; vale {}",
+            raw.snp_rate
+        ));
+    }
+    let Some(recombination_rate) = raw.recombination_rate else {
+        return error(
+            "[founders] necesita recombination_rate, la tasa de recombinación por base y \
+             generación: no hay una por omisión que sirva a todos los organismos",
+        );
+    };
+    if !(0.0..=0.5).contains(&recombination_rate) {
+        return error(format!(
+            "[founders] recombination_rate debe estar en [0, 0.5]; vale {recombination_rate}"
+        ));
+    }
+    let python = match raw.python {
+        None => None,
+        Some(python) if python.is_empty() => {
+            return error("[founders] python no puede estar vacía");
+        }
+        // Un nombre suelto se busca en `PATH`, como en la línea de órdenes;
+        // una ruta, relativa al TOML como todas las del programa.
+        Some(python) if !python.contains('/') => Some(PathBuf::from(python)),
+        Some(python) => Some(base.join(python)),
+    };
+    let model_path = base.join(&raw.model);
+    let model_template = std::fs::read_to_string(&model_path).map_err(|e| {
+        format!(
+            "[founders] model: no se puede leer el modelo demes {}: {e}",
+            model_path.display()
+        )
+    })?;
+    let mut parameters = BTreeMap::new();
+    for (name, value) in raw.parameters.unwrap_or_default() {
+        let text = parameter_text(&name, &value)?;
+        parameters.insert(name, text);
+    }
+    let model = fill_model(&raw.model, &model_template, &parameters)?;
+    Ok(Founders {
+        model_path,
+        model_template,
+        model,
+        parameters,
+        snp_rate: raw.snp_rate,
+        recombination_rate,
+        python,
+    })
+}
+
+/// El texto que se inserta en el hueco del valor `value` de
+/// `[founders.parameters]`: un número, en su forma decimal más corta que se
+/// relee igual (sin exponente); una cadena, tal cual (V2-FUN-06).
+fn parameter_text(name: &str, value: &toml::Value) -> Result<String, String> {
+    match value {
+        toml::Value::String(text) => Ok(text.clone()),
+        toml::Value::Integer(number) => Ok(number.to_string()),
+        // `Display` de `f64` da los dígitos más cortos que se releen igual,
+        // sin exponente.
+        toml::Value::Float(number) if number.is_finite() => Ok(number.to_string()),
+        toml::Value::Float(number) => error(format!(
+            "[founders.parameters] `{name}` = {number}: un número debe ser finito; el infinito \
+             de demes se escribe como la cadena \".inf\""
+        )),
+        _ => error(format!(
+            "[founders.parameters] `{name}` debe ser un número o una cadena"
+        )),
+    }
+}
+
+/// Rellena los huecos `{{nombre}}` del modelo `template` (leído de `file`)
+/// con las reglas de la plantilla de `gps batch` (F1-LOT-03). Cada hueco
+/// necesita un valor y cada valor, un hueco.
+fn fill_model(
+    file: &str,
+    template: &str,
+    parameters: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    let pieces = parse_template(template).map_err(|e| format!("[founders] model {file}, {e}"))?;
+    let mut filled = String::with_capacity(template.len());
+    for piece in &pieces {
+        match piece {
+            Piece::Text(text) => filled.push_str(text),
+            Piece::Hole(name) => match parameters.get(name) {
+                Some(value) => filled.push_str(value),
+                None => {
+                    return error(format!(
+                        "[founders] model {file}: el hueco «{{{{{name}}}}}» no tiene valor en \
+                         [founders.parameters]"
+                    ));
+                }
+            },
+        }
+    }
+    for name in parameters.keys() {
+        let used = pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Hole(hole) if hole == name));
+        if !used {
+            return error(format!(
+                "[founders.parameters] `{name}` no aparece como hueco «{{{{{name}}}}}» en el \
+                 modelo {file}"
+            ));
+        }
+    }
+    Ok(filled)
 }
 
 fn parse_reference(raw: RawReference, base: &Path) -> Result<ReferenceSource, String> {

@@ -132,7 +132,10 @@ const ENTREGA_7B_DIGESTS: &[(&str, u64)] = &[
     // antes y la versión 0.7.0, la huella de antes pasa.
     ("scenario.json", 0x9374_82ee_de13_8d1f),
     ("truth.vcf.gz", 0xc907_11d0_9003_cd40),
-    ("truth.vcf.gz.tbi", 0xbf9b_151c_3bcb_d8b0),
+    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
+    // cambia el índice, por la longitud de la versión en la cabecera; el
+    // mismo árbol con la versión 1.0.0 da la huella de antes.
+    ("truth.vcf.gz.tbi", 0x2051_1da0_43d6_d16d),
 ];
 
 /// Una pareja tal como sale en los ficheros: los cuatro renglones de R1 y

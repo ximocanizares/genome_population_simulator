@@ -45,6 +45,12 @@
   F1-LOT-03 (los escenarios obsoletos se apartan antes de borrarlos).
   **Cerrada para la versión 1.0** (`gps` 1.0.0): lo que cambie a partir de
   aquí es de una versión posterior.
+  **Enmendada para la versión 2 el 24 de diciembre de 2026** (entrega 19 de
+  `design/planteamiento-version-2-msprime-0.1.md`, con las decisiones del
+  responsable de ese día): F1-SNV-07, la memoria de los loci fijados
+  (V2-ESC-04 de `design/especificaciones-version-2-0.1.md`) y la retención
+  del escritor de la verdad, acotada a los cambios que alteran la longitud.
+  La salida no cambia.
 - **Qué es:** lo que debe hacer el simulador reescrito en su primera función:
   genomas pequeños (menos de 1 Mb), muchos individuos y miles de escenarios con
   variantes distintas, para probar llamadores de variantes. Rápido.
@@ -169,8 +175,12 @@
   sin ningún `ALT`, se sigue rechazando; las formas que exigen filas
   normalizadas (1, 1 bis y 3) no admiten ninguna N. La
   endogamia F de una población solo actúa en lo generado y en el
-  deslizamiento. En memoria, un byte por copia y locus fijado (del tamaño de
-  la entrada), más lo que retiene el escritor de la verdad (punto siguiente).
+  deslizamiento. En memoria (*enmendado para la versión 2 el 24/12/2026*,
+  V2-ESC-04): el VCF se lee en flujo y lo fijado se reúne secuencia a
+  secuencia; cada locus fijado guarda el alelo de cada copia empaquetado
+  (un bit por copia si es bialélico), más lo que retiene el escritor de la
+  verdad (punto siguiente). La versión 1.0 leía el fichero entero y
+  guardaba un byte por copia y locus fijado.
   **Escritura de la verdad con la forma 2** (*decidido por el responsable el
   14/11/2026*, PP-2 (b) del planteamiento de los pendientes). Dos cambios sin
   normalizar de una misma copia en loci distintos pueden alinearse juntos más
@@ -184,10 +194,20 @@
   quede por delante, en la misma secuencia, algún locus fijado con cambios de
   la forma 2 (o de la forma 3, ver más abajo), el escritor de la verdad no escribe ningún registro de esa
   secuencia: los retiene en memoria hasta pasar el último de esos loci, y
-  después sigue como siempre. Lo que antes se escribía sale con los mismos
+  después sigue como siempre. **Acotado para la versión 2** (*decidido por
+  el responsable el 24/12/2026*, entrega 19): solo cuentan los cambios que
+  alteran la longitud (`REF` y `ALT` de longitudes distintas), porque solo
+  esos se alinean a la izquierda; un cambio de igual longitud nunca empieza
+  antes de su posición. Comprobado por el agente raíz ese día: las
+  búsquedas adversariales del escritor fallan sin retención y pasan con la
+  retención acotada; los casos límite 105 y 115 necesitan un *indel*, y el
+  114 lo resuelve el alcance de los pendientes del escritor, no esta
+  retención. Con fundadores solo de SNP (hasta la entrega 22 de la versión
+  2) no se retiene nada. Lo que antes se escribía sale con los mismos
   bytes (retrasar la escritura no cambia los registros); lo que antes se
   detenía se escribe bien. Precio: con la forma 2, la memoria de los
-  registros de cada secuencia hasta su último locus de la forma 2. La
+  registros de cada secuencia hasta su último cambio suministrado que
+  altera la longitud. La
   comprobación de «defecto interno» se conserva como última red.
   **Con microsatélites** (*corregido tras la revisión de la entrega 9*;
   caso límite 114; pasaba ya en 0.3.0). Un registro con microsatélite no se

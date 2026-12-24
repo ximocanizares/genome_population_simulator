@@ -1,6 +1,7 @@
 //! Los ejemplos de uso no se desfasan: las configuraciones del banco de
 //! medidas (que son los ejemplos R0, R1 y R2), la configuración de
-//! referencia `uso/referencia.toml` y el ejemplo de lote de `uso/lote/`.
+//! referencia `uso/referencia.toml`, la de los fundadores
+//! `uso/fundadores.toml` (V2-SUM-02) y el ejemplo de lote de `uso/lote/`.
 //! Como la configuración rechaza claves desconocidas, un ejemplo con una
 //! clave caducada falla al leerse.
 
@@ -45,6 +46,30 @@ fn the_reference_configuration_runs() {
     Scenario::load(&config).unwrap();
     let dir = workdir("examples_reference");
     run_ok(&config, &dir.join("out"), 2);
+}
+
+/// `uso/fundadores.toml` (V2-SUM-02), con su modelo demes, es una
+/// configuración que `gps run` acepta y ejecuta entera, lecturas y
+/// genealogía incluidas. Necesita uv, como todas las pruebas de los
+/// fundadores.
+#[test]
+fn the_founders_configuration_runs() {
+    let config = repository("uso/fundadores.toml");
+    let scenario = Scenario::load(&config).unwrap();
+    assert!(scenario.founders.is_some() && scenario.trees);
+    let dir = workdir("examples_founders");
+    let out = dir.join("out");
+    run_ok(&config, &out, 2);
+    for id in ["chr1", "chr2"] {
+        assert!(out.join(format!("trees/{id}.trees")).is_file(), "{id}");
+    }
+    let document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    assert!(
+        document["founders"]["counts"]["sites"].as_u64().unwrap() > 0,
+        "{}",
+        document["founders"]
+    );
 }
 
 /// Los campos de cada estructura `Raw…` de `src/config.rs`, que son las
@@ -149,15 +174,15 @@ fn walk(
     }
 }
 
-/// `uso/referencia.toml` nombra todas las claves que acepta el programa, y
-/// ninguna que no acepte, contando las desactivadas («#clave = …», con la
-/// almohadilla pegada), que existen porque excluyen a otra activa o porque
-/// necesitan un fichero. El programa valida los valores de las activas
-/// (prueba anterior); de las desactivadas, esta prueba solo comprueba el
-/// nombre y que el TOML sigue siendo válido al activarlas todas.
-#[test]
-fn the_reference_configuration_names_every_accepted_key() {
-    let text = fs::read_to_string(repository("uso/referencia.toml")).unwrap();
+/// Las claves de un ejemplo, con las desactivadas («#clave = …», con la
+/// almohadilla pegada) activadas: cada `(estructura, campo)` que nombra. Una
+/// clave que no acepta el programa, o un TOML que deja de ser válido al
+/// activarlas todas, falla.
+fn example_keys(
+    path: &str,
+    structs: &BTreeMap<String, Vec<(String, String)>>,
+) -> BTreeSet<(String, String)> {
+    let text = fs::read_to_string(repository(path)).unwrap();
     let mut disabled = 0;
     let enabled: String = text
         .lines()
@@ -169,27 +194,68 @@ fn the_reference_configuration_names_every_accepted_key() {
             _ => format!("{line}\n"),
         })
         .collect();
-    assert!(disabled > 0, "the disabled keys were not found");
+    assert!(disabled > 0, "{path}: the disabled keys were not found");
     let value: toml::Value = toml::Value::Table(
         enabled
             .parse::<toml::Table>()
-            .unwrap_or_else(|e| panic!("with every key enabled: {e}")),
+            .unwrap_or_else(|e| panic!("{path}, with every key enabled: {e}")),
     );
-    let structs = raw_structs();
     let mut covered = BTreeSet::new();
-    walk(&value, "RawConfig", &structs, &mut covered, "");
+    walk(&value, "RawConfig", structs, &mut covered, "");
+    covered
+}
+
+/// `uso/referencia.toml` nombra todas las claves que acepta el programa
+/// salvo las de los fundadores, y `uso/fundadores.toml` nombra las de los
+/// fundadores; ninguno nombra una que no acepte, contando las desactivadas,
+/// que existen porque excluyen a otra activa o porque necesitan un fichero.
+/// La de referencia no puede llevar `[founders]` junto a las claves que esta
+/// excluye (V2-SUM-02): las claves de los fundadores (`[founders]` y su
+/// sección) y `[output] trees`, que solo vale con ellos, se exigen en el
+/// segundo; las demás, en el primero, aunque el segundo también las nombre
+/// (menor 4 de la revisión de la entrega 19). El programa valida los valores de las activas (pruebas
+/// anteriores); de las desactivadas, esta prueba solo comprueba el nombre y
+/// que el TOML sigue siendo válido al activarlas todas.
+#[test]
+fn the_reference_configuration_names_every_accepted_key() {
+    let structs = raw_structs();
+    let reference = example_keys("uso/referencia.toml", &structs);
+    let founders = example_keys("uso/fundadores.toml", &structs);
+    assert!(
+        !reference
+            .iter()
+            .any(|(structure, _)| structure == "RawFounders"),
+        "referencia.toml must not carry [founders]"
+    );
+    assert!(
+        founders.contains(&("RawConfig".to_owned(), "founders".to_owned())),
+        "fundadores.toml must carry [founders]"
+    );
+    let founders_only = |structure: &str, field: &str| {
+        structure.starts_with("RawFounders")
+            || (structure, field) == ("RawConfig", "founders")
+            || (structure, field) == ("RawOutput", "trees")
+    };
     let missing: Vec<String> = structs
         .iter()
         .flat_map(|(structure, fields)| {
             fields
                 .iter()
-                .filter(|(field, _)| !covered.contains(&(structure.clone(), field.clone())))
+                .filter(|(field, _)| {
+                    let key = (structure.clone(), field.clone());
+                    if founders_only(structure, field) {
+                        !founders.contains(&key)
+                    } else {
+                        !reference.contains(&key)
+                    }
+                })
                 .map(move |(field, _)| format!("{structure}.{field}"))
         })
         .collect();
     assert!(
         missing.is_empty(),
-        "keys missing from referencia.toml: {missing:?}"
+        "keys missing (founders keys from fundadores.toml, the rest from referencia.toml): \
+         {missing:?}"
     );
 }
 

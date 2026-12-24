@@ -599,7 +599,7 @@ mod tests {
             loci: vec![crate::matrix::Locus {
                 first: 0,
                 last: 1,
-                draw: Draw::Fixed(vec![1, 0]),
+                draw: Draw::Fixed(vec![1, 0].into()),
             }],
             dropped_all_zero: 0,
         };
@@ -776,7 +776,7 @@ mod tests {
     /// portadores, nunca una fila por cada copia del escenario: la suma de
     /// las entradas de todos los loci es la de las privadas de origen más
     /// sus portadores extra. Muere si las privadas se guardan como lo
-    /// suministrado (`Draw::Fixed`, un byte por copia).
+    /// suministrado (`Draw::Fixed`, el alelo de cada copia del escenario).
     #[test]
     fn a_locus_of_carriers_stores_only_its_carriers() {
         let reference = reference_of(&bases(50_000, 13));

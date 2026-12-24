@@ -1,0 +1,18 @@
+# Modelo demográfico de uso/fundadores.toml, en formato demes
+# (https://popsim-consortium.github.io/demes-spec-docs/): una población de
+# tamaño constante. gps no lee este fichero como YAML: sustituye cada hueco
+# (el nombre entre dobles llaves, aquí el de start_size) por su valor de
+# [founders.parameters] y se lo pasa a msprime, que lo valida. Con huecos,
+# este fichero no es YAML válido hasta rellenarlo: las herramientas de dibujo
+# de demes solo sirven con el modelo ya rellenado, que gps anota en
+# scenario.json (founders.model.filled).
+#
+# Los tamaños son efectivos, en individuos (no en copias), y el tiempo, en
+# generaciones. El nombre del deme es el id de la [[populations]] que lo
+# muestrea: letras y cifras ASCII y «_», sin empezar por cifra.
+description: Una población de tamaño constante.
+time_units: generations
+demes:
+  - name: P1
+    epochs:
+      - start_size: {{tamano}}

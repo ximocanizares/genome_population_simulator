@@ -68,6 +68,18 @@ función 1 por publicable.
 
 ## Deuda abierta
 
+- **Pánico con un VCF BGZF corrupto** (revisión de la entrega 19, 24/12/2026,
+  ajeno a ella): un bloque BGZF corrupto en un VCF de entrada hace que la
+  biblioteca noodles-bgzf entre en pánico (`range end index … out of range`)
+  en vez de dar un error limpio. Pasa igual en gps 1.0.0; el revisor lo
+  encontró 5 veces en 7000 ensayos de inyección de errores.
+- **Restos de las pruebas unitarias del ayudante** (revisión de la entrega
+  19, menor): dejan carpetas `gps-helper-unit-<pid>` en el directorio
+  temporal del sistema.
+- **Mensaje sin clave propia** (revisión de la entrega 19, menor): si falta
+  `snp_rate` o `model` en `[founders]`, sale el `missing field` de TOML, como
+  en el resto del programa, no un mensaje propio.
+
 
 ## Aceptado, no se corrige
 

@@ -9,6 +9,8 @@ pub mod chain;
 pub mod config;
 pub mod detection;
 pub mod exchange;
+pub mod founders;
+pub mod helper;
 pub mod inbreeding;
 pub mod individual;
 pub mod matrix;

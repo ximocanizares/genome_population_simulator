@@ -114,8 +114,10 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   trata como texto, rellena los huecos y se lo pasa al ayudante, que lo
   valida. Un modelo inválido es un error que repite el mensaje de demes o
   msprime, sin salida. **Los tamaños son efectivos** (V2-4): gps no los
-  cambia, tampoco con autofecundación. Si el fichero trae `selfing_rate`, es
-  un error que remite a `[founders] selfing` (msprime tampoco lo admite).
+  cambia, tampoco con autofecundación. Si el fichero trae un `selfing_rate`
+  distinto de cero, es un error que remite a `[founders] selfing` (msprime
+  tampoco lo admite); un `selfing_rate: 0` explícito se admite, porque no
+  cambia nada (aclarado en la revisión de la entrega 19).
   El tiempo se mide en generaciones; si el fichero usa otras unidades, las
   convierte demes con el tiempo de generación que trae el propio fichero.
 
@@ -537,11 +539,22 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   - cada sitio se guarda **de forma compacta**, no con un byte por copia;
     la forma (un bit por copia, la lista de portadoras u otra) se elige al
     implementar;
+  - el escritor de la verdad **solo retiene registros por los cambios que
+    alteran la longitud** (enmienda de F1-SNV-07, decidida por el
+    responsable el 24/12/2026 en la entrega 19): con la regla de la versión
+    1, una secuencia de fundadores retenía todos sus registros hasta el
+    final, y el tomate de 10 Mb en una secuencia seguía pidiendo 11,8 GB
+    con lo demás ya compacto; acotada, 2,2 GB;
   - **objetivo medible:** el caso de 10 Mb del tomate con 5000 individuos
     cabe en **4 GB** de memoria de gps, en una secuencia y en 100
     secuencias de 100 kb; se comprueba en la fila del banco de la entrega
     19. Por cálculo, con un bit por copia los genotipos ocuparían unos
-    400 MB.
+    400 MB. **Medido el 24/12/2026** con la entrega 19, muestreando el
+    deme silvestre (`sp`, el de más diversidad; unos 400 000 sitios):
+    2,8 GB en una secuencia (22 minutos, casi todos de msprime) y 0,8 GB
+    en 100 secuencias (4 minutos); el humano de 50 Mb con 5000
+    individuos, 1,7 GB y 2,3 minutos
+    (`benchmarks/version-2/resultados-entrega-19.tsv`).
 
   Como el camino es el de los genotipos suministrados de la versión 1
   (F1-SNV-07), la mejora vale también sin `[founders]`, y la salida no

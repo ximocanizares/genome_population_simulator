@@ -4155,3 +4155,112 @@ fn an_unnormalized_insertion_aligned_inside_an_inverted_body_is_copied() {
         }
     }
 }
+
+/// **Con fundadores** (V2-VAL-03): la puerta externa pasa con los
+/// fundadores de msprime, triploides, sobre una referencia suministrada con
+/// N sueltas y en tramos y minúsculas (los sitios sobre N se descartan), con
+/// lo suministrado de la forma 2 (un registro sin normalizar, que retiene el
+/// escritor) y de la forma 3 (*indels*), variantes privadas y deleciones
+/// por copia. La diversidad es alta, para que haya sitios con varios alelos
+/// derivados y sitios descartados por cada motivo salvo el de más de tres
+/// alelos, que no se pide.
+#[test]
+fn founders_pass_the_external_gate() {
+    use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config};
+    check_versions();
+    let dir = workdir("gate_founders");
+    let mut bases = random_bases(6000, 2219);
+    let mut put = |at: usize, text: &[u8]| bases[at - 1..at - 1 + text.len()].copy_from_slice(text);
+    put(3001, b"GTTTTC");
+    put(3300, b"TACGGAC");
+    let mut fasta = String::from(">chr1\n");
+    for (index, base) in bases.iter().enumerate() {
+        let base = match index {
+            1000..1100 => b'N',
+            _ if index % 509 == 0 => b'N',
+            4000..4300 => base.to_ascii_lowercase(),
+            _ => *base,
+        };
+        fasta.push(char::from(base));
+        if index % 70 == 69 {
+            fasta.push('\n');
+        }
+    }
+    fasta.push_str("\n>chr2\n");
+    for line in random_bases(2500, 77).chunks(70) {
+        fasta.push_str(&String::from_utf8_lossy(line));
+        fasta.push('\n');
+    }
+    fs::write(dir.join("ref.fa"), fasta).unwrap();
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let base = |at: usize| char::from(bases[at - 1]);
+    let other = |at: usize| if bases[at - 1] == b'A' { 'G' } else { 'A' };
+    let mut genotypes = String::from(
+        "##fileformat=VCFv4.5\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tA\tB\tC\tD\n",
+    );
+    for at in [200, 2500, 5000] {
+        genotypes.push_str(&format!(
+            "chr1\t{at}\t.\t{}\t{}\t.\t.\t.\tGT\t0|1|0\t0|0|0\t1|1|1\t0|0|1\n",
+            base(at),
+            other(at)
+        ));
+    }
+    // Sin normalizar: la deleción de una T en una tira de T.
+    genotypes.push_str("chr1\t3004\t.\tTT\tT\t.\t.\t.\tGT\t0|0|0\t1|0|0\t0|0|1\t0|0|0\n");
+    fs::write(dir.join("genotypes.vcf"), genotypes).unwrap();
+    let changes = "individual\tcopy\tcontig\tposition\tref\talt\n\
+         A\t2\tchr1\t3300\tT\tTGC\n\
+         D\t3\tchr1\t3301\tACGG\tA\n";
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+    let case = FoundersCase {
+        ploidy: 3,
+        individuals: 4,
+        population_size: 1000.0,
+        snp_rate: 1e-5,
+        recombination_rate: 1e-5,
+        sequences: 2,
+        length: 6000,
+        seed: 190_501,
+    };
+    let config = founders_config(
+        &case,
+        "haplotypes = true\n\
+         [snvs]\ngenotypes = \"genotypes.vcf\"\nchanges = \"changes.tsv\"\n\
+         [private]\nsnp_mean = 2.0\nindel_mean = 1.0\n\
+         [structural.deletions]\nmean = 0.5\nmin_length = 50\nmax_length = 400\n",
+    )
+    .replace(
+        "sequences = [{ id = \"chr1\", length = 6000 }, { id = \"chr2\", length = 6000 }]",
+        "fasta = \"ref.fa\"",
+    )
+    .replace("size = 4", "individual_ids = [\"A\", \"B\", \"C\", \"D\"]");
+    assert!(config.contains("fasta = \"ref.fa\"") && config.contains("individual_ids"));
+    fs::write(dir.join("config.toml"), config).unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 3);
+    let GateCounts {
+        records,
+        compared,
+        repeats,
+        ..
+    } = gate(&out, 3);
+    assert_eq!(repeats, 0);
+    assert!(records > 300, "{records}");
+    assert_eq!(compared, 4 * 3 * 2);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let counts = &scenario["founders"]["counts"];
+    let discarded = &counts["discarded_sites"];
+    assert!(
+        discarded["reference_not_acgt"].as_u64().unwrap() > 0,
+        "{counts}"
+    );
+    assert!(discarded["supplied"].as_u64().unwrap() > 0, "{counts}");
+    assert!(
+        scenario["counts"]["vcf_multiallelic_records"]
+            .as_u64()
+            .unwrap()
+            > 10,
+        "{scenario}"
+    );
+}

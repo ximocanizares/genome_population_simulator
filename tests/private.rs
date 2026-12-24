@@ -155,7 +155,10 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     // antes y la versión 0.7.0, la huella de antes pasa.
     ("drawn", "scenario.json", 0xd5bc0d5439d09ebe),
     ("drawn", "truth.vcf.gz", 0x9a09afc42a7dbeca),
-    ("drawn", "truth.vcf.gz.tbi", 0x50fa621dd9af7732),
+    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
+    // cambia el índice, por la longitud de la versión en la cabecera; el
+    // mismo árbol con la versión 1.0.0 da la huella de antes.
+    ("drawn", "truth.vcf.gz.tbi", 0x36e303301fd91dcd),
     ("duplications", "haplotypes/I1.fa", 0xf465586bb42650f2),
     ("duplications", "haplotypes/I2.fa", 0x3179b780b4092087),
     ("duplications", "reference.fa", 0x58f307ecabe83208),
@@ -171,7 +174,10 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     // Rehecha el 22/12/2026 con la versión 1.0.0 (entrega 17), por la misma
     // causa: con el código de la entrega 17 y la versión aún en 0.9.0, la
     // huella de antes pasa.
-    ("duplications", "truth.vcf.gz.tbi", 0x62c83b58dc357737),
+    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
+    // cambia el índice, por la longitud de la versión en la cabecera; el
+    // mismo árbol con la versión 1.0.0 da la huella de antes.
+    ("duplications", "truth.vcf.gz.tbi", 0xe20198d1ec06fe4d),
 ];
 
 /// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de

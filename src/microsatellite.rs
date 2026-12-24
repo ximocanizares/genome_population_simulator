@@ -63,7 +63,7 @@ use std::collections::BTreeMap;
 
 use crate::detection::Tract;
 use crate::individual::{draw_copies, fixed_copies, owned_copies};
-use crate::matrix::{Categorical, Draw, FREQUENCY_SUM_TOLERANCE, Matrix, Site};
+use crate::matrix::{Categorical, Draw, FREQUENCY_SUM_TOLERANCE, FixedAlleles, Matrix, Site};
 use crate::reference::Reference;
 use crate::rng::{LocalRng, RootSeed, WordSource, bernoulli, poisson};
 use crate::stutter::longest_run;
@@ -486,7 +486,7 @@ pub fn classify(
                 tract,
                 id,
                 alleles,
-                draw: Draw::Fixed(copies),
+                draw: Draw::Fixed(copies.into()),
             });
             continue;
         }
@@ -610,14 +610,14 @@ fn fixed_alleles(
     bases: &[u8],
     tract: &Tract,
 ) -> Option<(Vec<Vec<u8>>, Vec<u8>, u64)> {
-    let rows: Vec<(&[u8], usize)> = loci
+    let rows: Vec<(&FixedAlleles, usize)> = loci
         .iter()
         .map(|locus| {
             let locus = &matrix.loci[*locus];
             let Draw::Fixed(copies) = &locus.draw else {
                 unreachable!("only fixed loci reach a fixed tract");
             };
-            (copies.as_slice(), locus.first)
+            (copies, locus.first)
         })
         .collect();
     let copies = rows.first().map_or(0, |(row, _)| row.len());
@@ -629,8 +629,9 @@ fn fixed_alleles(
     for copy in 0..copies {
         edits.clear();
         for (row, first) in &rows {
-            if row[copy] > 0 {
-                edits.push(matrix.sites[first + usize::from(row[copy]) - 1].edit());
+            let allele = row.get(copy);
+            if allele > 0 {
+                edits.push(matrix.sites[first + usize::from(allele) - 1].edit());
             }
         }
         edits.sort_by_key(|(start, end, _)| (*start, *end));
@@ -691,7 +692,7 @@ impl Microsatellite {
         out: &mut Vec<u8>,
     ) {
         match &self.draw {
-            Draw::Fixed(copies) => out.extend_from_slice(fixed_copies(copies, column, ploidy)),
+            Draw::Fixed(copies) => fixed_copies(copies, column, ploidy, out),
             // Las variantes privadas no se absorben (se colocan fuera de los
             // tractos, F1-PRIV-02); el brazo existe para que ninguna clase de
             // sorteo caiga en el de los sorteados.
@@ -1177,7 +1178,7 @@ mod tests {
             let Draw::Fixed(row) = &locus.draw else {
                 panic!("fixed");
             };
-            for (copy, allele) in row.iter().enumerate() {
+            for (copy, allele) in row.to_vec().iter().enumerate() {
                 assert_eq!(
                     usize::from(*allele),
                     digit(copy, snp),
@@ -1235,7 +1236,7 @@ mod tests {
         let Draw::Fixed(copies) = &repeat.draw else {
             panic!("fixed");
         };
-        assert_eq!(copies, &[3, 1, 2, 0]);
+        assert_eq!(copies.to_vec(), [3, 1, 2, 0]);
         let mut out_alleles = Vec::new();
         repeat.sample(
             RootSeed::from_bytes([1; 32]),

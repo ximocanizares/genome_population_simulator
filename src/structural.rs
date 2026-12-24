@@ -1329,20 +1329,25 @@ impl Structural {
 /// generado, lo que no pueden pisar las variantes privadas y el suelo del
 /// escritor de la verdad.
 pub(crate) fn locus_spans(matrix: &Matrix, reference: &Reference) -> Vec<(usize, usize, usize)> {
+    let aligned: Vec<usize> = matrix
+        .sites
+        .iter()
+        .map(|site| aligned_start(site, reference))
+        .collect();
     let mut spans: Vec<(usize, usize, usize)> = matrix
         .spans()
         .into_iter()
         .zip(&matrix.loci)
         .map(|((seq, start, end), locus)| {
-            let leftmost = matrix.sites[locus.first..locus.last]
+            let leftmost = aligned[locus.first..locus.last]
                 .iter()
-                .map(|site| aligned_start(site, reference))
+                .copied()
                 .min()
                 .unwrap_or(start);
             (seq, start.min(leftmost), end)
         })
         .collect();
-    combined_starts(matrix, reference, &mut spans);
+    combined_starts(matrix, reference, &aligned, &mut spans);
     spans
 }
 
@@ -1396,45 +1401,78 @@ fn aligned_start(site: &Site, reference: &Reference) -> usize {
 /// y copia, y no pisan el tramo de lo suministrado); si alguna vez un
 /// registro saliera del envoltorio, el escritor de la verdad se detiene en
 /// vez de escribirlo ([`Plan::touching`]).
-fn combined_starts(matrix: &Matrix, reference: &Reference, spans: &mut [(usize, usize, usize)]) {
-    // `(copia, locus, sitio)` de cada alelo de lo fijado por copia.
-    let mut carried: Vec<(u32, u32, u32)> = Vec::new();
-    for (index, locus) in matrix.loci.iter().enumerate() {
-        if let Draw::Fixed(row) = &locus.draw {
-            for (copy, allele) in row.iter().enumerate() {
-                if *allele > 0 {
-                    carried.push((
-                        copy as u32,
-                        index as u32,
-                        (locus.first + usize::from(*allele) - 1) as u32,
-                    ));
-                }
-            }
-        }
-    }
-    if carried.len() < 2 {
-        return;
-    }
-    carried.sort_unstable();
+///
+/// **Memoria** (V2-ESC-04). Solo una tanda que empieza en un cambio que se
+/// alinea a la izquierda de su posición puede crecer, así que se parte de
+/// esos cambios y, para cada copia que lleva uno, se busca hacia atrás el
+/// cambio anterior de la copia en los loci vecinos. Hasta la entrega 19 se
+/// reunían antes los `(copia, locus, sitio)` de todo lo fijado: con los
+/// fundadores del tomate de 10 Mb y 5000 individuos eran 418 millones de
+/// entradas y 6 GB de una vez, aunque todos sus cambios sean SNP.
+fn combined_starts(
+    matrix: &Matrix,
+    reference: &Reference,
+    aligned: &[usize],
+    spans: &mut [(usize, usize, usize)],
+) {
+    let loci = &matrix.loci;
     let mut allele: Vec<u8> = Vec::new();
-    for copy in carried.chunk_by(|a, b| a.0 == b.0) {
-        for j in 1..copy.len() {
-            let last = &matrix.sites[copy[j].2 as usize];
+    // La tanda de la copia, `(locus, sitio)` del último cambio al primero.
+    let mut batch: Vec<(usize, usize)> = Vec::new();
+    for (index, locus) in loci.iter().enumerate() {
+        let Draw::Fixed(row) = &locus.draw else {
+            continue;
+        };
+        for (copy, carried) in row.carriers() {
+            let site = locus.first + usize::from(carried) - 1;
+            let last = &matrix.sites[site];
+            let mut start = aligned[site];
+            // Un cambio que se alinea solo donde está (todo SNP, y cualquier
+            // cambio normalizado) no hace crecer ninguna tanda.
+            if start >= last.pos {
+                continue;
+            }
             let bases = &reference.sequences[last.seq].bases;
-            let mut start = aligned_start(last, reference);
-            let mut i = j;
-            while i > 0 {
-                let first = &matrix.sites[copy[i].2 as usize];
-                let previous = &matrix.sites[copy[i - 1].2 as usize];
-                if start >= first.pos || previous.seq != last.seq || previous.end() < start {
+            batch.clear();
+            batch.push((index, site));
+            loop {
+                let (first_locus, first) = *batch.last().expect("never empty");
+                if start >= matrix.sites[first].pos {
                     break;
                 }
-                i -= 1;
-                let (low, high) = (previous.pos, last.end());
+                // El cambio anterior de la copia. Los loci van en orden y no
+                // se pisan, así que sus finales tampoco bajan: si un locus es
+                // de otra secuencia o acaba antes de `start`, también los
+                // anteriores, y el cambio anterior de la copia, esté donde
+                // esté, no llega a la tanda.
+                let previous = (0..first_locus)
+                    .rev()
+                    .take_while(|k| spans[*k].0 == last.seq && spans[*k].2 >= start)
+                    .find_map(|k| match &loci[k].draw {
+                        Draw::Fixed(row) => {
+                            let allele = row.get(copy as usize);
+                            (allele > 0).then(|| (k, loci[k].first + usize::from(allele) - 1))
+                        }
+                        _ => None,
+                    });
+                let Some((previous_locus, previous)) = previous else {
+                    break;
+                };
+                // Como en el cálculo de antes. **Ninguna prueba puede
+                // ejercitarlo**: [`crate::supplied::build_fixed`] reescribe
+                // el alelo de cada copia sobre todo el tramo de su locus, de
+                // modo que cada sitio fijado acaba donde su locus, y eso ya lo
+                // mira la búsqueda de arriba.
+                if matrix.sites[previous].end() < start {
+                    break;
+                }
+                let low = matrix.sites[previous].pos;
+                batch.push((previous_locus, previous));
+                let high = last.end();
                 allele.clear();
                 let mut cursor = low;
-                for &(_, _, site) in &copy[i..=j] {
-                    let (from, to, new) = matrix.sites[site as usize].edit();
+                for &(_, site) in batch.iter().rev() {
+                    let (from, to, new) = matrix.sites[site].edit();
                     allele.extend_from_slice(&bases[cursor..from]);
                     allele.extend_from_slice(new);
                     cursor = to;
@@ -1444,8 +1482,8 @@ fn combined_starts(matrix: &Matrix, reference: &Reference, spans: &mut [(usize, 
                     break;
                 }
                 start = normalize(bases, low, vec![bases[low..high].to_vec(), allele.clone()]).0;
-                for &(_, locus, _) in &copy[i..=j] {
-                    let span = &mut spans[locus as usize];
+                for &(locus, _) in &batch {
+                    let span = &mut spans[locus];
                     span.1 = span.1.min(start);
                 }
             }
@@ -1467,10 +1505,9 @@ fn possible_carriers(
         Draw::Sampled(_) => sites.iter().any(&wanted).then_some(Carriers::All),
         Draw::Fixed(row) => {
             let copies: Vec<u32> = row
-                .iter()
-                .enumerate()
-                .filter(|(_, allele)| allele_wanted(**allele))
-                .map(|(copy, _)| copy as u32)
+                .carriers()
+                .filter(|(_, allele)| allele_wanted(*allele))
+                .map(|(copy, _)| copy)
                 .collect();
             (!copies.is_empty()).then_some(Carriers::Some(copies))
         }
@@ -2157,14 +2194,14 @@ mod tests {
         };
         // Inserción de la copia 1, SNP de la copia 0: nadie lleva los dos.
         assert!(with(
-            Draw::Fixed(vec![0, 1, 0, 0]),
-            Draw::Fixed(vec![1, 0, 0, 0])
+            Draw::Fixed(vec![0, 1, 0, 0].into()),
+            Draw::Fixed(vec![1, 0, 0, 0].into())
         ));
         assert!(with(Draw::Owned(vec![(1, 1)]), Draw::Owned(vec![(0, 1)])));
         // La copia 1 lleva los dos: el escritor de la 0.5.3 los juntaba.
         assert!(!with(
-            Draw::Fixed(vec![0, 1, 0, 0]),
-            Draw::Fixed(vec![1, 1, 0, 0])
+            Draw::Fixed(vec![0, 1, 0, 0].into()),
+            Draw::Fixed(vec![1, 1, 0, 0].into())
         ));
         assert!(!with(
             Draw::Owned(vec![(1, 1)]),
@@ -2240,7 +2277,7 @@ mod tests {
             },
             id: "r".to_owned(),
             alleles: vec![Vec::new()],
-            draw: crate::matrix::Draw::Fixed(Vec::new()),
+            draw: crate::matrix::Draw::Fixed(Vec::new().into()),
         };
         let plan = Plan::new(
             vec![sv(Class::Inversion, 90, 50, 0)],
@@ -3300,5 +3337,194 @@ mod tests {
         ] {
             assert_ne!(base, other);
         }
+    }
+
+    /// [`combined_starts`] como era hasta la entrega 19, con la lista de los
+    /// `(copia, locus, sitio)` de todo lo fijado: el oráculo de
+    /// [`combined_starts_walks_back_like_the_list_of_every_carrier`].
+    fn combined_starts_with_the_list(
+        matrix: &Matrix,
+        reference: &Reference,
+        spans: &mut [(usize, usize, usize)],
+    ) {
+        let mut carried: Vec<(u32, u32, u32)> = Vec::new();
+        for (index, locus) in matrix.loci.iter().enumerate() {
+            if let Draw::Fixed(row) = &locus.draw {
+                for (copy, allele) in row.iter().enumerate() {
+                    if allele > 0 {
+                        carried.push((
+                            copy as u32,
+                            index as u32,
+                            (locus.first + usize::from(allele) - 1) as u32,
+                        ));
+                    }
+                }
+            }
+        }
+        carried.sort_unstable();
+        let mut allele: Vec<u8> = Vec::new();
+        for copy in carried.chunk_by(|a, b| a.0 == b.0) {
+            for j in 1..copy.len() {
+                let last = &matrix.sites[copy[j].2 as usize];
+                let bases = &reference.sequences[last.seq].bases;
+                let mut start = aligned_start(last, reference);
+                let mut i = j;
+                while i > 0 {
+                    let first = &matrix.sites[copy[i].2 as usize];
+                    let previous = &matrix.sites[copy[i - 1].2 as usize];
+                    if start >= first.pos || previous.seq != last.seq || previous.end() < start {
+                        break;
+                    }
+                    i -= 1;
+                    let (low, high) = (previous.pos, last.end());
+                    allele.clear();
+                    let mut cursor = low;
+                    for &(_, _, site) in &copy[i..=j] {
+                        let (from, to, new) = matrix.sites[site as usize].edit();
+                        allele.extend_from_slice(&bases[cursor..from]);
+                        allele.extend_from_slice(new);
+                        cursor = to;
+                    }
+                    allele.extend_from_slice(&bases[cursor..high]);
+                    if allele == bases[low..high] {
+                        break;
+                    }
+                    start =
+                        normalize(bases, low, vec![bases[low..high].to_vec(), allele.clone()]).0;
+                    for &(_, locus, _) in &copy[i..=j] {
+                        let span = &mut spans[locus as usize];
+                        span.1 = span.1.min(start);
+                    }
+                }
+            }
+        }
+    }
+
+    /// **La búsqueda hacia atrás da los mismos tramos que la lista de todos
+    /// los portadores** (V2-ESC-04): sobre referencias de dos secuencias con
+    /// tiradas y repeticiones, cada copia lleva SNP en el borde de una
+    /// tirada y *indels* desplazados a la derecha (sin normalizar, como los
+    /// admite la forma 2), que se combinan con los de delante, y los tramos
+    /// de [`locus_spans`] coinciden con los del cálculo de antes. Cuenta
+    /// además los casos en que la combinación lleva algún tramo más a la
+    /// izquierda que el de sus sitios solos, para que la búsqueda no pase
+    /// sin ejercitar nada, y los que cruzan de secuencia. Muere si la
+    /// búsqueda no comprueba que el cambio de delante llega a la tanda, si
+    /// se para en el primer locus que la copia no lleva o si salta de
+    /// secuencia.
+    #[test]
+    fn combined_starts_walks_back_like_the_list_of_every_carrier() {
+        use crate::reference::Sequence;
+        use crate::supplied::{FixedAllele, Origin, build_fixed};
+        let seed = RootSeed::from_bytes([19; 32]);
+        let (mut cases, mut moved) = (0, 0);
+        for case in 0..3000_u64 {
+            let mut rng = seed.stream("combined-starts", &[&case.to_string()]);
+            let sequence = |rng: &mut LocalRng| {
+                let mut bases = Vec::new();
+                while bases.len() < 30 {
+                    let first = b"ACGT"[uniform_below(rng, 4) as usize];
+                    match uniform_below(rng, 3) {
+                        0 => bases.extend(std::iter::repeat_n(
+                            first,
+                            2 + uniform_below(rng, 5) as usize,
+                        )),
+                        1 => {
+                            let second = if first == b'A' { b'C' } else { b'A' };
+                            for _ in 0..2 + uniform_below(rng, 3) {
+                                bases.extend_from_slice(&[first, second]);
+                            }
+                        }
+                        _ => bases.push(first),
+                    }
+                }
+                bases
+            };
+            let reference = Reference {
+                sequences: vec![
+                    Sequence {
+                        id: "chr1".to_owned(),
+                        bases: sequence(&mut rng),
+                    },
+                    Sequence {
+                        id: "chr2".to_owned(),
+                        bases: sequence(&mut rng),
+                    },
+                ],
+            };
+            let individuals = 2 + uniform_below(&mut rng, 3) as usize;
+            let names: Vec<String> = (0..individuals).map(|i| format!("S{i}")).collect();
+            let mut alleles = Vec::new();
+            for copy in 0..individuals * 2 {
+                for _ in 0..uniform_below(&mut rng, 6) {
+                    let seq = uniform_below(&mut rng, 2) as usize;
+                    let bases = &reference.sequences[seq].bases;
+                    let n = bases.len();
+                    let p = uniform_below(&mut rng, (n - 4) as u64) as usize;
+                    let (reference_allele, alternate) = match uniform_below(&mut rng, 3) {
+                        // SNP con la base de un vecino: alarga o une tiradas.
+                        0 => {
+                            let alt = if uniform_below(&mut rng, 2) == 0 {
+                                bases[p + 1]
+                            } else {
+                                b"ACGT"[uniform_below(&mut rng, 4) as usize]
+                            };
+                            if alt == bases[p] {
+                                continue;
+                            }
+                            (vec![bases[p]], vec![alt])
+                        }
+                        // Deleción de 1 o 2 bases tras el ancla `p`.
+                        1 => {
+                            let k = 1 + uniform_below(&mut rng, 2) as usize;
+                            (bases[p..=p + k].to_vec(), vec![bases[p]])
+                        }
+                        // Inserción que repite la base siguiente.
+                        _ => (vec![bases[p]], vec![bases[p], bases[p + 1]]),
+                    };
+                    alleles.push(FixedAllele {
+                        site: Site {
+                            seq,
+                            pos: p,
+                            reference: reference_allele,
+                            alternate,
+                            frequencies: Vec::new(),
+                        },
+                        carriers: vec![copy as u32],
+                        origin: Origin {
+                            source: 0,
+                            line: alleles.len() + 1,
+                        },
+                    });
+                }
+            }
+            let sources = ["genotipos".to_owned()];
+            let Ok((matrix, _)) = build_fixed(alleles, &reference, &names, 2, &sources) else {
+                continue;
+            };
+            cases += 1;
+            let spans = locus_spans(&matrix, &reference);
+            let mut expected: Vec<(usize, usize, usize)> = matrix
+                .spans()
+                .into_iter()
+                .zip(&matrix.loci)
+                .map(|((seq, start, end), locus)| {
+                    let leftmost = matrix.sites[locus.first..locus.last]
+                        .iter()
+                        .map(|site| aligned_start(site, &reference))
+                        .min()
+                        .unwrap_or(start);
+                    (seq, start.min(leftmost), end)
+                })
+                .collect();
+            let alone = expected.clone();
+            combined_starts_with_the_list(&matrix, &reference, &mut expected);
+            assert_eq!(spans, expected, "case {case}");
+            if expected != alone {
+                moved += 1;
+            }
+        }
+        assert!(cases > 1500, "{cases} accepted cases");
+        assert!(moved > 50, "{moved} cases where a combination moved a span");
     }
 }

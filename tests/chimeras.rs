@@ -127,7 +127,10 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     // Rehecha el 05/12/2026 con la versión 0.6.0: solo cambia el índice
     // (desplazamientos del fichero comprimido); el texto de la verdad tiene
     // la huella de siempre.
-    ("truth.vcf.gz.tbi", 0x5bfc_f9fe_f57d_00fa),
+    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
+    // cambia el índice, por la longitud de la versión en la cabecera; el
+    // mismo árbol con la versión 1.0.0 da la huella de antes.
+    ("truth.vcf.gz.tbi", 0x07fe_c773_6929_c95a),
 ];
 
 /// Las claves que devuelven la curva fija de calidad de antes de E8b.

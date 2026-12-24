@@ -1,0 +1,75 @@
+"""Juez de identidad, lado de msprime (V2-VAL-01): lee las genealogías.
+
+Guion mínimo propio de las pruebas, **independiente del ayudante y de
+gps**: solo lee los ficheros `.trees` con tskit y escribe, por cada
+sitio, qué copias llevan cada alelo derivado. No sabe nada de bases ni de
+gps: la comparación con la verdad la hace la prueba en Rust.
+
+La copia `k` del individuo `i` (en el orden de los individuos del `.trees`)
+es la copia `i · ploidía + k` de gps (V2-FUN-05); la posición `p` de msprime
+se escribe tal cual (base 0) y la prueba la compara con la base `p + 1` de la
+verdad (V2-FUN-04).
+
+Salida, por cada `<secuencia>.trees` del directorio, en orden de nombre:
+
+    #sequence <nombre> <longitud> <individuos> <ploidía> <semilla de la genealogía> <semilla de las mutaciones>
+    <nombre>\t<posición base 0>\t<copias del alelo 1>;<copias del alelo 2>...
+
+con las copias de cada alelo en orden creciente y separadas por comas, y los
+alelos en el orden de msprime. Un alelo derivado que no lleva ninguna copia
+(V2-MUT-04) se escribe vacío, para que la prueba sepa que el caso ocurrió. Las semillas salen de la procedencia que msprime
+anota en el `.trees`.
+
+Uso: python -I partitions.py DIRECTORIO
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import tskit
+
+
+def seed_of(ts, command: str) -> int:
+    found = [
+        json.loads(p.record)["parameters"]["random_seed"]
+        for p in ts.provenances()
+        if json.loads(p.record)["parameters"].get("command") == command
+    ]
+    if len(found) != 1:
+        sys.exit(f"{command}: {len(found)} registros de procedencia, se esperaba 1")
+    return found[0]
+
+
+def main():
+    out = sys.stdout
+    for path in sorted(Path(sys.argv[1]).glob("*.trees")):
+        ts = tskit.load(path)
+        name = path.stem
+        samples = set(ts.samples())
+        individuals = [ind for ind in ts.individuals() if set(ind.nodes) <= samples]
+        ploidy = len(individuals[0].nodes)
+        if any(len(ind.nodes) != ploidy for ind in individuals):
+            sys.exit(f"{name}: individuos con distinta ploidía")
+        copy_of = np.full(ts.num_nodes, -1)
+        for i, ind in enumerate(individuals):
+            for k, node in enumerate(ind.nodes):
+                copy_of[node] = i * ploidy + k
+        if len(individuals) * ploidy != ts.num_samples:
+            sys.exit(f"{name}: hay muestras fuera de los individuos")
+        out.write(
+            f"#sequence {name} {int(ts.sequence_length)} {len(individuals)} {ploidy} "
+            f"{seed_of(ts, 'sim_ancestry')} {seed_of(ts, 'sim_mutations')}\n"
+        )
+        copies = copy_of[ts.samples()]
+        for var in ts.variants():
+            sets = []
+            for allele in range(1, len(var.alleles)):
+                carriers = np.sort(copies[var.genotypes == allele])
+                sets.append(",".join(map(str, carriers)))
+            out.write(f"{name}\t{int(var.site.position)}\t{';'.join(sets)}\n")
+
+
+if __name__ == "__main__":
+    main()

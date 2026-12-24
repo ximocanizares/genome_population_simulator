@@ -1,0 +1,122 @@
+# Configuración de ejemplo de `gps run` con FUNDADORES GENERADOS CON MSPRIME
+# (versión 2): los individuos salen de una historia demográfica, con
+# ligamiento dentro de cada secuencia. Nombra todas las claves de
+# [founders] y las demás que se admiten junto a ella; las que no se admiten
+# están en uso/referencia.toml, que no puede llevar [founders]. Es a la vez
+# un escenario válido y pequeño (2 secuencias de 20 kb, 10 individuos, 2×)
+# que se ejecuta en unos segundos:
+#
+#   gps run uso/fundadores.toml --output salida
+#
+# Las convenciones son las de uso/referencia.toml: «# » es explicación y
+# «#clave = …» es una clave desactivada (porque excluye a otra activa o
+# porque necesita un fichero que el ejemplo no trae). Las rutas relativas se
+# resuelven desde el directorio de este fichero.
+#
+# Hace falta uv 0.9.30 o posterior (https://docs.astral.sh/uv/), salvo con la
+# clave python. La primera vez, uv descarga Python 3.13 y los paquetes fijados
+# (msprime, tskit, demes, numpy y sus dependencias, con su huella) y necesita
+# red; después, gps los usa sin red.
+
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+# Copias por individuo, de 1 a 10: msprime simula con esta ploidía. La
+# diversidad esperada por base es θ = 2 · ploidía · N · μ (con N el tamaño
+# efectivo del modelo y μ la snp_rate): 4Nμ en un diploide.
+ploidy = 2
+
+# ---------------------------------------------------------------------------
+# Referencia: simulada o suministrada, como sin fundadores. Sus bases son las
+# ancestrales: msprime pone los alelos derivados y gps sus bases. Cada
+# secuencia es una genealogía independiente: hay ligamiento dentro de una
+# secuencia, no entre secuencias. El tiempo de msprime crece de 4 a 6 veces
+# al doblar la longitud de una secuencia, y más con más recombinación en la
+# historia; partir el genoma en secuencias cortas lo abarata, a cambio de
+# perder el ligamiento entre ellas.
+[reference]
+#fasta = "referencia.fa"
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+sequences = [{ id = "chr1", length = 20000 }, { id = "chr2", length = 20000 }]
+
+# ---------------------------------------------------------------------------
+# Fundadores generados con msprime.
+[founders]
+# Fichero demes con la historia de las poblaciones (tamaños, divisiones,
+# cuellos de botella, migración), relativo a este fichero. Obligatoria. Los
+# tamaños son efectivos. Puede tener huecos («{{nombre}}»), que se rellenan
+# con [founders.parameters]. Un modelo inválido es un error con el mensaje
+# de demes o msprime. No puede llevar selfing_rate.
+model = "fundadores.yaml"
+# Tasa de mutación que da SNP, por base y generación, en (0, 0.01].
+# Obligatoria. msprime pone las mutaciones con alelos infinitos: un sitio
+# puede tener varios alelos derivados (con más de tres, se descarta y se
+# cuenta en scenario.json).
+snp_rate = 1.25e-7
+# Tasa de recombinación uniforme, por base y generación, en [0, 0.5], la
+# misma en todas las secuencias. Obligatoria: no hay una por omisión.
+recombination_rate = 1e-7
+# Intérprete de Python que se usa en vez de uv: un nombre suelto se busca en
+# el PATH; una ruta es relativa a este fichero. Debe tener msprime, tskit,
+# demes y numpy: si falta alguno es un error, y si alguno no es la versión
+# fijada, gps avisa y sigue (la salida puede no ser la misma que con uv).
+#python = "python3"
+
+# Valores de los huecos del fichero demes, por nombre: un número o una
+# cadena, que se insertan como texto. Cada hueco necesita su valor y cada
+# valor su hueco. Opcional si el modelo no tiene huecos.
+[founders.parameters]
+tamano = 2000
+
+# ---------------------------------------------------------------------------
+# SNV: con [founders], los sitios compartidos los da la genealogía. No se
+# admiten snps, snp_mean, snp_density, indels, indel_mean, indel_density,
+# outside_weight ni [[snvs.regions]]. Sí lo suministrado, que manda: un
+# sitio de los fundadores que comparte una base con algo suministrado se
+# descarta en todas las copias y se cuenta.
+[snvs]
+#tsv = "sitios.tsv"
+#vcf = "sitios.vcf.gz"
+#genotypes = "fases.vcf"
+#changes = "cambios.tsv"
+# Perfil de las bases de los alelos derivados (cada uno distinta de la de
+# referencia y de las demás del sitio) y de las privadas: "uniform" o
+# "human_harris2017_approx". Por omisión, "uniform".
+substitution_profile = "human_harris2017_approx"
+# La forma de los indels de las variantes privadas, como sin fundadores.
+insertion_fraction = 0.34
+length_geometric_p = 0.3
+max_indel_length = 49
+
+# ---------------------------------------------------------------------------
+# Población muestreada: con [founders], exactamente una (de momento). Su id
+# es el nombre de un deme del modelo que exista en el presente; size (o
+# individual_ids) son los individuos que se muestrean de él. No se admiten
+# inbreeding, individual_inbreeding ni frequencies.
+[[populations]]
+id = "P1"
+size = 10
+#individual_ids = ["P1_01", "P1_02"]
+
+# ---------------------------------------------------------------------------
+# Lo que sigue funciona como sin fundadores (ver uso/referencia.toml): los
+# estructurales por copia, sin ligamiento; las variantes privadas; las
+# lecturas; y las salidas. No se admiten [roh] ni, de momento,
+# [microsatellites].
+[structural.deletions]
+mean = 0.2
+
+[private]
+snp_mean = 1.0
+
+[reads]
+coverage = 2
+
+[output]
+# Escribir trees/<secuencia>.trees, la genealogía de cada secuencia en
+# formato tskit, con las mutaciones de msprime. Solo con [founders]. No
+# recoge las bases (las sortea gps), ni lo que gps descarta, ni las variantes
+# privadas o los estructurales por copia. No es idéntico byte a byte entre
+# dos ejecuciones (tskit anota la fecha y un identificador único): dos
+# ejecuciones se comparan por sus tablas. Por omisión, false.
+trees = true
+haplotypes = false
+chain = false

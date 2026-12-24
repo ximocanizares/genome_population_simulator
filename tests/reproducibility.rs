@@ -158,3 +158,92 @@ fn one_and_eight_threads_give_identical_bytes_in_every_output() {
         assert!(structural[key].as_u64().unwrap() > 0, "{key}: {structural}");
     }
 }
+
+/// **Con fundadores** (V2-LOT-01): misma configuración y semilla, con 1 y 8
+/// hilos, dan los mismos bytes en todas las salidas **salvo los `.trees`**,
+/// que tskit nunca escribe iguales (anota la fecha y un identificador
+/// único): quedan fuera de la comparación de bytes y se comparan por sus
+/// tablas, con el guion del juez de identidad (las particiones de copias de
+/// cada sitio y las semillas de la procedencia). La configuración lleva
+/// lecturas, estructurales y privadas sobre los fundadores. Otra semilla
+/// cambia los fundadores. Muere si los `.trees` se comparan como bytes o si
+/// algo más deja de ser idéntico.
+#[test]
+fn with_founders_every_output_but_the_trees_is_identical_across_threads() {
+    use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config, python};
+    let dir = workdir("reproducibility_founders");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 4,
+        population_size: 1000.0,
+        snp_rate: 1e-6,
+        recombination_rate: 1e-6,
+        sequences: 2,
+        length: 6000,
+        seed: 190_401,
+    };
+    let config = founders_config(
+        &case,
+        "haplotypes = true\n[reads]\ncoverage = 2\n[private]\nsnp_mean = 1.0\n\
+         [structural.deletions]\nmean = 0.5\n",
+    );
+    fs::write(dir.join("config.toml"), &config).unwrap();
+    run_ok(&dir.join("config.toml"), &dir.join("one"), 1);
+    run_ok(&dir.join("config.toml"), &dir.join("eight"), 8);
+    let one = tree(&dir.join("one"));
+    let eight = tree(&dir.join("eight"));
+    assert_eq!(
+        one.keys().collect::<Vec<_>>(),
+        eight.keys().collect::<Vec<_>>()
+    );
+    let trees: Vec<&Path> = one
+        .keys()
+        .filter(|path| path.starts_with("trees"))
+        .map(|path| path.as_path())
+        .collect();
+    assert_eq!(trees.len(), 2, "{trees:?}");
+    // reference.fa, truth.vcf.gz, su índice, scenario.json, 4 FASTA de
+    // haplotipos, 8 FASTQ y 2 genealogías.
+    assert_eq!(one.len(), 4 + 4 + 8 + 2, "{:?}", one.keys());
+    for (path, bytes) in &one {
+        if path.starts_with("trees") {
+            continue;
+        }
+        assert!(
+            bytes == &eight[path],
+            "{} differs between 1 and 8 threads",
+            path.display()
+        );
+    }
+    let tables = |run: &str| {
+        python(
+            "partitions.py",
+            &[dir.join(run).join("trees").display().to_string()],
+        )
+    };
+    assert_eq!(tables("one"), tables("eight"));
+    let scenario: serde_json::Value =
+        serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
+    assert!(scenario["founders"]["counts"]["sites"].as_u64().unwrap() > 0);
+    assert!(scenario["counts"]["private"]["placed"].as_u64().unwrap() > 0);
+    assert!(scenario["counts"]["read_pairs"].as_u64().unwrap() > 0);
+
+    let other = "0000000000000000000000000000000000000000000000000000000000000001";
+    let output = dir.join("other");
+    let result = gps(&[
+        "run",
+        dir.join("config.toml").to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--seed",
+        other,
+        "--no-reads",
+    ]);
+    assert!(result.status.success());
+    let changed = tree(&output);
+    assert_ne!(
+        changed[Path::new("truth.vcf.gz")],
+        one[Path::new("truth.vcf.gz")]
+    );
+}

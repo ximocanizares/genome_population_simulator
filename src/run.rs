@@ -64,7 +64,7 @@ use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
 use crate::structural::{self, Added, Divergence, DrawReport, Inserted, Plan, Small, Structural};
 use crate::stutter::TractSpan;
-use crate::supplied;
+use crate::supplied::{self, FixedBuilder};
 use crate::vcf::{TruthStats, TruthWriter};
 
 /// Loci por lote al escribir la verdad.
@@ -248,20 +248,35 @@ fn load_reference(scenario: &Scenario, seed: RootSeed) -> Result<Reference, Stri
     }
 }
 
-/// La matriz, los recuentos de lo generado y de lo suministrado, las
-/// posiciones que retiene el escritor de la verdad y los cambios
-/// suministrados por copia tal como se escribieron, en orden (los juzga
-/// [`classify`] frente a los tractos, PC-2).
-type LoadedMatrix = (Matrix, Value, Value, Vec<Option<usize>>, Vec<Site>);
+/// La matriz y lo que la acompaña ([`load_matrix`]).
+struct LoadedMatrix {
+    matrix: Matrix,
+    /// Los recuentos de lo generado.
+    generation: Value,
+    /// Los recuentos de lo suministrado.
+    supplied: Value,
+    /// El bloque `founders` de `scenario.json`; `Null` sin `[founders]`.
+    founders: Value,
+    /// Por secuencia, la posición que retiene el escritor de la verdad.
+    held: Vec<Option<usize>>,
+    /// Los cambios suministrados por copia tal como se escribieron, en orden
+    /// (los juzga [`classify`] frente a los tractos, PC-2).
+    changes: Vec<Site>,
+}
 
 /// La matriz: lo suministrado de cada forma (que no puede chocar entre sí)
-/// y, si se pide, lo generado, que lo evita y rellena el resto (F1-SNV-09).
-/// Devuelve también los recuentos de lo generado y de lo suministrado.
+/// y, si se pide, lo generado, que lo evita y rellena el resto (F1-SNV-09);
+/// con `[founders]`, en vez de lo generado, los fundadores de msprime, de los
+/// que se descarta lo que comparte bases con lo suministrado (V2-MUT-05).
+/// Devuelve también los recuentos de lo generado, de lo suministrado y de los
+/// fundadores. `dir` es el directorio temporal del escenario, donde trabaja
+/// el ayudante de los fundadores y donde deja la genealogía.
 fn load_matrix(
     scenario: &Scenario,
     reference: &Reference,
     tracts: &[Tract],
     seed: RootSeed,
+    dir: &Path,
 ) -> Result<LoadedMatrix, String> {
     let populations: Vec<String> = scenario.populations.iter().map(|p| p.id.clone()).collect();
     let snvs = &scenario.snvs;
@@ -271,12 +286,14 @@ fn load_matrix(
     let mut parts = Vec::new();
     let mut supplied = serde_json::Map::new();
     // Por secuencia, la posición del último cambio suministrado por copia
-    // (formas 2 y 3): el escritor de la verdad retiene sus registros hasta
-    // pasarlo (F1-SNV-07). La forma 3 viene normalizada, pero los cambios de
-    // una copia que comparten bases se reescriben juntos sobre su tramo y
-    // pueden dar un cambio sin normalizar (decidido por el responsable el
-    // 14/11/2026, caso límite 115). El cálculo, [`supplied::held_positions`],
-    // es el mismo que usan las búsquedas adversariales del escritor.
+    // (formas 2 y 3) que altera la longitud: el escritor de la verdad retiene
+    // sus registros hasta pasarlo (F1-SNV-07; acotado a los cambios que
+    // alteran la longitud en la versión 2, enmienda del 24/12/2026). La
+    // forma 3 viene normalizada, pero los cambios de una copia que comparten
+    // bases se reescriben juntos sobre su tramo y pueden dar un cambio sin
+    // normalizar (decidido por el responsable el 14/11/2026, caso límite
+    // 115). El cálculo, [`supplied::held_positions`], es el mismo que usan
+    // las búsquedas adversariales del escritor.
     let mut held: Vec<Option<usize>> = vec![None; reference.sequences.len()];
     let mut changes: Vec<Site> = Vec::new();
     if let Some(file) = &snvs.frequencies {
@@ -308,14 +325,68 @@ fn load_matrix(
             .map(|(id, _)| id)
             .collect();
         let ploidy = usize::from(scenario.ploidy);
-        let mut alleles = Vec::new();
         let mut sources = Vec::new();
         if let Some(path) = &snvs.genotypes {
-            let text = supplied::read_text(path)?;
-            let (read, report) =
-                supplied::parse_genotype_vcf(&text, reference, &individuals, ploidy, sources.len())
-                    .map_err(in_file(path))?;
             sources.push(file_label(path));
+        }
+        // La forma 3 se lee antes, porque sus cambios se reúnen con los de la
+        // forma 2 de su secuencia, pero sus errores salen después de los de
+        // la forma 2, como cuando se leían en ese orden.
+        let changes_read = snvs.changes.as_ref().map(|path| {
+            let source = sources.len();
+            sources.push(file_label(path));
+            supplied::read_text(path).and_then(|text| {
+                let mut read =
+                    supplied::parse_changes(&text, reference, &individuals, ploidy, source)
+                        .map_err(in_file(path))?;
+                read.sort_by_key(|allele| allele.site.seq);
+                Ok(read)
+            })
+        });
+        let extra = match &changes_read {
+            Some(Ok(read)) => read.as_slice(),
+            _ => &[],
+        };
+        // Los cambios suministrados, para la clasificación de los
+        // microsatélites, solo si los hay.
+        let keep_changes = scenario.microsatellites.is_some();
+        let new_builder = |grouped| {
+            FixedBuilder::new(
+                reference,
+                &individuals,
+                ploidy,
+                &sources,
+                extra,
+                grouped,
+                keep_changes,
+            )
+        };
+        let mut builder = new_builder(true);
+        if let Some(path) = &snvs.genotypes {
+            // Secuencia a secuencia (V2-ESC-04); si el VCF no viene agrupado
+            // por secuencia, se vuelve a leer reuniéndolo todo al final.
+            let report = match supplied::read_genotype_vcf(
+                path,
+                reference,
+                &individuals,
+                ploidy,
+                0,
+                &mut builder,
+            )? {
+                Some(report) => report,
+                None => {
+                    builder = new_builder(false);
+                    supplied::read_genotype_vcf(
+                        path,
+                        reference,
+                        &individuals,
+                        ploidy,
+                        0,
+                        &mut builder,
+                    )?
+                    .expect("an ungrouped builder never restarts")
+                }
+            };
             supplied.insert("genotype_records".to_owned(), json!(report.records));
             supplied.insert("genotype_alleles".to_owned(), json!(report.alleles));
             supplied.insert(
@@ -326,35 +397,41 @@ fn load_matrix(
                 "genotype_samples_ignored_ids".to_owned(),
                 json!(report.ignored_samples),
             );
-            alleles.extend(read);
         }
-        if let Some(path) = &snvs.changes {
-            let text = supplied::read_text(path)?;
-            let read =
-                supplied::parse_changes(&text, reference, &individuals, ploidy, sources.len())
-                    .map_err(in_file(path))?;
-            sources.push(file_label(path));
+        if let Some(read) = &changes_read {
+            let read = read.as_ref().map_err(Clone::clone)?;
             supplied.insert("changes".to_owned(), json!(read.len()));
-            alleles.extend(read);
         }
-        held = supplied::held_positions(&alleles, reference.sequences.len());
-        changes = alleles.iter().map(|allele| allele.site.clone()).collect();
-        changes.sort_unstable_by_key(|site| (site.seq, site.pos));
-        let (fixed, report) =
-            supplied::build_fixed(alleles, reference, &individuals, ploidy, &sources)?;
-        supplied.insert("fixed_loci".to_owned(), json!(report.loci));
-        supplied.insert("net_null_copies".to_owned(), json!(report.net_null_copies));
+        let loaded = builder.finish()?;
+        held = loaded.held;
+        changes = loaded.changes;
+        supplied.insert("fixed_loci".to_owned(), json!(loaded.report.loci));
+        supplied.insert(
+            "net_null_copies".to_owned(),
+            json!(loaded.report.net_null_copies),
+        );
         let label = sources
             .iter()
             .map(|source| format!("«{source}»"))
             .collect::<Vec<_>>()
             .join(" o ");
-        parts.push((fixed, label));
+        parts.push((loaded.matrix, label));
     }
     let supplied_matrix = Matrix::merge(parts, reference)?;
     let mut parts = Vec::with_capacity(2);
     let mut generation = Value::Null;
-    if let Some(generated) = &snvs.generated {
+    let mut founders_report = Value::Null;
+    if let Some(founders) = &scenario.founders {
+        // Con `[founders]`, `[snvs]` solo puede dar el perfil de
+        // sustituciones (y lo suministrado): no se genera nada sin ligamiento.
+        let loaded =
+            crate::founders::load(scenario, founders, reference, &supplied_matrix, seed, dir)?;
+        for (held, founders_held) in held.iter_mut().zip(loaded.held) {
+            *held = (*held).max(founders_held);
+        }
+        founders_report = loaded.report;
+        parts.push((loaded.matrix, crate::founders::SOURCE.to_owned()));
+    } else if let Some(generated) = &snvs.generated {
         let mut regions = Vec::with_capacity(generated.regions.len());
         for region in &generated.regions {
             let seq = reference.index_of(&region.sequence).ok_or_else(|| {
@@ -423,7 +500,14 @@ fn load_matrix(
     } else {
         Value::Object(supplied)
     };
-    Ok((matrix, generation, supplied, held, changes))
+    Ok(LoadedMatrix {
+        matrix,
+        generation,
+        supplied,
+        founders: founders_report,
+        held,
+        changes,
+    })
 }
 
 /// El nombre de un fichero suministrado para los mensajes: sin directorio.
@@ -509,8 +593,11 @@ struct Prepared {
     matrix: Matrix,
     generation: Value,
     supplied: Value,
-    /// Por secuencia, el último cambio suministrado por copia, de las formas 2
-    /// y 3 ([`TruthWriter::hold_unnormalized`]).
+    /// El bloque `founders` de `scenario.json` (V2-SAL-01); `Null` sin
+    /// `[founders]`.
+    founders: Value,
+    /// Por secuencia, el último cambio suministrado por copia que altera la
+    /// longitud, de las formas 2 y 3 ([`TruthWriter::hold_unnormalized`]).
     held: Vec<Option<usize>>,
     repeats: Vec<Microsatellite>,
     /// Lo que fue de cada tracto detectado, para la lista de microsatélites
@@ -664,7 +751,10 @@ fn zero_pairs_warning(
 /// variantes privadas, que no pisan nada de lo anterior y entran en la
 /// matriz antes de los estructurales para que estos las vean; la F de cada
 /// individuo y sus tramos de homocigosis.
-fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
+///
+/// `dir` es el directorio temporal del escenario: con `[founders]`, el
+/// ayudante trabaja en él y deja allí la genealogía.
+fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, String> {
     let mut reference = load_reference(scenario, seed)?;
     let length = reference
         .sequences
@@ -710,8 +800,14 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         microsatellites.map_or_else(Vec::new, |config| detect(&reference, &config.criteria));
     let undetected: Vec<PlantedTract> =
         undetected(&planted, &tracts).into_iter().cloned().collect();
-    let (matrix, generation, supplied, held, supplied_changes) =
-        load_matrix(scenario, &reference, &tracts, seed)?;
+    let LoadedMatrix {
+        matrix,
+        generation,
+        supplied,
+        founders,
+        held,
+        changes: supplied_changes,
+    } = load_matrix(scenario, &reference, &tracts, seed, dir)?;
     let (matrix, repeats, fates, report) = match microsatellites {
         None => (matrix, Vec::new(), Vec::new(), None),
         Some(config) => {
@@ -822,6 +918,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
         matrix,
         generation,
         supplied,
+        founders,
         held,
         repeats,
         fates,
@@ -834,7 +931,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed) -> Result<Prepared, String> {
 }
 
 fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary, String> {
-    let prepared = prepare(scenario, seed)?;
+    let prepared = prepare(scenario, seed, dir)?;
     let reference = &prepared.reference;
     let path = dir.join("reference.fa");
     let mut out =
@@ -2196,6 +2293,11 @@ fn scenario_document(
             entry["clonal_net_steps_written"] = json!(c.reads.stutter.inherited_applied);
         }
     }
+    // Los fundadores (V2-SAL-01), solo con `[founders]`: sin ellos, el
+    // documento es el de antes byte a byte.
+    if !prepared.founders.is_null() {
+        document["founders"] = prepared.founders.clone();
+    }
     // Lo de la entrega 7, solo si se pide: sin ello, el documento es el de
     // antes byte a byte.
     let ploidy = usize::from(scenario.ploidy);
@@ -2421,12 +2523,12 @@ mod tests {
                 crate::matrix::Locus {
                     first: 0,
                     last: 1,
-                    draw: Draw::Fixed(vec![1, 0]),
+                    draw: Draw::Fixed(vec![1, 0].into()),
                 },
                 crate::matrix::Locus {
                     first: 1,
                     last: 2,
-                    draw: Draw::Fixed(vec![0, 1]),
+                    draw: Draw::Fixed(vec![0, 1].into()),
                 },
             ],
             dropped_all_zero: 0,
