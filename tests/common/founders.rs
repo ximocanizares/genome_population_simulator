@@ -250,6 +250,19 @@ pub fn with_map(config: &str) -> String {
     config.replace(line, "recombination_map = \"mapa.txt\"")
 }
 
+/// La configuración `config` (de [`founders_config`] o
+/// [`populations_config`]) con `[founders] selfing = <rate>`, la tasa de
+/// autofecundación (V2-FUN-01, entrega 21), detrás de la recombinación.
+pub fn with_selfing(config: &str, rate: f64) -> String {
+    let line = config
+        .lines()
+        .find(|line| {
+            line.starts_with("recombination_rate = ") || line.starts_with("recombination_map = ")
+        })
+        .expect("the configuration has a recombination");
+    config.replacen(line, &format!("{line}\nselfing = {rate:?}"), 1)
+}
+
 /// Los puntos de corte de cada genealogía del directorio `trees`, por
 /// nombre de secuencia (`tests/founders/breakpoints.py`): las posiciones de
 /// msprime (base 0) donde cambia el árbol, sin el 0 ni el final.

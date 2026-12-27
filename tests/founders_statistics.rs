@@ -25,6 +25,14 @@
 //! El del punto caliente del mapa de recombinación (entrega 20) se calibró
 //! el 27/12/2026 igual, con 200 réplicas directas con msprime y el mismo
 //! `RateMap`; las cifras, junto a la prueba.
+//!
+//! Los tres de la autofecundación (entrega 21: F realizada, correlación de
+//! la heterocigosis de un individuo entre secuencias y ligamiento de las
+//! primeras copias) se calibraron el 27/12/2026 con réplicas simuladas
+//! directamente con msprime (sin gps), con la recombinación ya multiplicada
+//! por 1 − F y el retoque reproducido en numpy (T geométrica por individuo
+//! e igualación con probabilidad 1 − (½)ᵀ), y las variantes defectuosas
+//! simuladas igual; las cifras, junto a cada prueba.
 
 mod common;
 
@@ -33,7 +41,7 @@ use std::sync::OnceLock;
 use common::founders::{
     CONSTANT_MODEL, FoundersCase, Sequence, breakpoints, founders_config, generate_founders,
     generate_with, generate_with_files, populations_config, read_truth, reference_sequences,
-    with_map,
+    with_map, with_selfing,
 };
 use common::workdir;
 
@@ -717,5 +725,291 @@ fn linkage_falls_faster_across_a_hotspot_of_the_map() {
         across / background < 0.6,
         "σ²_d cruzan {across:.4} / fondo {background:.4} = {:.3}",
         across / background
+    );
+}
+
+/// La tasa de autofecundación de las pruebas de F realizada y de la
+/// correlación entre secuencias.
+const SELFING: f64 = 0.25;
+/// F = s / (2 − s) = 1/7 con s = 0,25, **escrita aparte** y no calculada de
+/// [`SELFING`], para que la prueba muera si cambia la tasa que llega al
+/// retoque.
+const EXPECTED_SELFING_F: f64 = 0.142_857;
+
+/// El escenario de la autofecundación: diploide, 200 individuos, N = 1000,
+/// μ = 2,5·10⁻⁷, r = 10⁻⁶ (antes del factor), 40 secuencias de 5 kb y
+/// `selfing = 0.25`. Muchos individuos, porque la F realizada varía sobre
+/// todo con la T de cada uno. Generado una vez para las dos pruebas.
+fn selfing_truth() -> &'static (FoundersCase, Vec<Sequence>) {
+    static TRUTH: OnceLock<(FoundersCase, Vec<Sequence>)> = OnceLock::new();
+    TRUTH.get_or_init(|| {
+        let case = FoundersCase {
+            ploidy: 2,
+            individuals: 200,
+            population_size: 1000.0,
+            snp_rate: 2.5e-7,
+            recombination_rate: 1e-6,
+            sequences: 40,
+            length: 5000,
+            seed: 210_201,
+        };
+        let config = with_selfing(&founders_config(&case, ""), SELFING);
+        let generated = generate_with(
+            CONSTANT_MODEL,
+            &config,
+            &workdir("founders_statistics_selfing"),
+        );
+        let truth = read_truth(&generated.truth, case.ploidy);
+        assert_eq!(truth.len(), case.sequences);
+        (case, truth)
+    })
+}
+
+/// F = 1 − Hₒ / Hₑ de un diploide, como en
+/// [`inbreeding_is_near_zero_without_selfing`]: Hₒ, la fracción de
+/// individuos heterocigotos de cada sitio, y Hₑ = (1 − Σ pₐ²) · n / (n − 1),
+/// sumadas sobre los sitios.
+fn realized_inbreeding(case: &FoundersCase, truth: &[Sequence]) -> f64 {
+    let n = case.copies() as f64;
+    let (mut observed, mut expected) = (0.0, 0.0);
+    for site in truth.iter().flat_map(|s| &s.sites) {
+        let heterozygous = site
+            .alleles
+            .chunks(2)
+            .filter(|pair| pair[0] != pair[1])
+            .count();
+        observed += heterozygous as f64 / case.individuals as f64;
+        let homozygosity: f64 = (0..=3u8)
+            .map(|allele| {
+                let p = site.alleles.iter().filter(|&&a| a == allele).count() as f64 / n;
+                p * p
+            })
+            .sum();
+        expected += (1.0 - homozygosity) * n / (n - 1.0);
+    }
+    1.0 - observed / expected
+}
+
+/// **F realizada con autofecundación** (V2-AUT-02, V2-VAL-02, entrega 21):
+/// F = 1 − Hₒ / Hₑ ([`realized_inbreeding`]) en la verdad de gps debe ser
+/// s / (2 − s) = 1/7 ([`EXPECTED_SELFING_F`]) con `selfing = 0.25`. Los
+/// tamaños son efectivos, así que la autofecundación no cambia Hₑ: solo el
+/// retoque baja Hₒ.
+///
+/// Calibración (27/12/2026), réplicas del escenario simuladas directamente
+/// con msprime (sin gps), recombinación × (1 − F) y el retoque reproducido
+/// en numpy (media ± desviación típica, mínimo y máximo):
+///
+/// | Variante | F realizada |
+/// |---|---|
+/// | s = 0,25, la de la prueba (200 réplicas) | 0,143 ± 0,019 (0,095 a 0,202) |
+/// | F × 2, s = 4/9 (100) | 0,284 ± 0,027 (0,233 a 0,351) |
+/// | T geométrica con parámetro 1 − s (50) | 0,599 ± 0,028 |
+/// | retoque con probabilidad (½)ᵀ (50) | 0,858 ± 0,017 |
+/// | sin retoque (50) | 0,000 ± 0,005 |
+///
+/// Tolerancia: |F − 1/7| ≤ 0,07, 3,6 desviaciones (falsa alarma del orden
+/// de 3·10⁻⁴ con la aproximación normal; ninguna de las 200 réplicas fuera).
+/// Con F × 2 la réplica más baja da 0,233, por encima del límite de 0,213:
+/// la prueba muere, y también con las otras variantes. Con `gps run`, en
+/// cinco semillas (esta y las cuatro siguientes): 0,172, 0,108, 0,153,
+/// 0,125 y 0,096.
+#[test]
+fn realized_inbreeding_with_selfing_is_s_over_two_minus_s() {
+    let (case, truth) = selfing_truth();
+    let f = realized_inbreeding(case, truth);
+    eprintln!("F realizada = {f:.4}; se espera {EXPECTED_SELFING_F}");
+    assert!(
+        (f - EXPECTED_SELFING_F).abs() <= 0.07,
+        "F realizada {f:.4}, se espera {EXPECTED_SELFING_F}"
+    );
+}
+
+/// **Correlación de la heterocigosis de un individuo entre secuencias**
+/// (V2-AUT-02, V2-VAL-02, entrega 21). T es del individuo, no de la
+/// secuencia: uno con T grande iguala casi todas sus secuencias, y uno con
+/// T = 0, ninguna. Por individuo, los sitios heterocigotos de las
+/// secuencias impares y los de las pares; su correlación de Pearson entre
+/// los 200 individuos debe ser positiva y grande. Si T se sorteara por
+/// secuencia, las secuencias de un individuo serían independientes y la
+/// correlación, 0, porque cada secuencia tiene su propia genealogía.
+///
+/// Calibración (27/12/2026), con las réplicas de
+/// [`realized_inbreeding_with_selfing_is_s_over_two_minus_s`]: correlación
+/// 0,774 ± 0,029 (0,686 a 0,864) en 200 réplicas; con T sorteada por
+/// secuencia, −0,006 ± 0,074 (máximo 0,157 en 100); sin autofecundación,
+/// 0,006 ± 0,063 (máximo 0,170 en 100). Límite: mayor que 0,4, a 12,7
+/// desviaciones de la media correcta (falsa alarma despreciable) y a 5,5
+/// de la de T por secuencia. Con `gps run`, en las cinco semillas de la
+/// prueba anterior: 0,805, 0,751, 0,777, 0,733 y 0,757.
+#[test]
+fn heterozygosity_of_an_individual_is_correlated_across_sequences() {
+    let (case, truth) = selfing_truth();
+    let mut halves = vec![[0.0_f64; 2]; case.individuals];
+    for (index, sequence) in truth.iter().enumerate() {
+        for site in &sequence.sites {
+            for (individual, pair) in site.alleles.chunks(2).enumerate() {
+                if pair[0] != pair[1] {
+                    halves[individual][index % 2] += 1.0;
+                }
+            }
+        }
+    }
+    let n = halves.len() as f64;
+    let mean = |k: usize| halves.iter().map(|h| h[k]).sum::<f64>() / n;
+    let (ma, mb) = (mean(0), mean(1));
+    let covariance = halves
+        .iter()
+        .map(|h| (h[0] - ma) * (h[1] - mb))
+        .sum::<f64>();
+    let variance = |k: usize, m: f64| halves.iter().map(|h| (h[k] - m).powi(2)).sum::<f64>();
+    let correlation = covariance / (variance(0, ma) * variance(1, mb)).sqrt();
+    eprintln!("correlación de la heterocigosis entre secuencias pares e impares: {correlation:.3}");
+    assert!(correlation > 0.4, "correlación {correlation:.3}");
+}
+
+/// La tasa de autofecundación de la prueba del ligamiento: F = 2/3.
+const LINKAGE_SELFING: f64 = 0.8;
+/// La recombinación configurada con autofecundación, por base y generación.
+const CONFIGURED_RATE: f64 = 3e-6;
+/// La que debe recibir msprime: 3·10⁻⁶ × (1 − 2/3) = 10⁻⁶, **escrita
+/// aparte** y no calculada de las dos anteriores. Es la de la ejecución de
+/// referencia, sin autofecundación.
+const EFFECTIVE_RATE: f64 = 1e-6;
+
+/// σ²_d (Σ D² / Σ p(1 − p) q(1 − q)) de las **primeras copias** de cada
+/// individuo, las que el retoque no toca, a 500–2000 bases
+/// ([`DECAY_DISTANCES`]).
+fn first_copies_decay(truth: &[Sequence]) -> f64 {
+    let (mut numerator, mut denominator) = (0.0, 0.0);
+    for sequence in truth {
+        let first = Sequence {
+            name: sequence.name.clone(),
+            sites: sequence
+                .sites
+                .iter()
+                .map(|site| common::founders::Site {
+                    position: site.position,
+                    alternates: site.alternates,
+                    alleles: site.alleles.iter().step_by(2).copied().collect(),
+                })
+                .collect(),
+        };
+        let (a, b) = decay_terms(&first);
+        numerator += a;
+        denominator += b;
+    }
+    numerator / denominator
+}
+
+/// Los cortes de árbol de cada mitad de las secuencias de `trees`, sumados
+/// sobre las secuencias: (primera mitad, segunda mitad).
+fn cuts_by_half(trees: &std::path::Path, length: usize) -> [f64; 2] {
+    let mut halves = [0.0; 2];
+    for cut in breakpoints(trees).values().flatten() {
+        halves[usize::from(*cut as usize >= length / 2)] += 1.0;
+    }
+    halves
+}
+
+/// **Ligamiento de las primeras copias con autofecundación** (V2-AUT-01,
+/// V2-REC-04, V2-VAL-02, entrega 21). Con `selfing = 0.8` (F = 2/3) y una
+/// recombinación de 3·10⁻⁶ ([`CONFIGURED_RATE`]), msprime debe recibir
+/// 10⁻⁶ ([`EFFECTIVE_RATE`]). Se compara con una ejecución de referencia
+/// sin autofecundación y recombinación 10⁻⁶ (otra semilla); las dos,
+/// diploides de 25 individuos, N = 1000, 20 secuencias de 10 kb.
+///
+/// - **Cortes de árbol** (`tests/founders/breakpoints.py`), por mitad de
+///   secuencia: el cociente entre los de la autofecundación y los de la
+///   referencia debe ser 1 ± 0,3 en cada mitad. Lo mismo con un **mapa** de
+///   dos filas, «0 300» y «5000 300» (cM/Mb, es decir, 3·10⁻⁶ en dos
+///   tramos): cada tramo debe llegar multiplicado.
+/// - **σ²_d de las primeras copias** en la verdad de gps
+///   ([`first_copies_decay`]), las que el retoque no toca: su cociente con
+///   el de la referencia debe ser mayor que 0,7. Sin la reducción, el
+///   ligamiento cae tres veces más deprisa.
+///
+/// Calibración (27/12/2026), con réplicas de las dos ejecuciones simuladas
+/// directamente con msprime (sin gps) (media ± desviación típica, mínimo y
+/// máximo):
+///
+/// | Recombinación recibida | Cortes, cociente por mitad | σ²_d, cociente |
+/// |---|---|---|
+/// | 10⁻⁶, la correcta (200 réplicas) | 0,99 ± 0,05 y 1,00 ± 0,06 (0,87 a 1,20) | 1,01 ± 0,10 (0,77 a 1,38) |
+/// | 2·10⁻⁶, tasa × 2 (50) | 1,98 ± 0,09 y 1,97 ± 0,10 (1,74 a 2,22) | 0,69 ± 0,07 |
+/// | 3·10⁻⁶, sin el factor (50) | 2,95 ± 0,13 y 2,97 ± 0,12 (2,59 a 3,27) | 0,55 ± 0,05 (0,45 a 0,63) |
+///
+/// Falsa alarma: los cortes, ±0,3 son más de cinco desviaciones en cada
+/// mitad (del orden de 10⁻⁷); σ²_d, 0,7 está a 3,1 desviaciones (del orden
+/// de 10⁻³). Sin el factor, o con él en la tasa uniforme y no en el mapa, el
+/// cociente de cortes no baja de 2,59: la prueba muere. Con `gps run`, en
+/// cinco semillas (esta y 210 311, 210 321, 210 331 y 210 341, cada una con
+/// su referencia en la semilla siguiente), cocientes de cortes por mitad
+/// entre 0,95 y 1,11, iguales con la tasa uniforme y con el mapa (son la
+/// misma tasa); σ²_d, 0,961, 0,963, 1,066, 1,002 y 0,999.
+#[test]
+fn selfing_reduces_the_recombination_of_the_first_copies_by_one_minus_f() {
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 25,
+        population_size: 1000.0,
+        snp_rate: 2.5e-7,
+        recombination_rate: CONFIGURED_RATE,
+        sequences: 20,
+        length: 10_000,
+        seed: 210_301,
+    };
+    let selfing_config = with_selfing(&founders_config(&case, ""), LINKAGE_SELFING);
+    let selfing = generate_with(
+        CONSTANT_MODEL,
+        &selfing_config,
+        &workdir("founders_statistics_selfing_linkage"),
+    );
+    let mut map = "Chromosome Position(bp) Rate(cM/Mb)\n".to_owned();
+    for id in case.sequence_ids() {
+        map.push_str(&format!("{id} 0 300\n{id} {} 300\n", case.length / 2));
+    }
+    let mapped = generate_with_files(
+        CONSTANT_MODEL,
+        &with_map(&selfing_config),
+        &[("mapa.txt", &map)],
+        &workdir("founders_statistics_selfing_map"),
+    );
+    let reference_case = FoundersCase {
+        recombination_rate: EFFECTIVE_RATE,
+        seed: 210_302,
+        ..case.clone()
+    };
+    let reference = generate_founders(
+        &reference_case,
+        &workdir("founders_statistics_selfing_reference"),
+    );
+    let expected = cuts_by_half(&reference.trees, case.length);
+    let mut ratios = Vec::new();
+    for (name, generated) in [("tasa uniforme", &selfing), ("mapa", &mapped)] {
+        let observed = cuts_by_half(&generated.trees, case.length);
+        for half in 0..2 {
+            ratios.push((name, half, observed[half] / expected[half]));
+        }
+    }
+    let first = |generated: &common::founders::Generated| {
+        first_copies_decay(&read_truth(&generated.truth, case.ploidy))
+    };
+    let decay = first(&selfing) / first(&reference);
+    eprintln!(
+        "cortes de la referencia {expected:?}; cocientes {ratios:?}; σ²_d de las primeras \
+         copias, cociente {decay:.3}"
+    );
+    let outside: Vec<_> = ratios
+        .iter()
+        .filter(|(_, _, ratio)| (ratio - 1.0).abs() > 0.3)
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "cocientes de cortes fuera de 1 ± 0,3: {outside:?}"
+    );
+    assert!(
+        decay > 0.7,
+        "σ²_d de las primeras copias, cociente {decay:.3}"
     );
 }

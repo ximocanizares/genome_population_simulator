@@ -174,10 +174,12 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     // Rehecha el 22/12/2026 con la versión 1.0.0 (entrega 17), por la misma
     // causa: con el código de la entrega 17 y la versión aún en 0.9.0, la
     // huella de antes pasa.
-    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
-    // cambia el índice, por la longitud de la versión en la cabecera; el
-    // mismo árbol con la versión 1.0.0 da la huella de antes.
-    ("duplications", "truth.vcf.gz.tbi", 0xe20198d1ec06fe4d),
+    // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19) y el
+    // 27/12/2026 con la 2.0.0-alfa.3 (entrega 21): solo cambia el índice,
+    // porque la versión de la cabecera cambia el tamaño comprimido de su
+    // bloque y desplaza las posiciones que guarda; el VCF, sin la versión,
+    // es el mismo.
+    ("duplications", "truth.vcf.gz.tbi", 0x3529b5b68844b599),
 ];
 
 /// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de

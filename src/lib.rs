@@ -32,7 +32,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Usage text printed by `gps --help`.
 pub const USAGE: &str = "\
-gps: simulador de poblaciones genómicas para probar llamadores de variantes
+gps: simulador de poblaciones genómicas para probar llamadores de variantes;
+con [founders], los individuos salen de una historia demográfica simulada
+con msprime (hace falta uv o la clave python)
 
 Uso:
   gps run <config.toml> --output <dir> [--threads N] [--seed <64 hex>]
@@ -47,7 +49,8 @@ Uso:
 
 --threads: hilos por escenario (en `run`, por omisión los núcleos
 disponibles; en `batch`, 1). El resultado es idéntico byte a byte con
-cualquier número de hilos. --jobs: escenarios a la vez, cada uno en su
+cualquier número de hilos, salvo los .trees de [founders] (tskit anota la
+fecha y un identificador; se comparan por sus tablas). --jobs: escenarios a la vez, cada uno en su
 proceso (por omisión, los núcleos disponibles). Los dos, de 1 a 1024.
 --no-reads: ignora [reads].
 --config-base: directorio desde el que se resuelven las rutas del TOML (por
@@ -81,7 +84,14 @@ Salida de un escenario:
                                <INS>, <DUP:TANDEM>, <INV>, con END) por encima,
                                y el alelo * en la copia cuya deleción borró la
                                posición del registro
-  scenario.json                parámetros efectivos, semilla, versión, recuentos
+  scenario.json                parámetros efectivos, semilla, versión,
+                               recuentos; con [founders], el bloque founders
+                               (modelo, ayudante, semillas de msprime,
+                               recuentos y autofecundación)
+  trees/<secuencia>.trees      con [founders] y [output] trees = true; la
+                               genealogía de cada secuencia (tskit), con las
+                               mutaciones de msprime; no recoge las bases, la
+                               conversión ni el retoque de la autofecundación
   haplotypes/<individuo>.fa    con [output] haplotypes = true; un registro por
                                copia y secuencia, «individuo#copia#secuencia»
   haplotypes/<individuo>.chain con [output] chain = true; formato chain de

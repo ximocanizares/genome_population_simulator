@@ -120,6 +120,11 @@ Cada elemento de `sequences`:
 | `trees` | cadena o `null` | Si no es `null`, ruta donde escribir el `.trees` de la secuencia (V2-SAL-02); su directorio debe existir |
 | `recombination_map` | objeto o `null` | Los tramos del mapa de recombinación de la secuencia (V2-REC-02), o `null` con `recombination_rate` |
 
+**Con autofecundación** (entrega 21, V2-AUT-01, V2-REC-04), la petición no
+cambia: `recombination_rate` y cada tasa de `recombination_map` llegan ya
+multiplicadas por 1 − F. El ayudante no sabe de autofecundación, y el
+retoque de las copias (V2-AUT-02) lo hace gps al leer el binario.
+
 **La recombinación, exactamente de una forma.** O `recombination_rate` es
 un número y todas las secuencias llevan `recombination_map: null`, o
 `recombination_rate` es `null` y todas llevan un objeto

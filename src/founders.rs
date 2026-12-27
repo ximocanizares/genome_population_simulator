@@ -9,7 +9,10 @@
 //!    convertidos (V2-REC-02); con `[output] trees`, la ruta de su `.trees`
 //!    (V2-SAL-02). El mapa se comprueba antes contra la referencia, y se
 //!    avisa en `stderr` de las bases que se rellenaron al principio de cada
-//!    secuencia (V2-REC-03).
+//!    secuencia (V2-REC-03). Con autofecundación (entrega 21), la
+//!    recombinación, uniforme o de cada tramo del mapa, llega multiplicada
+//!    por 1 − F (V2-AUT-01, V2-REC-04): el ayudante no sabe de
+//!    autofecundación.
 //! 2. El ayudante se lanza en un directorio de trabajo propio, dentro del
 //!    temporal del escenario, que se borra al acabar (V2-AYU-03); lo que
 //!    escribe en `stderr` se reenvía al de gps como avisos de gps, con el
@@ -26,7 +29,17 @@
 //!    un flujo propio por secuencia ([`BASES_SCOPE`]) y se hace **antes** de
 //!    mirar lo suministrado, de modo que añadir un sitio suministrado no
 //!    cambia las bases de los demás sitios de los fundadores.
-//! 4. Cada alelo derivado entra, con sus copias portadoras, en un
+//! 4. Con autofecundación, el retoque (V2-AUT-02): cada individuo sortea
+//!    una vez T, las generaciones de autofecundación desde su último cruce
+//!    ([`selfing_generations`]), y en cada secuencia su segunda copia pasa a
+//!    ser igual a la primera, en la secuencia entera, con probabilidad
+//!    1 − (½)ᵀ ([`equalized_individuals`]). Se aplica al leer las copias
+//!    portadoras de cada alelo, antes de juntar nada con lo suministrado:
+//!    la verdad, el VCF, los haplotipos y las lecturas lo ven; el `.trees`,
+//!    no (V2-SAL-02). Un alelo que solo llevaban segundas copias igualadas
+//!    se queda sin copias y no se escribe, como los de V2-MUT-04; un sitio
+//!    sin ningún alelo llevado tampoco. Se cuentan en `scenario.json`.
+//! 5. Cada alelo derivado entra, con sus copias portadoras, en un
 //!    [`FixedBuilder`], el mismo camino que los genotipos faseados de la
 //!    forma 2 (V2-MUT-06): la verdad, el VCF y los haplotipos salen con las
 //!    reglas de la versión 1. Su origen se nombra por la secuencia y la
@@ -50,7 +63,7 @@ use crate::helper::{
 };
 use crate::matrix::{Matrix, Site, SubstitutionProfile, substitution_weights};
 use crate::reference::Reference;
-use crate::rng::{RootSeed, WordSource, categorical};
+use crate::rng::{RootSeed, WordSource, categorical, open_unit};
 use crate::supplied::{FixedAllele, FixedBuilder, Origin};
 
 /// El directorio de la salida con la genealogía de cada secuencia
@@ -62,6 +75,16 @@ const WORK_DIR: &str = ".founders";
 /// Ámbito del sorteo de las bases de los alelos derivados (V2-LOT-02), con
 /// el identificador de la secuencia como componente.
 pub const BASES_SCOPE: &str = "founders_bases";
+/// Ámbito del sorteo de T, las generaciones de autofecundación de un
+/// individuo (V2-AUT-02, V2-LOT-02), con el identificador del individuo
+/// como componente: no depende de las secuencias ni de los demás
+/// individuos.
+pub const SELFING_GENERATIONS_SCOPE: &str = "founders_selfing_generations";
+/// Ámbito del sorteo del retoque de la autofecundación (V2-AUT-02,
+/// V2-LOT-02), con el identificador de la secuencia como componente: una
+/// palabra por individuo, en su orden, de modo que el retoque de una
+/// secuencia no cambia al añadir otra.
+pub const SELFING_EQUALIZE_SCOPE: &str = "founders_selfing_equalize";
 /// Cómo se nombra la fuente de los fundadores en los mensajes.
 pub const SOURCE: &str = "los fundadores";
 /// Más alelos derivados que bases distintas de la de referencia.
@@ -154,6 +177,21 @@ pub fn load(
         )?;
         warn_filled(map);
     }
+    let factor = founders.recombination_factor();
+    // El retoque (V2-AUT-02), sorteado antes de lanzar el ayudante: T por
+    // individuo y, por secuencia, qué individuos igualan su segunda copia.
+    let selfing = founders.selfing.map(|rate| {
+        let generations: Vec<u64> = individuals
+            .iter()
+            .map(|id| selfing_generations(seed, rate, id))
+            .collect();
+        let equalized: Vec<Vec<bool>> = reference
+            .sequences
+            .iter()
+            .map(|sequence| equalized_individuals(seed, &sequence.id, &generations))
+            .collect();
+        (rate, generations, equalized)
+    });
     let trees = scenario.trees.then(|| dir.join(TREES_DIR));
     if let Some(trees) = &trees {
         fs::create_dir(trees).map_err(|e| format!("no se puede crear {}: {e}", trees.display()))?;
@@ -163,7 +201,7 @@ pub fn load(
         ploidy: scenario.ploidy,
         samples,
         mutation_rate: founders.snp_rate,
-        recombination_rate,
+        recombination_rate: recombination_rate.map(|rate| rate * factor),
         sequences: reference
             .sequences
             .iter()
@@ -180,7 +218,7 @@ pub fn load(
                         .expect("check_reference: every sequence has rows");
                     RateSegments {
                         positions: segments.starts.clone(),
-                        rates: segments.rates.clone(),
+                        rates: segments.rates.iter().map(|rate| rate * factor).collect(),
                     }
                 }),
             })
@@ -213,6 +251,8 @@ pub fn load(
     let mut sequences = Vec::with_capacity(reference.sequences.len());
     let mut total = Discarded::default();
     let (mut msprime_sites, mut uncarried, mut kept_sites) = (0_u64, 0_u64, 0_u64);
+    let mut lost_total = Lost::default();
+    let copies = request.copies() as usize;
     while let Some(sequence) = reader.next_sequence()? {
         let seq = sequence.index;
         let bases = &reference.sequences[seq].bases;
@@ -220,6 +260,13 @@ pub fn load(
         let mut rng = seed.stream(BASES_SCOPE, &[id]);
         let mut discarded = Discarded::default();
         let mut kept = 0_u64;
+        let mut lost = Lost::default();
+        // Los individuos que igualan su segunda copia en esta secuencia;
+        // `None` si no hay ninguno.
+        let equalized = selfing
+            .as_ref()
+            .map(|(_, _, equalized)| equalized[seq].as_slice())
+            .filter(|row| row.contains(&true));
         for site in &sequence.sites {
             let pos = usize::try_from(site.position - 1).expect("checked against the length");
             let reference_base = bases[pos];
@@ -236,11 +283,24 @@ pub fn load(
                 discarded.supplied += 1;
                 continue;
             }
+            let mut site_carriers = carriers(site, copies);
+            if let Some(equalized) = equalized {
+                for list in &mut site_carriers {
+                    *list = retouched(list, equalized);
+                }
+            }
+            let carried = site_carriers.iter().filter(|c| !c.is_empty()).count();
+            lost.alleles += (site_carriers.len() - carried) as u64;
+            if carried == 0 {
+                lost.sites += 1;
+                continue;
+            }
             kept += 1;
-            for (index, carriers) in carriers(site, request.copies() as usize)
-                .into_iter()
-                .enumerate()
-            {
+            for (index, carriers) in site_carriers.into_iter().enumerate() {
+                // Sin copias tras el retoque: no se escribe.
+                if carriers.is_empty() {
+                    continue;
+                }
                 builder.push(FixedAllele {
                     site: Site {
                         seq,
@@ -271,6 +331,11 @@ pub fn load(
         // Las bases rellenadas del mapa (V2-REC-03), solo con mapa.
         if let Some(segments) = map.and_then(|map| map.sequence(id)) {
             entry["map_filled_bases"] = json!(segments.filled);
+        }
+        // Lo que el retoque dejó sin copias, solo con autofecundación.
+        if selfing.is_some() {
+            entry["selfing_lost"] = lost.json();
+            lost_total.add(lost);
         }
         sequences.push(entry);
     }
@@ -309,6 +374,37 @@ pub fn load(
             "loci": loaded.report.loci,
         },
     });
+    // La autofecundación (V2-SAL-01): `null` sin ella; con ella, s, F, el
+    // factor de la recombinación y, por individuo en su orden, T y las
+    // secuencias en las que su segunda copia se igualó a la primera. Las
+    // tasas de recombinación anotadas arriba son las configuradas.
+    report["selfing"] = match &selfing {
+        None => Value::Null,
+        Some((rate, generations, equalized)) => {
+            report["counts"]["selfing_lost"] = lost_total.json();
+            json!({
+                "rate": rate,
+                "inbreeding": founders.inbreeding(),
+                "recombination_factor": factor,
+                "individuals": individuals
+                    .iter()
+                    .zip(generations)
+                    .enumerate()
+                    .map(|(i, (id, t))| json!({
+                        "id": id,
+                        "generations": t,
+                        "equalized_sequences": reference
+                            .sequences
+                            .iter()
+                            .zip(equalized)
+                            .filter(|(_, row)| row[i])
+                            .map(|(sequence, _)| sequence.id.as_str())
+                            .collect::<Vec<_>>(),
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        }
+    };
     // Con mapa, la tasa uniforme queda en `null` y el mapa se anota como el
     // modelo: el nombre del fichero y su huella BLAKE3. Sin mapa, el bloque
     // es el de la entrega 19.
@@ -326,6 +422,80 @@ pub fn load(
         held: loaded.held,
         report,
     })
+}
+
+/// Lo que el retoque de la autofecundación dejó sin copias (V2-AUT-02):
+/// alelos derivados que solo llevaban segundas copias igualadas, y sitios
+/// que se quedaron sin ningún alelo llevado. Solo cuenta sitios que pasaron
+/// los descartes de V2-MUT-03.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Lost {
+    alleles: u64,
+    sites: u64,
+}
+
+impl Lost {
+    fn add(&mut self, other: Self) {
+        self.alleles += other.alleles;
+        self.sites += other.sites;
+    }
+
+    fn json(self) -> Value {
+        json!({"alleles": self.alleles, "sites": self.sites})
+    }
+}
+
+/// T, las generaciones de autofecundación desde el último cruce del
+/// individuo `individual` con tasa `rate` (V2-AUT-02): geométrica con
+/// P(T = t) = (1 − s) · sᵗ, t ≥ 0, por inversión (P(T ≥ t) = sᵗ), con una
+/// palabra del ámbito [`SELFING_GENERATIONS_SCOPE`] y el individuo como
+/// componente. Con s = 0, siempre 0.
+#[must_use]
+pub fn selfing_generations(seed: RootSeed, rate: f64, individual: &str) -> u64 {
+    let u = open_unit(&mut seed.stream(SELFING_GENERATIONS_SCOPE, &[individual]));
+    if rate <= 0.0 {
+        return 0;
+    }
+    // u en (0, 1): ln u < 0 y ln s < 0, así que el cociente es positivo y
+    // finito; `as` satura si no cupiera.
+    (u.ln() / rate.ln()).floor() as u64
+}
+
+/// Qué individuos, en su orden, igualan su segunda copia a la primera en
+/// la secuencia `sequence` (V2-AUT-02): cada uno con probabilidad
+/// 1 − (½)ᵀ, con `generations` su T. Una palabra por individuo del ámbito
+/// [`SELFING_EQUALIZE_SCOPE`] con la secuencia como componente, gaste o no
+/// azar su T, de modo que no depende de las demás secuencias.
+#[must_use]
+pub fn equalized_individuals(seed: RootSeed, sequence: &str, generations: &[u64]) -> Vec<bool> {
+    let mut rng = seed.stream(SELFING_EQUALIZE_SCOPE, &[sequence]);
+    generations
+        .iter()
+        .map(|&t| {
+            let u = open_unit(&mut rng);
+            // (½)ᵀ; con T de 1075 o más es 0 en `f64`, y el retoque, seguro.
+            let kept_apart = 0.5_f64.powi(i32::try_from(t).unwrap_or(i32::MAX));
+            u < 1.0 - kept_apart
+        })
+        .collect()
+}
+
+/// Las copias portadoras `carriers` de un alelo (en orden de copia) tras el
+/// retoque de un diploide (V2-AUT-02): la segunda copia de un individuo de
+/// `equalized` lleva el alelo si y solo si lo lleva su primera. Sigue en
+/// orden de copia, y puede quedarse vacía.
+fn retouched(carriers: &[u32], equalized: &[bool]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(carriers.len());
+    for &copy in carriers {
+        let individual = copy as usize / 2;
+        if !equalized[individual] {
+            out.push(copy);
+        } else if copy % 2 == 0 {
+            out.push(copy);
+            out.push(copy + 1);
+        }
+    }
+    out
 }
 
 /// Avisa en `stderr`, por secuencia, de las bases del principio que no
@@ -556,6 +726,92 @@ mod tests {
             genotypes: SiteGenotypes::Wide(vec![2, 0, 1]),
         };
         assert_eq!(carriers(&wide, 3), vec![vec![2], vec![0]]);
+    }
+
+    /// T es geométrica con P(T = t) = (1 − s) · sᵗ (V2-AUT-02). Con s = 0,6
+    /// y 20 000 individuos: P(T = 0) = 0,4 y E[T] = s / (1 − s) = 1,5,
+    /// escritos aparte y no calculados de s. Desviaciones típicas: 0,0035 y
+    /// 0,0137 (Var T = s / (1 − s)² = 3,75); tolerancias 0,02 y 0,08, más de
+    /// cinco desviaciones. Con el parámetro cambiado (1 − s en vez de s),
+    /// P(T = 0) = 0,6 y E[T] = 0,667: falla. Con s = 0, siempre 0. La semilla
+    /// es fija, así que la prueba es determinista.
+    #[test]
+    fn selfing_generations_are_geometric_with_the_selfing_rate() {
+        const RATE: f64 = 0.6;
+        const EXPECTED_ZERO: f64 = 0.4;
+        const EXPECTED_MEAN: f64 = 1.5;
+        let draws = 20_000;
+        let generations: Vec<u64> = (0..draws)
+            .map(|i| selfing_generations(root(), RATE, &format!("P_{i}")))
+            .collect();
+        let zero = generations.iter().filter(|&&t| t == 0).count() as f64 / f64::from(draws);
+        let mean = generations.iter().sum::<u64>() as f64 / f64::from(draws);
+        assert!((zero - EXPECTED_ZERO).abs() < 0.02, "P(T = 0) = {zero}");
+        assert!((mean - EXPECTED_MEAN).abs() < 0.08, "E[T] = {mean}");
+        assert!((0..100).all(|i| selfing_generations(root(), 0.0, &format!("P_{i}")) == 0));
+        // T sale de la semilla raíz: otra semilla da otras T (de 200
+        // individuos, casi todos con T distinta salvo coincidencias; con
+        // P(T = t) geométrica, coinciden en un 25 % de los casos en
+        // promedio, así que exigir menos de la mitad no puede fallar por
+        // azar con una semilla fija). Muere si T no usa la semilla. Que T
+        // salga del id del individuo, y no de su posición, lo comprueba
+        // `the_selfing_block_records_the_rate_f_the_factor_and_each_individual`
+        // (tests/founders_run.rs) contra lo que anota `scenario.json`.
+        let other = RootSeed::parse(&"7".repeat(64)).unwrap();
+        let equal = (0..200)
+            .filter(|i| {
+                let id = format!("P_{i}");
+                selfing_generations(root(), RATE, &id) == selfing_generations(other, RATE, &id)
+            })
+            .count();
+        assert!(equal < 100, "{equal} de 200 T iguales con otra semilla");
+    }
+
+    /// El retoque iguala con probabilidad 1 − (½)ᵀ (V2-AUT-02): con T = 0,
+    /// nunca; con T = 1, la mitad; con T = 2, tres cuartos; con T = 3, 7/8;
+    /// con T enorme, siempre. 20 000 individuos por T; desviación típica de
+    /// una fracción, como mucho 0,0035; tolerancia 0,02. Con (½)ᵀ en vez de
+    /// 1 − (½)ᵀ, T = 2 da un cuarto: falla. Cada individuo gasta una palabra
+    /// aunque su T sea 0, así que la decisión del individuo `i` no depende
+    /// de la T de los anteriores.
+    #[test]
+    fn equalization_happens_with_probability_one_minus_a_half_to_the_t() {
+        let draws = 20_000;
+        for (t, expected) in [
+            (0_u64, 0.0),
+            (1, 0.5),
+            (2, 0.75),
+            (3, 0.875),
+            (u64::MAX, 1.0),
+        ] {
+            let equalized = equalized_individuals(root(), "chr1", &vec![t; draws]);
+            let share = equalized.iter().filter(|&&e| e).count() as f64 / draws as f64;
+            assert!((share - expected).abs() < 0.02, "T = {t}: {share}");
+        }
+        let mixed = equalized_individuals(root(), "chr1", &[0, 5, 0, 5]);
+        let after_zeros = equalized_individuals(root(), "chr1", &[3, 5, 3, 5]);
+        assert_eq!(mixed[1], after_zeros[1]);
+        assert_eq!(mixed[3], after_zeros[3]);
+        // Otra secuencia, otro flujo.
+        let long = vec![1_u64; 200];
+        assert_ne!(
+            equalized_individuals(root(), "chr1", &long),
+            equalized_individuals(root(), "chr2", &long)
+        );
+    }
+
+    /// La segunda copia de un individuo igualado lleva un alelo si y solo
+    /// si lo lleva su primera, y no al revés; los demás individuos no
+    /// cambian, y las portadoras siguen en orden de copia. Un alelo que solo
+    /// llevaba la segunda copia de un igualado se queda sin copias.
+    #[test]
+    fn an_equalized_second_copy_takes_the_alleles_of_the_first() {
+        // Tres individuos (copias 0 a 5); el 0 y el 2, igualados.
+        let equalized = [true, false, true];
+        assert_eq!(retouched(&[0, 2, 3, 5], &equalized), vec![0, 1, 2, 3]);
+        assert_eq!(retouched(&[1, 4], &equalized), vec![4, 5]);
+        assert_eq!(retouched(&[1, 5], &equalized), Vec::<u32>::new());
+        assert_eq!(retouched(&[2, 3], &[false; 3]), vec![2, 3]);
     }
 
     /// Lo suministrado ocupa su `REF` entero (V2-MUT-05): las bases de

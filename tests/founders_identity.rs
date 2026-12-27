@@ -21,6 +21,12 @@
 //! porque las dos numeran las copias en el orden de los individuos de
 //! msprime.
 //!
+//! Con autofecundación (entrega 21, V2-AUT-02), el `.trees` no recoge el
+//! retoque (V2-SAL-02): el juez comprueba que la copia 1 de cada individuo
+//! es siempre su nodo, y la copia 2 es su nodo o, en la secuencia entera, la
+//! copia 1, y que las secuencias igualadas son las que anota
+//! `scenario.json`.
+//!
 //! Los fundadores los genera `gps run` con `[founders]` y `[output] trees =
 //! true` (`generate_founders` y `generate_with`, en
 //! `tests/common/founders.rs`).
@@ -31,8 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use common::founders::{
-    FoundersCase, Generated, generate_founders, generate_with, populations_config, python,
-    read_truth,
+    CONSTANT_MODEL, FoundersCase, Generated, founders_config, generate_founders, generate_with,
+    populations_config, python, read_truth, with_selfing,
 };
 use common::{read_gz, workdir};
 
@@ -432,6 +438,300 @@ fn the_identity_holds_with_several_populations_in_the_configured_order() {
         assert!(
             private.get(deme).is_some_and(|n| *n > 5),
             "{deme}: {private:?}"
+        );
+    }
+}
+
+/// El alelo de cada copia por secuencia y base (base 1).
+type TreesAlleles = BTreeMap<(String, usize), Vec<u8>>;
+
+/// El alelo de cada copia en cada sitio del `.trees` (0, el ancestral; `k`,
+/// el `k`-ésimo alelo derivado llevado, en el orden de msprime), por
+/// secuencia y base (base 1), sin los sitios con más de tres alelos
+/// derivados llevados, que gps descarta antes del retoque (V2-MUT-03).
+/// Con ellos, los recuentos del `.trees`: (sitios de msprime, sitios con
+/// algún alelo llevado, sitios con más de tres).
+fn trees_alleles(dir: &Path, copies: usize) -> (TreesAlleles, [usize; 3]) {
+    let text = python("partitions.py", &[dir.display().to_string()]);
+    let mut sites = BTreeMap::new();
+    let mut counts = [0; 3];
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        counts[0] += 1;
+        let fields: Vec<&str> = line.split('\t').collect();
+        let carried: Vec<&str> = fields[2].split(';').filter(|set| !set.is_empty()).collect();
+        if carried.is_empty() {
+            continue;
+        }
+        counts[1] += 1;
+        if carried.len() > 3 {
+            counts[2] += 1;
+            continue;
+        }
+        let mut alleles = vec![0_u8; copies];
+        for (index, set) in carried.iter().enumerate() {
+            for copy in set.split(',') {
+                alleles[copy.parse::<usize>().unwrap()] = index as u8 + 1;
+            }
+        }
+        let position: usize = fields[1].parse().unwrap();
+        sites.insert((fields[0].to_owned(), position + 1), alleles);
+    }
+    (sites, counts)
+}
+
+/// La partición de las copias por alelo derivado (sin los alelos que no
+/// lleva nadie) de un sitio dado por el alelo de cada copia.
+fn partition(alleles: &[u8]) -> Partition {
+    let mut sets: BTreeMap<u8, Vec<u32>> = BTreeMap::new();
+    for (copy, &allele) in (0u32..).zip(alleles) {
+        if allele > 0 {
+            sets.entry(allele).or_default().push(copy);
+        }
+    }
+    sets.into_values().collect()
+}
+
+/// El juez de la autofecundación (V2-VAL-01, entrega 21), para el caso de
+/// `case` generado en `generated` con `selfing = rate` y el deme de cada
+/// individuo `demes` ([`expected_demes`]). Devuelve las parejas (secuencia,
+/// individuo) igualadas según `scenario.json` y cuántos individuos tienen
+/// T = 0. Lo que exige, en [`with_selfing_the_first_copy_is_its_node_and_the_second_its_node_or_the_first`].
+fn judge_selfing(
+    case: &FoundersCase,
+    generated: &Generated,
+    rate: f64,
+    demes: &[String],
+) -> (BTreeSet<(String, usize)>, usize) {
+    for sequence in &trees_side(&generated.trees).sequences {
+        let wrong = deme_mismatches(sequence, demes);
+        assert!(wrong.is_empty(), "{}: {wrong:?}", sequence.name);
+    }
+    let scenario: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
+    let selfing = &scenario["founders"]["selfing"];
+    assert_eq!(selfing["rate"], rate, "{selfing}");
+    let individuals = selfing["individuals"].as_array().unwrap();
+    // En el orden de los individuos: el de las columnas de la verdad.
+    let truth_text = read_gz(&generated.truth);
+    let columns: Vec<&str> = truth_text
+        .lines()
+        .find(|line| line.starts_with("#CHROM"))
+        .unwrap()
+        .split('\t')
+        .skip(9)
+        .collect();
+    assert_eq!(columns.len(), case.individuals);
+    assert_eq!(individuals.len(), case.individuals);
+    let mut equalized: BTreeSet<(String, usize)> = BTreeSet::new();
+    let mut zero = 0;
+    for (i, individual) in individuals.iter().enumerate() {
+        assert_eq!(individual["id"], columns[i], "{individual}");
+        let sequences = individual["equalized_sequences"].as_array().unwrap();
+        if individual["generations"] == 0 {
+            zero += 1;
+            assert!(sequences.is_empty(), "{individual}");
+        }
+        for sequence in sequences {
+            equalized.insert((sequence.as_str().unwrap().to_owned(), i));
+        }
+    }
+    let copies = case.copies();
+    let (trees, [msprime_sites, carried_sites, more_than_three]) =
+        trees_alleles(&generated.trees, copies);
+    let truth = read_truth(&generated.truth, case.ploidy);
+    let mut truth_sites: BTreeMap<(String, usize), Partition> = BTreeMap::new();
+    for sequence in &truth {
+        for site in &sequence.sites {
+            truth_sites.insert(
+                (sequence.name.clone(), site.position),
+                partition(&site.alleles),
+            );
+        }
+    }
+    let (mut retouched, mut untouched) = (BTreeMap::new(), BTreeMap::new());
+    let mut differing_equalized = BTreeSet::new();
+    for ((name, position), alleles) in &trees {
+        let mut copy = alleles.clone();
+        for i in 0..case.individuals {
+            if equalized.contains(&(name.clone(), i)) {
+                if alleles[2 * i] != alleles[2 * i + 1] {
+                    differing_equalized.insert((name.clone(), i));
+                }
+                copy[2 * i + 1] = copy[2 * i];
+            }
+        }
+        let expected = partition(&copy);
+        // Un sitio que el retoque deja sin ningún alelo no se escribe.
+        if !expected.is_empty() {
+            retouched.insert((name.clone(), *position), expected);
+        }
+        untouched.insert((name.clone(), *position), partition(alleles));
+    }
+    let only_trees: Vec<_> = retouched
+        .keys()
+        .filter(|k| !truth_sites.contains_key(*k))
+        .take(5)
+        .collect();
+    let only_truth: Vec<_> = truth_sites
+        .keys()
+        .filter(|k| !retouched.contains_key(*k))
+        .take(5)
+        .collect();
+    let different: Vec<_> = truth_sites
+        .iter()
+        .filter(|(k, p)| retouched.get(*k).is_some_and(|q| q != *p))
+        .map(|(k, _)| k)
+        .take(5)
+        .collect();
+    assert!(
+        only_trees.is_empty() && only_truth.is_empty() && different.is_empty(),
+        "la verdad no es el .trees con el retoque de scenario.json: solo en el .trees \
+         {only_trees:?}; solo en la verdad {only_truth:?}; con otras copias {different:?}"
+    );
+    assert!(truth_sites.len() > 200, "solo {} sitios", truth_sites.len());
+    // El juez no pasa por construcción: sin el retoque, la verdad no es el
+    // `.trees`, y casi todos los igualados tenían sus dos nodos distintos.
+    assert_ne!(untouched, truth_sites);
+    assert!(
+        differing_equalized.len() * 10 >= equalized.len() * 9 && equalized.len() > 20,
+        "{} de {} igualados con nodos distintos",
+        differing_equalized.len(),
+        equalized.len()
+    );
+    // Lo que el retoque deja sin copias se cuenta (V2-SAL-01): los alelos
+    // que perdieron todas sus copias y los sitios que se quedaron sin
+    // ninguno.
+    let lost_sites = untouched.len() - retouched.len();
+    let counts = &scenario["founders"]["counts"];
+    assert_eq!(counts["selfing_lost"]["sites"], lost_sites, "{counts}");
+    assert!(lost_sites > 0, "ningún sitio perdido por el retoque");
+    let lost_alleles: usize = trees
+        .keys()
+        .map(|key| untouched[key].len() - retouched.get(key).map_or(0, BTreeSet::len))
+        .sum::<usize>();
+    assert_eq!(counts["selfing_lost"]["alleles"], lost_alleles, "{counts}");
+    // La contabilidad de los sitios (V2-SAL-01), contra lo contado en el
+    // `.trees` y en la verdad, no en gps: los sitios escritos son los de la
+    // verdad, y cada sitio con algún alelo llevado acaba escrito, descartado
+    // por un motivo o perdido por el retoque. Muere si `sites` cuenta los
+    // perdidos o si un sitio se cuenta en dos sitios.
+    let number = |value: &serde_json::Value| value.as_u64().unwrap() as usize;
+    let discarded = &counts["discarded_sites"];
+    assert_eq!(number(&counts["msprime_sites"]), msprime_sites, "{counts}");
+    assert_eq!(number(&counts["sites"]), truth_sites.len(), "{counts}");
+    assert_eq!(
+        number(&discarded["more_than_three_alleles"]),
+        more_than_three,
+        "{counts}"
+    );
+    assert_eq!(
+        number(&counts["sites"])
+            + number(&discarded["more_than_three_alleles"])
+            + number(&discarded["reference_not_acgt"])
+            + number(&discarded["supplied"])
+            + number(&counts["selfing_lost"]["sites"]),
+        carried_sites,
+        "{counts}"
+    );
+    eprintln!(
+        "igualados {} (con nodos distintos {}); sitios {}; perdidos {lost_sites} sitios y \
+         {lost_alleles} alelos",
+        equalized.len(),
+        differing_equalized.len(),
+        truth_sites.len()
+    );
+    (equalized, zero)
+}
+
+/// **Identidad con autofecundación** (V2-VAL-01, entrega 21). Diploide, 30
+/// individuos, cuatro secuencias de 10 kb, `selfing = 0.6` (F = 0,43): hay
+/// individuos con T = 0, que no igualan nada, individuos que igualan unas
+/// secuencias y no otras, e individuos que igualan todas.
+///
+/// - El `.trees` no recoge el retoque. Al aplicarle las secuencias
+///   igualadas que anota `scenario.json` (la copia 2 de cada individuo
+///   igualado toma el alelo de su copia 1), sus particiones son
+///   exactamente las de la verdad, también con los alelos que el retoque
+///   deja sin copias, que no se escriben. Como la comparación es por
+///   copias, eso es lo que pide V2-VAL-01: la copia 1 es siempre su nodo, y
+///   la copia 2 es su nodo o, en la secuencia entera, la copia 1.
+/// - Sin el retoque, la verdad no es el `.trees` (comprueba que el juez no
+///   pasa por construcción): hay igualados con sus dos nodos distintos en
+///   algún sitio.
+/// - Cada individuo anota su T, y uno con T = 0 no iguala nada.
+///
+/// Muere si el retoque no se aplica, si iguala la copia 1 a la 2 (al revés),
+/// si el retoque aplicado no es el que anota `scenario.json` o si toca el
+/// `.trees`.
+#[test]
+fn with_selfing_the_first_copy_is_its_node_and_the_second_its_node_or_the_first() {
+    const SELFING: f64 = 0.6;
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 30,
+        population_size: 1000.0,
+        snp_rate: 5e-7,
+        recombination_rate: 1e-6,
+        sequences: 4,
+        length: 10_000,
+        seed: 210_101,
+    };
+    let dir = workdir("founders_identity_selfing");
+    let config = with_selfing(&founders_config(&case, ""), SELFING);
+    let generated = generate_with(CONSTANT_MODEL, &config, &dir);
+    let (equalized, zero) = judge_selfing(
+        &case,
+        &generated,
+        SELFING,
+        &expected_demes(&[("P", case.individuals)]),
+    );
+    let per_individual: BTreeMap<usize, usize> =
+        equalized.iter().fold(BTreeMap::new(), |mut acc, (_, i)| {
+            *acc.entry(*i).or_default() += 1;
+            acc
+        });
+    assert!(zero > 0, "ningún individuo con T = 0");
+    assert!(
+        per_individual.values().any(|&n| n < case.sequences),
+        "ningún individuo que iguale unas secuencias y no otras: {per_individual:?}"
+    );
+    assert!(
+        per_individual.values().any(|&n| n == case.sequences),
+        "ningún individuo que iguale todas: {per_individual:?}"
+    );
+}
+
+/// **Identidad con autofecundación y varias poblaciones** (V2-VAL-01,
+/// V2-FUN-03, entrega 21): el mismo juez que
+/// [`with_selfing_the_first_copy_is_its_node_and_the_second_its_node_or_the_first`]
+/// con tres `[[populations]]` (10, 8 y 12 individuos) que nombran tres demes
+/// en otro orden que el del modelo. El individuo `i` del `.trees` es del deme
+/// de la columna `i`, y el retoque se aplica a la columna que anota
+/// `scenario.json`, en todas las poblaciones. Muere si el retoque o su
+/// anotación se desalinean con las poblaciones.
+#[test]
+fn with_selfing_the_identity_holds_with_several_populations() {
+    let populations = [("C", 10), ("A", 8), ("B", 12)];
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 30,
+        population_size: f64::NAN,
+        snp_rate: 5e-7,
+        recombination_rate: 1e-6,
+        sequences: 4,
+        length: 10_000,
+        seed: 210_102,
+    };
+    let dir = workdir("founders_identity_selfing_populations");
+    let config = with_selfing(&populations_config(&case, &populations, "", ""), 0.6);
+    let generated = generate_with(THREE_DEMES, &config, &dir);
+    let demes = expected_demes(&populations);
+    let (equalized, _) = judge_selfing(&case, &generated, 0.6, &demes);
+    // Hay igualados en cada población.
+    for (deme, _) in populations {
+        assert!(
+            equalized.iter().any(|(_, i)| demes[*i] == deme),
+            "ningún igualado en {deme}"
         );
     }
 }

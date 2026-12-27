@@ -62,7 +62,9 @@ fn run_and_batch_print_the_usage_with_help() {
 }
 
 /// La ayuda describe el campo de quimera del nombre de lectura, que es el
-/// último, y el de la familia de PCR, y remite a la guía de uso.
+/// último, y el de la familia de PCR, y remite a la guía de uso. Desde la
+/// versión 2, nombra también `[founders]`, la salida `trees/<secuencia>.trees`
+/// y la excepción de los `.trees` a la identidad byte a byte (V2-LOT-01).
 #[test]
 fn help_describes_every_read_name_field_and_points_to_the_guide() {
     let stdout = String::from_utf8(gps(&["--help"]).stdout).unwrap();
@@ -73,6 +75,9 @@ fn help_describes_every_read_name_field_and_points_to_the_guide() {
         "«copia,secuencia,inicio,unión»",
         "con una de las dos, 9; con las dos, 10",
         "uso/GUIA.md",
+        "con [founders], los individuos salen de una historia demográfica",
+        "trees/<secuencia>.trees",
+        "salvo los .trees de [founders]",
     ] {
         assert!(stdout.contains(expected), "missing: {expected}");
     }

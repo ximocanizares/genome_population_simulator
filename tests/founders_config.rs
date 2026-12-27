@@ -289,11 +289,6 @@ fn the_rates_are_checked_at_their_limits() {
 fn later_keys_are_not_available_yet_and_unknown_keys_are_refused() {
     let dir = with_model("founders_config_later", MODEL);
     for (line, rest, expected) in [
-        (
-            "selfing = 0.5",
-            "",
-            "[founders] selfing (la autofecundación",
-        ),
         ("indel_rate = 1e-9", "", "[founders] indel_rate (los indels"),
         (
             "structural_rate = 1e-9",
@@ -329,6 +324,67 @@ fn later_keys_are_not_available_yet_and_unknown_keys_are_refused() {
     )
     .unwrap_err();
     assert!(error.contains("unknown field `mutation_rate`"), "{error}");
+}
+
+/// `selfing` (V2-FUN-01, V2-AUT-01, entrega 21): la tasa de
+/// autofecundación, en [0, 1); por omisión, `None`. 0 se admite (sin
+/// autofecundación), también escrito como entero. F = s / (2 − s) y el
+/// factor de la recombinación, 1 − F; la recombinación configurada no se
+/// toca al leer. Fuera de [0, 1), o con una ploidía distinta de 2, es un
+/// error que lo dice; un valor que no es número, el error de tipo de
+/// siempre. Ya no dice «aún no está disponible».
+#[test]
+fn selfing_is_a_rate_in_zero_one_and_needs_diploids() {
+    let dir = with_model("founders_config_selfing", MODEL);
+    let read = |line: &str, ploidy: &str| {
+        let text = format!(
+            "{ploidy}{}",
+            config(&format!("{RATES}\n{line}"), PARAMETERS)
+        );
+        parse(&dir, &text)
+    };
+    let founders = read("", "").unwrap().founders.unwrap();
+    assert_eq!(founders.selfing, None);
+    assert_eq!(founders.inbreeding(), 0.0);
+    assert_eq!(founders.recombination_factor(), 1.0);
+    for (line, rate) in [
+        ("selfing = 0", 0.0),
+        ("selfing = 0.0", 0.0),
+        ("selfing = 0.5", 0.5),
+    ] {
+        let founders = read(line, "").unwrap().founders.unwrap();
+        assert_eq!(founders.selfing, Some(rate), "{line}");
+        assert_eq!(founders.recombination, Recombination::Uniform(1e-8));
+    }
+    // F = 0,5 / 1,5 = 1/3; factor 2/3, escritos aparte.
+    let founders = read("selfing = 0.5", "").unwrap().founders.unwrap();
+    assert!((founders.inbreeding() - 1.0 / 3.0).abs() < 1e-15);
+    assert!((founders.recombination_factor() - 2.0 / 3.0).abs() < 1e-15);
+    let founders = read("selfing = 0.999", "").unwrap().founders.unwrap();
+    assert_eq!(founders.selfing, Some(0.999));
+    for value in ["-0.1", "-1e-300", "1", "1.0", "1.5", "nan", "inf"] {
+        let error = read(&format!("selfing = {value}"), "").unwrap_err();
+        assert!(
+            error.contains("[founders] selfing, la tasa de autofecundación, debe estar en [0, 1)"),
+            "{value}: {error}"
+        );
+        assert!(!error.contains("aún no"), "{error}");
+    }
+    let error = read("selfing = \"0.5\"", "").unwrap_err();
+    assert!(error.contains("invalid type"), "{error}");
+    for ploidy in [1, 3, 4] {
+        let error = read("selfing = 0.5", &format!("ploidy = {ploidy}\n")).unwrap_err();
+        assert!(
+            error.contains("[founders] selfing (la autofecundación) solo se admite en diploides")
+                && error.contains(&format!("vale ploidy = {ploidy}")),
+            "{ploidy}: {error}"
+        );
+        // Con 0 también: la clave solo es válida en diploides.
+        assert!(read("selfing = 0", &format!("ploidy = {ploidy}\n")).is_err());
+        // Sin la clave, cualquier ploidía.
+        assert!(read("", &format!("ploidy = {ploidy}\n")).is_ok());
+    }
+    assert!(read("selfing = 0.5", "ploidy = 2\n").is_ok());
 }
 
 /// `python`: un nombre suelto se queda tal cual (se busca en `PATH`), una
@@ -430,11 +486,24 @@ fn what_founders_exclude_is_refused_with_what_to_do() {
         ),
         "la población «P1»: `frequencies` no se admite con [founders]",
     );
-    rejected(
-        &dir,
-        &population("inbreeding = 0.5"),
-        "[founders] selfing, que aún no está disponible",
-    );
+    // V2-AUT-03 (entrega 21): la endogamia y los tramos de homocigosis
+    // remiten a `[founders] selfing`, que ya existe; ninguno dice que «aún no
+    // está disponible».
+    for text in [
+        population("inbreeding = 0.5"),
+        population("individual_inbreeding = { model = \"uniform\", min = 0.0, max = 0.1 }"),
+        format!("{base}[roh]\nmean = 1.0\n"),
+    ] {
+        let error = parse(&dir, &text).unwrap_err();
+        assert!(
+            error.contains(
+                "toda la endogamia de los fundadores sale de la autofecundación: usa \
+                            [founders] selfing"
+            ),
+            "{error}"
+        );
+        assert!(!error.contains("aún no"), "{error}");
+    }
     rejected(
         &dir,
         &format!("{base}[roh]\nmean = 1.0\n"),

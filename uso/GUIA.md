@@ -4,6 +4,10 @@
 conocida: una referencia, un VCF faseado con todas las variantes de cada
 individuo y, si se piden, lecturas Illumina pareadas. Sirve para generar
 cientos o miles de escenarios con los que probar llamadores de variantes.
+Desde la versión 2 los individuos pueden salir también de una **historia
+demográfica** simulada con msprime, con desequilibrio de ligamiento y
+poblaciones emparentadas (`[founders]`, sección 4.1). Las novedades desde la
+versión 0.7.0 están en `uso/CAMBIOS.md`.
 
 Esta guía es para quien usa el programa sin conocer su código, en particular
 un agente que atiende a un genetista. Trabaja **fuera** del repositorio: su
@@ -32,12 +36,19 @@ los errores y calidades de un perfil HiSeq X, con tartamudeo, PCR,
 quimeras, salto de índice y contaminación (al azar o con un donante
 indicado por receptor) opcionales.
 
+Con **fundadores generados con msprime** (`[founders]`, desde la versión 2)
+los SNP que comparte la población salen de una genealogía: hay
+desequilibrio de ligamiento dentro de cada secuencia, poblaciones que se
+separan, cambian de tamaño y migran, y autofecundación. Sin `[founders]`
+cada sitio se sortea por separado, como en la versión 1, y no hay
+ligamiento.
+
 No hace: BAM ni CRAM (solo FASTQ), lecturas largas o de un solo extremo,
-varias bibliotecas por escenario, genomas grandes, desequilibrio de
-ligamiento ni fundadores por coalescente, evolución, cruces, pedigríes,
-recombinación, translocaciones, estimación previa de recursos ni interfaz
-gráfica. Tampoco, por ahora, releer una verdad con estructurales como
-entrada.
+varias bibliotecas por escenario, genomas grandes, selección natural,
+conversión génica, cruces, pedigríes, translocaciones, estimación previa de
+recursos ni interfaz gráfica. Con fundadores, todavía no hay *indels*,
+estructurales ni microsatélites ligados a los SNP (sección 7). Tampoco, por
+ahora, releer una verdad con estructurales como entrada.
 
 ## 2. Instalación
 
@@ -51,9 +62,11 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 1.0.0`) y `gps --help` resume órdenes,
-salida y nombre de lectura. No hace falta nada más para ejecutarlo:
-`bcftools` y `tabix` 1.24 solo sirven para **comprobar** la salida.
+`gps --version` da la versión (`gps 2.0.0-alfa.3`) y `gps --help` resume
+órdenes, salida y nombre de lectura. Para ejecutarlo no hace falta nada más,
+**salvo con `[founders]`**, que necesita uv 0.9.30 o posterior y, la primera
+vez, red (sección 4.1). `bcftools` y `tabix` 1.24 solo sirven para
+**comprobar** la salida.
 
 ## 3. El ciclo de trabajo
 
@@ -164,6 +177,7 @@ directorio del TOML; las posiciones van en base 1.
 | Sección | Para qué |
 |---|---|
 | `seed`, `ploidy` | Semilla (64 cifras hexadecimales) y copias por individuo |
+| `[founders]` | Fundadores generados con msprime a partir de una historia demográfica (sección 4.1). Cambia lo que admiten `[snvs]`, `[[populations]]`, `[roh]` y `[microsatellites]` |
 | `[reference]` | Referencia simulada (`composition`, `sequences`, que suman como mucho 10⁸ bases) o suministrada (`fasta`, sin comprimir). Por encima de 10 Mb, simulada o suministrada, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a la longitud (10 Mb con 100 individuos a 30× y 8 hilos: unos 4 min y 22 GB) |
 | `[snvs]` | SNV compartidos: generados (`snps`, `snp_mean` o `snp_density`; ídem `indels`; perfil; `[[snvs.regions]]`) y suministrados (`tsv`, `vcf`, `genotypes`, `changes`). `snp_density` e `indel_density` van **por base elegible**, no por base de la referencia: A, C, G o T, con peso positivo según las regiones y fuera de lo suministrado; para un *indel*, además, ni la última base de la secuencia ni un microsatélite ni la base anterior a uno |
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding` (la F propia de cada individuo, que sustituye a `inbreeding`; ver abajo), `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
@@ -175,7 +189,7 @@ directorio del TOML; las posiciones van en base 1.
 | `[structural]` | `list` (ver abajo) y una subsección por clase (`deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications`) con `mean` por copia y longitudes. Medias y longitudes muy altas juntas agotan la memoria (sección 7) |
 | `[private]` | Variantes privadas por copia y portadores extra |
 | `[roh]` | Tramos de homocigosis: sorteados (`mean`, `min_length`, `max_length`), de una lista (`list`) o las dos cosas |
-| `[output]` | `haplotypes = true` escribe el FASTA de cada copia; `chain = true`, su correspondencia con la referencia (sección 5.2) |
+| `[output]` | `haplotypes = true` escribe el FASTA de cada copia; `chain = true`, su correspondencia con la referencia (sección 5.2); `trees = true`, la genealogía de cada secuencia, solo con `[founders]` (sección 5.7) |
 
 **F por individuo** (`individual_inbreeding`, solo en diploides). Cada
 individuo saca su F de su propio flujo de azar, así que añadir uno no
@@ -310,6 +324,374 @@ contaminación al azar, lo más que puede darle al azar (`max` por la parte
 de su población que recibe al azar); si pasa, es un error que nombra al
 donante.
 
+### 4.1. Fundadores generados con msprime (`[founders]`)
+
+Con la sección `[founders]`, gps pide a **msprime** (un simulador de
+genealogías) que genere los individuos a partir de una historia de las
+poblaciones: tamaños, divisiones, cuellos de botella y migración. gps pone
+las bases de los alelos, escribe la verdad y las lecturas y hace todo lo
+demás como siempre. Cada secuencia de la referencia es una genealogía
+independiente: hay ligamiento dentro de una secuencia y ninguno entre
+secuencias.
+
+**Cuándo usarlo y cuándo no.**
+
+| Quieres probar o controlar… | Usa |
+|---|---|
+| Imputación, faseado, refinado de genotipos con ligamiento o cualquier cosa que dependa de la población y de su estructura | `[founders]` |
+| Un número exacto de SNP, sus frecuencias, *indels* compartidos, microsatélites, tartamudeo, F por individuo o tramos de homocigosis | La matriz generada de la versión 1 (sin `[founders]`) |
+
+#### Un ejemplo mínimo
+
+Dos ficheros en el mismo directorio. La historia, en formato **demes**
+(`historia.yaml`):
+
+```yaml
+# Una población de tamaño constante.
+time_units: generations
+demes:
+  - name: P1
+    epochs:
+      - start_size: {{tamano}}
+```
+
+Y la configuración (`escenario.toml`):
+
+```toml
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+ploidy = 2
+
+[reference]
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+sequences = [{ id = "chr1", length = 20000 }, { id = "chr2", length = 20000 }]
+
+[founders]
+model = "historia.yaml"
+snp_rate = 1.25e-7
+recombination_rate = 1e-7
+
+[founders.parameters]
+tamano = 2000
+
+[[populations]]
+id = "P1"
+size = 10
+
+[reads]
+coverage = 2
+```
+
+`gps run escenario.toml --output salida` termina con 154 registros en la
+verdad y 2670 parejas de lecturas. `REPO/uso/fundadores.toml` es un ejemplo
+con todas las claves que se admiten y se ejecuta igual.
+
+**Cuántos SNP salen** no se pide: lo decide la genealogía. El valor esperado
+es, aproximadamente, `θ × L × (1 + 1/2 + … + 1/(n − 1))`, con
+`θ = 2 × ploidy × N × snp_rate` la diversidad por base (`4Nμ` en un
+diploide), `N` el tamaño efectivo, `L` las bases de la referencia y `n` las
+copias muestreadas (individuos × ploidía). Vale para una población de tamaño
+constante; aquí da unos 142 sitios y salen, con esta semilla, 154. Con
+autofecundación salen algo menos (hasta un 10 % con `selfing` alto): el
+retoque deja sin portadoras alelos que solo llevaban segundas copias.
+
+#### Las claves
+
+| Clave | Qué es | Valores |
+|---|---|---|
+| `model` | Fichero demes con la historia, relativo al TOML | Obligatoria |
+| `snp_rate` | Tasa de mutación que da SNP, por base y generación | Obligatoria, en (0, 0,01] |
+| `recombination_rate` | Tasa de recombinación uniforme, por base y generación | En [0, 0,5] |
+| `recombination_map` | Mapa de recombinación en formato HapMap, relativo al TOML | |
+| `selfing` | Tasa de autofecundación *s* | En [0, 1); solo con `ploidy = 2`; por omisión, sin autofecundación |
+| `python` | Intérprete de Python que se usa en lugar de uv | Opcional |
+| `[founders.parameters]` | Valores de los huecos del fichero demes | Opcional si no hay huecos |
+
+Hace falta **una y solo una** de `recombination_rate` y `recombination_map`:
+no hay recombinación por omisión.
+
+Aún **no están disponibles** (llegan en versiones posteriores) las claves
+`indel_rate` y `structural_rate` (*indels* y estructurales ligados), la
+sección `[founders.structural]` (clases y longitudes de esos estructurales)
+y `microsatellite_rate` (microsatélites ligados). Escribirlas da un error que
+lo dice.
+
+**Qué se admite junto a `[founders]`:**
+
+| Clave o sección | Con `[founders]` |
+|---|---|
+| `[snvs]` `snps`, `snp_mean`, `snp_density`, `indels`, `indel_mean`, `indel_density`, `outside_weight`, `[[snvs.regions]]` | **Error**: duplicarían, sin ligamiento, lo que da la genealogía |
+| `[snvs]` `tsv`, `vcf`, `genotypes`, `changes` (variantes que das tú) | Se admiten y mandan (ver «Lo suministrado manda») |
+| `[snvs]` `substitution_profile` | Se usa para las bases de los alelos nuevos y para las variantes privadas |
+| `[[populations]]` `inbreeding`, `individual_inbreeding` | **Error**: la endogamia sale de `selfing` |
+| `[[populations]]` `frequencies` | **Error**: las frecuencias salen de la genealogía |
+| `[roh]`, `[microsatellites]` | **Error**. Sin microsatélites tampoco hay tartamudeo (`[reads.stutter]` los exige) |
+| `[structural]`, `[private]` | Como siempre: se sortean por copia, **sin ligamiento**, y se suman a los fundadores |
+| `[reads]`, `[output]`, `[reference]` (simulada o FASTA) | Como siempre |
+
+La referencia no se toca: la base de la referencia es siempre el alelo
+**ancestral** (`REF` en la verdad) y cada alelo que añade msprime recibe una
+base distinta.
+
+#### El modelo demes y sus huecos
+
+El fichero sigue la [especificación de demes](https://popsim-consortium.github.io/demes-spec-docs/)
+y lo valida msprime. Lo que conviene saber:
+
+- Cada población del modelo se llama **deme**. Los tamaños son
+  **efectivos**, en individuos (no en copias).
+- El tiempo se mide en generaciones hacia atrás desde el presente (tiempo 0).
+  Con otras unidades, demes las convierte con el `generation_time` que traiga
+  el propio fichero.
+- El modelo no puede llevar un `selfing_rate` distinto de cero: la
+  autofecundación se da con `selfing`.
+- `{{nombre}}` es un **hueco**: gps lo sustituye como texto por el valor de
+  `[founders.parameters]` antes de usar el fichero. Un número se inserta en
+  su forma decimal más corta (`1e-4` queda `0.0001`); una cadena, tal cual
+  (el infinito de demes se escribe como `".inf"`).
+- Cada hueco necesita un valor y cada valor un hueco.
+- **Toda `{{` abre un hueco, también dentro de un comentario** del YAML. No
+  hay escape.
+- Con huecos, el fichero **no es YAML válido** hasta rellenarlo: las
+  herramientas que dibujan modelos demes solo sirven con el modelo ya
+  relleno, que gps copia en `scenario.json` (`founders.model.filled`).
+
+#### Varias poblaciones
+
+Cada `[[populations]]` nombra con su `id` un deme del modelo que **exista en
+el presente**, y `size` (o `individual_ids`) es el número de individuos que se
+muestrean de él. Los demes que no nombres no se muestrean. El `id` solo
+admite letras y cifras ASCII y `_`, sin empezar por cifra.
+
+Ejemplo de dos poblaciones que se separaron y siguen intercambiando
+individuos (`dos.yaml`). `sur` crece de 500 a `tamano_sur`; la migración va
+de `source` a `dest` en el sentido del tiempo, y `rate` es la fracción del
+destino que llega de fuera en cada generación:
+
+```yaml
+time_units: generations
+demes:
+  - name: ancestral
+    epochs:
+      - start_size: 5000
+        end_time: {{separacion}}
+  - name: norte
+    ancestors: [ancestral]
+    epochs:
+      - start_size: 4000
+  - name: sur
+    ancestors: [ancestral]
+    epochs:
+      - start_size: 500
+        end_size: {{tamano_sur}}
+migrations:
+  - source: norte
+    dest: sur
+    rate: 1.0e-4
+```
+
+La configuración (`dos.toml`):
+
+```toml
+seed = "5eed00000000000000000000000000000000000000000000000000000000f002"
+ploidy = 2
+
+[reference]
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+sequences = [{ id = "chr1", length = 100000 }]
+
+[founders]
+model = "dos.yaml"
+snp_rate = 1.25e-8
+recombination_rate = 1e-8
+
+[founders.parameters]
+separacion = 2000
+tamano_sur = 2000
+
+[[populations]]
+id = "norte"
+size = 20
+
+[[populations]]
+id = "sur"
+size = 20
+```
+
+La verdad lleva 40 columnas, `norte_01` a `norte_20` y `sur_01` a `sur_20`, en
+el orden de la configuración.
+
+#### Mapa de recombinación
+
+En lugar de `recombination_rate`, `recombination_map = "mapa.txt"` da un mapa
+en formato HapMap: texto con columnas separadas por espacios o tabuladores y
+una cabecera obligatoria en la primera línea.
+
+```
+Chromosome Position(bp) Rate(cM/Mb) Map(cM)
+chr1 2000 0.5 0.0
+chr1 40000 20.0 0.019
+chr1 42000 0.5 0.059
+chr2 0 1.0 0.0
+```
+
+- `Chromosome` es el identificador de una secuencia de la referencia. **Cada
+  secuencia necesita al menos una fila**, y el mapa no puede nombrar otras.
+- `Position(bp)` es la coordenada de msprime, contada desde 0: la posición
+  `p` es la base `p + 1` de gps (y del VCF). Es un entero, crece
+  estrictamente dentro de cada secuencia y es **menor que su longitud**.
+- `Rate(cM/Mb)` se convierte a tasa por base y generación multiplicando por
+  10⁻⁸ (1 cM/Mb = 1e-8). Convertida, está en [0, 0,5].
+- Cada tasa vale desde su posición hasta la fila siguiente, y **la de la
+  última fila hasta el final de la secuencia**. Una sola fila en la
+  posición 0 da una tasa uniforme.
+- Las bases anteriores a la primera fila (si no está en 0) se rellenan con la
+  tasa de esa fila. gps lo avisa, por ejemplo `gps: aviso: [founders]
+  recombination_map mapa.txt: la secuencia «chr1» empieza en la posición 2000
+  del mapa; sus primeras 2000 bases no tenían tasa y se rellenaron con la de
+  su primera fila, 5e-9 por base y generación`, y lo anota en
+  `scenario.json`.
+- `Map(cM)` es opcional y no se usa.
+
+**Un mapa de un cromosoma real hay que recortarlo a la ventana simulada** y
+restar el inicio de la ventana a las posiciones. Para simular 100 kb que
+empiezan en la posición 1 000 000 de `chr20` (con una referencia cuya
+secuencia se llame `chr20` y mida 100 000):
+
+```bash
+awk -v chr=chr20 -v desde=1000000 -v largo=100000 '
+BEGIN { OFS = "\t"; print "Chromosome", "Position(bp)", "Rate(cM/Mb)" }
+NR > 1 && $1 == chr {
+  if ($2 <= desde) r = $3
+  else if ($2 < desde + largo) {
+    if (!puesto && r != "") print chr, 0, r
+    puesto = 1
+    print chr, $2 - desde, $3
+  }
+}
+END { if (!puesto && r != "") print chr, 0, r }' mapa_completo.txt > ventana.txt
+```
+
+La primera fila de la salida (posición 0) lleva la tasa que regía en el
+inicio de la ventana.
+
+#### Autofecundación
+
+`selfing = s`, con `s` en [0, 1), es la fracción de descendientes que salen de
+autofecundarse. Solo se admite con `ploidy = 2` (con otra ploidía es un
+error, también con `selfing = 0`). `selfing = 0` equivale a no ponerla: los
+mismos genotipos con la misma semilla; solo cambia `scenario.json`.
+
+```toml
+[founders]
+model = "historia.yaml"
+snp_rate = 7e-9
+recombination_rate = 1e-7   # la del organismo: gps la reduce
+selfing = 0.85
+```
+
+gps hace dos cosas, con `F = s / (2 − s)` (0,33 con `s = 0.5`; 0,74 con 0,85;
+0,90 con 0,95):
+
+1. **Reduce la recombinación** que recibe msprime, uniforme o la del mapa
+   entero, multiplicándola por `1 − F`. Da la tasa real del organismo; no la
+   reduzcas tú.
+2. **Retoca a cada individuo.** Sortea las generaciones de autofecundación
+   desde su último cruce, `T` (con probabilidad `(1 − s) sᵗ` de que sean
+   `t`), y en cada secuencia, con probabilidad `1 − (½)ᵀ`, iguala la segunda
+   copia a la primera **en la secuencia entera**. La F esperada de un
+   individuo es `F`. El retoque solo iguala los alelos que da msprime: las
+   variantes suministradas (`genotypes`, `changes`…), las privadas y los
+   estructurales de cada copia no se tocan. Un alelo que solo llevaban
+   segundas copias igualadas se queda sin portadoras y no se escribe (se
+   cuenta en `scenario.json`, `selfing_lost`).
+
+Cuatro consecuencias:
+
+- El retoque iguala secuencias enteras, no tramos: es razonable con
+  secuencias cortas y **tosco con secuencias largas**, donde un individuo real
+  tendría tramos homocigotos y tramos heterocigotos.
+- Los tamaños del modelo son **efectivos** y gps no los cambia. Si en un lote
+  varías `selfing`, cambian la homocigosis y el ligamiento, **no la
+  diversidad**. El número de variantes sí baja un poco, porque el retoque
+  deja sin portadoras algunos alelos (se cuentan en `selfing_lost`).
+- Con fundadores no se admiten `inbreeding`, `individual_inbreeding` ni
+  `[roh]`: toda la endogamia sale de `selfing`.
+- Hay una sola tasa para todo el modelo, no una por población.
+
+`scenario.json` anota lo realizado (sección 5.7).
+
+#### Lotes con fundadores
+
+En `gps batch`, los valores de `[founders.parameters]` de la plantilla pueden
+ser huecos de la tabla, así que cada fila puede tener otra historia. Los
+huecos del fichero demes **no** son columnas de la tabla: se rellenan desde
+`[founders.parameters]`. Con la historia `dos.yaml` de antes, la plantilla
+(`lote.toml`) es `dos.toml` sin la `seed` y con
+
+```
+[founders.parameters]
+separacion = {{separacion}}
+tamano_sur = {{tamano_sur}}
+```
+
+y la tabla (`historias.tsv`, con tabuladores):
+
+```
+scenario_id	separacion	tamano_sur
+reciente	200	2000
+antigua	20000	2000
+cuello	2000	100
+```
+
+```bash
+gps batch lote.toml historias.tsv --output lote \
+    --seed 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+- gps **no comprueba el modelo demes antes de lanzar**: lo hace msprime,
+  escenario a escenario. Una fila con un modelo inválido (por ejemplo, un
+  tiempo negativo) queda `failed`, con el mensaje en `batch.tsv`, y las demás
+  siguen. Lo que sí se comprueba antes de lanzar nada es la configuración:
+  huecos sin valor o valores sin hueco, y el formato del mapa.
+- Al reanudar, cuentan además el fichero demes y el mapa de recombinación y,
+  con la clave `python`, las versiones de su entorno: si cambian, el
+  escenario se rehace.
+
+#### Lo suministrado manda
+
+Las variantes que das tú (`[snvs]` `tsv`, `vcf`, `genotypes`, `changes`) se
+quedan tal cual. Un sitio de msprime que comparte al menos una base con una
+de ellas se **descarta entero, en todas las copias**, y se cuenta en
+`founders.counts.discarded_sites.supplied`. Se descartan también, y se
+cuentan aparte, los sitios con más de tres alelos nuevos (no quedan bases) y
+los que caen sobre una base de la referencia que no es A, C, G ni T.
+
+#### Python y uv
+
+gps simula con un guion de Python que va dentro del binario. Por omisión lo
+ejecuta con **uv 0.9.30 o posterior**
+([cómo instalarlo](https://docs.astral.sh/uv/getting-started/installation/);
+si ya lo tienes, `uv self update`), que prepara un entorno fijado: Python
+3.13.12, msprime 1.4.5, tskit 1.0.4, demes 0.2.3, numpy 2.5.5 y sus
+dependencias, cada paquete con su huella. **La primera vez necesita red** para
+descargarlo (unos 4 s y 88 MB en la caché de uv; más si además tiene que
+bajar Python); después funciona sin red. gps deja el guion del entorno en
+`~/.cache/gps` (o `$XDG_CACHE_HOME/gps`). En una máquina sin red o antes de un
+lote, ejecuta una vez un escenario pequeño con red.
+
+La alternativa es `python = "ruta/o/nombre"`: un nombre sin `/` se busca en el
+`PATH`; una ruta es relativa al TOML. Ese intérprete debe tener msprime,
+tskit, demes y numpy, instalados en él o en su entorno virtual (se ejecuta con
+`python -I`, que no ve los paquetes de `pip install --user` ni
+`PYTHONPATH`). Si falta alguno es un error; si alguno no es la versión fijada,
+gps avisa (`gps: aviso: … en vez de la versión fijada …`) y sigue.
+
+**Reproducibilidad.** La misma configuración, semilla, versión de gps y las
+mismas versiones del entorno de Python, **en la misma plataforma**, dan los
+mismos bytes con cualquier número de hilos. La excepción son los ficheros
+`.trees` (sección 5.7). Con otras versiones de msprime o en otra plataforma,
+los fundadores pueden ser otros.
+
 ## 5. La salida
 
 ```
@@ -322,6 +704,7 @@ salida/
   reads/<individuo>_R1.fastq.gz, _R2.fastq.gz   con [reads] (BGZF)
   reads/<individuo>_stutter.tsv con write_events = true en [reads.stutter] (sección 5.3)
   microsatellites.tsv          con write_tracts = true en [microsatellites] (sección 5.6)
+  trees/<secuencia>.trees      con [output] trees = true y [founders] (sección 5.7)
 ```
 
 `reference.fa` incluye los microsatélites plantados; las coordenadas del VCF
@@ -720,7 +1103,8 @@ inversiones y deleciones.
 
 `parameters` (todos los parámetros efectivos, con los valores por omisión),
 `counts` (recuentos del escenario), `individuals` (uno por individuo, en
-orden), y `program`, `version`, `seed`, `random_algorithm`.
+orden), y `program`, `version`, `seed`, `random_algorithm`. Con fundadores hay
+además un bloque `founders` (sección 5.7).
 
 Los recuentos generales están siempre, con `null` o 0 cuando la capacidad
 no está activa (`counts.pcr`, `counts.microsatellites`, `counts.structural`,
@@ -940,6 +1324,46 @@ Un tracto `locus` sin registro con `RUS` lo llevan todos como la
 referencia, y tartamudea igual; uno `retired` no tiene registro de
 microsatélite y no tartamudea.
 
+### 5.7. Salida con fundadores
+
+La verdad, los haplotipos, el chain y las lecturas son los de siempre. Los
+SNP de los fundadores cuentan en `counts.sites` y `counts.snps`, como los de
+la matriz.
+
+**El bloque `founders` de `scenario.json`** (sin `[founders]` no existe y el
+resto del fichero no cambia):
+
+| Clave | Qué es |
+|---|---|
+| `model` | `file` (nombre del fichero demes), `blake3` (su huella), `filled` (el modelo ya relleno) y `parameters` (los valores de los huecos) |
+| `sizes` | `"effective"`: los tamaños son efectivos |
+| `snp_rate`, `recombination_rate` | Las tasas. Con mapa, `recombination_rate` es `null` y hay además `recombination_map` (`file` y `blake3`) |
+| `helper` | `runner` (`uv` o `python`) y `versions` de Python, msprime, tskit, demes y numpy |
+| `trees` | Si se escribió la genealogía |
+| `sequences` | Por secuencia: `id`, `ancestry_seed` y `mutation_seed` (las semillas de msprime), `msprime_sites`, `discarded_sites`, `uncarried_alleles`, `sites`, con mapa `map_filled_bases` y con autofecundación `selfing_lost` (`alleles` y `sites` que el retoque dejó sin portadoras) |
+| `counts` | Los totales: `msprime_sites`, `discarded_sites` (`more_than_three_alleles`, `reference_not_acgt`, `supplied`), `uncarried_alleles` (alelos que no lleva ninguna copia y no se escriben), `sites`, `loci` y, con autofecundación, `selfing_lost` |
+| `selfing` | `null` sin autofecundación. Con ella, `rate` (*s*), `inbreeding` (F), `recombination_factor` (1 − F) e `individuals`, uno por individuo: `id`, `generations` (su `T`) y `equalized_sequences` (las secuencias en las que su segunda copia se igualó a la primera) |
+
+**La genealogía.** Con `[output] trees = true` (solo con `[founders]`), gps
+escribe `trees/<secuencia>.trees`, el fichero de tskit de cada secuencia con
+las mutaciones de msprime. El individuo *i* es el individuo *i* de gps (el
+orden de las columnas del VCF), sus nodos son sus copias en orden, y la
+posición `p` es la base `p + 1`. Lleva todos los sitios de msprime, también
+los que gps descarta. **No recoge** las bases (las sortea gps), el retoque de
+la autofecundación, las variantes privadas ni los estructurales por copia.
+
+Los `.trees` **no son idénticos byte a byte** entre dos ejecuciones (tskit
+anota la fecha y un identificador único). Para compararlos, compara sus
+tablas:
+
+```bash
+uv run --no-project --with tskit==1.0.4 python -c '
+import sys, tskit
+a, b = tskit.load(sys.argv[1]), tskit.load(sys.argv[2])
+a.tables.assert_equals(b.tables, ignore_provenance=True)
+print("mismas tablas")' salida_a/trees/chr1.trees salida_b/trees/chr1.trees
+```
+
 ## 6. Cuánto tarda y cuánto ocupa
 
 Medido en una máquina de 14 núcleos, con las calidades variables por
@@ -1044,9 +1468,68 @@ Las calidades variables ocupan más porque comprimen peor. Con
 vuelve a lo de antes: R0 ocupa 67 MB y R1 1,39 GB (0,47 MB por individuo,
 × y Mb).
 
+**Con fundadores** hay que sumar lo que tarda msprime, que **crece sobre todo
+con la longitud de cada secuencia y con la recombinación de la historia**, y
+poco con el número de individuos. Arrancar Python y msprime cuesta unos 0,3 s
+por escenario (unos 5 minutos en un lote de 1000), más la descarga de la
+primera vez (sección 4.1). msprime simula las secuencias una tras otra.
+
+msprime solo, en un núcleo, medido el 24/12/2026. «Humano»: tamaño efectivo
+10 000, recombinación 1e-8. «Tomate»: el modelo de la especie silvestre, con
+tamaño efectivo 150 000 y autofecundación 0,85, cuya recombinación efectiva
+(4·Ne·r por base) es unas
+40 veces mayor:
+
+| Modelo y genoma | 100 individuos | 1000 | 5000 | Memoria de Python con 5000 |
+|---|---:|---:|---:|---:|
+| Humano, 10 Mb en una secuencia | 0,6 s | 0,7 s | 0,8 s | 102 MB |
+| Humano, 50 Mb en una secuencia | 10 s | 11 s | 13 s | 285 MB |
+| Tomate, 1 Mb en una secuencia | 5 s | 5 s | 6 s | 144 MB |
+| Tomate, 2 Mb | 18 s | 21 s | 22 s | 236 MB |
+| Tomate, 5 Mb | 2,1 min | 2,3 min | 2,4 min | 505 MB |
+| Tomate, 10 Mb | 13–17 min | 15 min | 16 min | 957 MB |
+| Tomate, 10 Mb en 100 secuencias de 100 kb | 8–10 s | 11 s | 15 s | 92 MB |
+| Tomate, 50 Mb en una secuencia | parada tras hora y media (unas 10 h, extrapolado) | — | — | — |
+
+gps entero, con msprime, 5000 individuos, sin lecturas ni haplotipos:
+
+| Caso | Tiempo | Memoria máxima |
+|---|---:|---:|
+| Tomate, 10 Mb en una secuencia | 22 min (casi todo msprime) | 2,8 GB |
+| Tomate, 10 Mb en 100 secuencias de 100 kb | 4 min | 0,8 GB |
+| Humano, 50 Mb en una secuencia | 2,3 min | 1,7 GB |
+
+La memoria de gps depende de la secuencia más grande, no del genoma entero.
+Las lecturas cuestan aparte lo de la tabla y las reglas de arriba.
+
+**Cuándo partir el genoma.** Al doblar la longitud de una secuencia, msprime
+tarda de 4 a 6 veces más. Si la historia recombina mucho y no necesitas
+ligamiento a larga distancia, parte la referencia en varias secuencias cortas
+en `[reference]` (cientos de kb): es mucho más rápido, a cambio de **perder
+todo el ligamiento entre ellas**. gps no avisa de que un modelo vaya a ser
+caro: antes de un lote, mide un escenario.
+
 ## 7. Limitaciones
 
-Población y verdad:
+Fundadores (`[founders]`):
+
+- **Alelos infinitos:** cada mutación es un alelo nuevo. No hay mutaciones
+  que se repitan ni que vuelvan atrás; un sitio puede tener varios alelos (con
+  más de tres se descarta).
+- **Alelos que no lleva nadie:** si en un mismo sitio una mutación posterior
+  sustituye a la anterior en todas las copias que la tenían, el primer alelo
+  no se escribe (`uncarried_alleles`). Es raro.
+- **El retoque de la autofecundación iguala secuencias enteras**, no tramos:
+  razonable con secuencias cortas y tosco con secuencias largas.
+- **Todavía no hay** *indels*, estructurales ni microsatélites ligados: los
+  alelos de los fundadores son todos SNP. Los estructurales de `[structural]`
+  y las variantes privadas se sortean por copia, sin ligamiento, y no hay
+  microsatélites ni tartamudeo.
+- No hay selección natural, conversión génica, muestras antiguas,
+  ligamiento entre secuencias, una autofecundación por población ni ajuste de
+  la historia a datos reales (eso lo hace quien usa gps).
+
+Población y verdad sin fundadores:
 
 - Cada locus se sortea independiente: no hay desequilibrio de ligamiento.
 - Microsatélites (anotadas en `parameters.microsatellites.slippage_limitations`):
@@ -1230,8 +1713,41 @@ directorios padres que creó para ella (si siguen vacíos).
 | `la salida L5 existe, no está vacía y no es un lote de gps` | Otro `--output` |
 | `--after salió con exit status: 3` (escenario `failed`) | Arregla la orden y relanza: rehace solo ese |
 
+**Con fundadores.** Mensajes comprobados con gps 2.0.0-alfa.3. Los que
+empiezan por «el ayudante de Python (msprime) salió con el código 2» llevan el
+motivo en la línea siguiente.
+
+| Mensaje (abreviado) | Causa y arreglo |
+|---|---|
+| `no se encontró uv (uv), que ejecuta el ayudante de Python: instala uv 0.9.30 o posterior …`; `uv 0.4.19 es anterior a la versión mínima: …` | Instala o actualiza uv, o da la clave `python`. Si tienes un uv nuevo y otro viejo, el primero del `PATH` es el que cuenta |
+| `uv no pudo preparar el entorno de Python del ayudante (la primera vez necesita red para descargarlo):` | Sin red la primera vez. Ejecuta una vez con red |
+| `[founders] selfing, la tasa de autofecundación, debe estar en [0, 1); vale 1` | `selfing` es una fracción menor que 1 |
+| `[founders] selfing (la autofecundación) solo se admite en diploides, con ploidy = 2; vale ploidy = 4` | Pon `ploidy = 2` o quita `selfing` (también `selfing = 0`) |
+| `falta el paquete msprime en el intérprete … (la versión fijada es la 1.4.5); instálalo o quita la clave python …` | El intérprete de `python` no tiene el paquete |
+| `[founders] necesita recombination_rate o recombination_map, …`; `[founders] recombination_rate y recombination_map se excluyen: …` | Da una de las dos |
+| `la población «este» no es un deme del modelo (sus demes: ancestral, norte, sur)` | El `id` de cada `[[populations]]` es el nombre de un deme |
+| `el deme «ancestral» no existe en el presente: termina en el tiempo 2000 …; solo se muestrea en el tiempo 0` | Muestrea un deme que llegue al presente |
+| `[founders] model dos.yaml: el hueco «{{separacion}}» no tiene valor en [founders.parameters]` | Añade el valor |
+| ``[founders.parameters] `sobra` no aparece como hueco «{{sobra}}» en el modelo dos.yaml`` | Quita el valor o pon el hueco |
+| `[founders] model: no se puede leer el modelo demes no.yaml: …` | La ruta es relativa al TOML (en un lote, a la plantilla) |
+| `el modelo demes no es válido: ValueError: …` | El modelo ya relleno es inválido: revisa los valores de los huecos y el YAML |
+| `el modelo demes trae selfing_rate en el deme «norte»: …` | Quítalo del YAML y usa `selfing` |
+| `[founders] indel_rate (…) aún no está disponible en esta versión de gps` | Igual con `structural_rate`, `[founders.structural]` y `microsatellite_rate` |
+| ``[snvs] `snps` no se admite con [founders]: …`` | Quítala; el número de SNP lo da `snp_rate` y la historia |
+| ``la población «norte»: `inbreeding` no se admite con [founders]; …`` (igual `individual_inbreeding` y `frequencies`) | Quítala; la endogamia es `selfing` |
+| `[roh] no se admite con [founders]: …`; `[microsatellites] aún no se admite con [founders] …` | Quita la sección |
+| `[founders] recombination_map m.txt, línea 1: la primera línea debe ser la cabecera, con las columnas «Chromosome Position(bp) Rate(cM/Mb)» …` | Añade la cabecera |
+| `… línea 4: la posición 100000 no es menor que la longitud de la secuencia «chr1» (100000); …` | Recorta el mapa a la ventana simulada (sección 4.1) |
+| `[founders] recombination_map m.txt: la secuencia «chr2» de la referencia no tiene filas en el mapa; …` | Añade al menos una fila de esa secuencia |
+| `… línea 5: la secuencia «chrX» no está en la referencia` | Los nombres del mapa son los de la referencia |
+| `… línea 3: las posiciones de la secuencia «chr1» deben crecer estrictamente: 1000 después de 2000 (línea 2)` | Ordena las filas |
+
 ## Para el `CLAUDE.md` de tu agente
 
 ```
 Para simular con gps, lee REPO/uso/GUIA.md (sustituye REPO por la ruta del repositorio).
+Qué cambió desde la versión 0.7.0: REPO/uso/CAMBIOS.md.
+Para poblaciones con ligamiento o estructura usa [founders] (guía, 4.1): necesita uv
+0.9.30 o posterior y red la primera vez; con fundadores no hay indels, estructurales
+ni microsatélites ligados. Mide un escenario antes de lanzar un lote (guía, 6).
 ```

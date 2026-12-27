@@ -68,6 +68,7 @@ struct RawFounders {
     snp_rate: f64,
     recombination_rate: Option<f64>,
     recombination_map: Option<String>,
+    selfing: Option<f64>,
     python: Option<String>,
     parameters: Option<toml::Table>,
 }
@@ -465,12 +466,36 @@ pub struct Founders {
     pub parameters: BTreeMap<String, String>,
     /// Tasa de mutación que da SNP, por base y generación, en (0, 10⁻²].
     pub snp_rate: f64,
-    /// La recombinación: una tasa uniforme o un mapa (V2-REC-01, V2-REC-02).
+    /// La recombinación: una tasa uniforme o un mapa (V2-REC-01, V2-REC-02),
+    /// tal como se configuró: sin multiplicar por el factor de la
+    /// autofecundación, que se aplica al preparar la petición al ayudante
+    /// ([`Founders::recombination_factor`]).
     pub recombination: Recombination,
+    /// La tasa de autofecundación *s*, en [0, 1), de `selfing` (V2-FUN-01,
+    /// V2-AUT-01); `None` sin la clave. Solo con ploidía 2. `Some(0.0)` no
+    /// autofecunda: F = 0, factor 1 y ningún retoque.
+    pub selfing: Option<f64>,
     /// El intérprete de Python que sustituye a uv (V2-AYU-02). Un nombre sin
     /// separador de directorios se queda tal cual, para buscarlo en `PATH`;
     /// una ruta relativa se resuelve contra el directorio del TOML.
     pub python: Option<PathBuf>,
+}
+
+impl Founders {
+    /// F = s / (2 − s), la endogamia de equilibrio de la autofecundación
+    /// (V2-AUT-01); 0 sin ella.
+    #[must_use]
+    pub fn inbreeding(&self) -> f64 {
+        self.selfing.map_or(0.0, |s| s / (2.0 - s))
+    }
+
+    /// 1 − F, el factor por el que se multiplica la recombinación, uniforme o
+    /// de cada tramo del mapa, antes de pasársela a msprime (V2-AUT-01,
+    /// V2-REC-04, Nordborg); 1 sin autofecundación.
+    #[must_use]
+    pub fn recombination_factor(&self) -> f64 {
+        1.0 - self.inbreeding()
+    }
 }
 
 /// La recombinación de los fundadores: hace falta una de las dos formas, y
@@ -868,7 +893,16 @@ impl Scenario {
             None => None,
             Some(founders) => {
                 check_founders_compatibility(&raw)?;
-                Some(parse_founders(founders, base)?)
+                let founders = parse_founders(founders, base)?;
+                // V2-AUT-01: el retoque iguala la segunda copia a la primera,
+                // y el reescalado de Nordborg es el de un diploide.
+                if founders.selfing.is_some() && ploidy != 2 {
+                    return error(format!(
+                        "[founders] selfing (la autofecundación) solo se admite en diploides, \
+                         con ploidy = 2; vale ploidy = {ploidy}"
+                    ));
+                }
+                Some(founders)
             }
         };
         let trees = raw.output.as_ref().and_then(|o| o.trees).unwrap_or(false);
@@ -1498,11 +1532,7 @@ fn spectrum_json(model: Option<&str>, spectrum: &Spectrum) -> Value {
 /// Las claves de `[founders]` que llegan en entregas posteriores de la
 /// versión 2 (V2-FUN-01), con qué son y qué hacer mientras tanto. No son
 /// claves desconocidas: el error dice que aún no están disponibles.
-const LATER_FOUNDERS_KEYS: [(&str, &str); 5] = [
-    (
-        "selfing",
-        "la autofecundación; de momento, los fundadores no se autofecundan",
-    ),
+const LATER_FOUNDERS_KEYS: [(&str, &str); 4] = [
     (
         "indel_rate",
         "los indels ligados; de momento, todos los alelos de los fundadores son SNP",
@@ -1584,8 +1614,8 @@ fn check_founders_compatibility(raw: &RawConfig) -> Result<(), String> {
                  empezar por cifra"
             ));
         }
-        let selfing = "toda la endogamia de los fundadores saldrá de la autofecundación, \
-                       [founders] selfing, que aún no está disponible en esta versión de gps";
+        let selfing = "toda la endogamia de los fundadores sale de la autofecundación: usa \
+                       [founders] selfing, la tasa de autofecundación";
         if population.inbreeding.is_some() {
             return error(format!(
                 "la población «{id}»: `inbreeding` no se admite con [founders]; {selfing}"
@@ -1607,7 +1637,8 @@ fn check_founders_compatibility(raw: &RawConfig) -> Result<(), String> {
     if raw.roh.is_some() {
         return error(
             "[roh] no se admite con [founders]: publicaría tramos de homocigosis que no existen; \
-             la endogamia de los fundadores sale de la genealogía",
+             toda la endogamia de los fundadores sale de la autofecundación: usa [founders] \
+             selfing, la tasa de autofecundación",
         );
     }
     if raw.microsatellites.is_some() {
@@ -1652,6 +1683,13 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         }
         (None, Some(name)) => Recombination::Map(read_recombination_map(&name, base)?),
     };
+    if let Some(selfing) = raw.selfing
+        && !(0.0..1.0).contains(&selfing)
+    {
+        return error(format!(
+            "[founders] selfing, la tasa de autofecundación, debe estar en [0, 1); vale {selfing}"
+        ));
+    }
     let python = match raw.python {
         None => None,
         Some(python) if python.is_empty() => {
@@ -1682,6 +1720,7 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         parameters,
         snp_rate: raw.snp_rate,
         recombination,
+        selfing: raw.selfing,
         python,
     })
 }

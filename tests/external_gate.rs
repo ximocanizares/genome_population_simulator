@@ -4264,3 +4264,53 @@ fn founders_pass_the_external_gate() {
         "{scenario}"
     );
 }
+
+/// **Con fundadores autofecundados** (entrega 21, V2-AUT-02, V2-VAL-03): la
+/// puerta externa pasa cuando el retoque iguala la segunda copia a la
+/// primera en secuencias enteras, con variantes privadas y deleciones por
+/// copia encima: `bcftools consensus` de cada copia da su haplotipo. Exige
+/// que el retoque se aplique a alguien; que deje la segunda copia igual a la
+/// primera lo comprueba el juez de identidad (`founders_identity.rs`).
+#[test]
+fn founders_with_selfing_pass_the_external_gate() {
+    use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config, with_selfing};
+    check_versions();
+    let dir = workdir("gate_founders_selfing");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 6,
+        population_size: 1000.0,
+        snp_rate: 1e-5,
+        recombination_rate: 1e-5,
+        sequences: 2,
+        length: 6000,
+        seed: 210_501,
+    };
+    let config = with_selfing(
+        &founders_config(
+            &case,
+            "haplotypes = true\n\
+             [private]\nsnp_mean = 2.0\nindel_mean = 1.0\n\
+             [structural.deletions]\nmean = 0.5\nmin_length = 50\nmax_length = 400\n",
+        ),
+        0.7,
+    );
+    fs::write(dir.join("config.toml"), config).unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts {
+        records, compared, ..
+    } = gate(&out, 2);
+    assert!(records > 300, "{records}");
+    assert_eq!(compared, 6 * 2 * 2);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let equalized: usize = scenario["founders"]["selfing"]["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["equalized_sequences"].as_array().unwrap().len())
+        .sum();
+    assert!(equalized > 0, "{}", scenario["founders"]["selfing"]);
+}

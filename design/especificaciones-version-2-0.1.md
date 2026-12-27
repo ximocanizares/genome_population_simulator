@@ -282,7 +282,9 @@ estructurales por copia y los lotes funcionan como en la versión 1.
 - **V2-AUT-01 (E21). Reescalado.** Con `selfing = s`, F = s / (2 − s), y
   msprime recibe la recombinación multiplicada por 1 − F (Nordborg). Los
   tamaños no se tocan (V2-FUN-02). Solo con ploidía 2: con otra, es un error
-  de configuración.
+  de configuración, también con `selfing = 0`. `selfing = 0` con ploidía 2
+  equivale a no poner la clave: los mismos genotipos con la misma semilla;
+  solo cambia `scenario.json`.
 - **V2-AUT-02 (E21). Retoque.** Cada individuo sortea una vez T, las
   generaciones de autofecundación desde su último cruce: geométrica con
   P(T = t) = (1 − s) · sᵗ, t ≥ 0. En cada secuencia, con probabilidad
@@ -291,6 +293,19 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   la misma del reescalado. Límite que se publica: el retoque iguala la
   secuencia entera, no tramos; es razonable con secuencias cortas y tosco
   con secuencias largas (V2-4).
+  Precisado al implementarlo y **ratificado por el responsable el
+  27/12/2026**:
+  - el retoque iguala **solo los alelos de msprime**, antes de juntarlos con
+    lo suministrado: los genotipos suministrados (V2-MUT-05), las variantes
+    privadas y los estructurales de cada copia de la versión 1 no se tocan;
+  - un alelo que solo llevaban segundas copias igualadas se queda sin
+    portadoras y no se escribe, como los de V2-MUT-04; un sitio que se
+    queda sin ningún alelo tampoco. Se cuentan en `scenario.json`
+    (`selfing_lost`: alelos y sitios, por secuencia y en total);
+  - T y el retoque usan sus propios ámbitos de semilla, con el
+    identificador del individuo (T) y el de la secuencia (retoque) como
+    componentes: añadir una secuencia no cambia ni T ni el retoque de las
+    demás.
 - **V2-AUT-03 (E21). Qué no actúa.** Con `[founders]` se rechazan
   `inbreeding` e `individual_inbreeding` de cada población y la sección
   `[roh]` (V2-SUM-01): toda la endogamia sale de la autofecundación. La
@@ -443,8 +458,12 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   - los recuentos: sitios de msprime, sitios descartados por motivo
     (V2-MUT-03), alelos convertidos y los que se quedaron como SNP por
     motivo (V2-CON-07), bases rellenadas del mapa por secuencia (V2-REC-03);
-  - con autofecundación, la T de cada individuo y las secuencias en las que
-    su segunda copia se igualó a la primera.
+  - con autofecundación (E21), en la clave `selfing` (`null` sin ella): la
+    tasa, F, el factor 1 − F de la recombinación, la T de cada individuo y
+    las secuencias en las que su segunda copia se igualó a la primera. Las
+    tasas de recombinación anotadas son las configuradas, sin multiplicar.
+    Los alelos y sitios que el retoque dejó sin portadoras (V2-AUT-02) van
+    con los recuentos, en `selfing_lost`, por secuencia y en total.
 
   Sin `[founders]`, `scenario.json` no cambia.
 - **V2-SAL-02 (E19). La genealogía.** `[output] trees = true` escribe

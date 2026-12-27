@@ -247,3 +247,61 @@ fn with_founders_every_output_but_the_trees_is_identical_across_threads() {
         one[Path::new("truth.vcf.gz")]
     );
 }
+
+/// **Con autofecundación** (entrega 21, V2-LOT-01, V2-LOT-02), lo mismo: la
+/// T de cada individuo y el retoque de cada secuencia salen de sus propios
+/// ámbitos de la semilla raíz, así que con 1 y 8 hilos todas las salidas
+/// salvo los `.trees` son idénticas byte a byte, incluido el bloque
+/// `selfing` de `scenario.json`, y el retoque se aplicó a alguien (si no,
+/// la prueba no diría nada de él).
+#[test]
+fn with_selfing_every_output_but_the_trees_is_identical_across_threads() {
+    use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config, with_selfing};
+    let dir = workdir("reproducibility_selfing");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 8,
+        population_size: 1000.0,
+        snp_rate: 1e-6,
+        recombination_rate: 1e-6,
+        sequences: 3,
+        length: 5000,
+        seed: 210_401,
+    };
+    let config = with_selfing(
+        &founders_config(&case, "haplotypes = true\n[reads]\ncoverage = 2\n"),
+        0.7,
+    );
+    fs::write(dir.join("config.toml"), &config).unwrap();
+    run_ok(&dir.join("config.toml"), &dir.join("one"), 1);
+    run_ok(&dir.join("config.toml"), &dir.join("eight"), 8);
+    let one = tree(&dir.join("one"));
+    let eight = tree(&dir.join("eight"));
+    assert_eq!(
+        one.keys().collect::<Vec<_>>(),
+        eight.keys().collect::<Vec<_>>()
+    );
+    let mut compared = 0;
+    for (path, bytes) in &one {
+        if path.starts_with("trees") {
+            continue;
+        }
+        compared += 1;
+        assert!(
+            bytes == &eight[path],
+            "{} differs between 1 and 8 threads",
+            path.display()
+        );
+    }
+    assert!(compared > 10, "{compared}");
+    let scenario: serde_json::Value =
+        serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
+    let equalized: usize = scenario["founders"]["selfing"]["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["equalized_sequences"].as_array().unwrap().len())
+        .sum();
+    assert!(equalized > 0, "{}", scenario["founders"]["selfing"]);
+}

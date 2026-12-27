@@ -69,6 +69,18 @@ recombination_rate = 1e-7
 # está en la posición 0, las bases anteriores se rellenan con su tasa, con
 # un aviso y la cuenta en scenario.json.
 #recombination_map = "mapa.txt"
+# Tasa de autofecundación s, en [0, 1); solo con ploidy = 2. Por omisión,
+# sin autofecundación (selfing = 0 es lo mismo, salvo en scenario.json). Con
+# ella, la endogamia de equilibrio es F = s / (2 − s): msprime recibe la
+# recombinación (la uniforme o cada tramo del mapa) multiplicada por 1 − F,
+# y después cada individuo sortea T, las generaciones de autofecundación
+# desde su último cruce (P(T = t) = (1 − s) · s^t), y en cada secuencia su
+# segunda copia se iguala a la primera, en la secuencia entera, con
+# probabilidad 1 − (1/2)^T. Los tamaños del modelo no se tocan (son
+# efectivos): cambiar selfing cambia la homocigosis y el ligamiento, no la
+# diversidad. scenario.json anota s, F, el factor y, por individuo, T y las
+# secuencias igualadas. El .trees no recoge el retoque.
+#selfing = 0.5
 # Intérprete de Python que se usa en vez de uv: un nombre suelto se busca en
 # el PATH; una ruta es relativa a este fichero. Debe tener msprime, tskit,
 # demes y numpy: si falta alguno es un error, y si alguno no es la versión
@@ -105,7 +117,8 @@ max_indel_length = 49
 # Población muestreada: con [founders], cada [[populations]] nombra con su
 # id un deme del modelo que exista en el presente; size (o individual_ids)
 # son los individuos que se muestrean de él. No se admiten
-# inbreeding, individual_inbreeding ni frequencies.
+# inbreeding, individual_inbreeding ni frequencies: la endogamia de los
+# fundadores sale de la autofecundación, [founders] selfing.
 [[populations]]
 id = "P1"
 size = 10
@@ -114,8 +127,8 @@ size = 10
 # ---------------------------------------------------------------------------
 # Lo que sigue funciona como sin fundadores (ver uso/referencia.toml): los
 # estructurales por copia, sin ligamiento; las variantes privadas; las
-# lecturas; y las salidas. No se admiten [roh] ni, de momento,
-# [microsatellites].
+# lecturas; y las salidas. No se admiten [roh] (la endogamia sale de
+# [founders] selfing) ni, de momento, [microsatellites].
 [structural.deletions]
 mean = 0.2
 

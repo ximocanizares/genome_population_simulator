@@ -85,6 +85,15 @@ función 1 por publicable.
   desde la entrega 19) deja a msprime sin terminar; el revisor lo cortó a
   los 120 s. No se probó con la tasa uniforme. Valorar un techo más bajo o
   un aviso cuando se conozcan tasas reales altas.
+- **Cifras del ejemplo mínimo de la guía sin vigilar** (revisión de la
+  entrega 21, menor): «154 registros», «2670 parejas» y «unos 142 sitios»
+  de la sección 4.1 de `uso/GUIA.md` son correctas el 27/12/2026, pero
+  ninguna prueba las comprueba; un cambio que las mueva no avisaría.
+- **Retoque y lo suministrado, sin mutación** (entrega 21): la prueba
+  `selfing_does_not_retouch_the_supplied_changes` comprueba que el retoque
+  de la autofecundación deja un cambio suministrado como 0|1, pero no se ha
+  verificado fallando: romperla exige mover el retoque de sitio, no cambiar
+  una línea.
 
 
 ## Aceptado, no se corrige
