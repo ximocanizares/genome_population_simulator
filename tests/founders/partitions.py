@@ -12,13 +12,17 @@ verdad (V2-FUN-04).
 
 Salida, por cada `<secuencia>.trees` del directorio, en orden de nombre:
 
-    #sequence <nombre> <longitud> <individuos> <ploidía> <semilla de la genealogía> <semilla de las mutaciones>
+    #sequence <nombre> <longitud> <individuos> <ploidía> <semilla de la genealogía> <semilla de las mutaciones> <demes>
     <nombre>\t<posición base 0>\t<copias del alelo 1>;<copias del alelo 2>...
 
 con las copias de cada alelo en orden creciente y separadas por comas, y los
 alelos en el orden de msprime. Un alelo derivado que no lleva ninguna copia
 (V2-MUT-04) se escribe vacío, para que la prueba sepa que el caso ocurrió. Las semillas salen de la procedencia que msprime
-anota en el `.trees`.
+anota en el `.trees`. `<demes>` es el nombre del deme de cada individuo, en
+su orden y separados por comas (entrega 20, V2-FUN-03): con él, la prueba
+comprueba que el individuo `i` del `.trees` es de la población a la que gps
+asigna su columna `i`. Lo lee de la tabla de nodos y de los metadatos de las
+poblaciones que escribe msprime, no del orden de las peticiones.
 
 Uso: python -I partitions.py DIRECTORIO
 """
@@ -58,9 +62,15 @@ def main():
                 copy_of[node] = i * ploidy + k
         if len(individuals) * ploidy != ts.num_samples:
             sys.exit(f"{name}: hay muestras fuera de los individuos")
+        demes = []
+        for ind in individuals:
+            populations = {int(ts.node(node).population) for node in ind.nodes}
+            if len(populations) != 1:
+                sys.exit(f"{name}: un individuo con copias de varias poblaciones")
+            demes.append(ts.population(populations.pop()).metadata["name"])
         out.write(
             f"#sequence {name} {int(ts.sequence_length)} {len(individuals)} {ploidy} "
-            f"{seed_of(ts, 'sim_ancestry')} {seed_of(ts, 'sim_mutations')}\n"
+            f"{seed_of(ts, 'sim_ancestry')} {seed_of(ts, 'sim_mutations')} {','.join(demes)}\n"
         )
         copies = copy_of[ts.samples()]
         for var in ts.variants():

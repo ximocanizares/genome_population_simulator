@@ -30,8 +30,10 @@ pub const ENVIRONMENT_LOCK: &str = include_str!("../helper/environment.py.lock")
 /// descargar CPython 3.13.12.
 pub const MIN_UV_VERSION: (u64, u64, u64) = (0, 9, 30);
 
-/// Versión de la petición y del binario.
-const FORMAT_VERSION: u32 = 1;
+/// Versión de la petición: la 2 trae el mapa de recombinación (entrega 20).
+const REQUEST_FORMAT: u32 = 2;
+/// Versión del binario.
+const OUTPUT_FORMAT: u32 = 1;
 const MAGIC: &[u8; 8] = b"GPSFOUND";
 const BLOCK_TAG: &[u8; 4] = b"GSEQ";
 const TRAILER: &[u8; 8] = b"GPSFEND!";
@@ -57,6 +59,16 @@ pub struct MsprimeSeeds {
     pub mutations: u32,
 }
 
+/// Los tramos de recombinación de una secuencia, ya convertidos (V2-REC-02,
+/// V2-AYU-04): el inicio de cada tramo en coordenadas de msprime (desde 0,
+/// estrictamente creciente y menor que la longitud) y su tasa por base y
+/// generación. El último tramo llega hasta el final de la secuencia.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RateSegments {
+    pub positions: Vec<u64>,
+    pub rates: Vec<f64>,
+}
+
 /// Una secuencia de la referencia, tal como la recibe el ayudante.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SequenceRequest {
@@ -66,6 +78,10 @@ pub struct SequenceRequest {
     /// Dónde escribir su `.trees` (V2-SAL-02), si se pide. Una ruta relativa
     /// lo es al directorio actual de gps, no al de trabajo del ayudante.
     pub trees: Option<PathBuf>,
+    /// Sus tramos del mapa de recombinación; `None` con la tasa uniforme de
+    /// [`HelperRequest::recombination_rate`]. Exactamente una de las dos
+    /// formas, en todas las secuencias.
+    pub recombination_map: Option<RateSegments>,
 }
 
 /// Todo lo que el ayudante necesita (V2-AYU-04).
@@ -78,7 +94,9 @@ pub struct HelperRequest {
     pub samples: Vec<DemeSample>,
     /// La tasa total que recibe msprime (V2-MUT-01).
     pub mutation_rate: f64,
-    pub recombination_rate: f64,
+    /// La tasa uniforme (V2-REC-01); `None` con un mapa, que lleva cada
+    /// secuencia en [`SequenceRequest::recombination_map`].
+    pub recombination_rate: Option<f64>,
     pub sequences: Vec<SequenceRequest>,
 }
 
@@ -174,7 +192,7 @@ struct RequestJson<'a> {
     ploidy: u8,
     samples: Vec<SampleJson<'a>>,
     mutation_rate: f64,
-    recombination_rate: f64,
+    recombination_rate: Option<f64>,
     sequences: Vec<SequenceJson<'a>>,
     output: &'a str,
 }
@@ -192,9 +210,29 @@ struct SequenceJson<'a> {
     ancestry_seed: u32,
     mutation_seed: u32,
     trees: Option<String>,
+    recombination_map: Option<&'a RateSegments>,
 }
 
 fn request_json(request: &HelperRequest) -> Result<String, String> {
+    // Exactamente una de las dos formas de la recombinación (sección 2 del
+    // formato): la tasa uniforme, o un mapa en cada secuencia.
+    let uniform = request.recombination_rate.is_some();
+    if let Some(sequence) = request
+        .sequences
+        .iter()
+        .find(|sequence| sequence.recombination_map.is_some() == uniform)
+    {
+        return Err(format!(
+            "petición del ayudante: la secuencia «{}» {} mapa de recombinación {}",
+            sequence.id,
+            if uniform { "lleva" } else { "no lleva" },
+            if uniform {
+                "junto a la tasa uniforme"
+            } else {
+                "y no hay tasa uniforme"
+            }
+        ));
+    }
     let mut sequences = Vec::with_capacity(request.sequences.len());
     for sequence in &request.sequences {
         let trees = match &sequence.trees {
@@ -218,10 +256,11 @@ fn request_json(request: &HelperRequest) -> Result<String, String> {
             ancestry_seed: sequence.seeds.ancestry,
             mutation_seed: sequence.seeds.mutations,
             trees,
+            recombination_map: sequence.recombination_map.as_ref(),
         });
     }
     let json = RequestJson {
-        format: FORMAT_VERSION,
+        format: REQUEST_FORMAT,
         model: &request.model,
         ploidy: request.ploidy,
         samples: request
@@ -504,6 +543,103 @@ pub struct EnvironmentVersions {
     pub numpy: String,
 }
 
+// --- Versiones del entorno de la clave `python` (V2-LOT-03, entrega 20) ---
+
+/// Lo que se ejecuta en el intérprete de la clave `python` para conocer las
+/// versiones de su entorno: las mismas que anota el ayudante
+/// (`check_versions` de `helper/founders_helper.py`), leídas igual, con
+/// `importlib.metadata` y sin importar los paquetes. Un paquete ausente sale
+/// con 2 y lo dice en `stderr`.
+const VERSIONS_SCRIPT: &str = "\
+import importlib.metadata, json, sys
+found = {}
+for name in ('msprime', 'tskit', 'demes', 'numpy'):
+    try:
+        found[name] = importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        sys.stderr.write(f'falta el paquete {name}\\n')
+        sys.exit(2)
+found['python'] = '.'.join(str(part) for part in sys.version_info[:3])
+print(json.dumps(found, sort_keys=True, separators=(',', ':')))
+";
+
+/// Las versiones del entorno del intérprete `python`, la clave `python` de
+/// `[founders]` (V2-LOT-03): Python, msprime, tskit, demes y numpy. Se
+/// pregunta como se lanza el ayudante, con `-I` (sin el directorio actual ni
+/// las variables `PYTHON*` del usuario) y la misma resolución de la ruta
+/// ([`resolve_python`]). Si el intérprete no arranca, sale con error o le
+/// falta un paquete, el error nombra el intérprete.
+pub fn interpreter_versions(python: &Path) -> Result<EnvironmentVersions, String> {
+    let resolved = resolve_python(&Interpreter::Python(python.to_path_buf()))?;
+    let name = resolved.display();
+    let output = Command::new(&resolved)
+        .arg("-I")
+        .arg("-c")
+        .arg(VERSIONS_SCRIPT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("no se pudo ejecutar el intérprete de Python {name}: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return Err(format!(
+            "el intérprete de Python {name} no pudo dar las versiones de su entorno \
+             (Python, msprime, tskit, demes y numpy): {}",
+            stderr.trim_end()
+        ));
+    }
+    versions_from_stdout(&String::from_utf8_lossy(&output.stdout)).map_err(|error| {
+        format!("el intérprete de Python {name} no dio las versiones de su entorno: {error}")
+    })
+}
+
+/// Las versiones de la salida de [`VERSIONS_SCRIPT`]: su última línea, de
+/// modo que lo que el intérprete escriba al arrancar no cuenta.
+fn versions_from_stdout(stdout: &str) -> Result<EnvironmentVersions, String> {
+    let last = stdout.trim_end().lines().last().unwrap_or("").trim();
+    serde_json::from_str(last).map_err(|error| format!("«{last}» ({error})"))
+}
+
+#[cfg(test)]
+mod interpreter_versions_tests {
+    use super::*;
+
+    const JSON: &str =
+        r#"{"demes":"0.2.3","msprime":"1.4.5","numpy":"2.5.5","python":"3.13.12","tskit":"1.0.4"}"#;
+
+    /// Lo que el intérprete escriba antes de la última línea no cuenta; una
+    /// última línea sin todas las versiones es un error que la muestra.
+    #[test]
+    fn the_versions_are_read_from_the_last_line() {
+        let versions = versions_from_stdout(&format!("hola\n{JSON}\n\n")).unwrap();
+        assert_eq!(versions.python, "3.13.12");
+        assert_eq!(versions.msprime, "1.4.5");
+        assert_eq!(versions.tskit, "1.0.4");
+        assert_eq!(versions.demes, "0.2.3");
+        assert_eq!(versions.numpy, "2.5.5");
+        let error =
+            versions_from_stdout(&format!("{JSON}\n{{\"python\":\"3.13.12\"}}\n")).unwrap_err();
+        assert!(error.contains(r#"«{"python":"3.13.12"}»"#), "{error}");
+        assert!(versions_from_stdout("").is_err());
+    }
+
+    /// Un intérprete que no existe: el error lo nombra. (Los intérpretes que
+    /// arrancan y fallan, o a los que falta un paquete, los prueba
+    /// `tests/founders_batch.rs`: un guion ejecutable recién escrito no se
+    /// puede lanzar con seguridad desde las pruebas unitarias, que crean
+    /// procesos en paralelo y pueden heredar su descriptor abierto.)
+    #[test]
+    fn a_missing_interpreter_is_named() {
+        let missing = std::env::temp_dir().join("gps-versions-unit-no-such-python");
+        let error = interpreter_versions(&missing).unwrap_err();
+        assert!(
+            error.contains("gps-versions-unit-no-such-python"),
+            "{error}"
+        );
+    }
+}
+
 /// El alelo de cada copia en un sitio, con la codificación del binario.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SiteGenotypes {
@@ -591,9 +727,9 @@ impl FoundersReader {
             return Err(reader.error("no empieza por la marca GPSFOUND"));
         }
         let version = reader.u32("la versión")?;
-        if version != FORMAT_VERSION {
+        if version != OUTPUT_FORMAT {
             return Err(reader.error(&format!(
-                "versión de formato {version}, se esperaba {FORMAT_VERSION}"
+                "versión de formato {version}, se esperaba {OUTPUT_FORMAT}"
             )));
         }
         let ploidy = reader.u32("la ploidía")?;
@@ -820,7 +956,7 @@ mod tests {
                 individuals,
             }],
             mutation_rate: 1e-8,
-            recombination_rate: 0.0,
+            recombination_rate: Some(0.0),
             sequences: lengths
                 .iter()
                 .enumerate()
@@ -832,6 +968,7 @@ mod tests {
                         mutations: 2,
                     },
                     trees: None,
+                    recombination_map: None,
                 })
                 .collect(),
         }
@@ -1158,7 +1295,9 @@ mod tests {
         request.sequences[0].trees = Some(PathBuf::from("trees/s0.trees"));
         let json: serde_json::Value =
             serde_json::from_str(&request_json(&request).unwrap()).unwrap();
-        assert_eq!(json["format"], 1);
+        assert_eq!(json["format"], 2);
+        assert_eq!(json["recombination_rate"], 0.0);
+        assert!(json["sequences"][0]["recombination_map"].is_null());
         assert_eq!(json["ploidy"], 2);
         assert_eq!(json["samples"][0]["individuals"], 3);
         assert_eq!(json["mutation_rate"], 1e-8);
@@ -1170,5 +1309,51 @@ mod tests {
             Path::new(trees).is_absolute() && trees.ends_with("trees/s0.trees"),
             "{trees}"
         );
+    }
+
+    /// Con un mapa, la tasa uniforme va como `null` y cada secuencia lleva
+    /// sus tramos (sección 2 del formato).
+    #[test]
+    fn a_map_goes_in_each_sequence_with_a_null_uniform_rate() {
+        let mut request = request(2, 3, &[100, 50]);
+        request.recombination_rate = None;
+        request.sequences[0].recombination_map = Some(RateSegments {
+            positions: vec![0, 40],
+            rates: vec![1e-8, 0.0],
+        });
+        request.sequences[1].recombination_map = Some(RateSegments {
+            positions: vec![0],
+            rates: vec![2.5e-7],
+        });
+        let json: serde_json::Value =
+            serde_json::from_str(&request_json(&request).unwrap()).unwrap();
+        assert!(json["recombination_rate"].is_null());
+        assert_eq!(
+            json["sequences"][0]["recombination_map"],
+            serde_json::json!({"positions": [0, 40], "rates": [1e-8, 0.0]})
+        );
+        assert_eq!(
+            json["sequences"][1]["recombination_map"],
+            serde_json::json!({"positions": [0], "rates": [2.5e-7]})
+        );
+    }
+
+    /// Las dos formas a la vez, o ninguna en alguna secuencia, no llegan al
+    /// ayudante: es un error al escribir la petición.
+    #[test]
+    fn the_two_recombination_forms_exclude_each_other() {
+        let segments = RateSegments {
+            positions: vec![0],
+            rates: vec![1e-8],
+        };
+        let mut both = request(2, 3, &[100, 50]);
+        both.sequences[1].recombination_map = Some(segments.clone());
+        let error = request_json(&both).unwrap_err();
+        assert!(error.contains("«s1» lleva mapa"), "{error}");
+        let mut partial = request(2, 3, &[100, 50]);
+        partial.recombination_rate = None;
+        partial.sequences[0].recombination_map = Some(segments);
+        let error = request_json(&partial).unwrap_err();
+        assert!(error.contains("«s1» no lleva mapa"), "{error}");
     }
 }

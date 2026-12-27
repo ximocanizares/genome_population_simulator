@@ -52,8 +52,23 @@ model = "fundadores.yaml"
 # cuenta en scenario.json).
 snp_rate = 1.25e-7
 # Tasa de recombinación uniforme, por base y generación, en [0, 0.5], la
-# misma en todas las secuencias. Obligatoria: no hay una por omisión.
+# misma en todas las secuencias. Hace falta ella o recombination_map, que se
+# excluyen: no hay una recombinación por omisión.
 recombination_rate = 1e-7
+# Mapa de recombinación HapMap, relativo a este fichero, en vez de la tasa
+# uniforme. Texto con columnas separadas por espacios o tabuladores y la
+# cabecera «Chromosome Position(bp) Rate(cM/Mb)» (y, opcional, «Map(cM)»,
+# que no se usa). Chromosome es el id de una secuencia de la referencia, y
+# cada secuencia necesita al menos una fila. Position es la coordenada de
+# msprime, desde 0 (la base Position + 1 de gps), crece dentro de cada
+# secuencia y es menor que su longitud: el mapa de un cromosoma real hay que
+# recortarlo a la ventana simulada. La tasa de una fila, en cM/Mb (1 cM/Mb
+# = 1e-8 por base y generación; convertida, en [0, 0.5]), vale hasta la
+# fila siguiente, y la de la última fila hasta el final de la secuencia: una
+# sola fila en la posición 0 da una tasa uniforme. Si la primera fila no
+# está en la posición 0, las bases anteriores se rellenan con su tasa, con
+# un aviso y la cuenta en scenario.json.
+#recombination_map = "mapa.txt"
 # Intérprete de Python que se usa en vez de uv: un nombre suelto se busca en
 # el PATH; una ruta es relativa a este fichero. Debe tener msprime, tskit,
 # demes y numpy: si falta alguno es un error, y si alguno no es la versión
@@ -87,9 +102,9 @@ length_geometric_p = 0.3
 max_indel_length = 49
 
 # ---------------------------------------------------------------------------
-# Población muestreada: con [founders], exactamente una (de momento). Su id
-# es el nombre de un deme del modelo que exista en el presente; size (o
-# individual_ids) son los individuos que se muestrean de él. No se admiten
+# Población muestreada: con [founders], cada [[populations]] nombra con su
+# id un deme del modelo que exista en el presente; size (o individual_ids)
+# son los individuos que se muestrean de él. No se admiten
 # inbreeding, individual_inbreeding ni frequencies.
 [[populations]]
 id = "P1"

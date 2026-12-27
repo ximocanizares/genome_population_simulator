@@ -25,7 +25,7 @@ PINNED = {
     "numpy": "2.5.5",
 }
 
-REQUEST_FORMAT = 1
+REQUEST_FORMAT = 2
 OUTPUT_FORMAT = 1
 MAGIC = b"GPSFOUND"
 BLOCK_TAG = b"GSEQ"
@@ -112,10 +112,14 @@ def read_request(path):
     if not 0 < mutation < float("inf"):
         raise HelperError(f"petición inválida: tasa de mutación {mutation}")
     request["mutation_rate"] = mutation
-    recombination = _field(request, "recombination_rate", float, "")
-    if not 0 <= recombination < float("inf"):
-        raise HelperError(f"petición inválida: tasa de recombinación {recombination}")
-    request["recombination_rate"] = recombination
+    if "recombination_rate" not in request:
+        raise HelperError("petición inválida: falta recombination_rate")
+    uniform = request["recombination_rate"] is not None
+    if uniform:
+        recombination = _field(request, "recombination_rate", float, "")
+        if not 0 <= recombination < float("inf"):
+            raise HelperError(f"petición inválida: tasa de recombinación {recombination}")
+        request["recombination_rate"] = recombination
     samples = _field(request, "samples", list, "")
     if not samples:
         raise HelperError("petición inválida: samples está vacía")
@@ -129,11 +133,24 @@ def read_request(path):
         raise HelperError("petición inválida: sequences está vacía")
     for sequence in sequences:
         _exact_keys(
-            sequence, ("id", "length", "ancestry_seed", "mutation_seed", "trees"), "sequences."
+            sequence,
+            ("id", "length", "ancestry_seed", "mutation_seed", "trees", "recombination_map"),
+            "sequences.",
         )
         _field(sequence, "id", str, "sequences.")
-        if _field(sequence, "length", int, "sequences.") < 1:
+        length = _field(sequence, "length", int, "sequences.")
+        if length < 1:
             raise HelperError("petición inválida: sequences.length debe ser al menos 1")
+        if "recombination_map" not in sequence:
+            raise HelperError("petición inválida: falta sequences.recombination_map")
+        if uniform:
+            if sequence["recombination_map"] is not None:
+                raise HelperError(
+                    "petición inválida: sequences.recombination_map debe ser null con "
+                    "recombination_rate"
+                )
+        else:
+            sequence["recombination_map"] = _rate_map(sequence["recombination_map"], length)
         for key in ("ancestry_seed", "mutation_seed"):
             seed = _field(sequence, key, int, "sequences.")
             if not 1 <= seed <= MAX_SEED:
@@ -143,6 +160,49 @@ def read_request(path):
         if sequence["trees"] is not None and not isinstance(sequence["trees"], str):
             raise HelperError("petición inválida: sequences.trees debe ser una cadena o null")
     return request
+
+
+def _rate_map(table, length):
+    """Los tramos de un mapa validados (sección 2 del formato), o ``HelperError``.
+
+    Devuelve ``(posiciones, tasas)`` como listas de enteros y de números.
+    """
+    where = "sequences.recombination_map."
+    if table is None:
+        raise HelperError(
+            "petición inválida: sequences.recombination_map no puede ser null sin "
+            "recombination_rate"
+        )
+    _exact_keys(table, ("positions", "rates"), where)
+    positions = _field(table, "positions", list, where)
+    rates = _field(table, "rates", list, where)
+    if not positions:
+        raise HelperError(f"petición inválida: {where}positions está vacía")
+    if len(rates) != len(positions):
+        raise HelperError(
+            f"petición inválida: {where}rates tiene {len(rates)} tasas y positions "
+            f"{len(positions)} posiciones"
+        )
+    for position in positions:
+        if isinstance(position, bool) or not isinstance(position, int):
+            raise HelperError(f"petición inválida: {where}positions debe tener enteros")
+    if positions[0] != 0:
+        raise HelperError(f"petición inválida: {where}positions debe empezar en 0")
+    if any(left >= right for left, right in zip(positions, positions[1:])):
+        raise HelperError(f"petición inválida: {where}positions debe crecer estrictamente")
+    if positions[-1] >= length:
+        raise HelperError(
+            f"petición inválida: {where}positions llega a {positions[-1]}, no menor que la "
+            f"longitud {length}"
+        )
+    checked = []
+    for rate in rates:
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+            raise HelperError(f"petición inválida: {where}rates debe tener números")
+        if not 0 <= rate < float("inf"):
+            raise HelperError(f"petición inválida: {where}rates tiene la tasa {rate}")
+        checked.append(float(rate))
+    return positions, checked
 
 
 def demography_of(model_text, samples):
@@ -186,6 +246,12 @@ def simulate(request, sequence, demography):
     import msprime
 
     ploidy = request["ploidy"]
+    recombination = request["recombination_rate"]
+    if recombination is None:
+        # El mapa de gps (V2-REC-02): cada tramo hasta el siguiente, y el
+        # último hasta el final de la secuencia.
+        positions, rates = sequence["recombination_map"]
+        recombination = msprime.RateMap(position=positions + [sequence["length"]], rate=rates)
     sample_sets = [
         msprime.SampleSet(sample["individuals"], population=sample["deme"], ploidy=ploidy, time=0)
         for sample in request["samples"]
@@ -197,7 +263,7 @@ def simulate(request, sequence, demography):
             ploidy=ploidy,
             sequence_length=sequence["length"],
             discrete_genome=True,
-            recombination_rate=request["recombination_rate"],
+            recombination_rate=recombination,
             random_seed=sequence["ancestry_seed"],
         )
         return msprime.sim_mutations(

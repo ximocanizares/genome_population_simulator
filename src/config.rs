@@ -67,6 +67,7 @@ struct RawFounders {
     model: String,
     snp_rate: f64,
     recombination_rate: Option<f64>,
+    recombination_map: Option<String>,
     python: Option<String>,
     parameters: Option<toml::Table>,
 }
@@ -464,12 +465,249 @@ pub struct Founders {
     pub parameters: BTreeMap<String, String>,
     /// Tasa de mutación que da SNP, por base y generación, en (0, 10⁻²].
     pub snp_rate: f64,
-    /// Tasa de recombinación uniforme, por base y generación, en [0, 0,5].
-    pub recombination_rate: f64,
+    /// La recombinación: una tasa uniforme o un mapa (V2-REC-01, V2-REC-02).
+    pub recombination: Recombination,
     /// El intérprete de Python que sustituye a uv (V2-AYU-02). Un nombre sin
     /// separador de directorios se queda tal cual, para buscarlo en `PATH`;
     /// una ruta relativa se resuelve contra el directorio del TOML.
     pub python: Option<PathBuf>,
+}
+
+/// La recombinación de los fundadores: hace falta una de las dos formas, y
+/// se excluyen (V2-FUN-01).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Recombination {
+    /// `recombination_rate`: la misma tasa, por base y generación, en todas
+    /// las secuencias (V2-REC-01), en [0, 0,5].
+    Uniform(f64),
+    /// `recombination_map`: un mapa HapMap leído por gps (V2-REC-02).
+    Map(RecombinationMap),
+}
+
+/// Un mapa de recombinación HapMap leído y validado (V2-REC-02,
+/// V2-REC-03): la cabecera, las columnas, los números, los límites de las
+/// tasas y que las posiciones crezcan dentro de cada secuencia, al leer la
+/// configuración; lo que depende de la referencia (que cada secuencia del
+/// mapa exista, que cada posición sea menor que su longitud y que cada
+/// secuencia de la referencia tenga filas), en
+/// [`RecombinationMap::check_reference`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecombinationMap {
+    /// La ruta tal como la dio el usuario, para los mensajes.
+    pub name: String,
+    /// La ruta resuelta contra el directorio del TOML.
+    pub path: PathBuf,
+    /// La huella BLAKE3 del fichero, en hexadecimal.
+    pub blake3: String,
+    /// Una por secuencia del mapa, en el orden de su primera fila.
+    pub sequences: Vec<MapSequence>,
+}
+
+/// Los tramos de una secuencia del mapa, ya convertidos: lo que recibe
+/// msprime, salvo el final, que es la longitud de la secuencia.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapSequence {
+    pub id: String,
+    /// El inicio de cada tramo en coordenadas de msprime (base 0; la base
+    /// `p + 1` de gps), estrictamente creciente. El primero es siempre 0:
+    /// el tramo anterior a la primera fila se rellena con la tasa de esa
+    /// fila (V2-REC-03). Cada tramo llega hasta el inicio del siguiente, y
+    /// el último hasta el final de la secuencia.
+    pub starts: Vec<u64>,
+    /// La tasa de cada tramo, por base y generación: la de su fila en
+    /// cM/Mb por 10⁻⁸, en [0, 0,5].
+    pub rates: Vec<f64>,
+    /// Las bases del principio que no tenían información y se rellenaron:
+    /// la posición de la primera fila (0 si el mapa empieza en 0).
+    pub filled: u64,
+    /// La línea del fichero de cada fila, para los mensajes.
+    lines: Vec<usize>,
+}
+
+impl MapSequence {
+    /// La posición que da el fichero en la fila `row` (la primera, sin
+    /// rellenar).
+    fn position(&self, row: usize) -> u64 {
+        if row == 0 {
+            self.filled
+        } else {
+            self.starts[row]
+        }
+    }
+}
+
+/// Las columnas obligatorias de la cabecera del mapa, en su orden.
+const MAP_COLUMNS: [&str; 3] = ["Chromosome", "Position(bp)", "Rate(cM/Mb)"];
+/// La cuarta columna, opcional, que no se usa.
+const MAP_OPTIONAL_COLUMN: &str = "Map(cM)";
+/// Bases por unidad de tasa: *x* cM/Mb es *x* / 10⁸ por base y generación
+/// (V2-REC-02). Se divide, no se multiplica por 10⁻⁸ (que no es exacto en
+/// binario): así un entero *x* da el mismo número que escribir
+/// `recombination_rate = xe-8`, lo que `x * 1e-8` no hace en 14 036 de los
+/// enteros de 1 a 100 000 (nota 5 de la revisión de la entrega 20).
+const CM_PER_MB_DIVISOR: f64 = 1e8;
+
+impl RecombinationMap {
+    /// Comprueba el mapa contra las secuencias de la referencia, con su
+    /// identificador y su longitud (V2-REC-02): cada secuencia del mapa
+    /// existe, cada posición es menor que la longitud de su secuencia, y
+    /// cada secuencia de la referencia tiene al menos una fila. El error
+    /// nombra el fichero y la línea, o la secuencia sin filas.
+    pub fn check_reference<'a>(
+        &self,
+        reference: impl Iterator<Item = (&'a str, u64)> + Clone,
+    ) -> Result<(), String> {
+        for sequence in &self.sequences {
+            let Some((_, length)) = reference.clone().find(|(id, _)| *id == sequence.id) else {
+                return error(format!(
+                    "{}: la secuencia «{}» no está en la referencia",
+                    self.at(sequence.lines[0]),
+                    sequence.id
+                ));
+            };
+            if let Some(row) =
+                (0..sequence.lines.len()).find(|&row| sequence.position(row) >= length)
+            {
+                return error(format!(
+                    "{}: la posición {} no es menor que la longitud de la secuencia «{}» \
+                     ({length}); las posiciones son de msprime, desde 0, y el mapa de un \
+                     cromosoma real hay que recortarlo a la ventana simulada",
+                    self.at(sequence.lines[row]),
+                    sequence.position(row),
+                    sequence.id
+                ));
+            }
+        }
+        for (id, _) in reference {
+            if self.sequence(id).is_none() {
+                return error(format!(
+                    "[founders] recombination_map {}: la secuencia «{id}» de la referencia no \
+                     tiene filas en el mapa; cada secuencia necesita al menos una (una sola \
+                     fila en la posición 0 le da una tasa uniforme)",
+                    self.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Los tramos de la secuencia `id`, si el mapa la tiene.
+    #[must_use]
+    pub fn sequence(&self, id: &str) -> Option<&MapSequence> {
+        self.sequences.iter().find(|sequence| sequence.id == id)
+    }
+
+    fn at(&self, line: usize) -> String {
+        format!("[founders] recombination_map {}, línea {line}", self.name)
+    }
+}
+
+/// Lee y valida el mapa `name`, relativo a `base` (V2-REC-02). Las líneas en
+/// blanco no son filas y se saltan.
+fn read_recombination_map(name: &str, base: &Path) -> Result<RecombinationMap, String> {
+    let path = base.join(name);
+    let bytes = std::fs::read(&path).map_err(|e| {
+        format!(
+            "[founders] recombination_map: no se puede leer el mapa {}: {e}",
+            path.display()
+        )
+    })?;
+    let mut map = RecombinationMap {
+        name: name.to_owned(),
+        path,
+        blake3: blake3::hash(&bytes).to_hex().to_string(),
+        sequences: Vec::new(),
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| format!("[founders] recombination_map {name}: no es texto UTF-8 ({e})"))?;
+    // La marca de orden de bytes de UTF-8 al principio no es texto del mapa
+    // (como en la tabla del lote): sin quitarla, la cabecera no se reconoce.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text
+        .lines()
+        .enumerate()
+        .map(|(index, line)| (index + 1, line));
+    let header: Vec<&str> = lines
+        .next()
+        .map(|(_, line)| line.split_whitespace().collect())
+        .unwrap_or_default();
+    let [chromosome, position, rate] = MAP_COLUMNS;
+    if header != MAP_COLUMNS && header != [chromosome, position, rate, MAP_OPTIONAL_COLUMN] {
+        return error(format!(
+            "{}: la primera línea debe ser la cabecera, con las columnas «{}» y, opcional, \
+             «{MAP_OPTIONAL_COLUMN}», separadas por espacios o tabuladores; es «{}»",
+            map.at(1),
+            MAP_COLUMNS.join(" "),
+            header.join(" ")
+        ));
+    }
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (line, text) in lines {
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        if fields.is_empty() {
+            continue;
+        }
+        let at = map.at(line);
+        if fields.len() != header.len() {
+            return error(format!(
+                "{at}: tiene {} columnas y la cabecera {}",
+                fields.len(),
+                header.len()
+            ));
+        }
+        let position: u64 = fields[1].parse().map_err(|_| {
+            format!(
+                "{at}: la posición «{}» no es un número entero no negativo",
+                fields[1]
+            )
+        })?;
+        let cm_per_mb: f64 = fields[2]
+            .parse()
+            .ok()
+            .filter(|rate: &f64| rate.is_finite())
+            .ok_or_else(|| format!("{at}: la tasa «{}» no es un número finito", fields[2]))?;
+        if cm_per_mb < 0.0 {
+            return error(format!("{at}: la tasa {} cM/Mb es negativa", fields[2]));
+        }
+        // `-0` pasa la comprobación; se guarda como 0.
+        let rate = (cm_per_mb / CM_PER_MB_DIVISOR).abs();
+        if rate > 0.5 {
+            return error(format!(
+                "{at}: la tasa {} cM/Mb da {rate} por base y generación, fuera de [0, 0.5]",
+                fields[2]
+            ));
+        }
+        let slot = *index.entry(fields[0]).or_insert_with(|| {
+            map.sequences.push(MapSequence {
+                id: fields[0].to_owned(),
+                starts: Vec::new(),
+                rates: Vec::new(),
+                filled: position,
+                lines: Vec::new(),
+            });
+            map.sequences.len() - 1
+        });
+        let sequence = &mut map.sequences[slot];
+        if let Some(last) = sequence.starts.len().checked_sub(1) {
+            let previous = sequence.position(last);
+            if position <= previous {
+                return error(format!(
+                    "{at}: las posiciones de la secuencia «{}» deben crecer estrictamente: \
+                     {position} después de {previous} (línea {})",
+                    sequence.id,
+                    sequence.lines.last().copied().unwrap_or(0)
+                ));
+            }
+            sequence.starts.push(position);
+        } else {
+            // El tramo anterior a la primera fila no tiene información: se
+            // rellena con la tasa de esa fila (V2-REC-03).
+            sequence.starts.push(0);
+        }
+        sequence.rates.push(rate);
+        sequence.lines.push(line);
+    }
+    Ok(map)
 }
 
 /// Un escenario validado.
@@ -605,6 +843,10 @@ impl Scenario {
         files.extend(self.structural.as_ref().and_then(|s| s.list.as_deref()));
         files.extend(self.roh.as_ref().and_then(|r| r.list.as_deref()));
         files.extend(self.founders.as_ref().map(|f| f.model_path.as_path()));
+        files.extend(self.founders.as_ref().and_then(|f| match &f.recombination {
+            Recombination::Map(map) => Some(map.path.as_path()),
+            Recombination::Uniform(_) => None,
+        }));
         files
     }
 
@@ -637,6 +879,24 @@ impl Scenario {
             );
         }
         let reference = parse_reference(raw.reference, base)?;
+        // Con la referencia simulada, las secuencias y sus longitudes ya se
+        // conocen: el mapa se comprueba contra ellas aquí, y un lote lo
+        // rechaza antes de lanzar nada. Con un FASTA, al cargarlo
+        // ([`crate::founders::load`], que lo comprueba siempre).
+        if let (
+            Some(Founders {
+                recombination: Recombination::Map(map),
+                ..
+            }),
+            ReferenceSource::Simulated { sequences, .. },
+        ) = (&founders, &reference)
+        {
+            map.check_reference(
+                sequences
+                    .iter()
+                    .map(|(id, length)| (id.as_str(), *length as u64)),
+            )?;
+        }
         let snvs = match raw.snvs {
             None => SnvSource::default(),
             Some(snvs) => parse_snvs(snvs, base)?,
@@ -1238,11 +1498,7 @@ fn spectrum_json(model: Option<&str>, spectrum: &Spectrum) -> Value {
 /// Las claves de `[founders]` que llegan en entregas posteriores de la
 /// versión 2 (V2-FUN-01), con qué son y qué hacer mientras tanto. No son
 /// claves desconocidas: el error dice que aún no están disponibles.
-const LATER_FOUNDERS_KEYS: [(&str, &str); 6] = [
-    (
-        "recombination_map",
-        "el mapa de recombinación; de momento, da una tasa uniforme con recombination_rate",
-    ),
+const LATER_FOUNDERS_KEYS: [(&str, &str); 5] = [
     (
         "selfing",
         "la autofecundación; de momento, los fundadores no se autofecundan",
@@ -1312,14 +1568,6 @@ fn check_founders_compatibility(raw: &RawConfig) -> Result<(), String> {
             ));
         }
     }
-    if raw.populations.len() > 1 {
-        return error(format!(
-            "con [founders], el escenario muestrea un solo deme del modelo: hace falta una sola \
-             [[populations]] y hay {}; varias poblaciones aún no están disponibles en esta \
-             versión de gps",
-            raw.populations.len()
-        ));
-    }
     for population in &raw.populations {
         let id = &population.id;
         check_identifier("el identificador de población", id)?;
@@ -1380,17 +1628,30 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
             raw.snp_rate
         ));
     }
-    let Some(recombination_rate) = raw.recombination_rate else {
-        return error(
-            "[founders] necesita recombination_rate, la tasa de recombinación por base y \
-             generación: no hay una por omisión que sirva a todos los organismos",
-        );
+    let recombination = match (raw.recombination_rate, raw.recombination_map) {
+        (None, None) => {
+            return error(
+                "[founders] necesita recombination_rate o recombination_map, la tasa de \
+                 recombinación uniforme por base y generación o un mapa: no hay una por omisión \
+                 que sirva a todos los organismos",
+            );
+        }
+        (Some(_), Some(_)) => {
+            return error(
+                "[founders] recombination_rate y recombination_map se excluyen: da la tasa \
+                 uniforme o el mapa, no las dos",
+            );
+        }
+        (Some(rate), None) => {
+            if !(0.0..=0.5).contains(&rate) {
+                return error(format!(
+                    "[founders] recombination_rate debe estar en [0, 0.5]; vale {rate}"
+                ));
+            }
+            Recombination::Uniform(rate)
+        }
+        (None, Some(name)) => Recombination::Map(read_recombination_map(&name, base)?),
     };
-    if !(0.0..=0.5).contains(&recombination_rate) {
-        return error(format!(
-            "[founders] recombination_rate debe estar en [0, 0.5]; vale {recombination_rate}"
-        ));
-    }
     let python = match raw.python {
         None => None,
         Some(python) if python.is_empty() => {
@@ -1420,7 +1681,7 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         model,
         parameters,
         snp_rate: raw.snp_rate,
-        recombination_rate,
+        recombination,
         python,
     })
 }

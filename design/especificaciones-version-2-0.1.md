@@ -178,8 +178,8 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   escenario.
 - **V2-AYU-04 (E19). Lo que recibe y lo que devuelve.** gps le pasa el
   modelo rellenado, la ploidía, los individuos de cada deme muestreado, las
-  tasas, el mapa (si lo hay), y por cada secuencia su longitud y sus
-  semillas (V2-LOT-02). El ayudante devuelve, por secuencia, los sitios
+  tasas, los tramos ya convertidos del mapa (si lo hay), y por cada
+  secuencia su longitud y sus semillas (V2-LOT-02). El ayudante devuelve, por secuencia, los sitios
   (posición y número de alelos derivados) y qué alelo lleva cada copia en
   cada sitio, en un formato binario propio, sin VCF intermedio. Desde la
   entrega 23, también el número de repeticiones de cada copia en cada
@@ -235,27 +235,45 @@ estructurales por copia y los lotes funcionan como en la versión 1.
 - **V2-REC-02 (E20). Mapa HapMap.** `recombination_map` nombra un fichero de
   texto con columnas separadas por espacios o tabuladores y una cabecera
   obligatoria en la primera línea: `Chromosome`, `Position(bp)`,
-  `Rate(cM/Mb)` y, opcional, `Map(cM)`, que no se usa. gps comprueba la
-  cabecera; sin ella, o con otras columnas, es un error (msprime perdería la
-  primera fila sin avisar). Cada fila da la tasa desde su posición hasta la
-  de la fila siguiente de la misma secuencia. La columna `Chromosome` es el
-  identificador de una secuencia de la referencia; el ayudante parte el
-  fichero por secuencia y msprime lee cada parte (`RateMap.read_hapmap`).
-  Son errores, con el fichero y la línea: una secuencia que no está en la
-  referencia, posiciones que no crecen dentro de una secuencia, una tasa
-  negativa o que no es un número, y **una posición más allá del final de su
-  secuencia** (el mapa de un cromosoma real hay que recortarlo a la ventana
-  simulada). Una secuencia de la referencia sin filas en el mapa es un
-  error que la nombra (**decidido por el responsable el 24/12/2026**;
-  sección 13, DV2-2): para darle una tasa uniforme basta una fila en la
-  posición 0.
-- **V2-REC-03 (E20). Tramos sin información.** msprime no simula nada en un
-  tramo de tasa desconocida, que es lo que queda antes de la primera fila y
-  después de la última (hallazgo grave de la revisión del planteamiento). El
-  ayudante rellena cada uno con la tasa conocida más cercana: la del primer
-  intervalo hacia el principio y la del último hacia el final. gps avisa en
-  `stderr` de cuántas bases rellenó en cada secuencia y lo anota en
-  `scenario.json` (V2-6).
+  `Rate(cM/Mb)` y, opcional, `Map(cM)`, que no se usa. **gps lee el mapa;
+  el lector de mapas de msprime no se usa** (**decidido por el responsable
+  el 27/12/2026**, ver más abajo): gps comprueba el fichero, convierte las
+  tasas y le pasa al ayudante los tramos de cada secuencia ya hechos.
+  - **Qué significa cada fila.** La columna `Chromosome` es el
+    identificador de una secuencia de la referencia. La posición `p` es la
+    coordenada `p` de msprime (base 0), es decir, la base `p + 1` de gps,
+    como en V2-FUN-04. La tasa de una fila vale desde su posición hasta la
+    de la fila siguiente de la misma secuencia; **la de la última fila
+    vale hasta el final de la secuencia**. Por eso, para dar una tasa
+    uniforme a una secuencia basta una fila en la posición 0, y el mapa de
+    una ventana recortada no necesita una fila final artificial.
+  - **Conversión.** Una tasa de *x* cM/Mb es *x* · 10⁻⁸ por base y
+    generación. Convertida, debe estar en [0, 0,5], como
+    `recombination_rate`.
+  - **Errores**, con el fichero y la línea, sin salida: la cabecera falta o
+    trae otras columnas; una fila con otro número de columnas que la
+    cabecera; una secuencia que no está en la referencia; posiciones que no
+    crecen estrictamente dentro de una secuencia; una posición o una tasa
+    que no es un número, una tasa negativa o fuera de límites; y **una
+    posición igual o mayor que la longitud de su secuencia** (el mapa de un
+    cromosoma real hay que recortarlo a la ventana simulada). Una secuencia
+    de la referencia sin filas en el mapa es un error que la nombra
+    (**decidido por el responsable el 24/12/2026**; sección 13, DV2-2).
+  - *Por qué gps y no msprime* (comprobado el 27/12/2026 con msprime
+    1.4.5): el lector de msprime (`RateMap.read_hapmap`) falla con un error
+    interno si el mapa tiene una sola fila, exige que la tasa de la última
+    fila sea 0 y la ignora (esa fila solo marca el final), y deja sin tasa
+    lo que queda después. Seguir sus reglas obligaría a dos filas por
+    secuencia y rechazaría un mapa recortado cuya última tasa no sea 0.
+- **V2-REC-03 (E20). Tramo sin información.** msprime no simula nada en un
+  tramo de tasa desconocida (hallazgo grave de la revisión del
+  planteamiento). Con la regla de V2-REC-02 solo puede quedar sin
+  información el tramo anterior a la primera fila de una secuencia, cuando
+  esa fila no está en la posición 0, que es lo habitual en los mapas
+  HapMap. gps lo rellena con la tasa de esa primera fila, avisa en `stderr`
+  de cuántas bases rellenó en cada secuencia y lo anota en `scenario.json`
+  (V2-6; **decidido por el responsable el 24/12/2026**, y reducido a este
+  tramo el 27/12/2026 al decidir que la última fila vale hasta el final).
 - **V2-REC-04 (E21). Con autofecundación** se multiplica la tasa, uniforme o
   la del mapa entero, por 1 − F (V2-AUT-01).
 
@@ -419,6 +437,8 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   - el convenio de tamaños («efectivos») y la F de la autofecundación;
   - cómo se ejecutó el ayudante (uv o la clave `python`) y las versiones de
     Python, msprime, tskit, demes y numpy;
+  - la recombinación: la tasa uniforme o, con mapa (E20), `null` en su
+    lugar y el nombre y la huella BLAKE3 del fichero del mapa;
   - las semillas de msprime de cada secuencia;
   - los recuentos: sitios de msprime, sitios descartados por motivo
     (V2-MUT-03), alelos convertidos y los que se quedaron como SNP por
@@ -600,8 +620,9 @@ ser dependencia de las puertas).
   fundadores. Como la referencia es siempre la ancestral, «`REF` igual al
   FASTA» ya no detecta un desplazamiento de coordenadas: lo detecta la
   identidad con el `.trees`.
-- **V2-VAL-04 (E20, E23).** Mapa: hay variantes después del último punto
-  del mapa (falla con el defecto de los tramos sin información). Tractos:
+- **V2-VAL-04 (E20, E23).** Mapa: hay variantes antes del primer punto del
+  mapa y después del último (falla si el tramo inicial queda sin tasa o si
+  la última fila no vale hasta el final). Tractos:
   un caso saturado, con tractos que cubren casi toda la secuencia, en el
   que ningún sitio cae en un tracto ni en su ancla.
 - **V2-VAL-05.** Contra el estudio: el estudio puede generar los mismos

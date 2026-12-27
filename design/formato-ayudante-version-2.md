@@ -1,6 +1,8 @@
 # El ayudante de Python: petición, entorno y formato binario
 
-- **Fecha:** 24 de diciembre de 2026 (entrega 19, pieza del ayudante).
+- **Fecha:** 24 de diciembre de 2026 (entrega 19, pieza del ayudante);
+  petición 2, con el mapa de recombinación, el 27 de diciembre de 2026
+  (entrega 20).
 - **Qué es:** el contrato interno entre gps y el ayudante en Python que
   llama a msprime (V2-AYU-01 a V2-AYU-05 de
   `design/especificaciones-version-2-0.1.md`). **No es una salida del
@@ -74,8 +76,16 @@ y numpy antes de importarlos: si falta alguno, sale con error; si alguno no
 es el fijado, lo avisa en `stderr` y sigue.
 
 **Lo que escribe en `stderr`.** Los avisos (versiones distintas, avisos de
-msprime o demes). Si el ayudante termina bien, gps los reenvía a su propio
-`stderr`; si termina mal, van en el mensaje de error (V2-AYU-05).
+msprime o demes). Los suyos empiezan por `aviso: `. Si el ayudante termina
+bien, gps reenvía a su propio `stderr` **cada línea no vacía** como un aviso
+de gps: con el prefijo `gps: aviso: ` en lugar del `aviso: ` del ayudante si
+la línea lo trae (`aviso: numpy 9.9.9 en vez de…` sale como `gps: aviso:
+numpy 9.9.9 en vez de…`), y delante de la línea tal cual si no (un aviso de
+Python de varias líneas sale con el prefijo en cada una). Así `gps batch`,
+que solo reenvía las líneas `gps: aviso: ` de cada escenario, las reenvía
+con el id del escenario. Si termina mal, su `stderr` va tal cual en el
+mensaje de error (V2-AYU-05), y la columna `error` de `batch.tsv` deja fuera
+sus líneas de aviso, para que no tapen el error (entrega 20).
 
 **Códigos de salida.** 0, bien; 2, un error previsto (petición inválida,
 modelo demes inválido, paquete ausente), con un mensaje en castellano en
@@ -90,12 +100,12 @@ ayudante.
 
 | Clave | Tipo | Qué es |
 |---|---|---|
-| `format` | entero | Versión de la petición: **1** |
+| `format` | entero | Versión de la petición: **2** (la 1, de la entrega 19, no tenía el mapa de recombinación) |
 | `model` | cadena | El modelo demes **ya rellenado** (V2-FUN-06), como texto YAML |
 | `ploidy` | entero, 1 a 10 | La ploidía (V2-FUN-05) |
-| `samples` | lista de `{deme, individuals}` | Los demes muestreados en el presente y cuántos individuos de cada uno, en el orden de los individuos de gps. En la entrega 19 la configuración solo deja uno (V2-FUN-03); el formato admite varios para la 20 |
+| `samples` | lista de `{deme, individuals}` | Los demes muestreados en el presente y cuántos individuos de cada uno, en el orden de los individuos de gps. Uno por población del escenario, en su orden (V2-FUN-03; en la entrega 19, solo uno) |
 | `mutation_rate` | número > 0 | La tasa total que recibe msprime, por base y generación (en la 19, `snp_rate`; desde la 22, la suma de V2-CON-01) |
-| `recombination_rate` | número ≥ 0 | Tasa uniforme por base y generación (V2-REC-01) |
+| `recombination_rate` | número ≥ 0, o `null` | Tasa uniforme por base y generación (V2-REC-01); `null` si la recombinación la da un mapa, en cada secuencia |
 | `sequences` | lista | Una por secuencia de la referencia, en su orden |
 | `output` | cadena | Ruta del binario que escribe el ayudante |
 
@@ -108,6 +118,26 @@ Cada elemento de `sequences`:
 | `ancestry_seed` | entero, 1 a 2³² − 1 | Semilla de `sim_ancestry` |
 | `mutation_seed` | entero, 1 a 2³² − 1 | Semilla de `sim_mutations` |
 | `trees` | cadena o `null` | Si no es `null`, ruta donde escribir el `.trees` de la secuencia (V2-SAL-02); su directorio debe existir |
+| `recombination_map` | objeto o `null` | Los tramos del mapa de recombinación de la secuencia (V2-REC-02), o `null` con `recombination_rate` |
+
+**La recombinación, exactamente de una forma.** O `recombination_rate` es
+un número y todas las secuencias llevan `recombination_map: null`, o
+`recombination_rate` es `null` y todas llevan un objeto
+`{"positions": [...], "rates": [...]}`, con solo esas dos claves:
+
+- `positions`: enteros, el inicio de cada tramo en coordenadas de msprime
+  (base 0); empieza en 0, crece estrictamente y es menor que `length`;
+- `rates`: una tasa por posición, por base y generación, número finito
+  ≥ 0. La tasa de un tramo vale hasta la posición siguiente; **la del
+  último, hasta el final de la secuencia** (`length`).
+
+gps lee el mapa HapMap del usuario, lo comprueba y hace esta conversión
+(V2-REC-02): pasa las tasas de cM/Mb a por base (× 10⁻⁸) y, si la primera
+fila de una secuencia no está en la posición 0, lleva esa fila a la 0 (el
+tramo anterior se rellena con su tasa, V2-REC-03). El ayudante no lee el
+fichero del mapa ni usa `msprime.RateMap.read_hapmap`. Una forma que no
+cumpla lo anterior es un error del ayudante (código 2), aunque gps no la
+escribe nunca.
 
 Los números de coma flotante los escribe gps con la forma decimal más corta
 que se relee igual, y Python los lee al mismo valor.
@@ -129,7 +159,13 @@ secuencia no cambia las semillas de las demás.
    repite el mensaje de demes o msprime.
 2. `msprime.sim_ancestry` con un `SampleSet` por elemento de `samples` (en
    tiempo 0 y con la ploidía), la longitud, la recombinación y
-   `ancestry_seed`, sobre genoma discreto.
+   `ancestry_seed`, sobre genoma discreto. La recombinación es
+   `recombination_rate` o, con mapa,
+   `msprime.RateMap(position=positions + [length], rate=rates)`: los
+   tramos de la secuencia con su final en la longitud. Con un solo tramo
+   en la posición 0, msprime simula lo mismo que con esa tasa uniforme
+   (las mismas tablas con la misma semilla, comprobado con msprime 1.4.5),
+   y admite tramos de tasa 0.
 3. `msprime.sim_mutations` con `mutation_rate`, `msprime.InfiniteAlleles()`,
    genoma discreto y `mutation_seed` (V2-MUT-01).
 4. Si se pide, escribe el `.trees` (`ts.dump`), con las mutaciones.
@@ -205,7 +241,9 @@ saltar un bloque sin interpretarlo.
 `src/helper.rs` lee el binario contra la petición y da un error, que nombra
 el fichero, si:
 
-- la marca inicial no es `GPSFOUND`, o la versión no es 1;
+- la marca inicial no es `GPSFOUND`, o la versión del binario no es 1
+  (la del binario y la de la petición son independientes: la petición 2
+  no cambió el binario);
 - la ploidía, las copias o el número de secuencias no son los de la
   petición;
 - el bloque de versiones no es un JSON con las cinco cadenas;

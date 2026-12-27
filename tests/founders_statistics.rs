@@ -1,5 +1,5 @@
-//! Estadísticos de los fundadores contra lo esperado (entrega 19, V2-VAL-02,
-//! y el ligamiento entre secuencias de V2-VAL-03).
+//! Estadísticos de los fundadores contra lo esperado (entregas 19 y 20,
+//! V2-VAL-02, y el ligamiento entre secuencias de V2-VAL-03).
 //!
 //! Todos se calculan sobre **la verdad de gps** (`truth.vcf.gz`), con
 //! semillas fijas, y cada uno debe fallar si se multiplica por 2 la tasa que
@@ -15,13 +15,25 @@
 //! un generador provisional equivalente, ya retirado, que llamaba a msprime
 //! con los mismos parámetros y otras semillas; con `gps run` los
 //! estadísticos de estas semillas siguen dentro de sus tolerancias (24/12/2026).
+//!
+//! Los de dos poblaciones (entrega 20: diferenciación tras una separación y
+//! sentido de la migración) se calibraron el 27/12/2026 con réplicas
+//! simuladas directamente con msprime (sin gps), con los mismos modelos demes
+//! y parámetros, y con `gps run` en cinco semillas; las cifras, junto a cada
+//! prueba.
+//!
+//! El del punto caliente del mapa de recombinación (entrega 20) se calibró
+//! el 27/12/2026 igual, con 200 réplicas directas con msprime y el mismo
+//! `RateMap`; las cifras, junto a la prueba.
 
 mod common;
 
 use std::sync::OnceLock;
 
 use common::founders::{
-    FoundersCase, Sequence, generate_founders, read_truth, reference_sequences,
+    CONSTANT_MODEL, FoundersCase, Sequence, breakpoints, founders_config, generate_founders,
+    generate_with, generate_with_files, populations_config, read_truth, reference_sequences,
+    with_map,
 };
 use common::workdir;
 
@@ -357,4 +369,353 @@ fn sites_on_different_sequences_are_unlinked() {
     let scaled = sum / pairs as f64 * (n - 1) as f64;
     eprintln!("(n − 1) · r² medio entre secuencias = {scaled:.4} ({pairs} pares)");
     assert!((scaled - 1.0).abs() <= 0.10, "(n − 1) · r² = {scaled:.4}");
+}
+
+/// Las diferencias medias por pareja de copias, sumadas sobre los sitios,
+/// de dos poblaciones: las copias `0..first` son de la primera y las demás,
+/// de la segunda. Devuelve (dentro de la primera, dentro de la segunda,
+/// entre las dos). En cada sitio, dos copias difieren si llevan alelos
+/// distintos; con alelos infinitos y θ pequeña, es el número de mutaciones
+/// entre ellas, y su esperanza es 2μ por el tiempo esperado hasta su
+/// antepasado común, por base.
+fn pairwise_diversity(truth: &[Sequence], first: usize) -> (f64, f64, f64) {
+    let (mut first_within, mut second_within, mut between) = (0.0, 0.0, 0.0);
+    for site in truth.iter().flat_map(|s| &s.sites) {
+        let (one, two) = site.alleles.split_at(first);
+        let count = |copies: &[u8]| {
+            let mut counts = [0.0_f64; 4];
+            for &allele in copies {
+                counts[usize::from(allele)] += 1.0;
+            }
+            counts
+        };
+        let (a, b) = (count(one), count(two));
+        let (na, nb) = (one.len() as f64, two.len() as f64);
+        let same = |x: &[f64; 4], y: &[f64; 4]| x.iter().zip(y).map(|(p, q)| p * q).sum::<f64>();
+        first_within += (na * na - same(&a, &a)) / (na * (na - 1.0));
+        second_within += (nb * nb - same(&b, &b)) / (nb * (nb - 1.0));
+        between += (na * nb - same(&a, &b)) / (na * nb);
+    }
+    (first_within, second_within, between)
+}
+
+/// Dos demes `A` y `B` de 1000 individuos que se separaron de un ancestro
+/// de 1000 individuos hace `{{T}}` generaciones, sin migración.
+const SPLIT_MODEL: &str = "\
+time_units: generations
+demes:
+  - name: ANC
+    epochs:
+      - start_size: 1000
+        end_time: {{T}}
+  - name: A
+    ancestors: [ANC]
+    epochs:
+      - start_size: 1000
+  - name: B
+    ancestors: [ANC]
+    epochs:
+      - start_size: 1000
+";
+
+/// El tiempo de separación que se pasa al modelo de la prueba, en
+/// generaciones.
+const SPLIT_TIME: f64 = 1000.0;
+
+/// Lo esperado de π entre / π dentro − 1 con ese tiempo: T / 2N = 1000 /
+/// 2000. Escrito aparte de [`SPLIT_TIME`] a propósito, para que doblar el
+/// tiempo del modelo no doble también lo esperado.
+const EXPECTED_DIFFERENTIATION: f64 = 0.5;
+
+/// **Diferenciación entre dos poblaciones que se separaron** (V2-VAL-02,
+/// entrega 20). Con dos demes de N individuos diploides que se separaron
+/// hace T generaciones de un ancestro también de N, sin migración, dos
+/// copias de la misma población tardan en media 2N generaciones en
+/// encontrar su antepasado común (antes y después de la separación la tasa
+/// es la misma, 1 / 2N, y no tiene memoria), y dos de poblaciones distintas,
+/// T + 2N. Así que π entre / π dentro − 1 = T / 2N, con π dentro la media de
+/// la diversidad por pareja de las dos poblaciones ([`pairwise_diversity`]);
+/// es la Fst de Hudson escrita de otro modo, Fst = 1 − π dentro / π entre =
+/// (T / 2N) / (1 + T / 2N). Con T = 1000 y N = 1000, se espera 0,5 (Fst =
+/// 1/3).
+///
+/// Escenario: `B` (18 individuos) y `A` (12), en ese orden, θ = 4Nμ = 10⁻³
+/// por base, r = 10⁻⁶ (ρ = 4Nr = 4·10⁻³ por base), 50 secuencias de 10 kb.
+/// Calibración (27/12/2026): 200 réplicas directas con msprime, media 0,500
+/// y desviación típica 0,029; con T × 2, media 1,006 (se espera 1,0),
+/// desviación 0,049 y mínimo 0,90. Tolerancia: ±0,15 (5,3 desviaciones;
+/// falsa alarma del orden de 10⁻⁷ con la aproximación normal). Con `gps
+/// run`, en cinco semillas (esta y otras cuatro): 0,449, 0,517, 0,485, 0,496
+/// y 0,480; con T × 2, de 0,895 a 0,996. Muere si el tiempo de separación
+/// del modelo se dobla (comprobado: 0,895 con esta semilla), si la
+/// petición al ayudante muestrea una sola población (0,003) o si las
+/// columnas de gps no son de la población que dice la configuración (0,196
+/// con las poblaciones pedidas en orden inverso).
+#[test]
+fn two_populations_that_split_are_differentiated_as_expected() {
+    let populations = [("B", 18), ("A", 12)];
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 30,
+        // No se usa: los tamaños son los del modelo.
+        population_size: f64::NAN,
+        snp_rate: 2.5e-7,
+        recombination_rate: 1e-6,
+        sequences: 50,
+        length: 10_000,
+        seed: 200_201,
+    };
+    let config = populations_config(&case, &populations, &format!("T = {SPLIT_TIME}"), "");
+    let generated = generate_with(SPLIT_MODEL, &config, &workdir("founders_statistics_split"));
+    let truth = read_truth(&generated.truth, case.ploidy);
+    let (within_b, within_a, between) = pairwise_diversity(&truth, 2 * populations[0].1);
+    let differentiation = between / ((within_a + within_b) / 2.0) - 1.0;
+    let expected = EXPECTED_DIFFERENTIATION;
+    eprintln!(
+        "π entre / π dentro − 1 = {differentiation:.4} (se espera {expected}); Fst = {:.4}",
+        1.0 - (within_a + within_b) / 2.0 / between
+    );
+    assert!(
+        (differentiation - expected).abs() <= 0.15,
+        "π entre / π dentro − 1 = {differentiation:.4}, se espera {expected}"
+    );
+}
+
+/// Dos demes `A` y `B` de 1000 individuos, sin ancestro común en el modelo,
+/// con migración de `{{source}}` hacia `{{dest}}` (en el sentido del
+/// tiempo) a la tasa `{{m}}`: cada generación, esa fracción de `{{dest}}`
+/// llega de `{{source}}`. Hacia atrás en el tiempo, los linajes de
+/// `{{dest}}` pasan a `{{source}}` y nunca al revés, así que todos acaban
+/// encontrándose en `{{source}}`.
+const MIGRATION_MODEL: &str = "\
+time_units: generations
+demes:
+  - name: A
+    epochs:
+      - start_size: 1000
+  - name: B
+    epochs:
+      - start_size: 1000
+migrations:
+  - source: {{source}}
+    dest: {{dest}}
+    rate: {{m}}
+";
+
+/// La tasa de migración del modelo de la prueba: una fracción 1 / 2N de la
+/// población receptora por generación (M = 2Nm = 1).
+const MIGRATION_RATE: f64 = 5e-4;
+
+/// **Migración en el sentido correcto** (V2-VAL-02, entrega 20). Con
+/// migración de `A` hacia `B` (en el sentido del tiempo) a la tasa m, y dos
+/// demes de N diploides, hacia atrás cada linaje de `B` pasa a `A` a la tasa
+/// m y dos linajes de una misma población se encuentran a la tasa λ = 1 /
+/// 2N. Los tiempos esperados hasta el antepasado común de dos copias son:
+/// en `A`, T_AA = 1 / λ (sus linajes no salen de `A`); una de cada
+/// población, T_AB = 1 / m + T_AA (espera a que la de `B` pase a `A`); en
+/// `B`, T_BB = 1 / (λ + 2m) + T_AB · 2m / (λ + 2m). Con M = m / λ = 1, los
+/// cocientes con la diversidad de `A` son π_BB / π_AA = 5/3 y π_AB / π_AA
+/// = 2.
+///
+/// - π_BB / π_AA mide **el sentido**: `B`, que recibe, es más diversa que
+///   `A`, que solo da. Con el sentido invertido sale 3/5; con la tasa × 2
+///   (M = 2), 7/5.
+/// - π_AB / π_AA mide **la tasa**: con la tasa × 2, 3/2; con el sentido
+///   invertido, 6/5. Su tolerancia es más ancha porque la tasa × 2 ya la
+///   caza π_BB / π_AA, y esta queda lejos de las dos variantes.
+///
+/// Escenario: `B` (18 individuos) y `A` (12), en ese orden, θ = 4Nμ = 10⁻³
+/// por base, r = 5·10⁻⁶ (ρ = 4Nr = 0,02 por base, para que haya muchos
+/// árboles por secuencia y poca varianza), 100 secuencias de 10 kb.
+/// Calibración (27/12/2026), 200 réplicas directas con msprime:
+///
+/// | Modelo | π_BB / π_AA | π_AB / π_AA |
+/// |---|---|---|
+/// | el de la prueba | 1,664 ± 0,039 (1,549 a 1,774) | 1,998 ± 0,043 |
+/// | sentido invertido | 0,599 ± 0,014 | 1,198 ± 0,017 |
+/// | tasa × 2 | 1,404 ± 0,029 (máximo 1,488) | 1,503 ± 0,024 (máximo 1,587) |
+///
+/// (media ± desviación típica). Tolerancias: π_BB / π_AA, ±0,15 (3,8
+/// desviaciones; falsa alarma 1,3·10⁻⁴ con la aproximación normal, la
+/// mayor de las dos: no se puede abrir más sin acercarse al máximo de la
+/// tasa × 2); π_AB / π_AA, ±0,25 (5,8 desviaciones; falsa alarma del orden
+/// de 10⁻⁸). Con `gps run`, en cinco semillas (esta y otras cuatro):
+/// π_BB / π_AA de 1,587 a 1,706 y π_AB / π_AA de 1,945 a 2,055; con el
+/// sentido invertido, 0,581 a 0,595 y 1,180 a 1,204; con la tasa × 2, 1,343
+/// a 1,403 y 1,469 a 1,504. Muere si se invierte el sentido (0,581 con esta
+/// semilla), si se dobla la tasa (1,375 y 1,504), si la petición al
+/// ayudante muestrea las poblaciones en otro orden que el de la
+/// configuración o si muestrea una sola.
+#[test]
+fn migration_goes_in_the_configured_direction_at_the_configured_rate() {
+    let populations = [("B", 18), ("A", 12)];
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 30,
+        // No se usa: los tamaños son los del modelo.
+        population_size: f64::NAN,
+        snp_rate: 2.5e-7,
+        recombination_rate: 5e-6,
+        sequences: 100,
+        length: 10_000,
+        seed: 200_202,
+    };
+    let parameters = format!("source = \"A\"\ndest = \"B\"\nm = {MIGRATION_RATE}");
+    let config = populations_config(&case, &populations, &parameters, "");
+    let generated = generate_with(
+        MIGRATION_MODEL,
+        &config,
+        &workdir("founders_statistics_migration"),
+    );
+    let truth = read_truth(&generated.truth, case.ploidy);
+    let (within_b, within_a, between) = pairwise_diversity(&truth, 2 * populations[0].1);
+    let direction = within_b / within_a;
+    let rate = between / within_a;
+    eprintln!(
+        "π_BB / π_AA = {direction:.4} (se espera 5/3); π_AB / π_AA = {rate:.4} (se espera 2)"
+    );
+    assert!(
+        (direction - 5.0 / 3.0).abs() <= 0.15,
+        "π_BB / π_AA = {direction:.4}, se espera 5/3"
+    );
+    assert!(
+        (rate - 2.0).abs() <= 0.25,
+        "π_AB / π_AA = {rate:.4}, se espera 2"
+    );
+}
+
+/// El punto caliente del mapa de la prueba siguiente: de la posición 24 000
+/// a la 26 000 (base 0, sin incluir el final), en secuencias de 50 kb.
+const HOTSPOT: std::ops::Range<usize> = 24_000..26_000;
+/// La tasa del fondo y la del punto caliente, en cM/Mb (10⁻⁷ y 2·10⁻⁶ por
+/// base): veinte veces más.
+const BACKGROUND_CM_MB: f64 = 10.0;
+const HOTSPOT_CM_MB: f64 = 200.0;
+/// El cociente esperado entre la densidad de cortes dentro del punto
+/// caliente y fuera: el de las dos tasas, escrito aparte y no calculado de
+/// ellas, para que la prueba muera si cambia la tasa del punto caliente.
+const EXPECTED_CUT_RATIO: f64 = 20.0;
+
+/// σ²_d (Σ D² / Σ p(1 − p) q(1 − q)) de los pares de sitios bialélicos no
+/// únicos a una distancia de 2000 a 4000 bases, de dos clases: los que
+/// **cruzan** el punto caliente (uno antes y otro después) y los del
+/// **fondo** (los dos al mismo lado, sin tocarlo). Acumulado sobre las
+/// secuencias: (cruzan, fondo).
+fn hotspot_linkage(truth: &[Sequence]) -> (f64, f64) {
+    let mut sums = [[0.0_f64; 2]; 2];
+    for sequence in truth {
+        let sites = biallelic(sequence, 2);
+        for (i, (left, x)) in sites.iter().enumerate() {
+            for (right, y) in &sites[i + 1..] {
+                if !(2000..4000).contains(&(right - left)) {
+                    continue;
+                }
+                // Posiciones de msprime (base 0).
+                let (l, r) = (left - 1, right - 1);
+                let class = if l < HOTSPOT.start && r >= HOTSPOT.end {
+                    0
+                } else if r < HOTSPOT.start || l >= HOTSPOT.end {
+                    1
+                } else {
+                    continue;
+                };
+                let (a, b) = linkage(x, y);
+                sums[class][0] += a;
+                sums[class][1] += b;
+            }
+        }
+    }
+    (sums[0][0] / sums[0][1], sums[1][0] / sums[1][1])
+}
+
+/// **Caída del ligamiento en un punto caliente del mapa** (V2-VAL-02,
+/// entrega 20). Veinte secuencias de 50 kb con el mapa de tres filas
+/// «0 10», «24000 200» y «26000 10» (cM/Mb): un fondo de 10⁻⁷ por base y un
+/// punto caliente de 2 kb veinte veces más intenso. Diploide, 25 individuos,
+/// N = 1000, θ = 4Nμ = 10⁻³ por base.
+///
+/// - **Lo que mide la escala** son las genealogías: cada corte (un cambio
+///   de árbol, `tests/founders/breakpoints.py`) es una recombinación, y su
+///   densidad sigue a la tasa del tramo. El cociente entre la densidad de
+///   cortes dentro del punto caliente y fuera debe ser el cociente de las
+///   tasas, 20, con una tolerancia de ±5.
+/// - **La caída del ligamiento en la verdad de gps**: σ²_d de los pares de
+///   sitios a 2–4 kb que cruzan el punto caliente, entre la de los pares del
+///   fondo a la misma distancia ([`hotspot_linkage`]), es menor que 0,6. Sin
+///   punto caliente sería 1. Comprueba que lo que dicen las genealogías llega
+///   a la verdad, no la escala: es demasiado ruidoso para distinguir la tasa
+///   ×2.
+///
+/// Calibración (27/12/2026), 200 réplicas del escenario simuladas
+/// directamente con msprime (sin gps), con el mismo `RateMap`
+/// (media ± desviación típica, mínimo y máximo):
+///
+/// | Punto caliente | Cociente de cortes | σ²_d cruzan / fondo |
+/// |---|---|---|
+/// | 200 cM/Mb, el de la prueba | 19,79 ± 0,98 (17,5 a 23,7) | 0,23 ± 0,05 (0,13 a 0,53) |
+/// | 400 cM/Mb, tasa × 2 | 38,6 ± 1,6 (34,0 a 43,6) | 0,16 ± 0,04 |
+/// | 10 cM/Mb, sin punto caliente | 0,99 ± 0,14 | 0,94 ± 0,18 (0,55 a 1,59) |
+///
+/// Falsa alarma: el cociente de cortes, ±5 son 5,1 desviaciones (del orden
+/// de 3·10⁻⁷ con la aproximación normal); el de σ²_d, sesgado a la
+/// derecha, 0,6 está a 4,3 desviaciones en escala logarítmica (media de su
+/// logaritmo −1,46, desviación 0,22; del orden de 10⁻⁵). Con la tasa del
+/// punto caliente × 2 el cociente de cortes no baja de 34 en 200 réplicas:
+/// la prueba muere. Con `gps run`, en cinco semillas (esta y otras cuatro):
+/// cociente de cortes 19,22, 18,83, 21,17, 21,92 y 20,31; σ²_d cruzan /
+/// fondo 0,193, 0,262, 0,192, 0,218 y 0,228. Con esta semilla y el punto
+/// caliente a 400 cM/Mb, el cociente de cortes sale 39,82.
+#[test]
+fn linkage_falls_faster_across_a_hotspot_of_the_map() {
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 25,
+        population_size: 1000.0,
+        snp_rate: 2.5e-7,
+        recombination_rate: f64::NAN,
+        sequences: 20,
+        length: 50_000,
+        seed: 200_301,
+    };
+    let mut map = "Chromosome Position(bp) Rate(cM/Mb)\n".to_owned();
+    for id in case.sequence_ids() {
+        map.push_str(&format!(
+            "{id} 0 {BACKGROUND_CM_MB}\n{id} {} {HOTSPOT_CM_MB}\n{id} {} {BACKGROUND_CM_MB}\n",
+            HOTSPOT.start, HOTSPOT.end
+        ));
+    }
+    let config = with_map(&founders_config(&case, ""));
+    let generated = generate_with_files(
+        CONSTANT_MODEL,
+        &config,
+        &[("mapa.txt", &map)],
+        &workdir("founders_statistics_hotspot"),
+    );
+    let cuts = breakpoints(&generated.trees);
+    assert_eq!(cuts.len(), case.sequences);
+    let inside = cuts
+        .values()
+        .flatten()
+        .filter(|&&cut| HOTSPOT.contains(&(cut as usize)))
+        .count() as f64;
+    let outside = cuts.values().map(Vec::len).sum::<usize>() as f64 - inside;
+    let hotspot = HOTSPOT.len() as f64;
+    let ratio = (inside / hotspot) / (outside / (case.length as f64 - hotspot));
+    let expected = EXPECTED_CUT_RATIO;
+    let truth = read_truth(&generated.truth, case.ploidy);
+    let (across, background) = hotspot_linkage(&truth);
+    eprintln!(
+        "cortes: {inside} dentro, {outside} fuera, cociente de densidades {ratio:.2} (se espera \
+         {expected}); σ²_d cruzan {across:.4}, fondo {background:.4}, cociente {:.3}",
+        across / background
+    );
+    assert!(
+        (ratio - expected).abs() <= 5.0,
+        "cociente de densidades de cortes {ratio:.2}, se espera {expected}"
+    );
+    assert!(
+        across / background < 0.6,
+        "σ²_d cruzan {across:.4} / fondo {background:.4} = {:.3}",
+        across / background
+    );
 }

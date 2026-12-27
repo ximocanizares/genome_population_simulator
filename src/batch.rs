@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::Scenario;
+use crate::helper::interpreter_versions;
 use crate::rng::{RootSeed, WordSource};
 // Sufijo del directorio temporal de `gps run`; un `scenario_id` que lo
 // llevara se confundiría con el de otro escenario.
@@ -326,7 +327,10 @@ fn write_records(path: &Path, records: &[Option<Record>]) -> Result<(), String> 
 /// Lee, rellena y valida toda la tabla antes de lanzar nada: un fallo de la
 /// plantilla o de la tabla es del usuario, no de un escenario. La huella de
 /// cada escenario (`config_hash`) junta `--no-reads`, la del ejecutable, la
-/// de cada fichero de entrada que usa y el texto rellenado.
+/// de cada fichero de entrada que usa (también el fichero demes de
+/// `[founders]`), las versiones del entorno de la clave `python` de
+/// `[founders]` y el texto rellenado. Un intérprete de la clave `python`
+/// que no da sus versiones es un error del lote, antes de lanzar nada.
 fn plan(options: &BatchOptions, executable_hash: &str) -> Result<Plan, String> {
     let template_name = options.template.display();
     let table_name = options.table.display();
@@ -370,6 +374,8 @@ fn plan(options: &BatchOptions, executable_hash: &str) -> Result<Plan, String> {
         .canonicalize()
         .map_err(|e| format!("{}: {e}", base.display()))?;
     let mut fingerprints: BTreeMap<PathBuf, String> = BTreeMap::new();
+    // Las versiones del entorno de cada intérprete de la clave `python`.
+    let mut environments: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut first_line: BTreeMap<String, usize> = BTreeMap::new();
     let mut template_seed = false;
     let mut scenarios = Vec::new();
@@ -395,15 +401,9 @@ fn plan(options: &BatchOptions, executable_hash: &str) -> Result<Plan, String> {
         }
         let scenario = Scenario::parse(&filled, &base)
             .map_err(|e| format!("{} (escenario {id}): {e}", here()))?;
-        // Los fundadores en un lote necesitan que la huella de reanudación
-        // incluya el modelo y el entorno de Python (V2-LOT-03), que aún no
-        // existe: hasta entonces, un error claro.
-        if scenario.founders.is_some() {
-            return Err(format!(
-                "plantilla {template_name}: [founders] aún no está disponible en gps batch en \
-                 esta versión de gps; usa gps run con cada escenario"
-            ));
-        }
+        // El modelo demes no se valida aquí: lo valida el ayudante, escenario
+        // a escenario, y un modelo inválido deja su escenario `failed`
+        // (V2-LOT-03). El fichero demes y el mapa ya están en `input_files`.
         template_seed |= scenario.seed.is_some();
         let mut hasher = blake3::Hasher::new();
         hasher.update(format!("no_reads {}\n", options.no_reads).as_bytes());
@@ -413,6 +413,25 @@ fn plan(options: &BatchOptions, executable_hash: &str) -> Result<Plan, String> {
                 .entry(input.to_path_buf())
                 .or_insert_with(|| file_fingerprint(input));
             hasher.update(format!("input {fingerprint}\n").as_bytes());
+        }
+        // Con la clave `python`, las versiones de su entorno (V2-LOT-03),
+        // preguntadas una vez por intérprete. Con uv, el entorno lo fija el
+        // bloqueo que va dentro del ejecutable, cuya huella ya cuenta.
+        if let Some(python) = scenario.founders.as_ref().and_then(|f| f.python.as_ref()) {
+            if !environments.contains_key(python) {
+                let versions = interpreter_versions(python)
+                    .map_err(|e| format!("{} (escenario {id}): [founders] python: {e}", here()))?;
+                let text = format!(
+                    "python {} msprime {} tskit {} demes {} numpy {}",
+                    versions.python,
+                    versions.msprime,
+                    versions.tskit,
+                    versions.demes,
+                    versions.numpy
+                );
+                environments.insert(python.clone(), text);
+            }
+            hasher.update(format!("python_environment {}\n", environments[python]).as_bytes());
         }
         hasher.update(b"\n");
         hasher.update(filled.as_bytes());
@@ -505,18 +524,34 @@ fn one_line(text: &str) -> String {
     joined.chars().take(500).collect()
 }
 
-/// Lo que dice qué pasó en el error estándar de un `gps run` fallido: la
-/// línea de `gps: error` o, si murió de otro modo (un pánico, un aborto por
-/// memoria), todo lo que escribió salvo la nota de `RUST_BACKTRACE`.
+/// Lo que dice qué pasó en el error estándar de un `gps run` fallido: desde
+/// la línea de `gps: error` hasta el final (un error de varias líneas, como
+/// el del ayudante de Python con su `stderr`, V2-AYU-05, sigue en las
+/// siguientes) o, si murió de otro modo (un pánico, un aborto por memoria),
+/// todo lo que escribió; nunca la nota de `RUST_BACKTRACE` ni las líneas
+/// de aviso ([`is_warning`]).
 fn error_line(stderr: &str) -> String {
-    if let Some(line) = stderr.lines().find(|l| l.starts_with("gps: error")) {
-        return line.to_owned();
-    }
+    let from = stderr
+        .lines()
+        .position(|l| l.starts_with("gps: error"))
+        .unwrap_or(0);
     stderr
         .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with("note: run with `RUST_BACKTRACE"))
+        .skip(from)
+        .filter(|l| {
+            !l.trim().is_empty()
+                && !l.starts_with("note: run with `RUST_BACKTRACE")
+                && !is_warning(l)
+        })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Una línea de aviso: de gps (`gps: aviso`) o del ayudante de Python dentro
+/// del mensaje de su fallo (`aviso: `, V2-AYU-05). No entra en la columna
+/// `error`: varios avisos llenarían sus 500 caracteres y taparían el error.
+fn is_warning(line: &str) -> bool {
+    line.starts_with("gps: aviso") || line.starts_with("aviso: ")
 }
 
 /// Lo que comparten todos los escenarios de una ejecución del lote.
@@ -880,6 +915,36 @@ mod tests {
             "memory allocation of 1000 bytes failed"
         );
         assert_eq!(error_line(""), "");
+        // Un error de varias líneas (el del ayudante de Python lleva su
+        // `stderr` en las siguientes, V2-AYU-05) se conserva entero.
+        assert_eq!(
+            error_line(
+                "aviso: numpy 2.0 en vez de la versión fijada\n\
+                 gps: error: el ayudante de Python (msprime) salió con el código 2:\n\
+                 el modelo demes no es válido\n\n"
+            ),
+            "gps: error: el ayudante de Python (msprime) salió con el código 2: el modelo \
+             demes no es válido"
+        );
+        // Los avisos del ayudante dentro del mensaje de su fallo, y los de gps
+        // de antes, no entran: con cuatro versiones distintas llenaban los 500
+        // caracteres de la celda y el error real se perdía (menor 3 de la
+        // revisión de la entrega 20).
+        let warning = "aviso: numpy 9.9.9 en vez de la versión fijada 2.5.5; la misma semilla \
+                       solo da los mismos fundadores con las versiones fijadas";
+        let stderr = format!(
+            "gps: aviso: [founders] recombination_map m.txt: la secuencia «chr1» empieza en \
+             la posición 5\n\
+             gps: error: el ayudante de Python (msprime) salió con el código 2:\n\
+             {warning}\n{warning}\n{warning}\n{warning}\n\
+             el modelo demes no es válido: start_size debe ser positivo\n"
+        );
+        let cell = one_line(&error_line(&stderr));
+        assert_eq!(
+            cell,
+            "gps: error: el ayudante de Python (msprime) salió con el código 2: el modelo \
+             demes no es válido: start_size debe ser positivo"
+        );
     }
 
     #[test]

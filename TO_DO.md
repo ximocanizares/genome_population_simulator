@@ -79,6 +79,12 @@ función 1 por publicable.
 - **Mensaje sin clave propia** (revisión de la entrega 19, menor): si falta
   `snp_rate` o `model` en `[founders]`, sale el `missing field` de TOML, como
   en el resto del programa, no un mensaje propio.
+- **Recombinación al límite admitido** (revisión de la entrega 20,
+  27/12/2026, fuera de su alcance): una fila del mapa de 5·10⁷ cM/Mb (0,5
+  por base, el máximo que se admite, igual que para `recombination_rate`
+  desde la entrega 19) deja a msprime sin terminar; el revisor lo cortó a
+  los 120 s. No se probó con la tasa uniforme. Valorar un techo más bajo o
+  un aviso cuando se conozcan tasas reales altas.
 
 
 ## Aceptado, no se corrige

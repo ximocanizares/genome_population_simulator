@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use genome_population_simulator::helper::{
-    DemeSample, FounderSequence, FoundersReader, HelperRequest, Interpreter, SequenceRequest,
-    msprime_seeds, resolve_python, run_helper,
+    DemeSample, FounderSequence, FoundersReader, HELPER_SOURCE, HelperRequest, Interpreter,
+    RateSegments, SequenceRequest, msprime_seeds, resolve_python, run_helper,
 };
 use genome_population_simulator::rng::RootSeed;
 
@@ -58,6 +58,7 @@ fn sequence(id: &str, length: u64, trees: Option<PathBuf>) -> SequenceRequest {
         length,
         seeds: msprime_seeds(root(), id),
         trees,
+        recombination_map: None,
     }
 }
 
@@ -70,7 +71,7 @@ fn request(ploidy: u8, individuals: u64, sequences: Vec<SequenceRequest>) -> Hel
             individuals,
         }],
         mutation_rate: 1e-5,
-        recombination_rate: 1e-6,
+        recombination_rate: Some(1e-6),
         sequences,
     }
 }
@@ -260,6 +261,7 @@ fn the_same_seeds_give_the_same_bytes() {
                 length: 2000,
                 seeds: msprime_seeds(root, "chr1"),
                 trees: None,
+                recombination_map: None,
             }],
         )
     };
@@ -498,4 +500,198 @@ fn with_the_python_key_a_missing_package_fails_and_another_version_warns() {
     let mut reader = FoundersReader::open(&run.output, &request).unwrap();
     assert_eq!(reader.versions().numpy, "9.9.9");
     assert!(reader.next_sequence().unwrap().is_some());
+}
+
+/// Los puntos de corte de un `.trees` (los cambios de árbol, sin 0 ni el
+/// final), leídos con tskit por un guion mínimo propio.
+fn breakpoints(trees: &Path, dir: &Path) -> Vec<u64> {
+    let python = resolve_python(&uv()).unwrap();
+    let script = dir.join("breakpoints.py");
+    fs::write(
+        &script,
+        "import sys, tskit\n\
+         ts = tskit.load(sys.argv[1])\n\
+         print(' '.join(str(int(b)) for b in ts.breakpoints() if 0 < b < ts.sequence_length))\n",
+    )
+    .unwrap();
+    let output = Command::new(python)
+        .arg("-I")
+        .arg(&script)
+        .arg(trees)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .map(|b| b.parse().unwrap())
+        .collect()
+}
+
+/// **El mapa llega a msprime en su sitio** (V2-REC-02, V2-AYU-04): con los
+/// tramos [0, 1000) a 10⁻⁵, [1000, 2000) a 0 y [2000, 3000) a 10⁻⁵ en una
+/// secuencia de 3000 bases, ningún árbol cambia dentro del tramo de tasa 0
+/// y sí en los otros dos (unos 160 cortes esperados en cada uno con N =
+/// 1000 y 12 copias). El último tramo vale hasta el final de la secuencia:
+/// muere si el ayudante no lo prolonga (por ejemplo, con tasa 0 tras la
+/// última posición) o si las posiciones se desplazan. msprime admite los
+/// tramos de tasa 0.
+#[test]
+fn a_map_puts_its_segments_on_the_genome() {
+    let dir = workdir("map_segments");
+    let trees = dir.join("chr1.trees");
+    let mut request = request(2, 6, vec![sequence("chr1", 3000, Some(trees.clone()))]);
+    request.recombination_rate = None;
+    request.sequences[0].recombination_map = Some(RateSegments {
+        positions: vec![0, 1000, 2000],
+        rates: vec![1e-5, 0.0, 1e-5],
+    });
+    let (sequences, _) = run_and_read(&request, &dir);
+    assert!(!sequences[0].sites.is_empty());
+    let cuts = breakpoints(&trees, &dir);
+    let inside = cuts.iter().filter(|&&b| 1000 < b && b < 2000).count();
+    let first = cuts.iter().filter(|&&b| b < 1000).count();
+    let last = cuts.iter().filter(|&&b| b > 2000).count();
+    assert_eq!(inside, 0, "{cuts:?}");
+    assert!(first >= 30 && last >= 30, "{first} {last}: {cuts:?}");
+}
+
+/// Una petición escrita a mano con la recombinación de dos formas, o con un
+/// mapa mal formado, es un error del ayudante (código 2) que lo dice, antes
+/// de simular (sección 2 del formato). gps no las escribe nunca: esta prueba
+/// es la del contrato del ayudante.
+#[test]
+fn a_malformed_recombination_in_the_request_is_refused_by_the_helper() {
+    let dir = workdir("malformed_map");
+    fs::write(dir.join("founders_helper.py"), HELPER_SOURCE).unwrap();
+    let python = resolve_python(&uv()).unwrap();
+    let base = serde_json::json!({
+        "format": 2,
+        "model": MODEL,
+        "ploidy": 2,
+        "samples": [{"deme": "pop", "individuals": 2}],
+        "mutation_rate": 1e-5,
+        "recombination_rate": null,
+        "sequences": [{
+            "id": "chr1",
+            "length": 100,
+            "ancestry_seed": 1,
+            "mutation_seed": 2,
+            "trees": null,
+            "recombination_map": {"positions": [0, 50], "rates": [1e-8, 0.0]},
+        }],
+        "output": "out.bin",
+    });
+    let map = |value: serde_json::Value| {
+        let mut request = base.clone();
+        request["sequences"][0]["recombination_map"] = value;
+        request
+    };
+    let mut both = base.clone();
+    both["recombination_rate"] = serde_json::json!(1e-8);
+    let mut missing = base.clone();
+    missing["sequences"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("recombination_map");
+    let mut old = base.clone();
+    old["format"] = serde_json::json!(1);
+    let cases = [
+        (
+            both,
+            "recombination_map debe ser null con recombination_rate",
+        ),
+        (
+            map(serde_json::Value::Null),
+            "no puede ser null sin recombination_rate",
+        ),
+        (missing, "falta sequences.recombination_map"),
+        (old, "formato 1, se esperaba 2"),
+        (
+            map(serde_json::json!({"positions": [0], "rates": [0.0], "end": 9})),
+            "clave desconocida sequences.recombination_map.end",
+        ),
+        (
+            map(serde_json::json!({"positions": [0]})),
+            "falta sequences.recombination_map.rates",
+        ),
+        (
+            map(serde_json::json!({"positions": [], "rates": []})),
+            "positions está vacía",
+        ),
+        (
+            map(serde_json::json!({"positions": [0, 50], "rates": [0.0]})),
+            "rates tiene 1 tasas y positions 2 posiciones",
+        ),
+        (
+            map(serde_json::json!({"positions": [10, 50], "rates": [0.0, 0.0]})),
+            "positions debe empezar en 0",
+        ),
+        (
+            map(serde_json::json!({"positions": [0, 50, 50], "rates": [0.0, 0.0, 0.0]})),
+            "positions debe crecer estrictamente",
+        ),
+        (
+            map(serde_json::json!({"positions": [0, 100], "rates": [0.0, 0.0]})),
+            "positions llega a 100, no menor que la longitud 100",
+        ),
+        (
+            map(serde_json::json!({"positions": [0, true], "rates": [0.0, 0.0]})),
+            "positions debe tener enteros",
+        ),
+        (
+            map(serde_json::json!({"positions": [0, 1.5], "rates": [0.0, 0.0]})),
+            "positions debe tener enteros",
+        ),
+        (
+            map(serde_json::json!({"positions": [0], "rates": ["1e-8"]})),
+            "rates debe tener números",
+        ),
+        (
+            map(serde_json::json!({"positions": [0], "rates": [-1e-8]})),
+            "rates tiene la tasa -1e-08",
+        ),
+        (
+            // Se cambia por `Infinity`, que JSON no tiene y Python lee.
+            map(serde_json::json!({"positions": [0], "rates": [12345.5]})),
+            "rates tiene la tasa inf",
+        ),
+    ];
+    for (request, expected) in cases {
+        let text = request.to_string().replace("12345.5", "Infinity");
+        fs::write(dir.join("request.json"), text).unwrap();
+        let output = Command::new(&python)
+            .arg("-I")
+            .arg("founders_helper.py")
+            .arg("request.json")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{expected}: {stderr}");
+        assert!(
+            stderr.contains("petición inválida") && stderr.contains(expected),
+            "{expected}: {stderr}"
+        );
+        assert!(!dir.join("out.bin").exists(), "{expected}");
+    }
+    // La petición de partida es válida: el ayudante la simula.
+    fs::write(dir.join("request.json"), base.to_string()).unwrap();
+    let output = Command::new(&python)
+        .arg("-I")
+        .arg("founders_helper.py")
+        .arg("request.json")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.join("out.bin").is_file());
 }

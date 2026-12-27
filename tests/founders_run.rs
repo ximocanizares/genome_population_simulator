@@ -2,8 +2,13 @@
 //! el bloque `founders` de `scenario.json` (V2-SAL-01), lo suministrado que
 //! manda (V2-MUT-05), los sitios sobre bases que no son A, C, G ni T
 //! (V2-MUT-03), los fallos del ayudante (V2-AYU-05), la clave `python`
-//! (V2-AYU-02) y que añadir una secuencia no cambia las demás (V2-LOT-02,
-//! V2-VAL-03).
+//! (V2-AYU-02), que añadir una secuencia no cambia las demás (V2-LOT-02,
+//! V2-VAL-03) y, con varias poblaciones (entrega 20, V2-FUN-03), los demes
+//! que no se pueden muestrear. Del mapa de recombinación (entrega 20,
+//! V2-REC-02, V2-REC-03, V2-VAL-04): una fila en la posición 0 es la tasa
+//! uniforme, hay variantes y recombinación antes de la primera fila y
+//! después de la última, el aviso y la anotación de las bases rellenadas, y
+//! la comprobación contra un FASTA al cargarlo.
 //!
 //! Necesitan uv (0.9.30 o posterior) y, la primera vez, red: si falta,
 //! **fallan**, no se saltan (sección 12 de la especificación de la versión 2).
@@ -14,8 +19,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config, locked_python, python};
+use common::founders::{
+    CONSTANT_MODEL, FoundersCase, breakpoints, founders_config, locked_python, populations_config,
+    python, read_truth, with_map,
+};
 use common::{gps, read_gz, vcf_records, workdir};
+use genome_population_simulator::config::{Recombination, Scenario};
 use genome_population_simulator::helper::msprime_seeds;
 use genome_population_simulator::rng::RootSeed;
 use serde_json::Value;
@@ -39,7 +48,17 @@ fn small_case() -> FoundersCase {
 /// `gps run --no-reads` hacia `dir/<name>` y devuelve la salida del proceso
 /// y el directorio de salida.
 fn run(dir: &Path, name: &str, config: &str) -> (std::process::Output, PathBuf) {
-    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    run_with_model(dir, name, CONSTANT_MODEL, config)
+}
+
+/// Como [`run`], con el modelo demes `model`.
+fn run_with_model(
+    dir: &Path,
+    name: &str,
+    model: &str,
+    config: &str,
+) -> (std::process::Output, PathBuf) {
+    fs::write(dir.join("model.yaml"), model).unwrap();
     let path = dir.join(format!("{name}.toml"));
     fs::write(&path, config).unwrap();
     let out = dir.join(name);
@@ -526,4 +545,367 @@ fn a_user_pythonpath_does_not_reach_the_environment_lookup() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(records(&out), plain);
+}
+
+/// Un deme `P` del presente y su ancestro `ANC`, que termina hace 100
+/// generaciones.
+const ANCESTOR_MODEL: &str = "\
+time_units: generations
+demes:
+  - name: ANC
+    epochs:
+      - start_size: 1000
+        end_time: 100
+  - name: P
+    ancestors: [ANC]
+    epochs:
+      - start_size: 1000
+";
+
+/// **Con varias poblaciones, cada una debe ser un deme del presente**
+/// (entrega 20, V2-FUN-03). La segunda de dos `[[populations]]` nombra un
+/// deme que no está en el modelo, o uno que no existe en el presente: `gps
+/// run` falla sin salida, con el mensaje del ayudante, que nombra ese deme
+/// (y no el de la primera población, que es válido). El error de la entrega
+/// 19, «una sola población», ya no aparece: la configuración deja pasar las
+/// dos y es el ayudante quien rechaza el deme. Con la segunda población
+/// quitada, la misma configuración funciona.
+#[test]
+fn every_sampled_population_must_be_a_deme_of_the_present() {
+    let case = FoundersCase {
+        individuals: 6,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_populations");
+    for (deme, message) in [
+        (
+            "Q",
+            "la población «Q» no es un deme del modelo (sus demes: ANC, P)",
+        ),
+        ("ANC", "el deme «ANC» no existe en el presente"),
+    ] {
+        let config = populations_config(&case, &[("P", 4), (deme, 2)], "", "");
+        let (output, out) = run_with_model(&dir, deme, ANCESTOR_MODEL, &config);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{deme}: {stderr}");
+        assert!(
+            stderr.contains("el ayudante de Python (msprime)"),
+            "{deme}: {stderr}"
+        );
+        assert!(stderr.contains(message), "{deme}: {stderr}");
+        assert!(!stderr.contains("una sola"), "{deme}: {stderr}");
+        assert!(!out.exists(), "{deme}");
+    }
+    let alone = FoundersCase {
+        individuals: 4,
+        ..case
+    };
+    let config = populations_config(&alone, &[("P", 4)], "", "");
+    let (output, out) = run_with_model(&dir, "alone", ANCESTOR_MODEL, &config);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out.join("truth.vcf.gz").exists());
+}
+
+/// La cabecera de los mapas de estas pruebas.
+const MAP_HEADER: &str = "Chromosome\tPosition(bp)\tRate(cM/Mb)\tMap(cM)\n";
+
+/// **Una fila en la posición 0 es la tasa uniforme** (V2-REC-02): con el
+/// mapa de una sola fila por secuencia, en la posición 0 y a 116 cM/Mb, la
+/// verdad, su índice y la referencia son **los mismos bytes** que con
+/// `recombination_rate = 116e-8` y la misma semilla (msprime da las mismas
+/// tablas con un `RateMap` de un tramo que con su tasa). La tasa del tramo
+/// es además **el mismo número** que el de `116e-8`: 116 es uno de los
+/// valores en que `116 * 1e-8` da otro (lo comprueba la prueba), y un
+/// número distinto en el último bit no tiene por qué cambiar la salida.
+/// Solo cambia el bloque `founders` de `scenario.json`: la tasa uniforme
+/// queda en `null`, el mapa se anota con su nombre y su huella, y cada
+/// secuencia con 0 bases rellenadas, sin aviso. Muere si la conversión no
+/// es una división por 10⁸ o si la tasa de la fila no llega al final de la
+/// secuencia.
+#[test]
+fn a_single_map_row_at_zero_gives_the_same_founders_as_the_uniform_rate() {
+    let case = FoundersCase {
+        recombination_rate: "116e-8".parse().unwrap(),
+        ..small_case()
+    };
+    assert_ne!(
+        116.0 * 1e-8,
+        case.recombination_rate,
+        "a value that discriminates"
+    );
+    let dir = workdir("founders_run_map_uniform");
+    let uniform = run_ok(&dir, "uniform", &founders_config(&case, ""));
+    let map = format!("{MAP_HEADER}chr1\t0\t116\t0\nchr2\t0\t116\t0\n");
+    fs::write(dir.join("mapa.txt"), &map).unwrap();
+    let config = with_map(&founders_config(&case, ""));
+    let Recombination::Map(read) = Scenario::parse(&config, &dir)
+        .unwrap()
+        .founders
+        .unwrap()
+        .recombination
+    else {
+        panic!("map");
+    };
+    for sequence in &read.sequences {
+        assert_eq!(sequence.rates, [case.recombination_rate], "{}", sequence.id);
+    }
+    assert!(
+        config.contains("recombination_map = \"mapa.txt\"")
+            && !config.contains("recombination_rate"),
+        "{config}"
+    );
+    let (output, mapped) = run(&dir, "map", &config);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("recombination_map"), "{stderr}");
+    for file in ["truth.vcf.gz", "truth.vcf.gz.tbi", "reference.fa"] {
+        assert_eq!(
+            fs::read(uniform.join(file)).unwrap(),
+            fs::read(mapped.join(file)).unwrap(),
+            "{file}"
+        );
+    }
+    assert!(records(&mapped).len() > 60);
+    let before = &scenario(&uniform)["founders"];
+    let after = &scenario(&mapped)["founders"];
+    assert_eq!(before["recombination_rate"], case.recombination_rate);
+    assert!(before.get("recombination_map").is_none(), "{before}");
+    assert!(after["recombination_rate"].is_null(), "{after}");
+    assert_eq!(
+        after["recombination_map"],
+        serde_json::json!({
+            "file": "mapa.txt",
+            "blake3": blake3::hash(map.as_bytes()).to_hex().as_str(),
+        })
+    );
+    for (b, a) in before["sequences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(after["sequences"].as_array().unwrap())
+    {
+        assert!(b.get("map_filled_bases").is_none(), "{b}");
+        assert_eq!(a["map_filled_bases"], 0, "{a}");
+        let mut a = a.clone();
+        a.as_object_mut().unwrap().remove("map_filled_bases");
+        assert_eq!(&a, b);
+    }
+    assert_eq!(before["counts"], after["counts"]);
+}
+
+/// Los tramos del mapa de [`variants_and_recombination_reach_both_ends_of_the_map`]:
+/// inicio (base 0), final y tasa por base.
+const FLANK_SEGMENTS: [(u64, u64, f64); 4] = [
+    (0, 12_000, 1e-7),
+    (12_000, 20_000, 1e-7),
+    (20_000, 28_000, 2e-7),
+    (28_000, 40_000, 5e-8),
+];
+
+/// **Variantes y recombinación antes de la primera fila del mapa y después
+/// de la última** (V2-VAL-04, V2-REC-02, V2-REC-03). Veinte secuencias de 40
+/// kb cuyo mapa empieza en la posición 12 000 (10 cM/Mb) y acaba en la 28 000
+/// (5 cM/Mb), con otra fila en la 20 000 (20 cM/Mb), y una más, `chr21`,
+/// con una sola fila en la posición 0. Diploide, 10 individuos, N = 1000, θ
+/// = 4Nμ = 10⁻³ por base.
+///
+/// - **Variantes.** Los sitios de la verdad en las primeras 12 000 bases y
+///   en las 12 000 últimas de las veinte secuencias, entre su esperanza de
+///   Watterson θ · 12 000 · a₂₀ · 20 (que no depende de la recombinación),
+///   están en 1 ± 0,3.
+/// - **Recombinación.** Los cortes de las genealogías
+///   (`tests/founders/breakpoints.py`) por unidad de tasa y de longitud en
+///   el tramo rellenado y en el último, entre los del conjunto de los
+///   cuatro tramos, están en 1 ± 0,3: el tramo rellenado lleva la tasa de
+///   la primera fila y el último la suya hasta el final.
+/// - **El aviso y la anotación**: `stderr` dice, por cada una de las veinte
+///   secuencias y no por `chr21`, que se rellenaron sus primeras 12 000
+///   bases, y `scenario.json` anota 12 000 (y 0 en `chr21`) con el nombre y
+///   la huella del mapa.
+///
+/// Calibración (27/12/2026), 200 réplicas del escenario simuladas
+/// directamente con msprime (sin gps), con el mismo `RateMap`: sitios al
+/// principio / esperados, 1,000 ± 0,075 (0,82 a 1,23); al final, 1,006 ±
+/// 0,076 (0,80 a 1,23); densidad de cortes del tramo rellenado / la del
+/// conjunto, 0,992 ± 0,059 (0,85 a 1,14); del último, 1,009 ± 0,077 (0,82 a
+/// 1,17) (media ± desviación típica, mínimo y máximo). Tolerancias de 3,9 a
+/// 5 desviaciones: falsa alarma del orden de 4·10⁻⁴ entre las cuatro, con la
+/// aproximación normal. Con tasa 0 tras la última fila no hay ningún corte
+/// en el último tramo (0 en 50 réplicas); con el tramo inicial sin tasa,
+/// msprime no simula nada en él (no hay sitios) y el ayudante rechaza unas
+/// posiciones que no empiezan en 0.
+#[test]
+fn variants_and_recombination_reach_both_ends_of_the_map() {
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 10,
+        population_size: 1000.0,
+        snp_rate: 2.5e-7,
+        recombination_rate: f64::NAN,
+        sequences: 21,
+        length: 40_000,
+        seed: 200_401,
+    };
+    let dir = workdir("founders_run_map_flanks");
+    let mut map = MAP_HEADER.to_owned();
+    for id in &case.sequence_ids()[..20] {
+        map.push_str(&format!(
+            "{id}\t12000\t10\t0\n{id}\t20000\t20\t0.08\n{id}\t28000\t5\t0.24\n"
+        ));
+    }
+    map.push_str("chr21\t0\t10\t0\n");
+    fs::write(dir.join("mapa.txt"), &map).unwrap();
+    let config = with_map(&founders_config(&case, ""));
+    let (output, out) = run(&dir, "out", &config);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+
+    // El aviso, por secuencia, y la anotación.
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("gps: aviso: [founders] recombination_map mapa.txt"))
+        .collect();
+    assert_eq!(warnings.len(), 20, "{stderr}");
+    for id in &case.sequence_ids()[..20] {
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains(&format!("«{id}»")) && w.contains("sus primeras 12000 bases")),
+            "{id}: {stderr}"
+        );
+    }
+    assert!(!stderr.contains("«chr21»"), "{stderr}");
+    let founders = &scenario(&out)["founders"];
+    assert_eq!(
+        founders["recombination_map"]["blake3"],
+        blake3::hash(map.as_bytes()).to_hex().as_str()
+    );
+    for sequence in founders["sequences"].as_array().unwrap() {
+        let expected = if sequence["id"] == "chr21" { 0 } else { 12_000 };
+        assert_eq!(sequence["map_filled_bases"], expected, "{sequence}");
+    }
+
+    // Las variantes en los dos extremos.
+    let truth = read_truth(&out.join("truth.vcf.gz"), case.ploidy);
+    let flanked: Vec<_> = truth.iter().filter(|s| s.name != "chr21").collect();
+    assert_eq!(flanked.len(), 20);
+    let count = |range: std::ops::Range<usize>| {
+        flanked
+            .iter()
+            .flat_map(|s| &s.sites)
+            .filter(|site| range.contains(&(site.position - 1)))
+            .count() as f64
+    };
+    let harmonic: f64 = (1..case.copies()).map(|i| 1.0 / i as f64).sum();
+    let expected = case.theta() * 12_000.0 * harmonic * 20.0;
+    let head = count(0..12_000) / expected;
+    let tail = count(28_000..40_000) / expected;
+    eprintln!("sitios / esperados: al principio {head:.3}, al final {tail:.3}");
+    assert!((head - 1.0).abs() <= 0.3, "al principio: {head:.3}");
+    assert!((tail - 1.0).abs() <= 0.3, "al final: {tail:.3}");
+
+    // La recombinación en los dos extremos.
+    let cuts = breakpoints(&out.join("trees"));
+    let mut per_segment = [0.0_f64; 4];
+    for id in &case.sequence_ids()[..20] {
+        for cut in &cuts[id] {
+            let segment = FLANK_SEGMENTS
+                .iter()
+                .position(|(start, end, _)| (start..end).contains(&cut))
+                .unwrap();
+            per_segment[segment] += 1.0;
+        }
+    }
+    let weights: Vec<f64> = FLANK_SEGMENTS
+        .iter()
+        .map(|(start, end, rate)| (end - start) as f64 * rate)
+        .collect();
+    let pooled = per_segment.iter().sum::<f64>() / weights.iter().sum::<f64>();
+    let head = per_segment[0] / weights[0] / pooled;
+    let tail = per_segment[3] / weights[3] / pooled;
+    eprintln!(
+        "cortes por tramo {per_segment:?}; densidad relativa: principio {head:.3}, final {tail:.3}"
+    );
+    assert!((head - 1.0).abs() <= 0.3, "cortes al principio: {head:.3}");
+    assert!((tail - 1.0).abs() <= 0.3, "cortes al final: {tail:.3}");
+}
+
+/// **Con un FASTA, el mapa se comprueba al cargar la referencia**
+/// (V2-REC-02): una secuencia del mapa que no está en el FASTA, una posición
+/// igual a la longitud de su secuencia o una secuencia del FASTA sin filas
+/// hacen fallar `gps run` sin salida, antes de lanzar el ayudante, con el
+/// fichero y la línea (o la secuencia). El mapa válido de ese FASTA
+/// funciona, y avisa de las bases rellenadas.
+#[test]
+fn with_a_fasta_the_map_is_checked_when_the_reference_is_loaded() {
+    let dir = workdir("founders_run_map_fasta");
+    let fasta = format!(
+        ">chr1\n{}\n>chr2\n{}\n",
+        String::from_utf8(common::lcg_bases(4000, 5)).unwrap(),
+        String::from_utf8(common::lcg_bases(3000, 6)).unwrap()
+    );
+    fs::write(dir.join("ref.fa"), fasta).unwrap();
+    let case = FoundersCase {
+        length: 4000,
+        ..small_case()
+    };
+    let config = with_map(&founders_config(&case, "")).replace(
+        "sequences = [{ id = \"chr1\", length = 4000 }, { id = \"chr2\", length = 4000 }]",
+        "fasta = \"ref.fa\"",
+    );
+    assert!(config.contains("fasta = \"ref.fa\""), "{config}");
+    for (name, map, expected) in [
+        (
+            "unknown",
+            "chr1 0 1 0\nchr2 0 1 0\nchrX 0 1 0\n",
+            "[founders] recombination_map mapa.txt, línea 4: la secuencia «chrX» no está en la \
+             referencia",
+        ),
+        (
+            "length",
+            "chr1 0 1 0\nchr2 0 1 0\nchr2 3000 1 0\n",
+            "[founders] recombination_map mapa.txt, línea 4: la posición 3000 no es menor que la \
+             longitud de la secuencia «chr2» (3000)",
+        ),
+        (
+            "missing",
+            "chr1 0 1 0\n",
+            "[founders] recombination_map mapa.txt: la secuencia «chr2» de la referencia no \
+             tiene filas en el mapa",
+        ),
+    ] {
+        fs::write(dir.join("mapa.txt"), format!("{MAP_HEADER}{map}")).unwrap();
+        let (output, out) = run(&dir, name, &config);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{name}: {stderr}");
+        assert!(stderr.contains(expected), "{name}: {stderr}");
+        assert!(!stderr.contains("ayudante"), "{name}: {stderr}");
+        assert!(!out.exists(), "{name}");
+    }
+    let left: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".gps-partial"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    fs::write(
+        dir.join("mapa.txt"),
+        format!("{MAP_HEADER}chr1 0 1 0\nchr2 2999 100 0\n"),
+    )
+    .unwrap();
+    let (output, out) = run(&dir, "valid", &config);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("«chr2» empieza en la posición 2999 del mapa; sus primeras 2999 bases")
+            && !stderr.contains("«chr1»"),
+        "{stderr}"
+    );
+    let sequences = &scenario(&out)["founders"]["sequences"];
+    assert_eq!(sequences[0]["map_filled_bases"], 0);
+    assert_eq!(sequences[1]["map_filled_bases"], 2999);
 }

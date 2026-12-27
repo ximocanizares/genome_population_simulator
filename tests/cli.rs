@@ -1519,69 +1519,6 @@ fn the_read_name_bound_takes_each_sequence_with_its_own_length() {
     );
 }
 
-/// **`gps batch` con `[founders]` en la plantilla** es, en la entrega 19,
-/// un error claro antes de crear nada: los fundadores en un lote llegan con
-/// la huella de reanudación que incluye el modelo y el entorno de Python
-/// (V2-LOT-03). La plantilla lleva además un hueco del lote, para que el
-/// rechazo no dependa de que la plantilla no tenga huecos.
-#[test]
-fn a_batch_template_with_founders_is_refused_before_creating_anything() {
-    let dir = workdir("cli_batch_founders");
-    fs::write(
-        dir.join("modelo.yaml"),
-        "time_units: generations\ndemes:\n  - name: P\n    epochs:\n      - start_size: 100\n",
-    )
-    .unwrap();
-    let template = dir.join("template.toml");
-    let table = dir.join("table.tsv");
-    fs::write(
-        &template,
-        "[reference]\nsequences = [{ id = \"chr1\", length = 200 }]\n\
-         [[populations]]\nid = \"P\"\nsize = {{size}}\n\
-         [founders]\nmodel = \"modelo.yaml\"\nsnp_rate = 1e-8\nrecombination_rate = 1e-8\n",
-    )
-    .unwrap();
-    fs::write(&table, "scenario_id\tsize\na\t2\n").unwrap();
-    let out = dir.join("out");
-    let result = gps(&[
-        "batch",
-        template.to_str().unwrap(),
-        table.to_str().unwrap(),
-        "--output",
-        out.to_str().unwrap(),
-        "--seed",
-        SEED,
-        "--no-reads",
-    ]);
-    let stderr = String::from_utf8(result.stderr).unwrap();
-    assert!(!result.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("[founders] aún no está disponible en gps batch en esta versión de gps"),
-        "{stderr}"
-    );
-    assert!(!out.exists(), "{stderr}");
-    // La misma plantilla sin `[founders]` es un lote válido: el rechazo es
-    // por los fundadores.
-    let plain = fs::read_to_string(&template).unwrap();
-    let plain = &plain[..plain.find("[founders]").unwrap()];
-    fs::write(&template, plain).unwrap();
-    let result = gps(&[
-        "batch",
-        template.to_str().unwrap(),
-        table.to_str().unwrap(),
-        "--output",
-        out.to_str().unwrap(),
-        "--seed",
-        SEED,
-        "--no-reads",
-    ]);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-}
-
 /// **`[output] trees = true` sin `[founders]`** es un error de
 /// configuración de `gps run`, sin salida.
 #[test]

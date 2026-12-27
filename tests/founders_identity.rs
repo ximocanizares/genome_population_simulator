@@ -1,4 +1,4 @@
-//! Juez de identidad de los fundadores (entrega 19, V2-VAL-01).
+//! Juez de identidad de los fundadores (entregas 19 y 20, V2-VAL-01).
 //!
 //! Con la misma semilla, las copias que llevan cada alelo derivado en la
 //! verdad de gps deben ser exactamente las que lo llevan en el `.trees`. Se
@@ -13,16 +13,28 @@
 //! detecta un desplazamiento de coordenadas: lo detecta este juez
 //! (V2-VAL-03).
 //!
+//! Con varias poblaciones (entrega 20, V2-FUN-03), el juez exige además que
+//! el individuo `i` del `.trees` sea del deme al que gps asigna su columna
+//! `i`: el de la `[[populations]]` a la que pertenece, en el orden de la
+//! configuración. Sin eso, un cambio en el orden de las poblaciones no se
+//! vería: el `.trees` y la verdad seguirían de acuerdo en las particiones,
+//! porque las dos numeran las copias en el orden de los individuos de
+//! msprime.
+//!
 //! Los fundadores los genera `gps run` con `[founders]` y `[output] trees =
-//! true` (`generate_founders`, en `tests/common/founders.rs`).
+//! true` (`generate_founders` y `generate_with`, en
+//! `tests/common/founders.rs`).
 
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use common::founders::{FoundersCase, Generated, generate_founders, python, read_truth};
-use common::workdir;
+use common::founders::{
+    FoundersCase, Generated, generate_founders, generate_with, populations_config, python,
+    read_truth,
+};
+use common::{read_gz, workdir};
 
 /// Las copias portadoras de cada alelo derivado de un sitio.
 type Partition = BTreeSet<Vec<u32>>;
@@ -34,6 +46,8 @@ struct TreesSequence {
     ploidy: u8,
     ancestry_seed: u64,
     mutation_seed: u64,
+    /// El deme de cada individuo del `.trees`, en su orden.
+    demes: Vec<String>,
 }
 
 /// El lado de msprime, ya filtrado como lo exige la especificación.
@@ -69,6 +83,7 @@ fn trees_side(dir: &Path) -> TreesSide {
                 ploidy: fields[3].parse().unwrap(),
                 ancestry_seed: fields[4].parse().unwrap(),
                 mutation_seed: fields[5].parse().unwrap(),
+                demes: fields[6].split(',').map(str::to_owned).collect(),
             });
             continue;
         }
@@ -93,9 +108,33 @@ fn trees_side(dir: &Path) -> TreesSide {
     side
 }
 
+/// El deme que gps asigna a cada uno de sus individuos, en el orden de sus
+/// columnas: el de cada `[[populations]]`, tantas veces como individuos
+/// tiene, en el orden de la configuración.
+fn expected_demes(populations: &[(&str, usize)]) -> Vec<String> {
+    populations
+        .iter()
+        .flat_map(|(deme, size)| std::iter::repeat_n((*deme).to_owned(), *size))
+        .collect()
+}
+
+/// Los individuos (desde 0) cuyo deme en el `.trees` no es el que gps les
+/// asigna.
+fn deme_mismatches(sequence: &TreesSequence, expected: &[String]) -> Vec<usize> {
+    assert_eq!(sequence.demes.len(), expected.len(), "{}", sequence.name);
+    (0..expected.len())
+        .filter(|&i| sequence.demes[i] != expected[i])
+        .collect()
+}
+
 /// Lo que el juez exige, con los recuentos de lo que ha ejercitado:
-/// (sitios comparados, sitios con más de un alelo derivado).
-fn judge(case: &FoundersCase, generated: &Generated) -> (usize, usize, TreesSide) {
+/// (sitios comparados, sitios con más de un alelo derivado). `demes` es el
+/// deme de cada individuo de gps ([`expected_demes`]).
+fn judge(
+    case: &FoundersCase,
+    generated: &Generated,
+    demes: &[String],
+) -> (usize, usize, TreesSide) {
     let trees = trees_side(&generated.trees);
     assert_eq!(
         trees.sequences.len(),
@@ -105,6 +144,14 @@ fn judge(case: &FoundersCase, generated: &Generated) -> (usize, usize, TreesSide
     for sequence in &trees.sequences {
         assert_eq!(sequence.individuals, case.individuals, "{}", sequence.name);
         assert_eq!(sequence.ploidy, case.ploidy, "{}", sequence.name);
+        let wrong = deme_mismatches(sequence, demes);
+        assert!(
+            wrong.is_empty(),
+            "{}: individuos de gps cuyo deme en el .trees no es el de su población: {wrong:?} \
+             (.trees {:?}; gps {demes:?})",
+            sequence.name,
+            sequence.demes
+        );
     }
     // Semillas que se cruzan entre secuencias (V2-LOT-02): con secuencias de
     // la misma longitud, dos secuencias con la misma semilla tendrían la
@@ -202,7 +249,11 @@ fn the_copies_carrying_each_derived_allele_are_those_of_the_trees() {
     };
     let dir = workdir("founders_identity_diploid");
     let generated = generate_founders(&case, &dir);
-    let (compared, _, _) = judge(&case, &generated);
+    let (compared, _, _) = judge(
+        &case,
+        &generated,
+        &expected_demes(&[("P", case.individuals)]),
+    );
     assert!(compared > 200, "solo {compared} sitios comparados");
     let truth = read_truth(&generated.truth, case.ploidy);
     for individual in 0..case.individuals {
@@ -238,7 +289,11 @@ fn the_identity_holds_with_multiallelic_sites_discards_and_uncarried_alleles() {
     };
     let dir = workdir("founders_identity_saturated");
     let generated = generate_founders(&case, &dir);
-    let (compared, multiallelic, trees) = judge(&case, &generated);
+    let (compared, multiallelic, trees) = judge(
+        &case,
+        &generated,
+        &expected_demes(&[("P", case.individuals)]),
+    );
     assert!(compared > 500, "solo {compared} sitios comparados");
     assert!(
         multiallelic > 50,
@@ -273,4 +328,110 @@ fn the_identity_holds_with_multiallelic_sites_discards_and_uncarried_alleles() {
         "descartados por más de tres alelos: {}; sin copias: {}",
         trees.discarded, trees.uncarried
     );
+}
+
+/// Tres demes hijos de un ancestro que se separaron hace 400 generaciones,
+/// con migración de `A` hacia `C`, para que haya alelos de una sola
+/// población y alelos compartidos.
+const THREE_DEMES: &str = "\
+time_units: generations
+demes:
+  - name: ANC
+    epochs:
+      - start_size: 1000
+        end_time: 400
+  - name: A
+    ancestors: [ANC]
+    epochs:
+      - start_size: 800
+  - name: B
+    ancestors: [ANC]
+    epochs:
+      - start_size: 1500
+  - name: C
+    ancestors: [ANC]
+    epochs:
+      - start_size: 600
+migrations:
+  - source: A
+    dest: C
+    rate: 0.001
+";
+
+/// **Varias poblaciones** (entrega 20, V2-FUN-03): tres `[[populations]]` de
+/// tamaños distintos (5, 3 y 8 individuos diploides) que nombran tres demes
+/// del modelo **en otro orden que el del fichero demes** (`C`, `A`, `B`). Las
+/// copias de cada alelo en la verdad son las del `.trees`, el individuo `i`
+/// del `.trees` es del deme de la población de la columna `i` de gps, y las
+/// columnas de la verdad se llaman como los individuos de las poblaciones,
+/// en su orden. Muere si la petición al ayudante muestrea una sola
+/// población, si invierte el orden de las poblaciones o si las ordena como
+/// el modelo. El intercambio del orden se detecta: el mismo `.trees` con las
+/// dos primeras poblaciones intercambiadas en lo esperado da individuos con
+/// otro deme (comprueba que el juez no puede pasar por construcción).
+#[test]
+fn the_identity_holds_with_several_populations_in_the_configured_order() {
+    let populations = [("C", 5), ("A", 3), ("B", 8)];
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 16,
+        // No se usa: los tamaños son los del modelo.
+        population_size: f64::NAN,
+        snp_rate: 2.5e-7,
+        recombination_rate: 1e-6,
+        sequences: 3,
+        length: 20_000,
+        seed: 200_101,
+    };
+    let dir = workdir("founders_identity_populations");
+    let config = populations_config(&case, &populations, "", "");
+    let generated = generate_with(THREE_DEMES, &config, &dir);
+    let demes = expected_demes(&populations);
+    let (compared, _, trees) = judge(&case, &generated, &demes);
+    assert!(compared > 150, "solo {compared} sitios comparados");
+    // El intercambio de las dos primeras poblaciones se ve en el `.trees`.
+    let swapped = expected_demes(&[("A", 3), ("C", 5), ("B", 8)]);
+    for sequence in &trees.sequences {
+        assert!(
+            !deme_mismatches(sequence, &swapped).is_empty(),
+            "{}",
+            sequence.name
+        );
+    }
+    // Las columnas de la verdad, por población y en su orden.
+    let truth = read_gz(&generated.truth);
+    let header = truth
+        .lines()
+        .find(|line| line.starts_with("#CHROM"))
+        .unwrap();
+    let columns: Vec<&str> = header.split('\t').skip(9).collect();
+    let names: Vec<String> = populations
+        .iter()
+        .flat_map(|(deme, size)| (1..=*size).map(move |i| format!("{deme}_{i}")))
+        .collect();
+    assert_eq!(columns, names);
+    // Hay alelos que llevan copias de varias poblaciones y alelos de una
+    // sola, en cada una: las particiones cruzan las fronteras de las
+    // poblaciones.
+    let population_of = |copy: u32| demes[copy as usize / 2].as_str();
+    let mut private: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut shared = 0;
+    for partition in trees.sites.values() {
+        for carriers in partition {
+            let mut seen: BTreeSet<&str> = carriers.iter().map(|&c| population_of(c)).collect();
+            if seen.len() == 1 {
+                *private.entry(seen.pop_first().unwrap()).or_default() += 1;
+            } else {
+                shared += 1;
+            }
+        }
+    }
+    eprintln!("alelos de una sola población {private:?}; compartidos {shared}");
+    assert!(shared > 20, "{shared}");
+    for (deme, _) in populations {
+        assert!(
+            private.get(deme).is_some_and(|n| *n > 5),
+            "{deme}: {private:?}"
+        );
+    }
 }

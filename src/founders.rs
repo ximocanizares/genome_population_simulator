@@ -1,14 +1,19 @@
-//! **Los fundadores generados con msprime** (versión 2, entrega 19): de
+//! **Los fundadores generados con msprime** (versión 2, entregas 19 y 20): de
 //! `[founders]` a loci fijados de la matriz.
 //!
 //! 1. La petición al ayudante ([`crate::helper`]): el modelo demes ya
-//!    rellenado, la ploidía, el deme muestreado y sus individuos, las tasas y,
-//!    por secuencia de la referencia, su longitud y sus semillas de msprime
-//!    (V2-AYU-04, V2-LOT-02); con `[output] trees`, la ruta de su `.trees`
-//!    (V2-SAL-02).
+//!    rellenado, la ploidía, los demes muestreados (uno por población, en
+//!    el orden de las poblaciones) y sus individuos, las tasas y,
+//!    por secuencia de la referencia, su longitud, sus semillas de msprime
+//!    (V2-AYU-04, V2-LOT-02) y, con un mapa de recombinación, sus tramos ya
+//!    convertidos (V2-REC-02); con `[output] trees`, la ruta de su `.trees`
+//!    (V2-SAL-02). El mapa se comprueba antes contra la referencia, y se
+//!    avisa en `stderr` de las bases que se rellenaron al principio de cada
+//!    secuencia (V2-REC-03).
 //! 2. El ayudante se lanza en un directorio de trabajo propio, dentro del
 //!    temporal del escenario, que se borra al acabar (V2-AYU-03); lo que
-//!    escribe en `stderr` se reenvía al de gps (V2-AYU-05).
+//!    escribe en `stderr` se reenvía al de gps como avisos de gps, con el
+//!    prefijo `gps: aviso: ` (V2-AYU-05).
 //! 3. Su binario se lee **secuencia a secuencia** (V2-ESC-04). En cada sitio,
 //!    por este orden, se descarta entero (V2-MUT-03), y se cuenta por el
 //!    primer motivo que cumpla: más de tres alelos derivados; una base de
@@ -38,10 +43,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::config::{Founders, Scenario};
+use crate::config::{Founders, Recombination, RecombinationMap, Scenario};
 use crate::helper::{
-    DemeSample, FounderSite, FoundersReader, HelperRequest, Interpreter, SequenceRequest,
-    SiteGenotypes, msprime_seeds, run_helper,
+    DemeSample, FounderSite, FoundersReader, HelperRequest, Interpreter, RateSegments,
+    SequenceRequest, SiteGenotypes, msprime_seeds, run_helper,
 };
 use crate::matrix::{Matrix, Site, SubstitutionProfile, substitution_weights};
 use crate::reference::Reference;
@@ -115,8 +120,40 @@ pub fn load(
         .map(|(id, _)| id)
         .collect();
     let ploidy = usize::from(scenario.ploidy);
-    // La configuración solo deja una población con `[founders]` (V2-FUN-03).
-    let deme = &scenario.populations[0].id;
+    // Un deme muestreado por población, en el orden de `scenario.populations`,
+    // que es el de `scenario.individuals()` (V2-FUN-03). msprime crea los
+    // individuos en el orden de los `SampleSet` y el ayudante escribe las
+    // copias en el orden de los individuos, así que el individuo `i` de gps
+    // es el individuo `i` de msprime (lo comprueba el juez de identidad, que
+    // lee el deme de cada individuo del `.trees`).
+    let samples: Vec<DemeSample> = scenario
+        .populations
+        .iter()
+        .map(|population| DemeSample {
+            deme: population.id.clone(),
+            individuals: population.individuals.len() as u64,
+        })
+        .collect();
+    debug_assert_eq!(
+        samples.iter().map(|s| s.individuals).sum::<u64>(),
+        individuals.len() as u64
+    );
+    let (recombination_rate, map) = match &founders.recombination {
+        Recombination::Uniform(rate) => (Some(*rate), None),
+        Recombination::Map(map) => (None, Some(map)),
+    };
+    if let Some(map) = map {
+        // Con la referencia simulada ya se comprobó al leer la
+        // configuración; con un FASTA, este es el primer momento en que se
+        // conocen sus secuencias (V2-REC-02).
+        map.check_reference(
+            reference
+                .sequences
+                .iter()
+                .map(|sequence| (sequence.id.as_str(), sequence.bases.len() as u64)),
+        )?;
+        warn_filled(map);
+    }
     let trees = scenario.trees.then(|| dir.join(TREES_DIR));
     if let Some(trees) = &trees {
         fs::create_dir(trees).map_err(|e| format!("no se puede crear {}: {e}", trees.display()))?;
@@ -124,12 +161,9 @@ pub fn load(
     let request = HelperRequest {
         model: founders.model.clone(),
         ploidy: scenario.ploidy,
-        samples: vec![DemeSample {
-            deme: deme.clone(),
-            individuals: individuals.len() as u64,
-        }],
+        samples,
         mutation_rate: founders.snp_rate,
-        recombination_rate: founders.recombination_rate,
+        recombination_rate,
         sequences: reference
             .sequences
             .iter()
@@ -140,6 +174,15 @@ pub fn load(
                 trees: trees
                     .as_ref()
                     .map(|trees| trees.join(format!("{}.trees", sequence.id))),
+                recombination_map: map.map(|map| {
+                    let segments = map
+                        .sequence(&sequence.id)
+                        .expect("check_reference: every sequence has rows");
+                    RateSegments {
+                        positions: segments.starts.clone(),
+                        rates: segments.rates.clone(),
+                    }
+                }),
             })
             .collect(),
     };
@@ -150,11 +193,10 @@ pub fn load(
     let work = dir.join(WORK_DIR);
     fs::create_dir(&work).map_err(|e| format!("no se puede crear {}: {e}", work.display()))?;
     let run = run_helper(&request, &interpreter, &work)?;
-    if !run.stderr.is_empty() {
-        // Los avisos del ayudante (versiones distintas, avisos de msprime o
-        // demes), tal cual. Sin pánico si `stderr` está cerrado.
-        let _ = std::io::stderr().write_all(run.stderr.as_bytes());
-    }
+    // Los avisos del ayudante (versiones distintas, avisos de msprime o
+    // demes), con la forma de los avisos de gps, para que `gps batch` los
+    // reenvíe con el id del escenario. Sin pánico si `stderr` está cerrado.
+    let _ = std::io::stderr().write_all(helper_warnings(&run.stderr).as_bytes());
     let profile = scenario
         .snvs
         .generated
@@ -217,7 +259,7 @@ pub fn load(
         kept_sites += kept;
         total.add(discarded);
         let seeds = request.sequences[seq].seeds;
-        sequences.push(json!({
+        let mut entry = json!({
             "id": id,
             "ancestry_seed": seeds.ancestry,
             "mutation_seed": seeds.mutations,
@@ -225,11 +267,16 @@ pub fn load(
             "uncarried_alleles": sequence.uncarried_alleles,
             "discarded_sites": discarded.json(),
             "sites": kept,
-        }));
+        });
+        // Las bases rellenadas del mapa (V2-REC-03), solo con mapa.
+        if let Some(segments) = map.and_then(|map| map.sequence(id)) {
+            entry["map_filled_bases"] = json!(segments.filled);
+        }
+        sequences.push(entry);
     }
     let loaded = builder.finish()?;
     fs::remove_dir_all(&work).map_err(|e| format!("no se puede borrar {}: {e}", work.display()))?;
-    let report = json!({
+    let mut report = json!({
         "model": {
             "file": founders
                 .model_path
@@ -241,7 +288,7 @@ pub fn load(
         },
         "sizes": "effective",
         "snp_rate": founders.snp_rate,
-        "recombination_rate": founders.recombination_rate,
+        "recombination_rate": recombination_rate,
         "helper": {
             "runner": runner,
             "versions": {
@@ -262,11 +309,59 @@ pub fn load(
             "loci": loaded.report.loci,
         },
     });
+    // Con mapa, la tasa uniforme queda en `null` y el mapa se anota como el
+    // modelo: el nombre del fichero y su huella BLAKE3. Sin mapa, el bloque
+    // es el de la entrega 19.
+    if let Some(map) = map {
+        report["recombination_map"] = json!({
+            "file": map
+                .path
+                .file_name()
+                .map_or_else(|| map.path.display().to_string(), |name| name.to_string_lossy().into_owned()),
+            "blake3": map.blake3,
+        });
+    }
     Ok(LoadedFounders {
         matrix: loaded.matrix,
         held: loaded.held,
         report,
     })
+}
+
+/// Avisa en `stderr`, por secuencia, de las bases del principio que no
+/// tenían información en el mapa y se rellenaron con la tasa de su primera
+/// fila (V2-REC-03). Nada si el mapa empieza en 0 en todas.
+fn warn_filled(map: &RecombinationMap) {
+    let mut message = String::new();
+    for sequence in map.sequences.iter().filter(|s| s.filled > 0) {
+        // La tasa en notación científica con su forma más corta (`1e-7`),
+        // como en `scenario.json` y en la petición.
+        message.push_str(&format!(
+            "{WARNING}[founders] recombination_map {}: la secuencia «{}» empieza en la \
+             posición {} del mapa; sus primeras {} bases no tenían tasa y se rellenaron con \
+             la de su primera fila, {:e} por base y generación\n",
+            map.name, sequence.id, sequence.filled, sequence.filled, sequence.rates[0]
+        ));
+    }
+    // Sin pánico si `stderr` está cerrado.
+    let _ = std::io::stderr().write_all(message.as_bytes());
+}
+
+/// El prefijo de los avisos de gps: `gps batch` reenvía las líneas del
+/// `stderr` de cada escenario que empiezan por él (F1-LOT-03).
+const WARNING: &str = "gps: aviso: ";
+
+/// El `stderr` de un ayudante que terminó bien, como avisos de gps (sección
+/// 1 del formato del ayudante): cada línea no vacía, con el prefijo
+/// [`WARNING`] en vez de su propio «aviso: » si lo trae.
+fn helper_warnings(stderr: &str) -> String {
+    let mut out = String::new();
+    for line in stderr.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
+        out.push_str(WARNING);
+        out.push_str(line.strip_prefix("aviso: ").unwrap_or(line));
+        out.push('\n');
+    }
+    out
 }
 
 /// Las bases de los `derived` alelos derivados de un sitio sobre
@@ -421,6 +516,22 @@ mod tests {
         }
         let share_a = second_a as f64 / f64::from(seconds);
         assert!((share_a - 0.5116).abs() < 0.03, "{share_a}");
+    }
+
+    /// Cada línea no vacía del `stderr` del ayudante sale como aviso de gps,
+    /// sin repetir el «aviso: » que ya trae; las demás (un aviso de Python,
+    /// por ejemplo), con el prefijo delante.
+    #[test]
+    fn helper_stderr_lines_become_gps_warnings() {
+        assert_eq!(helper_warnings(""), "");
+        assert_eq!(
+            helper_warnings(
+                "aviso: numpy 9.9.9 en vez de la versión fijada 2.5.5\n\n  \n\
+                 /x/demes.py:1: UserWarning: algo\r\n"
+            ),
+            "gps: aviso: numpy 9.9.9 en vez de la versión fijada 2.5.5\n\
+             gps: aviso: /x/demes.py:1: UserWarning: algo\n"
+        );
     }
 
     /// Las copias portadoras de cada alelo, en las tres codificaciones del

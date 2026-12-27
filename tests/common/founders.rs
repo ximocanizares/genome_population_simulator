@@ -1,10 +1,12 @@
-//! Utilidades de las pruebas de los fundadores (entrega 19, V2-VAL-01 a 03).
+//! Utilidades de las pruebas de los fundadores (entregas 19 y 20, V2-VAL-01 a
+//! 03).
 //!
 //! Los fundadores los genera `gps run` con `[founders]` ([`generate_founders`]).
-//! Dos guiones de Python, en `tests/founders/`, leen o simulan con msprime
+//! Tres guiones de Python, en `tests/founders/`, leen o simulan con msprime
 //! **por su cuenta**, sin el ayudante: el lado de msprime del juez de
-//! identidad (`partitions.py`) y las secuencias de referencia de los
-//! estadísticos sin fórmula (`reference.py`). Se ejecutan con el mismo
+//! identidad (`partitions.py`), las secuencias de referencia de los
+//! estadísticos sin fórmula (`reference.py`) y los puntos de corte de las
+//! genealogías, para el mapa de recombinación (`breakpoints.py`). Se ejecutan con el mismo
 //! intérprete que el ayudante, el del entorno fijado por
 //! `helper/environment.py.lock` que prepara uv
 //! ([`genome_population_simulator::helper::resolve_python`]), así que sus
@@ -12,6 +14,7 @@
 //! falta uv o no puede preparar el entorno, las pruebas **fallan**: no se
 //! saltan (sección 12 de la especificación de la versión 2).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -104,11 +107,13 @@ impl FoundersCase {
 }
 
 /// Lo que deja la generación: la verdad de gps, el directorio de las
-/// genealogías, un `<secuencia>.trees` por secuencia, y `scenario.json`.
+/// genealogías, un `<secuencia>.trees` por secuencia, `scenario.json` y lo
+/// que gps escribió en `stderr` (los avisos).
 pub struct Generated {
     pub truth: PathBuf,
     pub trees: PathBuf,
     pub scenario: PathBuf,
+    pub stderr: String,
 }
 
 /// El fichero demes de una población `P` de tamaño constante `N`, con el
@@ -128,25 +133,57 @@ demes:
 /// `model.yaml` ([`CONSTANT_MODEL`]) y la genealogía. `extra` se añade al
 /// final (secciones de más, como `[snvs]`).
 pub fn founders_config(case: &FoundersCase, extra: &str) -> String {
+    populations_config(
+        case,
+        &[("P", case.individuals)],
+        &format!("N = {}", case.population_size),
+        extra,
+    )
+}
+
+/// Como [`founders_config`], con varias poblaciones muestreadas (V2-FUN-03,
+/// entrega 20): una `[[populations]]` por elemento de `populations`, en su
+/// orden, con el deme que nombra y su número de individuos (cuya suma debe
+/// ser `case.individuals`). `parameters` son las líneas de
+/// `[founders.parameters]` (vacío si el modelo no tiene huecos);
+/// `case.population_size` no se usa.
+pub fn populations_config(
+    case: &FoundersCase,
+    populations: &[(&str, usize)],
+    parameters: &str,
+    extra: &str,
+) -> String {
+    assert_eq!(
+        populations.iter().map(|(_, n)| n).sum::<usize>(),
+        case.individuals,
+        "los individuos de las poblaciones son los del caso"
+    );
     let sequences: Vec<String> = case
         .sequence_ids()
         .iter()
         .map(|id| format!("{{ id = \"{id}\", length = {} }}", case.length))
         .collect();
+    let blocks: String = populations
+        .iter()
+        .map(|(deme, size)| format!("[[populations]]\nid = \"{deme}\"\nsize = {size}\n"))
+        .collect();
+    let parameters = if parameters.is_empty() {
+        String::new()
+    } else {
+        format!("[founders.parameters]\n{parameters}\n")
+    };
     format!(
         "seed = \"{:064x}\"\nploidy = {}\n\
          [reference]\nsequences = [{}]\n\
-         [[populations]]\nid = \"P\"\nsize = {}\n\
+         {blocks}\
          [founders]\nmodel = \"model.yaml\"\nsnp_rate = {:e}\nrecombination_rate = {:e}\n\
-         [founders.parameters]\nN = {}\n\
+         {parameters}\
          [output]\ntrees = true\n{extra}",
         case.seed,
         case.ploidy,
         sequences.join(", "),
-        case.individuals,
         case.snp_rate,
         case.recombination_rate,
-        case.population_size,
     )
 }
 
@@ -157,10 +194,30 @@ pub fn founders_config(case: &FoundersCase, extra: &str) -> String {
 /// genealogías de la salida. El juez de identidad lee de la procedencia de
 /// cada `.trees` la semilla de `sim_ancestry` y la de `sim_mutations`.
 pub fn generate_founders(case: &FoundersCase, dir: &Path) -> Generated {
+    generate_with(CONSTANT_MODEL, &founders_config(case, ""), dir)
+}
+
+/// Como [`generate_founders`], con el modelo demes `model` y la
+/// configuración `config` dados (por ejemplo, de [`populations_config`]).
+pub fn generate_with(model: &str, config: &str, dir: &Path) -> Generated {
+    generate_with_files(model, config, &[], dir)
+}
+
+/// Como [`generate_with`], con más ficheros de entrada junto a la
+/// configuración: `(nombre, texto)`, por ejemplo un mapa de recombinación.
+pub fn generate_with_files(
+    model: &str,
+    config: &str,
+    files: &[(&str, &str)],
+    dir: &Path,
+) -> Generated {
     let input = dir.join("input");
     fs::create_dir_all(&input).unwrap();
-    fs::write(input.join("model.yaml"), CONSTANT_MODEL).unwrap();
-    fs::write(input.join("config.toml"), founders_config(case, "")).unwrap();
+    for (name, text) in files {
+        fs::write(input.join(name), text).unwrap();
+    }
+    fs::write(input.join("model.yaml"), model).unwrap();
+    fs::write(input.join("config.toml"), config).unwrap();
     let out = dir.join("out");
     let result = gps(&[
         "run",
@@ -178,7 +235,40 @@ pub fn generate_founders(case: &FoundersCase, dir: &Path) -> Generated {
         truth: out.join("truth.vcf.gz"),
         trees: out.join("trees"),
         scenario: out.join("scenario.json"),
+        stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
     }
+}
+
+/// La configuración `config` (de [`founders_config`] o
+/// [`populations_config`]) con el mapa de recombinación `mapa.txt` en vez de
+/// la tasa uniforme (V2-REC-02).
+pub fn with_map(config: &str) -> String {
+    let line = config
+        .lines()
+        .find(|line| line.starts_with("recombination_rate = "))
+        .expect("the configuration has a uniform rate");
+    config.replace(line, "recombination_map = \"mapa.txt\"")
+}
+
+/// Los puntos de corte de cada genealogía del directorio `trees`, por
+/// nombre de secuencia (`tests/founders/breakpoints.py`): las posiciones de
+/// msprime (base 0) donde cambia el árbol, sin el 0 ni el final.
+pub fn breakpoints(trees: &Path) -> BTreeMap<String, Vec<u64>> {
+    python("breakpoints.py", &[trees.display().to_string()])
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next().unwrap().to_owned();
+            let _length = fields.next().unwrap();
+            let cuts = fields
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .map(|cut| cut.parse().unwrap())
+                .collect();
+            (name, cuts)
+        })
+        .collect()
 }
 
 /// Un sitio: su posición (base 1), el número de alelos alternativos de su

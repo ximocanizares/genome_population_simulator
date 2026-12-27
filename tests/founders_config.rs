@@ -1,6 +1,7 @@
 //! La sección `[founders]` de la configuración (entrega 19 de la versión 2):
 //! sus claves y límites (V2-FUN-01), los huecos del modelo demes
-//! (V2-FUN-06), la población muestreada (V2-FUN-03), lo que no se admite
+//! (V2-FUN-06), las poblaciones muestreadas (V2-FUN-03, entrega 20), el mapa
+//! de recombinación (V2-REC-02 y V2-REC-03, entrega 20), lo que no se admite
 //! junto a ella (V2-SUM-01, V2-AUT-03) y `[output] trees` (V2-SAL-02). Sin
 //! `[founders]`, la configuración sale igual que antes.
 //!
@@ -13,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::workdir;
-use genome_population_simulator::config::Scenario;
+use genome_population_simulator::config::{Recombination, Scenario};
 
 /// Un modelo demes de un deme, con dos huecos.
 const MODEL: &str = "\
@@ -88,7 +89,7 @@ fn the_founders_section_is_read_with_its_model_filled() {
         ])
     );
     assert_eq!(founders.snp_rate, 1.25e-8);
-    assert_eq!(founders.recombination_rate, 1e-8);
+    assert_eq!(founders.recombination, Recombination::Uniform(1e-8));
     assert_eq!(founders.python, Some(PathBuf::from("/usr/bin/python3")));
     assert!(!scenario.trees);
     assert_eq!(scenario.populations.len(), 1);
@@ -243,8 +244,8 @@ fn the_rates_are_checked_at_their_limits() {
             .unwrap();
         assert_eq!(founders.snp_rate, snp.parse::<f64>().unwrap());
         assert_eq!(
-            founders.recombination_rate,
-            recombination.parse::<f64>().unwrap()
+            founders.recombination,
+            Recombination::Uniform(recombination.parse::<f64>().unwrap())
         );
     }
     for snp in [
@@ -288,11 +289,6 @@ fn the_rates_are_checked_at_their_limits() {
 fn later_keys_are_not_available_yet_and_unknown_keys_are_refused() {
     let dir = with_model("founders_config_later", MODEL);
     for (line, rest, expected) in [
-        (
-            "recombination_map = \"mapa.txt\"",
-            "",
-            "[founders] recombination_map (el mapa de recombinación",
-        ),
         (
             "selfing = 0.5",
             "",
@@ -479,28 +475,71 @@ fn what_founders_admit_is_read_as_today() {
     assert_eq!(parse(&dir, &haploid).unwrap().ploidy, 1);
 }
 
-/// En esta entrega se muestrea un solo deme, y su `id` debe valer para gps
-/// y para demes a la vez: letras y cifras ASCII y `_`, sin empezar por
-/// cifra. Una palabra reservada de Python es un identificador válido para
-/// demes (`str.isidentifier()`).
+/// **Varias poblaciones** (entrega 20, V2-FUN-03): con `[founders]`, el
+/// escenario admite varias `[[populations]]`, cada una con su deme, y se
+/// leen en el orden de la configuración, con sus individuos. El error de
+/// «una sola población» de la entrega 19 ya no existe. Las comprobaciones de
+/// cada población siguen valiendo para todas, también para la segunda: su
+/// `id` debe valer para gps y para demes a la vez (letras y cifras ASCII y
+/// `_`, sin empezar por cifra; una palabra reservada de Python es un
+/// identificador válido para demes, `str.isidentifier()`), y no admite
+/// endogamia ni frecuencias. Que el deme exista en el modelo y en el
+/// presente lo comprueba el ayudante (`tests/founders_run.rs`).
 #[test]
-fn exactly_one_population_whose_id_is_a_deme_name() {
+fn several_populations_whose_ids_are_deme_names() {
     let dir = with_model("founders_config_population", MODEL);
     let base = config(RATES, PARAMETERS);
     let two = base.replace(
         "[founders]",
-        "[[populations]]\nid = \"P2\"\nsize = 1\n[founders]",
+        "[[populations]]\nid = \"P2\"\nindividual_ids = [\"x\", \"y\"]\n[founders]",
     );
-    rejected(&dir, &two, "hace falta una sola [[populations]] y hay 2");
+    let scenario = parse(&dir, &two).unwrap();
+    let ids: Vec<&str> = scenario.populations.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["P1", "P2"]);
+    let individuals: Vec<(String, usize)> = scenario.individuals();
+    let expected: Vec<(String, usize)> =
+        [("P1_1", 0), ("P1_2", 0), ("P1_3", 0), ("x", 1), ("y", 1)]
+            .iter()
+            .map(|(id, population)| ((*id).to_owned(), *population))
+            .collect();
+    assert_eq!(individuals, expected);
+    // Tres, sin que el mensaje de la entrega 19 aparezca.
+    let three = two.replace(
+        "[founders]",
+        "[[populations]]\nid = \"P3\"\nsize = 1\n[founders]",
+    );
+    assert_eq!(parse(&dir, &three).unwrap().populations.len(), 3);
+    // Las reglas de cada población también se aplican a la segunda.
     for id in ["_a", "class", "A1_b", "x"] {
         let text = base.replace("id = \"P1\"", &format!("id = \"{id}\""));
         let scenario = parse(&dir, &text).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert_eq!(scenario.populations[0].id, id);
+        let text = two.replace("id = \"P2\"", &format!("id = \"{id}\""));
+        let scenario = parse(&dir, &text).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(scenario.populations[1].id, id);
     }
     for id in ["1a", "9", "a-b", "a.b", "a|b", "a+b"] {
         let text = base.replace("id = \"P1\"", &format!("id = \"{id}\""));
         rejected(&dir, &text, "debe ser también un nombre válido de demes");
+        let text = two.replace("id = \"P2\"", &format!("id = \"{id}\""));
+        rejected(&dir, &text, "debe ser también un nombre válido de demes");
     }
+    rejected(
+        &dir,
+        &two.replace(
+            "individual_ids = [\"x\", \"y\"]",
+            "size = 2\ninbreeding = 0.1",
+        ),
+        "la población «P2»: `inbreeding` no se admite con [founders]",
+    );
+    rejected(
+        &dir,
+        &two.replace(
+            "individual_ids = [\"x\", \"y\"]",
+            "size = 2\nfrequencies = { model = \"uniform\", min = 0.05, max = 0.5 }",
+        ),
+        "la población «P2»: `frequencies` no se admite con [founders]",
+    );
     // Lo que gps ya no admite se rechaza con el mensaje de gps.
     let text = base.replace("id = \"P1\"", "id = \"a b\"");
     rejected(
@@ -531,6 +570,282 @@ fn trees_need_founders() {
     );
     let scenario = parse(&dir, &plain.replace("trees = true", "trees = false")).unwrap();
     assert!(!scenario.trees && scenario.founders.is_none());
+}
+
+/// Una configuración con mapa de recombinación: dos secuencias, `chr1` de
+/// 1000 bases y `chr2` de 500, y el mapa `mapa.txt` con el texto `map`, en
+/// el directorio `dir` (que ya tiene el modelo).
+fn map_config(dir: &Path, map: &str) -> String {
+    fs::write(dir.join("mapa.txt"), map).unwrap();
+    format!(
+        "seed = \"5eed00000000000000000000000000000000000000000000000000000000f001\"\n\
+         [reference]\n\
+         sequences = [{{ id = \"chr1\", length = 1000 }}, {{ id = \"chr2\", length = 500 }}]\n\
+         [[populations]]\n\
+         id = \"P1\"\n\
+         size = 3\n\
+         [founders]\n\
+         model = \"modelo.yaml\"\n\
+         snp_rate = 1e-8\n\
+         recombination_map = \"mapa.txt\"\n\
+         {PARAMETERS}\n"
+    )
+}
+
+const MAP_HEADER: &str = "Chromosome\tPosition(bp)\tRate(cM/Mb)\tMap(cM)\n";
+
+/// El mapa leído (V2-REC-02, V2-REC-03): por secuencia, los tramos desde 0
+/// (la primera fila llevada a 0, con las bases rellenadas anotadas) y la
+/// tasa de cada tramo convertida de cM/Mb a por base (× 10⁻⁸), con la
+/// cabecera de cuatro columnas, espacios y tabuladores mezclados, fin de
+/// línea de Windows y líneas en blanco, que no son filas. Las filas de una
+/// secuencia pueden ir intercaladas con las de otra. El mapa entra en los
+/// ficheros de entrada (la huella del lote, V2-LOT-03) y su BLAKE3 es la
+/// del fichero. Muere si la conversión no es 10⁻⁸ (con 10⁻⁶ las tasas
+/// salen 100 veces mayores), si la primera fila no se lleva a 0 o si el
+/// mapa no está en `input_files`.
+#[test]
+fn a_recombination_map_is_read_into_segments_per_sequence() {
+    let dir = with_model("founders_config_map_read", MODEL);
+    let map = format!(
+        "{MAP_HEADER}chr1 100\t2.5 0.1\r\nchr2\t0\t1.5\t0\n\n   \nchr1\t400\t0\t0.2\nchr1  999  10  3\n"
+    );
+    let scenario = parse(&dir, &map_config(&dir, &map)).unwrap();
+    let founders = scenario.founders.as_ref().unwrap();
+    let Recombination::Map(read) = &founders.recombination else {
+        panic!("{:?}", founders.recombination);
+    };
+    assert_eq!(read.name, "mapa.txt");
+    assert_eq!(read.path, dir.join("mapa.txt"));
+    assert_eq!(read.blake3, blake3::hash(map.as_bytes()).to_hex().as_str());
+    let ids: Vec<&str> = read.sequences.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["chr1", "chr2"]);
+    let chr1 = read.sequence("chr1").unwrap();
+    assert_eq!(chr1.starts, [0, 400, 999]);
+    assert_eq!(chr1.filled, 100);
+    let close = |found: &[f64], expected: &[f64]| {
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (f, e) in found.iter().zip(expected) {
+            assert!((f - e).abs() <= e * 1e-12, "{found:?} != {expected:?}");
+        }
+    };
+    close(&chr1.rates, &[2.5e-8, 0.0, 1e-7]);
+    let chr2 = read.sequence("chr2").unwrap();
+    assert_eq!((chr2.starts.as_slice(), chr2.filled), (&[0][..], 0));
+    close(&chr2.rates, &[1.5e-8]);
+    assert!(read.sequence("chr3").is_none());
+    assert!(
+        scenario
+            .input_files()
+            .contains(&dir.join("mapa.txt").as_path()),
+        "{:?}",
+        scenario.input_files()
+    );
+    // La cabecera de tres columnas también vale, y las tasas en los límites
+    // (0 y 0,4 por base: 4·10⁷ cM/Mb).
+    let three = "Chromosome Position(bp) Rate(cM/Mb)\nchr1 0 0\nchr1 10 4e7\nchr2 0 1\n";
+    let scenario = parse(&dir, &map_config(&dir, three)).unwrap();
+    let Recombination::Map(read) = scenario.founders.unwrap().recombination else {
+        panic!("map");
+    };
+    close(&read.sequence("chr1").unwrap().rates, &[0.0, 0.4]);
+    // Con la marca de orden de bytes de UTF-8 al principio, se lee igual
+    // (menor 4 de la revisión de la entrega 20: antes, la cabecera no se
+    // reconocía).
+    let marked = format!("\u{feff}{three}");
+    let scenario = parse(&dir, &map_config(&dir, &marked)).unwrap();
+    let Recombination::Map(read) = scenario.founders.unwrap().recombination else {
+        panic!("map");
+    };
+    close(&read.sequence("chr1").unwrap().rates, &[0.0, 0.4]);
+    // La conversión es una división por 10⁸: un entero x da exactamente el
+    // número de `xe-8`, también donde `x * 1e-8` da otro.
+    for x in [3_u32, 12, 116] {
+        let written: f64 = format!("{x}e-8").parse().unwrap();
+        assert_ne!(f64::from(x) * 1e-8, written, "{x} must discriminate");
+        let map = format!("{MAP_HEADER}chr1 0 {x} 0\nchr2 0 {x} 0\n");
+        let scenario = parse(&dir, &map_config(&dir, &map)).unwrap();
+        let Recombination::Map(read) = scenario.founders.unwrap().recombination else {
+            panic!("map");
+        };
+        assert_eq!(read.sequence("chr1").unwrap().rates, [written], "{x}");
+    }
+}
+
+/// `recombination_rate` y `recombination_map` se excluyen, y hace falta una
+/// de las dos (V2-FUN-01).
+#[test]
+fn the_rate_and_the_map_exclude_each_other_and_one_is_needed() {
+    let dir = with_model("founders_config_map_keys", MODEL);
+    let map = format!("{MAP_HEADER}chr1 0 1 0\nchr2 0 1 0\n");
+    let both = map_config(&dir, &map).replace(
+        "recombination_map",
+        "recombination_rate = 1e-8\nrecombination_map",
+    );
+    rejected(
+        &dir,
+        &both,
+        "[founders] recombination_rate y recombination_map se excluyen",
+    );
+    rejected(
+        &dir,
+        &config("snp_rate = 1e-8", PARAMETERS),
+        "[founders] necesita recombination_rate o recombination_map",
+    );
+}
+
+/// **Cada error del mapa de V2-REC-02 nombra el fichero y la línea**, sin
+/// salida: la cabecera que falta o trae otras columnas; una fila con otro
+/// número de columnas; una secuencia que no está en la referencia;
+/// posiciones que no crecen estrictamente; una posición o una tasa que no
+/// es un número; una tasa negativa o fuera de límites tras convertirla; y
+/// una posición igual o mayor que la longitud de su secuencia, también en
+/// la primera fila. Una secuencia de la referencia sin filas es un error
+/// que la nombra. Muere si se acepta una posición igual a la longitud.
+#[test]
+fn every_map_error_names_the_file_and_the_line() {
+    let dir = with_model("founders_config_map_errors", MODEL);
+    let tail = "chr2 0 1 0\n";
+    let cases: Vec<(String, &str)> = vec![
+        (
+            String::new(),
+            "línea 1: la primera línea debe ser la cabecera",
+        ),
+        (
+            format!("chr1 0 1 0\n{tail}"),
+            "línea 1: la primera línea debe ser la cabecera",
+        ),
+        (
+            format!("Chromosome Position Rate(cM/Mb)\nchr1 0 1\n{tail}"),
+            "línea 1: la primera línea debe ser la cabecera",
+        ),
+        (
+            format!("Chromosome Rate(cM/Mb) Position(bp)\nchr1 0 1\n{tail}"),
+            "línea 1: la primera línea debe ser la cabecera",
+        ),
+        (
+            format!("Chromosome Position(bp) Rate(cM/Mb) Map(cM) Extra\nchr1 0 1 0 0\n{tail}"),
+            "línea 1: la primera línea debe ser la cabecera",
+        ),
+        (
+            format!("Chromosome Position(bp) Rate(cM/Mb) Other\nchr1 0 1 0\n{tail}"),
+            "línea 1: la primera línea debe ser la cabecera",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 1 0\n{tail}chr1 10 1\n"),
+            "línea 4: tiene 3 columnas y la cabecera 4",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 1 0 0\n{tail}"),
+            "línea 2: tiene 5 columnas y la cabecera 4",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 1 0\n{tail}chrX 5 1 0\n"),
+            "línea 4: la secuencia «chrX» no está en la referencia",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 100 1 0\nchr1 100 1 0\n{tail}"),
+            "línea 3: las posiciones de la secuencia «chr1» deben crecer estrictamente: 100 \
+             después de 100 (línea 2)",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 1 0\nchr1 500 1 0\n{tail}chr1 400 1 0\n"),
+            "línea 5: las posiciones de la secuencia «chr1» deben crecer estrictamente: 400 \
+             después de 500 (línea 3)",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 abc 1 0\n{tail}"),
+            "línea 2: la posición «abc» no es un número entero no negativo",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 -5 1 0\n{tail}"),
+            "línea 2: la posición «-5» no es un número entero no negativo",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 1.5 1 0\n{tail}"),
+            "línea 2: la posición «1.5» no es un número entero no negativo",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 x 0\n{tail}"),
+            "línea 2: la tasa «x» no es un número finito",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 nan 0\n{tail}"),
+            "línea 2: la tasa «nan» no es un número finito",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 inf 0\n{tail}"),
+            "línea 2: la tasa «inf» no es un número finito",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 -1e-300 0\n{tail}"),
+            "línea 2: la tasa -1e-300 cM/Mb es negativa",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 1 0\n{tail}chr1 7 6e7 0\n"),
+            "línea 4: la tasa 6e7 cM/Mb da 0.6",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 1 0\nchr1 1000 1 0\n{tail}"),
+            "línea 3: la posición 1000 no es menor que la longitud de la secuencia «chr1» (1000)",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 1000 1 0\n{tail}"),
+            "línea 2: la posición 1000 no es menor que la longitud de la secuencia «chr1» (1000)",
+        ),
+        (
+            format!("{MAP_HEADER}{tail}chr2 300 1 0\nchr2 500 1 0\nchr1 0 1 0\n"),
+            "línea 4: la posición 500 no es menor que la longitud de la secuencia «chr2» (500)",
+        ),
+        (
+            format!("{MAP_HEADER}chr1 0 1 0\n"),
+            "[founders] recombination_map mapa.txt: la secuencia «chr2» de la referencia no \
+             tiene filas en el mapa",
+        ),
+    ];
+    for (map, expected) in &cases {
+        let error = parse(&dir, &map_config(&dir, map)).unwrap_err();
+        assert!(
+            error.contains(expected) && error.contains("[founders] recombination_map mapa.txt"),
+            "{expected}\n{error}\n{map}"
+        );
+    }
+    // Justo por debajo de la longitud, sí.
+    let edge = format!("{MAP_HEADER}chr1 999 1 0\nchr2 0 1 0\nchr2 499 0 0\n");
+    parse(&dir, &map_config(&dir, &edge)).unwrap();
+    // El fichero que no se puede leer o no es texto.
+    let config = map_config(&dir, "").replace("mapa.txt", "no-existe.txt");
+    rejected(
+        &dir,
+        &config,
+        "[founders] recombination_map: no se puede leer el mapa",
+    );
+    fs::write(dir.join("binario.txt"), b"Chromosome\xff\n").unwrap();
+    let config = map_config(&dir, "").replace("mapa.txt", "binario.txt");
+    rejected(
+        &dir,
+        &config,
+        "[founders] recombination_map binario.txt: no es texto UTF-8",
+    );
+}
+
+/// Con un FASTA, las secuencias y sus longitudes no se conocen al leer la
+/// configuración: lo que depende de la referencia se comprueba al cargarla
+/// (lo prueba `tests/founders_run.rs`); el resto del mapa, ya aquí.
+#[test]
+fn with_a_fasta_the_map_is_checked_against_it_later() {
+    let dir = with_model("founders_config_map_fasta", MODEL);
+    let config = map_config(&dir, &format!("{MAP_HEADER}chrX 5000 1 0\n")).replace(
+        "sequences = [{ id = \"chr1\", length = 1000 }, { id = \"chr2\", length = 500 }]",
+        "fasta = \"ref.fa\"",
+    );
+    let scenario = parse(&dir, &config).unwrap();
+    assert!(matches!(
+        scenario.founders.unwrap().recombination,
+        Recombination::Map(_)
+    ));
+    fs::write(dir.join("mapa.txt"), format!("{MAP_HEADER}chrX x 1 0\n")).unwrap();
+    rejected(&dir, &config, "línea 2: la posición «x»");
 }
 
 fn repository(path: &str) -> PathBuf {
