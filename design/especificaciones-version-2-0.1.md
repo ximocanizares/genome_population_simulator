@@ -360,6 +360,15 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   borra bases donde hay otro sitio de los fundadores, las copias que la
   llevan pierden ese otro alelo y las demás lo conservan. Dos deleciones de
   una copia que se solapan borran la unión de las dos.
+  *Precisado al implementarlo y ratificado por el responsable el
+  27/12/2026:*
+  - la unión se hace solo entre deleciones pequeñas; si una de las dos es
+    un estructural, manda la que borra el sitio de la otra, sin unirlas;
+  - un *indel* o un SNP de los fundadores que cae dentro de un estructural
+    de los fundadores de la misma copia se anula en esa copia, como lo
+    pequeño en la versión 1 (DA-2), y se cuenta;
+  - un sitio de msprime que, tras las deleciones, se queda sin portadoras
+    no se escribe y se cuenta en `deletion_lost` (V2-SAL-01).
 - **V2-CON-07 (E22). Nunca abortar.** Si una conversión no cabe (un
   estructural que no cumple las reglas de la versión 1, como tocar a otro
   de su copia o no dejar base al final; un *indel* sin ancla posible; o un
@@ -464,6 +473,8 @@ estructurales por copia y los lotes funcionan como en la versión 1.
     tasas de recombinación anotadas son las configuradas, sin multiplicar.
     Los alelos y sitios que el retoque dejó sin portadoras (V2-AUT-02) van
     con los recuentos, en `selfing_lost`, por secuencia y en total.
+  - los sitios que una deleción de los fundadores dejó sin portadoras
+    (V2-CON-06), en `deletion_lost`, por secuencia y en total (E22).
 
   Sin `[founders]`, `scenario.json` no cambia.
 - **V2-SAL-02 (E19). La genealogía.** `[output] trees = true` escribe

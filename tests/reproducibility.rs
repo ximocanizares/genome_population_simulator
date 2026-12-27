@@ -305,3 +305,113 @@ fn with_selfing_every_output_but_the_trees_is_identical_across_threads() {
         .sum();
     assert!(equalized > 0, "{}", scenario["founders"]["selfing"]);
 }
+
+/// Las salidas de dos directorios, salvo los `.trees` (tskit anota fecha e
+/// identificador), byte a byte; devuelve cuántas comparó.
+fn same_but_trees(left: &Path, right: &Path) -> usize {
+    let one = tree(left);
+    let other = tree(right);
+    assert_eq!(
+        one.keys().collect::<Vec<_>>(),
+        other.keys().collect::<Vec<_>>()
+    );
+    let mut compared = 0;
+    for (path, bytes) in &one {
+        if path.starts_with("trees") {
+            continue;
+        }
+        compared += 1;
+        assert!(
+            bytes == &other[path],
+            "{} differs between {} and {}",
+            path.display(),
+            left.display(),
+            right.display()
+        );
+    }
+    compared
+}
+
+/// **Con *indels* y estructurales de los fundadores** (entrega 22,
+/// V2-LOT-02): la clase y la forma de cada alelo salen de ámbitos propios
+/// de la semilla raíz por secuencia (`founders_conversion`,
+/// `founders_indel`, `founders_structural`), así que con 1 y 8 hilos todas
+/// las salidas salvo los `.trees` son idénticas byte a byte, también con
+/// autofecundación, estructurales sorteados por copia, variantes privadas y
+/// lecturas. Exige que haya *indels* y estructurales convertidos.
+#[test]
+fn with_converted_founders_every_output_but_the_trees_is_identical_across_threads() {
+    use common::founders::{
+        CONSTANT_MODEL, FoundersCase, founders_config, with_conversion, with_selfing,
+    };
+    let dir = workdir("reproducibility_conversion");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 8,
+        population_size: 1000.0,
+        snp_rate: 1e-6,
+        recombination_rate: 1e-6,
+        sequences: 3,
+        length: 5000,
+        seed: 220_401,
+    };
+    let config = with_selfing(
+        &with_conversion(
+            &founders_config(
+                &case,
+                "haplotypes = true\n[reads]\ncoverage = 2\n\
+                 [private]\nsnp_mean = 2.0\nindel_mean = 1.0\n\
+                 [structural.deletions]\nmean = 0.5\nmin_length = 50\nmax_length = 300\n",
+            ),
+            6e-7,
+            2e-7,
+            "max_length = 400",
+        ),
+        0.5,
+    );
+    fs::write(dir.join("config.toml"), &config).unwrap();
+    run_ok(&dir.join("config.toml"), &dir.join("one"), 1);
+    run_ok(&dir.join("config.toml"), &dir.join("eight"), 8);
+    let compared = same_but_trees(&dir.join("one"), &dir.join("eight"));
+    assert!(compared > 10, "{compared}");
+    let scenario: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("one/scenario.json")).unwrap()).unwrap();
+    let converted = &scenario["founders"]["counts"]["converted"];
+    assert!(converted["indels"].as_u64().unwrap() > 20, "{converted}");
+    assert!(
+        converted["structurals"].as_u64().unwrap() > 3,
+        "{converted}"
+    );
+}
+
+/// **`indel_rate = structural_rate = 0` es no pedirlos** (entrega 22): las
+/// mismas salidas, byte a byte salvo los `.trees`, que sin las claves. Sin
+/// conversión, msprime recibe la tasa de SNP y no se gasta ninguna palabra
+/// de los ámbitos de la conversión, así que la verdad es la de la entrega
+/// 21.
+#[test]
+fn zero_conversion_rates_are_the_same_as_no_keys() {
+    use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config, with_conversion};
+    let dir = workdir("reproducibility_zero_conversion");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 6,
+        population_size: 1000.0,
+        snp_rate: 1e-6,
+        recombination_rate: 1e-6,
+        sequences: 2,
+        length: 5000,
+        seed: 220_402,
+    };
+    let base = founders_config(&case, "haplotypes = true\n[reads]\ncoverage = 2\n");
+    let zero = with_conversion(&base, 0.0, 0.0, "");
+    assert!(zero.contains("indel_rate = 0e0") && zero.contains("structural_rate = 0e0"));
+    fs::write(dir.join("without.toml"), &base).unwrap();
+    fs::write(dir.join("zero.toml"), &zero).unwrap();
+    run_ok(&dir.join("without.toml"), &dir.join("without"), 2);
+    run_ok(&dir.join("zero.toml"), &dir.join("zero"), 2);
+    let compared = same_but_trees(&dir.join("without"), &dir.join("zero"));
+    assert!(compared > 5, "{compared}");
+}

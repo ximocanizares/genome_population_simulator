@@ -372,3 +372,32 @@ pub fn reference_sequences(case: &FoundersCase, sequences: usize, seed: u64) -> 
     }
     out
 }
+
+/// La configuración `config` (de [`founders_config`] o
+/// [`populations_config`]) con `[founders] indel_rate` y `structural_rate`,
+/// las tasas que dan *indels* y estructurales en la genealogía (entrega 22,
+/// V2-MUT-04/05), detrás de `snp_rate`; y, si `structural` no está vacío,
+/// con una sección `[founders.structural]` de esas líneas al final.
+pub fn with_conversion(
+    config: &str,
+    indel_rate: f64,
+    structural_rate: f64,
+    structural: &str,
+) -> String {
+    let line = config
+        .lines()
+        .find(|line| line.starts_with("snp_rate = "))
+        .expect("the configuration has a SNP rate");
+    let mut config = config.replacen(
+        line,
+        &format!("{line}\nindel_rate = {indel_rate:e}\nstructural_rate = {structural_rate:e}"),
+        1,
+    );
+    if !structural.is_empty() {
+        if !config.ends_with('\n') {
+            config.push('\n');
+        }
+        config.push_str(&format!("[founders.structural]\n{structural}\n"));
+    }
+    config
+}

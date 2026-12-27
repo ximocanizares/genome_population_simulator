@@ -30,7 +30,8 @@ homocigosis, sorteados o dados en una lista (estos dos, solo diploides); **micro
 por deslizamiento; **estructurales** de 50 pb o más por copia (deleciones,
 inserciones, duplicaciones en tándem y dispersas, con divergencia y
 orientación invertida, e inversiones; cada uno lo lleva una sola copia de
-un solo individuo: no segregan en la población); **variantes privadas** de un
+un solo individuo: no segregan en la población, salvo los que nacen de los
+fundadores, sección 4.1); **variantes privadas** de un
 individuo y unos pocos portadores; y **lecturas** pareadas 2 × 150 pb con
 los errores y calidades de un perfil HiSeq X, con tartamudeo, PCR,
 quimeras, salto de índice y contaminación (al azar o con un donante
@@ -39,15 +40,18 @@ indicado por receptor) opcionales.
 Con **fundadores generados con msprime** (`[founders]`, desde la versión 2)
 los SNP que comparte la población salen de una genealogía: hay
 desequilibrio de ligamiento dentro de cada secuencia, poblaciones que se
-separan, cambian de tamaño y migran, y autofecundación. Sin `[founders]`
+separan, cambian de tamaño y migran, y autofecundación. También pueden
+salir de ella *indels* y estructurales (deleciones e inserciones) ligados a
+los SNP. Sin `[founders]`
 cada sitio se sortea por separado, como en la versión 1, y no hay
 ligamiento.
 
 No hace: BAM ni CRAM (solo FASTQ), lecturas largas o de un solo extremo,
 varias bibliotecas por escenario, genomas grandes, selección natural,
 conversión génica, cruces, pedigríes, translocaciones, estimación previa de
-recursos ni interfaz gráfica. Con fundadores, todavía no hay *indels*,
-estructurales ni microsatélites ligados a los SNP (sección 7). Tampoco, por
+recursos ni interfaz gráfica. Con fundadores, todavía no hay
+microsatélites (ni ligados ni de ningún otro tipo) ni duplicaciones o
+inversiones ligadas (sección 7). Tampoco, por
 ahora, releer una verdad con estructurales como entrada.
 
 ## 2. Instalación
@@ -62,7 +66,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 2.0.0-alfa.3`) y `gps --help` resume
+`gps --version` da la versión (`gps 2.0.0-alfa.4`) y `gps --help` resume
 órdenes, salida y nombre de lectura. Para ejecutarlo no hace falta nada más,
 **salvo con `[founders]`**, que necesita uv 0.9.30 o posterior y, la primera
 vez, red (sección 4.1). `bcftools` y `tabix` 1.24 solo sirven para
@@ -338,8 +342,8 @@ secuencias.
 
 | Quieres probar o controlar… | Usa |
 |---|---|
-| Imputación, faseado, refinado de genotipos con ligamiento o cualquier cosa que dependa de la población y de su estructura | `[founders]` |
-| Un número exacto de SNP, sus frecuencias, *indels* compartidos, microsatélites, tartamudeo, F por individuo o tramos de homocigosis | La matriz generada de la versión 1 (sin `[founders]`) |
+| Imputación, faseado, refinado de genotipos con ligamiento o cualquier cosa que dependa de la población y de su estructura (también con *indels* y estructurales que segregan) | `[founders]` |
+| Un número exacto de SNP o de *indels*, sus frecuencias, microsatélites, tartamudeo, F por individuo o tramos de homocigosis | La matriz generada de la versión 1 (sin `[founders]`) |
 
 #### Un ejemplo mínimo
 
@@ -400,19 +404,22 @@ retoque deja sin portadoras alelos que solo llevaban segundas copias.
 |---|---|---|
 | `model` | Fichero demes con la historia, relativo al TOML | Obligatoria |
 | `snp_rate` | Tasa de mutación que da SNP, por base y generación | Obligatoria, en (0, 0,01] |
+| `indel_rate` | Tasa de mutación que da *indels* ligados (de 1 a 49 pb) | 0 por omisión |
+| `structural_rate` | Tasa de mutación que da estructurales ligados (50 pb o más) | 0 por omisión; `snp_rate + indel_rate + structural_rate`, como mucho 0,01 |
 | `recombination_rate` | Tasa de recombinación uniforme, por base y generación | En [0, 0,5] |
 | `recombination_map` | Mapa de recombinación en formato HapMap, relativo al TOML | |
 | `selfing` | Tasa de autofecundación *s* | En [0, 1); solo con `ploidy = 2`; por omisión, sin autofecundación |
 | `python` | Intérprete de Python que se usa en lugar de uv | Opcional |
 | `[founders.parameters]` | Valores de los huecos del fichero demes | Opcional si no hay huecos |
+| `[founders.structural]` `insertion_fraction` | Fracción de inserciones entre los estructurales ligados; el resto son deleciones | En [0, 1]; 0,5 por omisión |
+| `[founders.structural]` `min_length`, `max_length` | Longitud de los estructurales ligados, uniforme entre ambas | 50 ≤ `min_length` ≤ `max_length` ≤ 1 000 000; 50 y 2000 por omisión |
 
 Hace falta **una y solo una** de `recombination_rate` y `recombination_map`:
 no hay recombinación por omisión.
 
-Aún **no están disponibles** (llegan en versiones posteriores) las claves
-`indel_rate` y `structural_rate` (*indels* y estructurales ligados), la
-sección `[founders.structural]` (clases y longitudes de esos estructurales)
-y `microsatellite_rate` (microsatélites ligados). Escribirlas da un error que
+`[founders.structural]` solo se admite con `structural_rate` mayor que 0.
+Aún **no está disponible** (llega en una versión posterior) la clave
+`microsatellite_rate` (microsatélites ligados): escribirla da un error que
 lo dice.
 
 **Qué se admite junto a `[founders]`:**
@@ -422,10 +429,11 @@ lo dice.
 | `[snvs]` `snps`, `snp_mean`, `snp_density`, `indels`, `indel_mean`, `indel_density`, `outside_weight`, `[[snvs.regions]]` | **Error**: duplicarían, sin ligamiento, lo que da la genealogía |
 | `[snvs]` `tsv`, `vcf`, `genotypes`, `changes` (variantes que das tú) | Se admiten y mandan (ver «Lo suministrado manda») |
 | `[snvs]` `substitution_profile` | Se usa para las bases de los alelos nuevos y para las variantes privadas |
+| `[snvs]` `insertion_fraction`, `length_geometric_p`, `max_indel_length` | La forma de los *indels* de los fundadores (con `indel_rate`) y de las variantes privadas |
 | `[[populations]]` `inbreeding`, `individual_inbreeding` | **Error**: la endogamia sale de `selfing` |
 | `[[populations]]` `frequencies` | **Error**: las frecuencias salen de la genealogía |
 | `[roh]`, `[microsatellites]` | **Error**. Sin microsatélites tampoco hay tartamudeo (`[reads.stutter]` los exige) |
-| `[structural]`, `[private]` | Como siempre: se sortean por copia, **sin ligamiento**, y se suman a los fundadores |
+| `[structural]`, `[private]` | Como siempre: se sortean por copia, **sin ligamiento**, y se suman a los fundadores (incluidos los estructurales ligados) |
 | `[reads]`, `[output]`, `[reference]` (simulada o FASTA) | Como siempre |
 
 La referencia no se toca: la base de la referencia es siempre el alelo
@@ -619,6 +627,78 @@ Cuatro consecuencias:
 - Hay una sola tasa para todo el modelo, no una por población.
 
 `scenario.json` anota lo realizado (sección 5.7).
+
+#### Indels y estructurales ligados
+
+Sin las dos tasas, los fundadores solo dan SNP. Con `indel_rate` o
+`structural_rate`, una parte de los alelos que da msprime se convierte en
+*indels* o estructurales, que **heredan la genealogía**: segregan en la
+población y están ligados a los SNP vecinos. Para el ejemplo mínimo, añade a
+`[founders]`:
+
+```toml
+indel_rate = 1.5e-8
+structural_rate = 5e-9
+
+[founders.structural]       # opcional; estos son los valores por omisión
+insertion_fraction = 0.5
+min_length = 50
+max_length = 2000
+```
+
+(`[founders.structural]` va después de las claves de `[founders]`, no en
+medio.) Con esta semilla la verdad tiene 176 registros: 152 SNP, 6
+inserciones y 14 deleciones pequeñas, y 4 estructurales (2 deleciones y 2
+inserciones).
+
+- msprime simula con la **suma de las tres tasas**, y cada alelo nuevo es, por
+  su cuenta, un *indel* con probabilidad `indel_rate / suma`, un estructural
+  con `structural_rate / suma` y un SNP en el resto. El número esperado de
+  cada clase sigue la fórmula de arriba con su tasa en lugar de `snp_rate`.
+  Con la misma semilla, poner o cambiar estas tasas cambia también qué SNP
+  salen.
+- Los **indels** toman la forma de `[snvs]` (`insertion_fraction`,
+  `length_geometric_p`, `max_indel_length`) y salen normalizados.
+- Los **estructurales** son solo **deleciones e inserciones**, con la forma de
+  `[founders.structural]`. Se escriben como los demás estructurales (un
+  registro con `SVTYPE` y `SVLEN`, sección 5.1), uno por alelo, compartido por
+  todos sus portadores. **No nacen inversiones ni duplicaciones ligadas**; las
+  de `[structural]`, por copia y sin ligamiento, siguen disponibles.
+- **La deleción manda:** una copia que lleva una deleción de los fundadores
+  pierde los alelos de otros sitios de los fundadores que caen en las bases
+  borradas; las copias que no la llevan los conservan. Si se solapan dos
+  deleciones pequeñas de una copia, borra la unión de las dos; si una de las
+  dos es un estructural, gana la que borra el sitio de la otra, sin unirlas.
+  Un sitio que así se queda sin portadoras no se escribe y se cuenta en
+  `deletion_lost`.
+- **Lo pequeño dentro de un estructural se anula:** un SNP o *indel* de los
+  fundadores que toca a un estructural de los fundadores de la misma copia
+  se anula en esa copia, como en la versión 1, y se cuenta en
+  `small_alleles_cancelled`. Ojo: la regla vale para todo el registro que
+  toque el estructural, y un registro compuesto puede alargarse por la
+  deleción de otra copia. Con densidades realistas son unos pocos alelos;
+  con densidades extremas (del orden de una variante cada cinco bases) una
+  secuencia entera puede quedar en un solo registro, y las copias con un
+  estructural pierden toda su variación pequeña.
+- Dos inserciones estructurales de un mismo sitio miden siempre distinto
+  (si no queda longitud libre, la segunda se queda como SNP y cuenta en
+  `structural_rules`).
+- Con el `max_length` por omisión (2000), los estructurales de más de
+  1000 pb se escriben **simbólicos** (`<DEL>`, `<INS>`), como en la versión 1
+  (sección 5.1).
+- **Lo que no cabe se queda como SNP**, sin abortar, y se cuenta por motivo en
+  `scenario.json` (`kept_as_snp`, sección 5.7): un *indel* en la última base de
+  la secuencia o que no pueda ser distinto de los otros alelos de su sitio
+  (`indel_no_anchor`, que cuenta también una inserción sin forma distinta
+  posible aunque una deleción hubiera cabido); un estructural sin sitio para su longitud o que toca a
+  otro estructural de su copia, también de la lista de `[structural]`
+  (`structural_rules`); y los *indels* de un tramo que pasaría de 255 alelos
+  alternativos (`too_many_alternatives`). Con secuencias cortas y
+  estructurales largos o frecuentes, mira `structural_rules`.
+- **Lo suministrado manda** también aquí: si un *indel* o estructural de los
+  fundadores toca algo que has dado tú, su sitio se descarta entero. Los
+  estructurales al azar de `[structural]` se colocan sin tocar a los de los
+  fundadores.
 
 #### Lotes con fundadores
 
@@ -1124,7 +1204,7 @@ media y las longitudes a `null`.
 | Pregunta | Clave |
 |---|---|
 | Fracción de duplicados de PCR | `counts.pcr.duplicate_fraction_realized` (y `…_requested`, la pedida: con `early_cycles` y `efficiency` menor que 1 la realizada sube sobre ella, y `gc_curve` no neutra la baja; con los dos, el signo depende de cuál pese más; sección 4, fila de `[reads.pcr]`) |
-| Cuántos estructurales de cada clase | `counts.structural.deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications` (`counts.deletions` son las deleciones **pequeñas** de la matriz) |
+| Cuántos estructurales de cada clase | `counts.structural.deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications` (`counts.deletions` son las deleciones **pequeñas** de la matriz). Incluyen, por copia, los ligados de los fundadores, que `counts.structural.founders` da aparte (sección 5.7) |
 | Tartamudeo | `individuals[i].stutter_events` (sin PCR) e `individuals[i].clonal_net_steps_written` (clonal, con PCR; su suma es `counts.pcr.clonal_net_steps_written`) |
 | Microsatélites | `counts.microsatellites.loci`, `planted`, `planted_not_detected`, `retired` (ver abajo), `absorbed_sites` |
 | Contaminación de cada individuo | `individuals[i].contamination.fraction` (la usada: sorteada, indicada o 0) y `fraction_realized`; con donante indicado, también `donor` |
@@ -1327,8 +1407,14 @@ microsatélite y no tartamudea.
 ### 5.7. Salida con fundadores
 
 La verdad, los haplotipos, el chain y las lecturas son los de siempre. Los
-SNP de los fundadores cuentan en `counts.sites` y `counts.snps`, como los de
-la matriz.
+SNP e *indels* de los fundadores cuentan en `counts.sites`, `counts.snps`,
+`counts.insertions` y `counts.deletions`, como los de la matriz. Los
+estructurales ligados se suman, por copia, a las clases `deletions` e
+`insertions` de `counts.structural`, junto a los de `[structural]`, y también
+a `vcf_records`. La clave `counts.structural.founders` da aparte los ligados
+(por copia), así que lo de `[structural]` es la clase menos esa parte. Con
+`structural_rate` mayor que 0, `counts.structural` existe aunque no haya
+`[structural]`, y solo entonces aparece `founders`.
 
 **El bloque `founders` de `scenario.json`** (sin `[founders]` no existe y el
 resto del fichero no cambia):
@@ -1337,11 +1423,12 @@ resto del fichero no cambia):
 |---|---|
 | `model` | `file` (nombre del fichero demes), `blake3` (su huella), `filled` (el modelo ya relleno) y `parameters` (los valores de los huecos) |
 | `sizes` | `"effective"`: los tamaños son efectivos |
-| `snp_rate`, `recombination_rate` | Las tasas. Con mapa, `recombination_rate` es `null` y hay además `recombination_map` (`file` y `blake3`) |
+| `snp_rate`, `indel_rate`, `structural_rate`, `recombination_rate` | Las tasas. Con mapa, `recombination_rate` es `null` y hay además `recombination_map` (`file` y `blake3`) |
+| `structural` | `insertion_fraction`, `min_length` y `max_length` usados; `null` sin `structural_rate` |
 | `helper` | `runner` (`uv` o `python`) y `versions` de Python, msprime, tskit, demes y numpy |
 | `trees` | Si se escribió la genealogía |
-| `sequences` | Por secuencia: `id`, `ancestry_seed` y `mutation_seed` (las semillas de msprime), `msprime_sites`, `discarded_sites`, `uncarried_alleles`, `sites`, con mapa `map_filled_bases` y con autofecundación `selfing_lost` (`alleles` y `sites` que el retoque dejó sin portadoras) |
-| `counts` | Los totales: `msprime_sites`, `discarded_sites` (`more_than_three_alleles`, `reference_not_acgt`, `supplied`), `uncarried_alleles` (alelos que no lleva ninguna copia y no se escriben), `sites`, `loci` y, con autofecundación, `selfing_lost` |
+| `sequences` | Por secuencia: `id`, `ancestry_seed` y `mutation_seed` (las semillas de msprime), `msprime_sites`, `discarded_sites`, `uncarried_alleles`, `sites`, `converted`, `kept_as_snp`, con mapa `map_filled_bases` y con autofecundación `selfing_lost` (`alleles` y `sites` que el retoque dejó sin portadoras) y con conversión `deletion_lost` |
+| `counts` | Los totales: `msprime_sites`, `discarded_sites` (`more_than_three_alleles`, `reference_not_acgt`, `supplied`), `uncarried_alleles` (alelos que no lleva ninguna copia y no se escriben), `sites` (los que llegan a la verdad, solos o dentro de un registro compuesto), `loci`, `converted` (`indels` y `structurals`: alelos escritos como tales), `kept_as_snp` (`structural_rules`, `indel_no_anchor`, `too_many_alternatives`: los que se quedaron como SNP) y, con autofecundación, `selfing_lost`; con `indel_rate` o `structural_rate`, `deletion_lost` (`sites` que las deleciones de los fundadores dejaron sin portadoras y no se escriben). `msprime_sites` es la suma de `sites`, los tres descartes, `selfing_lost.sites` y `deletion_lost.sites` |
 | `selfing` | `null` sin autofecundación. Con ella, `rate` (*s*), `inbreeding` (F), `recombination_factor` (1 − F) e `individuals`, uno por individuo: `id`, `generations` (su `T`) y `equalized_sequences` (las secuencias en las que su segunda copia se igualó a la primera) |
 
 **La genealogía.** Con `[output] trees = true` (solo con `[founders]`), gps
@@ -1521,10 +1608,13 @@ Fundadores (`[founders]`):
   no se escribe (`uncarried_alleles`). Es raro.
 - **El retoque de la autofecundación iguala secuencias enteras**, no tramos:
   razonable con secuencias cortas y tosco con secuencias largas.
-- **Todavía no hay** *indels*, estructurales ni microsatélites ligados: los
-  alelos de los fundadores son todos SNP. Los estructurales de `[structural]`
-  y las variantes privadas se sortean por copia, sin ligamiento, y no hay
-  microsatélites ni tartamudeo.
+- **Todavía no hay microsatélites** (`[microsatellites]` es un error con
+  `[founders]`) ni, por tanto, tartamudeo. Por lo mismo, los *indels* de los
+  fundadores no evitan los tramos repetitivos de la referencia como hacen los
+  generados de la versión 1.
+- **Estructurales ligados:** solo deleciones e inserciones. No hay
+  inversiones ni duplicaciones ligadas. Los estructurales de `[structural]` y
+  las variantes privadas se sortean por copia, sin ligamiento.
 - No hay selección natural, conversión génica, muestras antiguas,
   ligamiento entre secuencias, una autofecundación por población ni ajuste de
   la historia a datos reales (eso lo hace quien usa gps).
@@ -1713,7 +1803,8 @@ directorios padres que creó para ella (si siguen vacíos).
 | `la salida L5 existe, no está vacía y no es un lote de gps` | Otro `--output` |
 | `--after salió con exit status: 3` (escenario `failed`) | Arregla la orden y relanza: rehace solo ese |
 
-**Con fundadores.** Mensajes comprobados con gps 2.0.0-alfa.3. Los que
+**Con fundadores.** Mensajes comprobados con gps 2.0.0-alfa (los de *indels*
+y estructurales ligados, con la alfa.4). Los que
 empiezan por «el ayudante de Python (msprime) salió con el código 2» llevan el
 motivo en la línea siguiente.
 
@@ -1732,8 +1823,13 @@ motivo en la línea siguiente.
 | `[founders] model: no se puede leer el modelo demes no.yaml: …` | La ruta es relativa al TOML (en un lote, a la plantilla) |
 | `el modelo demes no es válido: ValueError: …` | El modelo ya relleno es inválido: revisa los valores de los huecos y el YAML |
 | `el modelo demes trae selfing_rate en el deme «norte»: …` | Quítalo del YAML y usa `selfing` |
-| `[founders] indel_rate (…) aún no está disponible en esta versión de gps` | Igual con `structural_rate`, `[founders.structural]` y `microsatellite_rate` |
+| `[founders] microsatellite_rate (…) aún no está disponible en esta versión de gps` | Quita la clave |
+| `[founders] indel_rate, la tasa de mutación que da indels por base y generación, debe ser finita y no negativa; vale -1` (igual `structural_rate`) | Pon 0 o una tasa positiva |
+| `[founders] la tasa total de mutación, snp_rate + indel_rate + structural_rate, debe ser como mucho 0.01 …` | Baja alguna de las tres |
+| `[founders.structural] necesita [founders] structural_rate mayor que 0: …` | Da la tasa o quita la sección |
+| `[founders.structural] hace falta 50 ≤ min_length ≤ max_length; valen 20 y 2000`; `… max_length debe ser como mucho 1000000 …`; `… insertion_fraction … debe estar en [0, 1]; vale 2` | Corrige el valor. Por debajo de 50 pb son *indels*: `indel_rate` |
 | ``[snvs] `snps` no se admite con [founders]: …`` | Quítala; el número de SNP lo da `snp_rate` y la historia |
+| ``[snvs] `indels` no se admite con [founders]: …; los indels de los fundadores salen de la genealogía, con la tasa [founders] indel_rate y la forma de insertion_fraction, length_geometric_p y max_indel_length de [snvs]`` (igual `indel_mean`, `indel_density`) | Quítala y da `[founders] indel_rate` |
 | ``la población «norte»: `inbreeding` no se admite con [founders]; …`` (igual `individual_inbreeding` y `frequencies`) | Quítala; la endogamia es `selfing` |
 | `[roh] no se admite con [founders]: …`; `[microsatellites] aún no se admite con [founders] …` | Quita la sección |
 | `[founders] recombination_map m.txt, línea 1: la primera línea debe ser la cabecera, con las columnas «Chromosome Position(bp) Rate(cM/Mb)» …` | Añade la cabecera |
@@ -1748,6 +1844,6 @@ motivo en la línea siguiente.
 Para simular con gps, lee REPO/uso/GUIA.md (sustituye REPO por la ruta del repositorio).
 Qué cambió desde la versión 0.7.0: REPO/uso/CAMBIOS.md.
 Para poblaciones con ligamiento o estructura usa [founders] (guía, 4.1): necesita uv
-0.9.30 o posterior y red la primera vez; con fundadores no hay indels, estructurales
-ni microsatélites ligados. Mide un escenario antes de lanzar un lote (guía, 6).
+0.9.30 o posterior y red la primera vez; sus indels y estructurales ligados salen de
+[founders] indel_rate y structural_rate; con fundadores no hay microsatélites. Mide un escenario antes de lanzar un lote (guía, 6).
 ```

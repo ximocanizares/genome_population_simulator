@@ -4314,3 +4314,74 @@ fn founders_with_selfing_pass_the_external_gate() {
         .sum();
     assert!(equalized > 0, "{}", scenario["founders"]["selfing"]);
 }
+
+/// **Con *indels* y estructurales de los fundadores** (entrega 22,
+/// V2-MUT-04/05, V2-CON-01 a 07): la puerta externa pasa cuando parte de los
+/// alelos de la genealogía se convierten en *indels* y en estructurales, con
+/// lo suministrado de la forma 2, variantes privadas, deleciones por copia
+/// del sorteo de `[structural]` y autofecundación encima: `bcftools norm
+/// --check-ref e` no se queja y `bcftools consensus` de cada copia da su
+/// haplotipo (con `*` donde una deleción de los fundadores borra otro
+/// alelo, DA-2). Exige que haya *indels*, estructurales y registros con `*`.
+#[test]
+fn founders_indels_and_structurals_pass_the_external_gate() {
+    use common::founders::{
+        CONSTANT_MODEL, FoundersCase, founders_config, with_conversion, with_selfing,
+    };
+    check_versions();
+    let dir = workdir("gate_founders_conversion");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 6,
+        population_size: 1000.0,
+        snp_rate: 6e-6,
+        recombination_rate: 1e-5,
+        sequences: 2,
+        length: 8000,
+        seed: 220_501,
+    };
+    let config = with_selfing(
+        &with_conversion(
+            &founders_config(
+                &case,
+                "haplotypes = true\n\
+                 [private]\nsnp_mean = 2.0\nindel_mean = 1.0\n\
+                 [structural.deletions]\nmean = 0.5\nmin_length = 50\nmax_length = 300\n",
+            ),
+            3e-6,
+            1e-6,
+            "insertion_fraction = 0.5\nmin_length = 50\nmax_length = 300",
+        ),
+        0.5,
+    );
+    fs::write(dir.join("config.toml"), config).unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts {
+        records, compared, ..
+    } = gate(&out, 2);
+    assert!(records > 300, "{records}");
+    assert_eq!(compared, 6 * 2 * 2);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let converted = &scenario["founders"]["counts"]["converted"];
+    assert!(converted["indels"].as_u64().unwrap() > 50, "{converted}");
+    assert!(
+        converted["structurals"].as_u64().unwrap() > 10,
+        "{converted}"
+    );
+    let truth = common::read_gz(&out.join("truth.vcf.gz"));
+    let stars = truth
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter(|line| {
+            line.split('\t')
+                .nth(4)
+                .unwrap()
+                .split(',')
+                .any(|a| a == "*")
+        })
+        .count();
+    assert!(stars > 0, "no record carries a star");
+}

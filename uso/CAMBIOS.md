@@ -1,6 +1,6 @@
 # Novedades de `gps` desde la versión 0.7.0
 
-Para quien usaba la 0.7.0 y pasa a la 2.0.0-alfa.3. Cómo se usa cada cosa,
+Para quien usaba la 0.7.0 y pasa a la 2.0.0-alfa.4. Cómo se usa cada cosa,
 en `GUIA.md`.
 
 ## Lo que puede romper algo
@@ -18,6 +18,9 @@ en `GUIA.md`.
   líneas de un error, unido en una y cortado a 500 caracteres (2.0.0-alfa.2).
 - **Con `[founders]` hace falta uv** 0.9.30 o posterior y red la primera vez.
   Sin `[founders]`, gps no necesita Python.
+- **El bloque `founders` de `scenario.json`** tiene claves nuevas en la
+  2.0.0-alfa.4; sin `indel_rate` ni `structural_rate`, la verdad y las
+  lecturas salen como en la alfa.3.
 
 ## 0.8.0
 
@@ -86,9 +89,23 @@ en `GUIA.md`.
 - El bloque `founders` de `scenario.json` lleva la clave `selfing` (`null` sin
   autofecundación).
 
-## Lo que aún no está en la 2.0.0-alfa.3
+## 2.0.0-alfa.4
 
-Con `[founders]` no hay *indels*, estructurales ni microsatélites ligados (las
-claves `indel_rate`, `structural_rate`, `[founders.structural]` y
-`microsatellite_rate` dan un error de «aún no disponible»), ni se admiten
-`[microsatellites]`, `[roh]` ni la endogamia por población o individuo.
+- Claves nuevas **`[founders] indel_rate`** y **`structural_rate`**: *indels*
+  y estructurales **ligados**, que segregan en la población y heredan la
+  genealogía. Sección nueva `[founders.structural]` (`insertion_fraction`,
+  `min_length`, `max_length`). Solo deleciones e inserciones.
+- Un alelo que no cabe como *indel* o estructural se queda como SNP y se
+  cuenta por motivo; no es un error.
+- El bloque `founders` de `scenario.json` anota las tasas, `structural`, y
+  `converted`, `kept_as_snp` y `deletion_lost` (sitios que las deleciones
+  de los fundadores dejaron sin portadoras) por secuencia y en total. Los
+  estructurales ligados cuentan en las clases de `counts.structural`, y
+  aparte en `counts.structural.founders`.
+
+## Lo que aún no está en la 2.0.0-alfa.4
+
+Con `[founders]` no hay microsatélites (ni ligados, con la clave
+`microsatellite_rate`, ni con `[microsatellites]`) ni inversiones o
+duplicaciones ligadas, ni se admiten `[roh]` ni la endogamia por población o
+individuo.

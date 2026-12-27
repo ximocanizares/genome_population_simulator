@@ -800,11 +800,27 @@ pub struct DrawReport {
     pub listed: u64,
     /// Sorteados que no cupieron tras [`MAX_ATTEMPTS`] intentos.
     pub not_placed: u64,
+    /// Los heredados de los fundadores (entrega 22, V2-CON-04), uno por
+    /// copia portadora, que también cuentan en `placed`; `None` sin
+    /// `[founders] structural_rate`, y entonces `scenario.json` no los
+    /// nombra.
+    pub inherited: Option<u64>,
+}
+
+impl DrawReport {
+    /// Suma a los colocados por clase los estructurales heredados de los
+    /// fundadores, `inherited` (uno por copia portadora).
+    pub fn add_inherited(&mut self, inherited: &[Structural]) {
+        for structural in inherited {
+            self.placed[structural.class.index()] += 1;
+        }
+        self.inherited = Some(inherited.len() as u64);
+    }
 }
 
 /// La composición de bases de la referencia (A, C, G, T), con la que se
 /// sortea el contenido de una inserción; uniforme si no hay ninguna.
-fn composition(reference: &Reference) -> [f64; 4] {
+pub(crate) fn composition(reference: &Reference) -> [f64; 4] {
     let mut counts = [0.0; 4];
     for sequence in &reference.sequences {
         for base in &sequence.bases {
@@ -821,7 +837,7 @@ fn composition(reference: &Reference) -> [f64; 4] {
 }
 
 /// `length` bases con la composición dada; la última, distinta de `anchor`.
-fn insertion_content(
+pub(crate) fn insertion_content(
     rng: &mut impl WordSource,
     weights: &[f64; 4],
     length: usize,
@@ -1067,6 +1083,23 @@ pub fn draw(
     individuals: &[String],
     ploidy: usize,
 ) -> Result<(Vec<Structural>, DrawReport), String> {
+    draw_around(config, listed, &[], reference, seed, individuals, ploidy)
+}
+
+/// [`draw`] con los estructurales **heredados** de los fundadores
+/// (versión 2, V2-CON-04): lo sorteado de cada copia no toca los heredados
+/// de esa copia, como no toca los de la lista, pero los heredados no se
+/// devuelven ni se cuentan en el informe (los cuenta el bloque `founders`
+/// de `scenario.json`). Sin heredados, es [`draw`].
+pub fn draw_around(
+    config: &StructuralConfig,
+    listed: Vec<Structural>,
+    inherited: &[Structural],
+    reference: &Reference,
+    seed: RootSeed,
+    individuals: &[String],
+    ploidy: usize,
+) -> Result<(Vec<Structural>, DrawReport), String> {
     let mut report = DrawReport {
         listed: listed.len() as u64,
         ..DrawReport::default()
@@ -1079,7 +1112,7 @@ pub fn draw(
         .sum();
     let mut all = listed;
     let mut placed_by_copy: Vec<Vec<Structural>> = vec![Vec::new(); individuals.len() * ploidy];
-    for structural in &all {
+    for structural in all.iter().chain(inherited) {
         placed_by_copy[structural.copy as usize].push(structural.clone());
     }
     for (column, id) in individuals.iter().enumerate() {
@@ -2582,6 +2615,72 @@ mod tests {
             indel_length_p: crate::matrix::DEFAULT_LENGTH_GEOMETRIC_P,
             indel_max_length: crate::matrix::MAX_INDEL_LENGTH,
         }
+    }
+
+    /// **Lo sorteado por copia esquiva lo heredado** (entrega 22,
+    /// V2-CON-04): con una deleción heredada de los fundadores cada 1000
+    /// bases en la copia 0 (de 400 pb, el 40 % de la copia), ninguna deleción
+    /// sorteada de esa copia la toca, y las demás copias no se enteran: lo
+    /// que sortean es lo mismo que sin heredados. Lo heredado no sale entre
+    /// lo devuelto (lo añade quien llama). Muere si lo heredado no entra en
+    /// lo ya colocado de su copia (se sortearía encima, como sin él).
+    #[test]
+    fn drawing_around_inherited_structurals_never_touches_them() {
+        let bases: Vec<u8> = (0..20_000)
+            .map(|i| b"ACGTTGCAACGT"[(i * 7 + i / 13) % 12])
+            .collect();
+        let reference = reference_of(&bases);
+        let individuals: Vec<String> = (0..20).map(|i| format!("I{i}")).collect();
+        let seed = RootSeed::from_bytes([22; 32]);
+        let deletions = config(&[(Class::Deletion, 15.0)], 300);
+        let inherited: Vec<Structural> = (0..20)
+            .map(|k| k * 1000 + 100)
+            .filter(|&anchor| bases[anchor] != bases[anchor + 400])
+            .map(|anchor| Structural {
+                class: Class::Deletion,
+                seq: 0,
+                anchor,
+                length: 400,
+                copies: 1,
+                inserted: Vec::new(),
+                copy: 0,
+                inverted: false,
+                source: None,
+            })
+            .collect();
+        assert!(inherited.len() >= 10);
+        let (around, _) = draw_around(
+            &deletions,
+            Vec::new(),
+            &inherited,
+            &reference,
+            seed,
+            &individuals,
+            2,
+        )
+        .unwrap();
+        let (plain, _) = draw(&deletions, Vec::new(), &reference, seed, &individuals, 2).unwrap();
+        let in_copy = |list: &[Structural], copy: u32| -> Vec<Structural> {
+            list.iter().filter(|s| s.copy == copy).cloned().collect()
+        };
+        let mine = in_copy(&around, 0);
+        assert!(mine.len() >= 5, "{}", mine.len());
+        for structural in &mine {
+            assert!(
+                !inherited.iter().any(|other| other.touches(structural)),
+                "{structural:?}"
+            );
+        }
+        // Sin esquivar, alguna de las de esa copia caía encima.
+        assert!(
+            in_copy(&plain, 0)
+                .iter()
+                .any(|s| inherited.iter().any(|other| other.touches(s)))
+        );
+        for copy in 1..40 {
+            assert_eq!(in_copy(&around, copy), in_copy(&plain, copy), "{copy}");
+        }
+        assert!(!around.iter().any(|s| inherited.contains(s)));
     }
 
     /// El sorteo: recuento de Poisson por copia (media realizada cerca de la

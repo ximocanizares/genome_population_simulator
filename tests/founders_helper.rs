@@ -8,7 +8,6 @@
 //! ayudante.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -382,10 +381,24 @@ fn a_truncated_binary_is_an_error() {
 }
 
 /// Un intérprete falso: un guion de `sh` ejecutable.
+///
+/// Lo escribe otro proceso (`install`), no este: si el descriptor de
+/// escritura fuera de este proceso, un hijo que otra prueba lanza a la vez
+/// lo heredaría hasta su `exec`, y ejecutar el guion en ese intervalo falla
+/// con `ETXTBSY` («Text file busy»). Pasaba en una de cada dos o tres
+/// ejecuciones de este fichero.
 fn fake_interpreter(dir: &Path, name: &str, body: &str) -> Interpreter {
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = dir.join(format!("{name}.source"));
+    fs::write(&source, format!("#!/bin/sh\n{body}\n")).unwrap();
+    let status = Command::new("install")
+        .arg("-m")
+        .arg("755")
+        .arg(&source)
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "install {}", path.display());
     Interpreter::Python(path)
 }
 

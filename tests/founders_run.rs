@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use common::founders::{
     CONSTANT_MODEL, FoundersCase, breakpoints, founders_config, locked_python, populations_config,
-    python, read_truth, with_map, with_selfing,
+    python, read_truth, with_conversion, with_map, with_selfing,
 };
 use common::{gps, read_gz, vcf_records, workdir};
 use genome_population_simulator::config::{Recombination, Scenario};
@@ -1229,4 +1229,609 @@ fn with_a_fasta_the_map_is_checked_when_the_reference_is_loaded() {
     let sequences = &scenario(&out)["founders"]["sequences"];
     assert_eq!(sequences[0]["map_filled_bases"], 0);
     assert_eq!(sequences[1]["map_filled_bases"], 2999);
+}
+
+/// Los alelos derivados **llevados** de cada sitio del `.trees` de cada
+/// secuencia (las copias de cada uno, en el orden de msprime), por
+/// `(secuencia, base 1)`, del lado de msprime y sin gps (`partitions.py`).
+fn carried_alleles(trees: &Path) -> BTreeMap<(String, usize), Vec<Vec<u32>>> {
+    let text = python("partitions.py", &[trees.display().to_string()]);
+    let mut sites = BTreeMap::new();
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let carried: Vec<Vec<u32>> = fields[2]
+            .split(';')
+            .filter(|set| !set.is_empty())
+            .map(|set| set.split(',').map(|copy| copy.parse().unwrap()).collect())
+            .collect();
+        let position: usize = fields[1].parse().unwrap();
+        sites.insert((fields[0].to_owned(), position + 1), carried);
+    }
+    sites
+}
+
+/// Lo que se quedó como SNP en cada secuencia, por motivo, de
+/// `scenario.json`: `(indel_no_anchor, structural_rules,
+/// too_many_alternatives)`. Exige que las secuencias sumen los totales.
+fn kept_as_snp(out: &Path) -> BTreeMap<String, [u64; 3]> {
+    let document = scenario(out);
+    let founders = &document["founders"];
+    let reasons = [
+        "indel_no_anchor",
+        "structural_rules",
+        "too_many_alternatives",
+    ];
+    let mut per_sequence = BTreeMap::new();
+    let mut sums = [0; 3];
+    for sequence in founders["sequences"].as_array().unwrap() {
+        let kept = &sequence["kept_as_snp"];
+        let values = reasons.map(|reason| kept[reason].as_u64().unwrap());
+        for (sum, value) in sums.iter_mut().zip(values) {
+            *sum += value;
+        }
+        per_sequence.insert(sequence["id"].as_str().unwrap().to_owned(), values);
+    }
+    let totals = reasons.map(|reason| founders["counts"]["kept_as_snp"][reason].as_u64().unwrap());
+    assert_eq!(sums, totals, "{}", founders["counts"]);
+    per_sequence
+}
+
+/// Un sitio cuyos alelos se quedaron como SNP: si son más de tres, el
+/// sitio se descarta entero (V2-MUT-03) y no cuentan como `kept_as_snp`.
+fn counted_if_kept(reverted: u64) -> u64 {
+    if reverted > 3 { 0 } else { reverted }
+}
+
+/// **Un *indel* en la última base se queda como SNP y se cuenta**
+/// (V2-CON-03, V2-CON-07, V2-MUT-06): con muchas secuencias cortas y casi
+/// todos los alelos convertidos en *indel* (`snp_rate` es 5·10⁻⁵ del
+/// total), los alelos llevados de los sitios de msprime en la última base de
+/// cada secuencia, que no tienen ancla posible, son **exactamente**
+/// `kept_as_snp.indel_no_anchor` de esa secuencia, y no hay otro motivo;
+/// `gps run` termina bien. Muere si el *indel* sin ancla aborta, si no se
+/// cuenta o se cuenta con otro motivo, o si se cuenta también un alelo que
+/// cabe. Los recuentos exactos de un SNP de origen en la última base (que
+/// no se cuenta) no se separan: con esa proporción, no aparece ninguno en
+/// esta semilla (si apareciera, la prueba fallaría, no lo escondería).
+#[test]
+fn an_indel_on_the_last_base_stays_a_snp_and_is_counted() {
+    let case = FoundersCase {
+        individuals: 10,
+        snp_rate: 1e-9,
+        sequences: 30,
+        length: 300,
+        seed: 220_501,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_indel_no_anchor");
+    let config = with_conversion(&founders_config(&case, ""), 2e-5, 0.0, "");
+    let out = run_ok(&dir, "out", &config);
+    let sites = carried_alleles(&out.join("trees"));
+    let kept = kept_as_snp(&out);
+    let mut total = 0;
+    for id in case.sequence_ids() {
+        let expected = sites
+            .get(&(id.clone(), case.length))
+            .map_or(0, |alleles| counted_if_kept(alleles.len() as u64));
+        total += expected;
+        assert_eq!(kept[&id], [expected, 0, 0], "{id}");
+    }
+    assert!(total >= 4, "{total}");
+}
+
+/// **Un estructural que toca a uno de la lista, o en la última base, se
+/// queda como SNP y se cuenta** (V2-CON-05, V2-CON-07, V2-MUT-06): con casi
+/// todos los alelos convertidos en inserciones estructurales
+/// (`insertion_fraction = 1`, 50 a 60 pb) y tres deleciones de la lista de
+/// `[structural]` en tres copias, se quedan como SNP **exactamente** las
+/// inserciones llevadas por una de esas copias cuyo ancla cae en la huella
+/// de su deleción (de su ancla a su última base borrada, F1-EST-02) y las
+/// de la última base (sin base detrás); se calculan desde el `.trees` y la
+/// lista, por secuencia, y son `kept_as_snp.structural_rules`. Dos
+/// inserciones de los fundadores nunca se tocan entre sí (en un sitio, sus
+/// copias son distintas; en sitios distintos, sus huellas también), así que
+/// no hay otro caso. Muere si el estructural que no cabe aborta, si la lista
+/// no manda, si no se cuenta o se cuenta con otro motivo, o si se revierte
+/// la inserción entera por una copia que no la lleva.
+#[test]
+fn a_founders_structural_touching_a_listed_one_or_the_end_stays_a_snp_and_is_counted() {
+    let case = FoundersCase {
+        individuals: 10,
+        snp_rate: 1e-9,
+        sequences: 20,
+        length: 400,
+        seed: 220_502,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_structural_rules");
+    let shape = "insertion_fraction = 1\nmin_length = 50\nmax_length = 60";
+    let config = |extra: &str| with_conversion(&founders_config(&case, extra), 0.0, 1e-5, shape);
+    // La referencia simulada de la semilla, para alinear las deleciones de
+    // la lista a la izquierda (su ancla y su última base, distintas).
+    let plain = run_ok(&dir, "plain", &config(""));
+    let fasta = fs::read_to_string(plain.join("reference.fa")).unwrap();
+    let mut bases: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut current = String::new();
+    for line in fasta.lines() {
+        match line.strip_prefix('>') {
+            Some(name) => current = name.split_whitespace().next().unwrap().to_owned(),
+            None => bases
+                .entry(current.clone())
+                .or_default()
+                .extend(line.bytes()),
+        }
+    }
+    // (contig, individuo, copia en él, ancla base 1, longitud deseada): la
+    // longitud baja hasta la primera alineada.
+    let wanted = [
+        ("chr1", "P_01", 1_u32, 100_usize, 200_usize),
+        ("chr2", "P_02", 2, 50, 300),
+        ("chr3", "P_03", 1, 10, 380),
+    ];
+    let mut listed = Vec::new();
+    let mut list = String::from("individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\n");
+    for (index, (contig, individual, copy, anchor, length)) in wanted.into_iter().enumerate() {
+        let sequence = &bases[contig];
+        let length = (50..=length)
+            .rev()
+            .find(|l| sequence[anchor - 1] != sequence[anchor + l - 1])
+            .unwrap();
+        list.push_str(&format!(
+            "{individual}\t{copy}\t{contig}\t{anchor}\tDEL\t{length}\t.\n"
+        ));
+        // La copia de gps: la del individuo (0, 1, 2) por la ploidía.
+        listed.push((contig, index as u32 * 2 + copy - 1, anchor, length));
+    }
+    fs::write(dir.join("sv.tsv"), list).unwrap();
+    let config = config("[structural]\nlist = \"sv.tsv\"\n");
+    let out = run_ok(&dir, "out", &config);
+    let sites = carried_alleles(&out.join("trees"));
+    let kept = kept_as_snp(&out);
+    let (mut at_end, mut by_list) = (0, 0);
+    for id in case.sequence_ids() {
+        let mut expected = 0;
+        for ((seq, position), alleles) in sites.range((id.clone(), 0)..=(id.clone(), usize::MAX)) {
+            let mut reverted = 0;
+            for carriers in alleles {
+                let touched = listed.iter().any(|(contig, copy, anchor, length)| {
+                    contig == seq
+                        && (*anchor..=anchor + length).contains(position)
+                        && carriers.contains(copy)
+                });
+                if *position == case.length {
+                    at_end += 1;
+                    reverted += 1;
+                } else if touched {
+                    by_list += 1;
+                    reverted += 1;
+                }
+            }
+            expected += counted_if_kept(reverted);
+        }
+        assert_eq!(kept[&id], [0, expected, 0], "{id}");
+    }
+    assert!(at_end >= 2 && by_list >= 3, "{at_end} {by_list}");
+    let counts = &scenario(&out)["founders"]["counts"];
+    assert!(
+        counts["converted"]["structurals"].as_u64().unwrap() > 300,
+        "{counts}"
+    );
+}
+
+/// **Un locus de más de 255 alternativos deja sus *indels* como SNP sin
+/// abortar** (V2-CON-07, V2-MUT-06): con 400 copias, casi todos los alelos
+/// convertidos en *indel* y mucha recombinación (para que las copias sean
+/// distintas), varios tramos de alelos pequeños que se tocan pasarían de
+/// 255 alternativos; `gps run` termina bien, los cuenta en
+/// `kept_as_snp.too_many_alternatives` y ningún registro de la verdad pasa
+/// de 255 alternativos. El recuento exacto de este motivo no puede
+/// calcularse aquí desde fuera (habría que rehacer la reunión de los loci):
+/// lo fija la prueba unitaria
+/// `a_locus_with_more_than_255_alternatives_reverts_its_indels_to_snps` de
+/// `src/founders/conversion.rs`, con 255 y 256. Muere si el locus aborta o
+/// si no se cuenta.
+#[test]
+fn a_locus_with_too_many_alternatives_keeps_its_indels_as_snps_without_aborting() {
+    let case = FoundersCase {
+        individuals: 200,
+        snp_rate: 1e-9,
+        recombination_rate: 1e-3,
+        sequences: 1,
+        length: 2000,
+        seed: 220_503,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_too_many_alternatives");
+    let config = with_conversion(&founders_config(&case, ""), 5e-5, 0.0, "");
+    let out = run_ok(&dir, "out", &config);
+    let kept = kept_as_snp(&out);
+    assert!(kept["chr1"][2] > 50, "{:?}", kept["chr1"]);
+    let counts = &scenario(&out)["founders"]["counts"];
+    assert!(
+        counts["converted"]["indels"].as_u64().unwrap() > 100,
+        "{counts}"
+    );
+    for record in records(&out) {
+        let alternates = record.split('\t').nth(4).unwrap().split(',').count();
+        assert!(alternates <= 255, "{alternates}");
+    }
+}
+
+/// Las bases `[primera, última]` (base 1) que ocupa un registro de la
+/// verdad: su `REF` y, en una deleción simbólica, hasta su `END`.
+fn record_span(record: &str) -> (usize, usize) {
+    let fields: Vec<&str> = record.split('\t').collect();
+    let start = position(record);
+    let mut last = start + fields[3].len() - 1;
+    for entry in fields[7].split(';') {
+        if let Some(end) = entry.strip_prefix("END=") {
+            last = last.max(end.parse().unwrap());
+        }
+    }
+    (start, last)
+}
+
+/// **Lo suministrado manda también sobre los *indels* y estructurales de los
+/// fundadores** (V2-MUT-05, con la extensión de V2-CON-05): con SNP
+/// suministrados por copia (forma 3) cada 150 bases y fundadores con
+/// *indels* y estructurales, ningún registro de la verdad que no sea uno
+/// suministrado ocupa una base suministrada (ni con su ancla, ni con lo que
+/// borra); cada base suministrada tiene su registro, de un alternativo y una
+/// copia; y se descartan **más** sitios que los que tienen el ancla en una
+/// base suministrada: los que solo la tocan con su extensión. Muere si se
+/// mira solo el ancla (un registro de los fundadores cubriría una base
+/// suministrada y la reunión de loci abortaría, o el recuento no pasaría de
+/// las anclas) o si no se descarta nada.
+#[test]
+fn the_supplied_changes_win_over_founders_indels_and_structurals() {
+    let case = FoundersCase {
+        snp_rate: 2e-6,
+        seed: 220_504,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_supplied_conversion");
+    let converted = |extra: &str| {
+        with_conversion(
+            &founders_config(&case, extra),
+            1e-6,
+            5e-7,
+            "min_length = 50\nmax_length = 300",
+        )
+    };
+    let alone = run_ok(&dir, "alone", &converted(""));
+    let reference = fs::read_to_string(alone.join("reference.fa")).unwrap();
+    let mut sequences: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut current = String::new();
+    for line in reference.lines() {
+        if let Some(name) = line.strip_prefix('>') {
+            current = name.split_whitespace().next().unwrap().to_owned();
+        } else {
+            sequences
+                .entry(current.clone())
+                .or_default()
+                .extend(line.bytes());
+        }
+    }
+    let mut supplied: Vec<(String, usize)> = Vec::new();
+    let mut changes = String::from("individual\tcopy\tcontig\tposition\tref\talt\n");
+    for (contig, bases) in &sequences {
+        for (k, position) in (100..case.length - 50).step_by(150).enumerate() {
+            let base = bases[position - 1];
+            let other = if base == b'A' { 'C' } else { 'A' };
+            changes.push_str(&format!(
+                "P_{}\t{}\t{contig}\t{position}\t{}\t{other}\n",
+                k % case.individuals + 1,
+                k % 2 + 1,
+                char::from(base),
+            ));
+            supplied.push((contig.clone(), position));
+        }
+    }
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+    let out = run_ok(
+        &dir,
+        "supplied",
+        &converted("[snvs]\nchanges = \"changes.tsv\"\n"),
+    );
+    let with = records(&out);
+    let mut found = 0;
+    for record in &with {
+        let contig = record.split('\t').next().unwrap();
+        let (first, last) = record_span(record);
+        let inside: Vec<usize> = supplied
+            .iter()
+            .filter(|(c, p)| c == contig && (first..=last).contains(p))
+            .map(|(_, p)| *p)
+            .collect();
+        if inside.is_empty() {
+            continue;
+        }
+        assert_eq!(
+            (inside.len(), first, last),
+            (1, inside[0], inside[0]),
+            "{record}"
+        );
+        let fields: Vec<&str> = record.split('\t').collect();
+        assert_eq!(fields[4].split(',').count(), 1, "{record}");
+        assert_eq!(
+            fields[9..].iter().filter(|g| g.contains('1')).count(),
+            1,
+            "{record}"
+        );
+        found += 1;
+    }
+    assert_eq!(found, supplied.len());
+    let anchors = carried_alleles(&alone.join("trees"))
+        .keys()
+        .filter(|site| supplied.contains(site))
+        .count();
+    let document = scenario(&out);
+    let counts = &document["founders"]["counts"];
+    let discarded = counts["discarded_sites"]["supplied"].as_u64().unwrap() as usize;
+    assert!(discarded > anchors + 3, "{discarded} {anchors}");
+    assert!(
+        counts["converted"]["structurals"].as_u64().unwrap() > 5,
+        "{counts}"
+    );
+    assert!(
+        counts["converted"]["indels"].as_u64().unwrap() > 20,
+        "{counts}"
+    );
+    assert_eq!(document["counts"]["supplied"]["changes"], supplied.len());
+}
+
+/// Dónde empezaría, normalizado como lo escribe la verdad (recortado por la
+/// derecha y por la izquierda, y un *indel* alineado a la izquierda con su
+/// ancla), el cambio de `REF` `reference` por `alternate` en la base `pos`
+/// (base 0) de `bases`. Cálculo propio de la prueba, sin el de gps.
+fn normalized_start(bases: &[u8], pos: usize, reference: &[u8], alternate: &[u8]) -> usize {
+    let (mut r, mut a) = (reference.to_vec(), alternate.to_vec());
+    while r.len() > 1 && a.len() > 1 && r.last() == a.last() {
+        r.pop();
+        a.pop();
+    }
+    let mut start = pos;
+    while r.len() > 1 && a.len() > 1 && r[0] == a[0] {
+        r.remove(0);
+        a.remove(0);
+        start += 1;
+    }
+    if r.len() == a.len() {
+        return start;
+    }
+    // Un *indel* con su ancla: mientras la última base de los dos sea la
+    // misma, se desplaza una base a la izquierda.
+    while start > 0 && r.last() == a.last() {
+        r.pop();
+        a.pop();
+        r.insert(0, bases[start - 1]);
+        a.insert(0, bases[start - 1]);
+        start -= 1;
+    }
+    start
+}
+
+/// **La retención de la verdad con los fundadores es local** (V2-ESC-04,
+/// hallazgo medio de la revisión de la entrega 22): un locus cuyo registro
+/// empieza antes que él retiene solo los registros de las bases que se
+/// desplaza, no la secuencia hasta él. Se cargan los fundadores
+/// directamente (con el ayudante), con muchos sitios por base y un 30 % de
+/// *indels*, en 20 y en 40 kb, y se escribe la verdad con su retención
+/// (`held`), mirando cuántos registros llegó a retener el escritor a la vez
+/// ([`TruthWriter::max_pending`]). En las dos longitudes hay loci que se
+/// desplazan (la prueba los ve con su propia normalización, alelo a alelo
+/// de cada copia) y el máximo es pequeño y no crece con la longitud. Muere
+/// con la retención hasta el último locus desplazado (la de la primera
+/// corrección) y con la de antes, hasta el último *indel*: las dos retienen
+/// cientos de registros, más en la secuencia más larga.
+#[test]
+fn the_founders_hold_of_the_truth_writer_does_not_grow_with_the_length() {
+    let mut most = Vec::new();
+    for length in [20_000, 40_000] {
+        let (indels, shifting, held, max_pending) = founders_hold(
+            &FoundersCase {
+                individuals: 10,
+                snp_rate: 4e-6,
+                sequences: 1,
+                length,
+                seed: 220_505,
+                ..small_case()
+            },
+            2e-6,
+        );
+        assert!(indels > 100, "{indels}");
+        assert!(shifting >= 2, "{shifting}");
+        assert_eq!(held, vec![None]);
+        most.push(max_pending);
+    }
+    assert!(most.iter().all(|&m| m <= 20), "{most:?}");
+}
+
+/// Carga los fundadores de `case` con `indel_rate` (con el ayudante),
+/// escribe su verdad con su retención y devuelve los alelos de la matriz que
+/// alteran la longitud, los loci que la prueba ve desplazarse
+/// ([`normalized_start`]), la retención y los más registros que el escritor
+/// retuvo a la vez.
+fn founders_hold(
+    case: &FoundersCase,
+    indel_rate: f64,
+) -> (usize, usize, Vec<Option<usize>>, usize) {
+    use genome_population_simulator::founders::load;
+    use genome_population_simulator::matrix::{Draw, Matrix};
+    use genome_population_simulator::reference::Reference;
+    use genome_population_simulator::vcf::TruthWriter;
+    let dir = workdir(&format!("founders_run_hold_{}_{}", case.seed, case.length));
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let config = with_conversion(&founders_config(case, ""), indel_rate, 0.0, "");
+    let scenario = Scenario::parse(&config, &dir).unwrap();
+    let seed = scenario.seed.unwrap();
+    let reference = Reference::simulate(seed, &[("chr1".to_owned(), case.length)], [0.25; 4]);
+    let empty = Matrix {
+        sites: Vec::new(),
+        loci: Vec::new(),
+        dropped_all_zero: 0,
+    };
+    let loaded = load(
+        &scenario,
+        scenario.founders.as_ref().unwrap(),
+        &reference,
+        &empty,
+        &[],
+        seed,
+        &dir,
+    )
+    .unwrap();
+    let bases = &reference.sequences[0].bases;
+    let matrix = &loaded.matrix;
+    let mut indels = 0;
+    let mut shifting = 0;
+    for locus in &matrix.loci {
+        let sites = &matrix.sites[locus.first..locus.last];
+        let start = sites[0].pos;
+        indels += sites
+            .iter()
+            .filter(|site| site.reference.len() != site.alternate.len())
+            .count();
+        if sites
+            .iter()
+            .any(|site| normalized_start(bases, site.pos, &site.reference, &site.alternate) < start)
+        {
+            shifting += 1;
+        }
+    }
+    let samples: Vec<String> = scenario
+        .individuals()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let mut writer =
+        TruthWriter::new(Vec::new(), matrix, &[], &reference, &samples, case.ploidy).unwrap();
+    writer.hold_unnormalized(&loaded.held);
+    for (index, locus) in matrix.loci.iter().enumerate() {
+        let Draw::Fixed(row) = &locus.draw else {
+            panic!("founders loci are fixed");
+        };
+        writer.push_locus(index, &row.to_vec()).unwrap();
+    }
+    let max_pending = writer.max_pending();
+    writer.finish().unwrap();
+    (indels, shifting, loaded.held, max_pending)
+}
+
+/// Los estructurales de la verdad por copia y clase: por registro con
+/// `SVTYPE`, las copias cuyo alelo es uno de sus alternativos que no es `*`.
+fn structurals_per_copy(out: &Path) -> BTreeMap<String, u64> {
+    let mut per_class = BTreeMap::new();
+    for record in records(out) {
+        let fields: Vec<&str> = record.split('\t').collect();
+        let Some(svtype) = fields[7]
+            .split(';')
+            .find_map(|entry| entry.strip_prefix("SVTYPE="))
+        else {
+            continue;
+        };
+        let alternates: Vec<&str> = fields[4].split(',').collect();
+        let carried = fields[9..]
+            .iter()
+            .flat_map(|genotype| genotype.split('|'))
+            .filter_map(|allele| allele.parse::<usize>().ok())
+            .filter(|&allele| allele > 0 && alternates[allele - 1] != "*")
+            .count() as u64;
+        *per_class.entry(svtype.to_owned()).or_insert(0) += carried;
+    }
+    per_class
+}
+
+/// **Los estructurales de los fundadores cuentan por clase** (V2-SAL-01,
+/// hallazgo de la revisión de la entrega 22): `counts.structural.deletions`
+/// e `insertions` son los estructurales por copia de cada clase, los de
+/// `[structural]` y los heredados de los fundadores, y `founders` cuenta
+/// estos aparte. Solo con fundadores, `founders` es la suma de las dos
+/// clases; con deleciones sorteadas por copia además, cada clase es la de
+/// la verdad (copias que llevan un alternativo que no es `*` en los
+/// registros de ese `SVTYPE`). Muere si los heredados no se suman por clase
+/// o si `founders` no los cuenta.
+#[test]
+fn the_founders_structurals_are_counted_by_class() {
+    let case = FoundersCase {
+        individuals: 10,
+        snp_rate: 4e-6,
+        seed: 220_507,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_structural_classes");
+    let shape = "insertion_fraction = 0.5\nmin_length = 50\nmax_length = 300";
+    let config = |extra: &str| with_conversion(&founders_config(&case, extra), 0.0, 1e-6, shape);
+    let alone = run_ok(&dir, "alone", &config(""));
+    let counts = &scenario(&alone)["counts"]["structural"];
+    let truth = structurals_per_copy(&alone);
+    let (deletions, insertions) = (truth["DEL"], truth["INS"]);
+    assert!(deletions > 5 && insertions > 5, "{truth:?}");
+    assert_eq!(counts["deletions"], deletions, "{counts}");
+    assert_eq!(counts["insertions"], insertions, "{counts}");
+    assert_eq!(counts["founders"], deletions + insertions, "{counts}");
+    assert_eq!(counts["listed"], 0, "{counts}");
+    let mixed = run_ok(
+        &dir,
+        "mixed",
+        &config("[structural.deletions]\nmean = 0.5\nmin_length = 50\nmax_length = 200\n"),
+    );
+    let counts = &scenario(&mixed)["counts"]["structural"];
+    let truth = structurals_per_copy(&mixed);
+    assert_eq!(counts["deletions"], truth["DEL"], "{counts}");
+    assert_eq!(counts["insertions"], truth["INS"], "{counts}");
+    let founders = counts["founders"].as_u64().unwrap();
+    assert!(truth["DEL"] + truth["INS"] > founders + 3, "{counts}");
+}
+
+/// **Más de tres alelos con conversión** (V2-MUT-03, menor de la revisión
+/// de la entrega 22): el límite de tres cuenta los alelos de tipo SNP, no
+/// todos los derivados. Con casi todos los alelos convertidos en *indel*
+/// (`snp_rate` de 5·10⁻⁵ del total) y mucha diversidad, hay sitios de
+/// msprime con más de tres alelos llevados; ninguno se descarta
+/// (`more_than_three_alleles` = 0) y al menos la mitad cae en algún
+/// registro de la verdad (los demás los borran del todo las deleciones de
+/// otros sitios, que a esta densidad son muchas, y cuentan en
+/// `deletion_lost`). Muere si el límite vuelve a contar todos los
+/// derivados.
+#[test]
+fn with_conversion_a_site_with_more_than_three_alleles_is_written() {
+    let case = FoundersCase {
+        individuals: 10,
+        snp_rate: 1e-9,
+        sequences: 1,
+        length: 3000,
+        seed: 220_508,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_more_than_three");
+    let out = run_ok(
+        &dir,
+        "out",
+        &with_conversion(&founders_config(&case, ""), 5e-5, 0.0, ""),
+    );
+    let counts = &scenario(&out)["founders"]["counts"];
+    assert_eq!(
+        counts["discarded_sites"]["more_than_three_alleles"], 0,
+        "{counts}"
+    );
+    let spans: Vec<(usize, usize)> = records(&out).iter().map(|r| record_span(r)).collect();
+    let many: Vec<usize> = carried_alleles(&out.join("trees"))
+        .into_iter()
+        .filter(|(_, alleles)| alleles.len() > 3)
+        .map(|((_, position), _)| position)
+        .collect();
+    let written = many
+        .iter()
+        .filter(|position| {
+            spans
+                .iter()
+                .any(|(first, last)| (*first..=*last).contains(*position))
+        })
+        .count();
+    assert!(
+        written >= 3 && 2 * written >= many.len(),
+        "{written} de {}",
+        many.len()
+    );
 }

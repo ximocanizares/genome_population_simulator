@@ -66,11 +66,24 @@ struct RawConfig {
 struct RawFounders {
     model: String,
     snp_rate: f64,
+    indel_rate: Option<f64>,
+    structural_rate: Option<f64>,
     recombination_rate: Option<f64>,
     recombination_map: Option<String>,
     selfing: Option<f64>,
     python: Option<String>,
     parameters: Option<toml::Table>,
+    structural: Option<RawFoundersStructural>,
+}
+
+/// `[founders.structural]`, la forma de los estructurales ligados
+/// (V2-CON-05, entrega 22).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFoundersStructural {
+    insertion_fraction: Option<f64>,
+    min_length: Option<usize>,
+    max_length: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -466,6 +479,15 @@ pub struct Founders {
     pub parameters: BTreeMap<String, String>,
     /// Tasa de mutación que da SNP, por base y generación, en (0, 10⁻²].
     pub snp_rate: f64,
+    /// Tasa de mutación que da *indels* (menos de 50 pb), por base y
+    /// generación, ≥ 0; 0 sin la clave (V2-CON-01).
+    pub indel_rate: f64,
+    /// Tasa de mutación que da estructurales (50 pb o más), por base y
+    /// generación, ≥ 0; 0 sin la clave (V2-CON-01).
+    pub structural_rate: f64,
+    /// La forma de los estructurales ligados, de `[founders.structural]`
+    /// (V2-CON-05); los valores por omisión sin la sección.
+    pub structural: FoundersStructural,
     /// La recombinación: una tasa uniforme o un mapa (V2-REC-01, V2-REC-02),
     /// tal como se configuró: sin multiplicar por el factor de la
     /// autofecundación, que se aplica al preparar la petición al ayudante
@@ -481,7 +503,44 @@ pub struct Founders {
     pub python: Option<PathBuf>,
 }
 
+/// La forma de los estructurales ligados de los fundadores (V2-CON-05):
+/// solo deleciones e inserciones, con `insertion_fraction` la fracción de
+/// inserciones y la longitud uniforme entre `min_length` y `max_length`, como
+/// las clases sorteadas de `[structural]` (F1-EST-05).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FoundersStructural {
+    pub insertion_fraction: f64,
+    pub min_length: usize,
+    pub max_length: usize,
+}
+
+impl Default for FoundersStructural {
+    fn default() -> Self {
+        Self {
+            insertion_fraction: DEFAULT_FOUNDERS_INSERTION_FRACTION,
+            min_length: DEFAULT_MIN_LENGTH,
+            max_length: DEFAULT_MAX_LENGTH,
+        }
+    }
+}
+
+/// Fracción de inserciones de los estructurales ligados por omisión
+/// (V2-CON-05).
+pub const DEFAULT_FOUNDERS_INSERTION_FRACTION: f64 = 0.5;
+/// Cota de la tasa total de mutación de los fundadores, la suma de
+/// `snp_rate`, `indel_rate` y `structural_rate` que recibe msprime
+/// (V2-FUN-01, V2-CON-01): la de `snp_rate` sola en la entrega 19.
+pub const MAX_FOUNDERS_TOTAL_RATE: f64 = 1e-2;
+
 impl Founders {
+    /// La tasa total de mutación que recibe msprime: la suma de `snp_rate`,
+    /// `indel_rate` y `structural_rate`, en ese orden y en `f64`
+    /// (V2-MUT-01, V2-CON-01).
+    #[must_use]
+    pub fn total_rate(&self) -> f64 {
+        self.snp_rate + self.indel_rate + self.structural_rate
+    }
+
     /// F = s / (2 − s), la endogamia de equilibrio de la autofecundación
     /// (V2-AUT-01); 0 sin ella.
     #[must_use]
@@ -1532,24 +1591,10 @@ fn spectrum_json(model: Option<&str>, spectrum: &Spectrum) -> Value {
 /// Las claves de `[founders]` que llegan en entregas posteriores de la
 /// versión 2 (V2-FUN-01), con qué son y qué hacer mientras tanto. No son
 /// claves desconocidas: el error dice que aún no están disponibles.
-const LATER_FOUNDERS_KEYS: [(&str, &str); 4] = [
-    (
-        "indel_rate",
-        "los indels ligados; de momento, todos los alelos de los fundadores son SNP",
-    ),
-    (
-        "structural_rate",
-        "los estructurales ligados; de momento, todos los alelos de los fundadores son SNP",
-    ),
-    (
-        "structural",
-        "los estructurales ligados; de momento, todos los alelos de los fundadores son SNP",
-    ),
-    (
-        "microsatellite_rate",
-        "los microsatélites ligados; de momento, [microsatellites] no se admite con [founders]",
-    ),
-];
+const LATER_FOUNDERS_KEYS: [(&str, &str); 1] = [(
+    "microsatellite_rate",
+    "los microsatélites ligados; de momento, [microsatellites] no se admite con [founders]",
+)];
 
 /// Rechaza, con su propio mensaje, las claves de `[founders]` que aún no
 /// están disponibles. Se mira en el TOML sin tipar, antes de leerlo en las
@@ -1560,13 +1605,8 @@ fn check_later_founders_keys(table: &toml::Table) -> Result<(), String> {
     };
     for (key, what) in LATER_FOUNDERS_KEYS {
         if founders.contains_key(key) {
-            let name = if key == "structural" {
-                "[founders.structural]".to_owned()
-            } else {
-                format!("[founders] {key}")
-            };
             return error(format!(
-                "{name} ({what}) aún no está disponible en esta versión de gps"
+                "[founders] {key} ({what}) aún no está disponible en esta versión de gps"
             ));
         }
     }
@@ -1579,7 +1619,9 @@ fn check_later_founders_keys(table: &toml::Table) -> Result<(), String> {
 fn check_founders_compatibility(raw: &RawConfig) -> Result<(), String> {
     if let Some(snvs) = &raw.snvs {
         let snp_count = "la tasa de SNP de los fundadores es [founders] snp_rate";
-        let indel_count = "quítala: los indels ligados de los fundadores aún no están disponibles";
+        let indel_count = "los indels de los fundadores salen de la genealogía, con la tasa \
+                           [founders] indel_rate y la forma de insertion_fraction, \
+                           length_geometric_p y max_indel_length de [snvs]";
         let density = "quítala: con [founders], dónde caen las variantes lo decide la genealogía";
         let generated = [
             ("`snps`", snvs.snps.is_some(), snp_count),
@@ -1653,12 +1695,39 @@ fn check_founders_compatibility(raw: &RawConfig) -> Result<(), String> {
 /// `[founders]`: las tasas con sus límites, el intérprete y el modelo demes
 /// leído y con los huecos rellenados (V2-FUN-01, V2-FUN-06).
 fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
-    if !(raw.snp_rate > 0.0 && raw.snp_rate <= 1e-2) {
+    if !(raw.snp_rate > 0.0 && raw.snp_rate <= MAX_FOUNDERS_TOTAL_RATE) {
         return error(format!(
             "[founders] snp_rate debe estar en (0, 0.01]; vale {}",
             raw.snp_rate
         ));
     }
+    let rate = |value: Option<f64>, key: &str, what: &str| match value {
+        None => Ok(0.0),
+        Some(value) if value.is_finite() && value >= 0.0 => Ok(value),
+        Some(value) => error(format!(
+            "[founders] {key}, la tasa de mutación que da {what} por base y generación, debe \
+             ser finita y no negativa; vale {value}"
+        )),
+    };
+    let indel_rate = rate(raw.indel_rate, "indel_rate", "indels")?;
+    let structural_rate = rate(raw.structural_rate, "structural_rate", "estructurales")?;
+    let total = raw.snp_rate + indel_rate + structural_rate;
+    if total > MAX_FOUNDERS_TOTAL_RATE {
+        return error(format!(
+            "[founders] la tasa total de mutación, snp_rate + indel_rate + structural_rate, \
+             debe ser como mucho 0.01 (msprime la recibe entera); vale {total}"
+        ));
+    }
+    let structural = match raw.structural {
+        None => FoundersStructural::default(),
+        Some(_) if structural_rate <= 0.0 => {
+            return error(
+                "[founders.structural] necesita [founders] structural_rate mayor que 0: da la \
+                 forma de los estructurales ligados, que sin esa tasa no existen",
+            );
+        }
+        Some(section) => parse_founders_structural(section)?,
+    };
     let recombination = match (raw.recombination_rate, raw.recombination_map) {
         (None, None) => {
             return error(
@@ -1719,9 +1788,48 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         model,
         parameters,
         snp_rate: raw.snp_rate,
+        indel_rate,
+        structural_rate,
+        structural,
         recombination,
         selfing: raw.selfing,
         python,
+    })
+}
+
+/// `[founders.structural]` (V2-CON-05): la fracción de inserciones en
+/// [0, 1] (0,5 por omisión) y `50 ≤ min_length ≤ max_length ≤ 10⁶` (50 y
+/// 2000 por omisión; sin `max_length`, 2000 o `min_length` si es mayor),
+/// con los límites de las clases sorteadas de `[structural]` (F1-EST-05,
+/// F1-EST-06).
+fn parse_founders_structural(raw: RawFoundersStructural) -> Result<FoundersStructural, String> {
+    let insertion_fraction = raw
+        .insertion_fraction
+        .unwrap_or(DEFAULT_FOUNDERS_INSERTION_FRACTION);
+    if !(0.0..=1.0).contains(&insertion_fraction) {
+        return error(format!(
+            "[founders.structural] insertion_fraction, la fracción de inserciones, debe estar en \
+             [0, 1]; vale {insertion_fraction}"
+        ));
+    }
+    let min_length = raw.min_length.unwrap_or(DEFAULT_MIN_LENGTH);
+    let max_length = raw.max_length.unwrap_or(DEFAULT_MAX_LENGTH.max(min_length));
+    if min_length < MIN_LENGTH || min_length > max_length {
+        return error(format!(
+            "[founders.structural] hace falta {MIN_LENGTH} ≤ min_length ≤ max_length; valen \
+             {min_length} y {max_length}"
+        ));
+    }
+    if max_length > MAX_LENGTH {
+        return error(format!(
+            "[founders.structural] max_length debe ser como mucho {MAX_LENGTH} (el tope de un \
+             estructural); vale {max_length}"
+        ));
+    }
+    Ok(FoundersStructural {
+        insertion_fraction,
+        min_length,
+        max_length,
     })
 }
 

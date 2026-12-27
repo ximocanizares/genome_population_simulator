@@ -204,6 +204,8 @@ pub struct TruthWriter<'a, W: Write> {
     open: Option<Group>,
     /// Registros normalizados sin escribir, en orden y sin pisarse.
     pending: VecDeque<Built>,
+    /// Los más que ha habido a la vez en `pending` ([`Self::max_pending`]).
+    max_pending: usize,
     last_written: Option<(usize, usize)>,
     /// Por locus, `(secuencia, inicio)` más a la izquierda al que puede
     /// llegar un registro de ese locus o de uno posterior; uno más al final.
@@ -360,6 +362,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             samples: samples.to_vec(),
             open: None,
             pending: VecDeque::new(),
+            max_pending: 0,
             last_written: None,
             floors,
             floor: (0, 0),
@@ -418,6 +421,13 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             }
             self.floors[index] = floor;
         }
+    }
+
+    /// Los más registros que el escritor ha tenido retenidos a la vez, sin
+    /// escribir (la memoria que crece con la retención, V2-ESC-04).
+    #[must_use]
+    pub fn max_pending(&self) -> usize {
+        self.max_pending
     }
 
     /// Añade el locus `locus` de la matriz con el alelo de cada copia (`0`
@@ -729,6 +739,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
     /// registro de delante ya estuviera escrito, el fundido lo pisaría (caso
     /// límite 114). Retrasar la escritura no cambia ningún registro.
     fn flush(&mut self) -> Result<(), String> {
+        self.max_pending = self.max_pending.max(self.pending.len());
         if !self
             .pending
             .front()
@@ -3302,6 +3313,286 @@ pub(crate) mod tests {
         assert!(stats.needed_hold >= 1, "{stats:?}");
         assert!(stats.combined >= 1000, "{stats:?}");
         assert_eq!(stats.cancelling, 0, "{stats:?}");
+    }
+
+    /// **Un locus que se desplaza retiene lo de delante** (entrega 22,
+    /// V2-ESC-04): sin retención, como los fundadores, el suelo de cada
+    /// locus empieza donde empieza su registro alineado. Un SNP de una copia
+    /// en la base 2 (base 0) y, en otra copia, un `TT>T` sin alinear en la
+    /// base 4 de `ACGTTTACG...`, que alineado es `GT>G` en la 2 (dos bases a
+    /// la izquierda): el SNP no puede escribirse antes de que llegue la
+    /// deleción, porque los dos van en el mismo registro. Y lo mismo con un
+    /// desplazamiento de **una** base (`TT>T` en la 3 de `ACGTTACG...`). Los
+    /// dos casos salen sin error, sin registros que se pisen y normalizados,
+    /// y el tramo del locus (su suelo) empieza en el inicio alineado. Muere
+    /// si el suelo no cuenta el desplazamiento: con dos bases, el escritor
+    /// se detiene con un defecto interno; con **una**, solo lo caza la
+    /// comprobación del tramo, porque en la escritura no cambia nada: un
+    /// registro que acaba en la base anterior al locus tampoco se escribe
+    /// mientras pueda llegar un grupo que empiece donde acaba el suyo (la
+    /// regla del caso límite 18 en [`TruthWriter::flush`]).
+    #[test]
+    fn a_locus_that_shifts_holds_the_records_before_it() {
+        use crate::supplied::{FixedAllele, Origin, build_fixed};
+        for (text, deletion_at, shift) in [("ACGTTTACGATCGA", 4, 2), ("ACGTTACGATCGA", 3, 1)] {
+            let bases = text.as_bytes().to_vec();
+            let reference = reference_of(&bases);
+            let allele = |pos: usize, reference: &[u8], alternate: &[u8], copy: u32| FixedAllele {
+                site: Site {
+                    seq: 0,
+                    pos,
+                    reference: reference.to_vec(),
+                    alternate: alternate.to_vec(),
+                    frequencies: Vec::new(),
+                },
+                carriers: vec![copy],
+                origin: Origin { source: 0, line: 1 },
+            };
+            let snp_at = deletion_at - shift;
+            let alleles = vec![
+                allele(snp_at, &bases[snp_at..=snp_at], b"A", 0),
+                allele(deletion_at, b"TT", b"T", 2),
+            ];
+            let names = ["S0".to_owned(), "S1".to_owned()];
+            let (matrix, _) =
+                build_fixed(alleles, &reference, &names, 2, &["fundadores".to_owned()]).unwrap();
+            assert_eq!(matrix.loci.len(), 2, "{text}");
+            let spans = crate::structural::locus_spans(&matrix, &reference);
+            assert_eq!(spans[1].1, deletion_at - shift, "{text}");
+            let (written, _) = write_search_truth(&matrix, &reference, &names, None, false)
+                .unwrap_or_else(|error| panic!("{text}: {error}"));
+            let parsed = parse_truth(&written);
+            for pair in parsed.windows(2) {
+                assert!(
+                    pair[0].0 + pair[0].1.len() <= pair[1].0,
+                    "{text}: {written}"
+                );
+            }
+            for (pos, reference_allele, alternates, _) in &parsed {
+                let mut all = vec![reference_allele.clone()];
+                all.extend(alternates.iter().cloned());
+                assert_eq!(normalize(&bases, *pos, all.clone()), (*pos, all), "{text}");
+            }
+            assert_eq!(parsed.len(), 1, "{text}: {written}");
+        }
+    }
+
+    /// **Los fundadores no necesitan retención** (entrega 22, V2-ESC-04):
+    /// búsqueda adversarial de casos de alelos como los de los fundadores
+    /// que necesiten la retención de lo suministrado por copia
+    /// ([`TruthWriter::hold_unnormalized`]) además del suelo de cada locus.
+    /// Cada caso, de semilla fija:
+    ///
+    /// - una referencia de 16 a 40 bases de tiradas de homopolímeros y de
+    ///   dinucleótidos ([`search_reference`]; composición sesgada y
+    ///   repeticiones, donde un *indel* tiene varias colocaciones);
+    /// - de dos a cuatro individuos diploides;
+    /// - de dos a dieciséis sitios, con uno o dos alelos, cada uno llevado por
+    ///   copias al azar: SNP (la mitad de las veces con la base de un
+    ///   vecino, que alarga o une tiradas), *indels* normalizados (como los
+    ///   genera la conversión, F1-SNV-03) y **uniones** de deleciones: desde
+    ///   el ancla de una deleción normalizada hasta más allá, sin alinear (la
+    ///   unión de V2-CON-06 puede acabar en una base igual a su ancla);
+    /// - en cada copia, como deja la resolución, ningún par de alelos cuyos
+    ///   `REF` se pisen (el segundo se le quita), pero sí alelos seguidos y
+    ///   varios en un locus.
+    ///
+    /// Lo fijado se reúne con [`crate::supplied::build_fixed`], como los
+    /// fundadores, y se escribe con la retención completa (hasta el último
+    /// alelo que altera la longitud, [`crate::supplied::held_positions`]) y
+    /// sin ninguna, como los fundadores. Las dos dan **los mismos bytes** y
+    /// nunca un error. Se cuentan los casos con algún locus cuyo registro
+    /// empieza antes que él (los que se desplazan) y el mayor desplazamiento,
+    /// como prueba de que la búsqueda llega a ellos.
+    #[derive(Debug, Default)]
+    struct FoundersHoldStats {
+        cases: u64,
+        accepted: u64,
+        /// Uniones que no estaban normalizadas, en los casos aceptados.
+        unnormalized_unions: u64,
+        /// Casos en que la retención completa retenía algo.
+        full_hold: u64,
+        /// Casos con algún locus que se desplaza (su tramo de
+        /// [`crate::structural::locus_spans`] empieza antes que él).
+        shifting: u64,
+        /// El mayor desplazamiento, en bases.
+        largest_shift: usize,
+    }
+
+    fn founders_hold_case(case: u64, stats: &mut FoundersHoldStats) {
+        use crate::supplied::{FixedAllele, Origin, build_fixed, held_positions};
+        stats.cases += 1;
+        let seed = RootSeed::from_bytes([22; 32]);
+        let mut rng = seed.stream("founders-hold-search", &[&case.to_string()]);
+        let bases = search_reference(&mut rng);
+        let n = bases.len();
+        let reference = reference_of(&bases);
+        let individuals = 2 + uniform_below(&mut rng, 3) as usize;
+        let copies = individuals * 2;
+        let names: Vec<String> = (0..individuals).map(|i| format!("S{i}")).collect();
+        // `REF` ocupado por cada copia, `[inicio, fin)`.
+        let mut taken: Vec<Vec<(usize, usize)>> = vec![Vec::new(); copies];
+        let mut alleles: Vec<FixedAllele> = Vec::new();
+        let mut used_positions = Vec::new();
+        let mut unions = 0;
+        for _ in 0..2 + uniform_below(&mut rng, 15) {
+            let p = uniform_below(&mut rng, n as u64) as usize;
+            if used_positions.contains(&p) {
+                continue;
+            }
+            used_positions.push(p);
+            let mut site_alleles: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+            for _ in 0..1 + uniform_below(&mut rng, 2) {
+                let change = match uniform_below(&mut rng, 4) {
+                    0 => {
+                        let alt = match uniform_below(&mut rng, 4) {
+                            0 if p + 1 < n => bases[p + 1],
+                            1 if p > 0 => bases[p - 1],
+                            _ => b"ACGT"[uniform_below(&mut rng, 4) as usize],
+                        };
+                        (alt != bases[p]).then(|| (vec![bases[p]], vec![alt]))
+                    }
+                    1 => {
+                        // Deleción normalizada: deja una base detrás y su
+                        // última base borrada es distinta del ancla.
+                        let k = 1 + uniform_below(&mut rng, 3) as usize;
+                        (p + k + 1 < n && bases[p] != bases[p + k])
+                            .then(|| (bases[p..=p + k].to_vec(), vec![bases[p]]))
+                    }
+                    2 => {
+                        // Inserción normalizada: su última base distinta
+                        // del ancla.
+                        let mut alternate = vec![bases[p]];
+                        for _ in 0..uniform_below(&mut rng, 3) {
+                            alternate.push(b"ACGT"[uniform_below(&mut rng, 4) as usize]);
+                        }
+                        let others: Vec<u8> =
+                            b"ACGT".iter().copied().filter(|b| *b != bases[p]).collect();
+                        alternate.push(others[uniform_below(&mut rng, 3) as usize]);
+                        (p + 1 < n).then_some((vec![bases[p]], alternate))
+                    }
+                    _ => {
+                        // Unión: desde el ancla de una deleción normalizada
+                        // hasta más allá, sin alinear.
+                        let k = 1 + uniform_below(&mut rng, 3) as usize;
+                        let extra = 1 + uniform_below(&mut rng, 4) as usize;
+                        (p + k + extra + 1 < n && bases[p] != bases[p + k]).then(|| {
+                            if bases[p] == bases[p + k + extra] {
+                                unions += 1;
+                            }
+                            (bases[p..=p + k + extra].to_vec(), vec![bases[p]])
+                        })
+                    }
+                };
+                if let Some(change) = change
+                    && !site_alleles.contains(&change)
+                {
+                    site_alleles.push(change);
+                }
+            }
+            // Cada copia lleva como mucho un alelo del sitio.
+            let mut owner: Vec<Option<usize>> = vec![None; copies];
+            for slot in &mut owner {
+                if !site_alleles.is_empty() && uniform_below(&mut rng, 3) == 0 {
+                    *slot = Some(uniform_below(&mut rng, site_alleles.len() as u64) as usize);
+                }
+            }
+            for (index, (reference_allele, alternate)) in site_alleles.into_iter().enumerate() {
+                let span = (p, p + reference_allele.len());
+                let carriers: Vec<u32> = (0..copies)
+                    .filter(|copy| owner[*copy] == Some(index))
+                    .filter(|copy| {
+                        taken[*copy]
+                            .iter()
+                            .all(|(start, end)| span.1 <= *start || *end <= span.0)
+                    })
+                    .map(|copy| copy as u32)
+                    .collect();
+                if carriers.is_empty() {
+                    continue;
+                }
+                for copy in &carriers {
+                    taken[*copy as usize].push(span);
+                }
+                alleles.push(FixedAllele {
+                    site: Site {
+                        seq: 0,
+                        pos: p,
+                        reference: reference_allele,
+                        alternate,
+                        frequencies: Vec::new(),
+                    },
+                    carriers,
+                    origin: Origin {
+                        source: 0,
+                        line: alleles.len() + 1,
+                    },
+                });
+            }
+        }
+        if alleles.is_empty() {
+            return;
+        }
+        alleles.sort_by_key(|allele| allele.site.pos);
+        let sources = ["fundadores".to_owned()];
+        let Ok((matrix, _)) = build_fixed(alleles.clone(), &reference, &names, 2, &sources) else {
+            return;
+        };
+        stats.accepted += 1;
+        stats.unnormalized_unions += unions;
+        let full = held_positions(&alleles, 1);
+        stats.full_hold += u64::from(full[0].is_some());
+        let shift = crate::structural::locus_spans(&matrix, &reference)
+            .iter()
+            .zip(&matrix.loci)
+            .map(|((_, start, _), locus)| matrix.sites[locus.first].pos.saturating_sub(*start))
+            .max()
+            .unwrap_or(0);
+        stats.shifting += u64::from(shift > 0);
+        stats.largest_shift = stats.largest_shift.max(shift);
+        let describe = || {
+            format!(
+                "case {case}: {} {:?}",
+                String::from_utf8_lossy(&bases),
+                alleles
+                    .iter()
+                    .map(|a| (
+                        a.site.pos,
+                        &a.site.reference,
+                        &a.site.alternate,
+                        &a.carriers
+                    ))
+                    .collect::<Vec<_>>()
+            )
+        };
+        let (expected, _) = write_search_truth(&matrix, &reference, &names, Some(&full), false)
+            .unwrap_or_else(|error| panic!("{error}; {}", describe()));
+        let (unheld, _) = write_search_truth(&matrix, &reference, &names, None, false)
+            .unwrap_or_else(|error| panic!("without hold: {error}; {}", describe()));
+        assert_eq!(unheld, expected, "holding changed bytes; {}", describe());
+    }
+
+    /// La búsqueda corta de [`founders_hold_case`], para la integración
+    /// continua: 20 000 casos. Exige que genere lo que busca: uniones sin
+    /// normalizar y loci que se desplazan, alguno más de una base. La
+    /// larga: `GPS_FOUNDERS_HOLD_CASES=1000000 cargo test --release --lib
+    /// founders_need_no_hold -- --nocapture`.
+    #[test]
+    fn founders_need_no_hold_in_a_search() {
+        let cases: u64 = std::env::var("GPS_FOUNDERS_HOLD_CASES")
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(20_000);
+        let mut stats = FoundersHoldStats::default();
+        for case in 0..cases {
+            founders_hold_case(case, &mut stats);
+        }
+        println!("{stats:?}");
+        assert!(stats.accepted >= cases / 2, "{stats:?}");
+        assert!(stats.unnormalized_unions >= cases / 20, "{stats:?}");
+        assert!(stats.shifting >= cases / 100, "{stats:?}");
+        assert!(stats.largest_shift >= 2, "{stats:?}");
+        assert!(stats.full_hold > stats.shifting, "{stats:?}");
     }
 
     /// La pasada larga, fuera de la integración continua:

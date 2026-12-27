@@ -61,10 +61,18 @@ use crate::helper::{
     DemeSample, FounderSite, FoundersReader, HelperRequest, Interpreter, RateSegments,
     SequenceRequest, SiteGenotypes, msprime_seeds, run_helper,
 };
-use crate::matrix::{Matrix, Site, SubstitutionProfile, substitution_weights};
+use crate::matrix::{
+    DEFAULT_INSERTION_FRACTION, DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH, Matrix,
+    SubstitutionProfile, substitution_weights,
+};
 use crate::reference::Reference;
 use crate::rng::{RootSeed, WordSource, categorical, open_unit};
-use crate::supplied::{FixedAllele, FixedBuilder, Origin};
+use crate::structural::Structural;
+use crate::supplied::FixedBuilder;
+
+pub mod conversion;
+
+use conversion::{CONVERSION_SCOPE, Conversion, Counts, Drawn, Pending};
 
 /// El directorio de la salida con la genealogía de cada secuencia
 /// (V2-SAL-02).
@@ -118,22 +126,43 @@ impl Discarded {
 }
 
 /// Lo que dejan los fundadores: sus loci fijados, la retención del escritor
-/// de la verdad por secuencia (ninguna con alelos de un nucleótido) y el
-/// bloque `founders` de `scenario.json` (V2-SAL-01).
+/// de la verdad por secuencia (la del último *indel*, si hay), sus
+/// estructurales, uno por copia portadora (V2-CON-04), y el bloque
+/// `founders` de `scenario.json` (V2-SAL-01).
 pub struct LoadedFounders {
     pub matrix: Matrix,
+    /// La retención del escritor de la verdad por secuencia
+    /// ([`crate::vcf::TruthWriter::hold_unnormalized`]): **ninguna**
+    /// (entrega 22, V2-ESC-04). La de lo suministrado por copia (formas 2 y
+    /// 3) no escribe nada de la secuencia hasta pasar su último cambio que
+    /// altera la longitud, porque esos cambios pueden venir sin normalizar y
+    /// combinarse más a la izquierda que cualquier cálculo previo (caso
+    /// límite 105 y el caso 10800 de la búsqueda del escritor). Los
+    /// fundadores vienen normalizados, uno por copia y locus tras la
+    /// reunión, como lo generado: les basta el suelo de cada locus, que ya
+    /// empieza donde puede empezar su registro, y un locus que se desplaza
+    /// retiene solo las bases que se desplaza. Con una retención hasta el
+    /// último locus desplazado, en el tomate de 10 Mb (un sitio cada 25 pb)
+    /// se retenía casi toda la secuencia (9,9 GB). Lo sostienen la búsqueda
+    /// adversarial `founders_need_no_hold_in_a_search` de `vcf.rs` y, si
+    /// alguna vez no bastara, el escritor se detiene con un defecto interno
+    /// en vez de escribir un registro que pise otro.
     pub held: Vec<Option<usize>>,
+    pub structurals: Vec<Structural>,
     pub report: Value,
 }
 
 /// Genera los fundadores de `scenario` (que lleva `[founders]`) y los
-/// convierte en loci fijados. `supplied` es la matriz de lo suministrado, que
-/// manda; `dir`, el directorio temporal del escenario.
+/// convierte en loci fijados y estructurales. `supplied` es la matriz de lo
+/// suministrado, que manda; `listed`, los estructurales de la lista de
+/// `[structural]`, que también mandan (V2-CON-07); `dir`, el directorio
+/// temporal del escenario.
 pub fn load(
     scenario: &Scenario,
     founders: &Founders,
     reference: &Reference,
     supplied: &Matrix,
+    listed: &[Structural],
     seed: RootSeed,
     dir: &Path,
 ) -> Result<LoadedFounders, String> {
@@ -200,7 +229,8 @@ pub fn load(
         model: founders.model.clone(),
         ploidy: scenario.ploidy,
         samples,
-        mutation_rate: founders.snp_rate,
+        // La tasa total (V2-MUT-01, V2-CON-01).
+        mutation_rate: founders.total_rate(),
         recombination_rate: recombination_rate.map(|rate| rate * factor),
         sequences: reference
             .sequences
@@ -242,6 +272,25 @@ pub fn load(
         .map_or(SubstitutionProfile::Uniform, |generated| {
             generated.substitution
         });
+    // La forma de los *indels* convertidos es la de `[snvs]` (V2-CON-01), con
+    // sus valores por omisión si no se escribe.
+    let generated = scenario.snvs.generated.as_ref();
+    let conversion = Conversion::new(
+        (
+            founders.snp_rate,
+            founders.indel_rate,
+            founders.structural_rate,
+        ),
+        (
+            generated.map_or(DEFAULT_INSERTION_FRACTION, |g| g.insertion_fraction),
+            generated.map_or(DEFAULT_LENGTH_GEOMETRIC_P, |g| g.length_geometric_p),
+            generated.map_or(MAX_INDEL_LENGTH, |g| g.max_indel_length),
+        ),
+        founders.structural,
+        reference,
+    );
+    let mut structurals = Vec::new();
+    let mut converted_total = Counts::default();
     let sources = [SOURCE.to_owned()];
     let mut builder =
         FixedBuilder::new(reference, &individuals, ploidy, &sources, &[], true, false);
@@ -251,6 +300,7 @@ pub fn load(
     let mut sequences = Vec::with_capacity(reference.sequences.len());
     let mut total = Discarded::default();
     let (mut msprime_sites, mut uncarried, mut kept_sites) = (0_u64, 0_u64, 0_u64);
+    let mut deletion_lost = 0_u64;
     let mut lost_total = Lost::default();
     let copies = request.copies() as usize;
     while let Some(sequence) = reader.next_sequence()? {
@@ -267,10 +317,30 @@ pub fn load(
             .as_ref()
             .map(|(_, _, equalized)| equalized[seq].as_slice())
             .filter(|row| row.contains(&true));
+        let mut words = conversion
+            .as_ref()
+            .map(|_| seed.stream(CONVERSION_SCOPE, &[id]));
+        let mut pending: Vec<Pending> = Vec::new();
         for site in &sequence.sites {
             let pos = usize::try_from(site.position - 1).expect("checked against the length");
             let reference_base = bases[pos];
-            if site.derived > MAX_DERIVED {
+            // La clase y la forma de cada alelo (V2-CON-01): una palabra por
+            // alelo derivado, gaste o no el sitio.
+            let drawn: Vec<Drawn> = match (&conversion, &mut words) {
+                (Some(conversion), Some(words)) => {
+                    conversion.draw_site(seed, id, bases, pos, site.derived, words)
+                }
+                _ => vec![
+                    Drawn {
+                        form: conversion::Form::Snp,
+                        reverted: None,
+                    };
+                    site.derived as usize
+                ],
+            };
+            // Más alelos de tipo SNP que bases (V2-MUT-03): con conversión,
+            // los *indels* y estructurales no cuentan.
+            if drawn.iter().filter(|d| d.is_snp()).count() > MAX_DERIVED as usize {
                 discarded.more_than_three_alleles += 1;
                 continue;
             }
@@ -278,8 +348,20 @@ pub fn load(
                 discarded.reference_not_acgt += 1;
                 continue;
             }
-            let alternates = derived_bases(&mut rng, profile, reference_base, site.derived);
-            if occupied.touches(seq, pos) {
+            let alternates = derived_bases(
+                &mut rng,
+                profile,
+                reference_base,
+                site.derived.min(MAX_DERIVED),
+            );
+            // Lo suministrado manda (V2-MUT-05), contando el ancla y lo que
+            // borra un *indel* y la huella entera de un estructural.
+            let end = drawn
+                .iter()
+                .map(|d| d.extent_end(pos))
+                .max()
+                .unwrap_or(pos + 1);
+            if occupied.overlaps(seq, pos, end) {
                 discarded.supplied += 1;
                 continue;
             }
@@ -296,24 +378,26 @@ pub fn load(
                 continue;
             }
             kept += 1;
-            for (index, carriers) in site_carriers.into_iter().enumerate() {
-                // Sin copias tras el retoque: no se escribe.
-                if carriers.is_empty() {
-                    continue;
-                }
-                builder.push(FixedAllele {
-                    site: Site {
-                        seq,
-                        pos,
-                        reference: vec![reference_base],
-                        alternate: vec![alternates[index]],
-                        frequencies: Vec::new(),
-                    },
-                    carriers,
-                    origin: Origin { source: 0, line: 0 },
-                });
-            }
+            pending.push(Pending {
+                pos,
+                reference_base,
+                bases: alternates,
+                alleles: drawn.into_iter().zip(site_carriers).collect(),
+            });
         }
+        // La conversión de la secuencia (V2-CON-02 a V2-CON-07): la deleción
+        // manda, los estructurales que tocan a otro de su copia y los tramos
+        // de más de 255 alternativos se quedan como SNP. Sin conversión,
+        // cada alelo es el SNP de la entrega 19.
+        let resolved = conversion::resolve(seq, bases, pending, listed);
+        kept -= resolved.discarded_sites + resolved.deletion_lost;
+        discarded.more_than_three_alleles += resolved.discarded_sites;
+        deletion_lost += resolved.deletion_lost;
+        for allele in resolved.small {
+            builder.push(allele);
+        }
+        structurals.extend(resolved.structurals);
+        converted_total.add(resolved.counts);
         msprime_sites += sequence.msprime_sites;
         uncarried += sequence.uncarried_alleles;
         kept_sites += kept;
@@ -327,10 +411,16 @@ pub fn load(
             "uncarried_alleles": sequence.uncarried_alleles,
             "discarded_sites": discarded.json(),
             "sites": kept,
+            "converted": converted_json(resolved.counts),
+            "kept_as_snp": kept_json(resolved.counts),
         });
         // Las bases rellenadas del mapa (V2-REC-03), solo con mapa.
         if let Some(segments) = map.and_then(|map| map.sequence(id)) {
             entry["map_filled_bases"] = json!(segments.filled);
+        }
+        // Lo que las deleciones dejaron sin copias, solo con conversión.
+        if conversion.is_some() {
+            entry["deletion_lost"] = json!({"sites": resolved.deletion_lost});
         }
         // Lo que el retoque dejó sin copias, solo con autofecundación.
         if selfing.is_some() {
@@ -353,6 +443,15 @@ pub fn load(
         },
         "sizes": "effective",
         "snp_rate": founders.snp_rate,
+        "indel_rate": founders.indel_rate,
+        "structural_rate": founders.structural_rate,
+        // La forma de los estructurales ligados (V2-CON-05), solo con su
+        // tasa: sin ella no se usa.
+        "structural": (founders.structural_rate > 0.0).then(|| json!({
+            "insertion_fraction": founders.structural.insertion_fraction,
+            "min_length": founders.structural.min_length,
+            "max_length": founders.structural.max_length,
+        })),
         "recombination_rate": recombination_rate,
         "helper": {
             "runner": runner,
@@ -372,8 +471,15 @@ pub fn load(
             "discarded_sites": total.json(),
             "sites": kept_sites,
             "loci": loaded.report.loci,
+            "converted": converted_json(converted_total),
+            "kept_as_snp": kept_json(converted_total),
         },
     });
+    // Los sitios que las deleciones dejaron sin copias (V2-CON-06), solo con
+    // conversión, como `selfing_lost` solo con autofecundación.
+    if conversion.is_some() {
+        report["counts"]["deletion_lost"] = json!({"sites": deletion_lost});
+    }
     // La autofecundación (V2-SAL-01): `null` sin ella; con ella, s, F, el
     // factor de la recombinación y, por individuo en su orden, T y las
     // secuencias en las que su segunda copia se igualó a la primera. Las
@@ -417,10 +523,32 @@ pub fn load(
             "blake3": map.blake3,
         });
     }
+    // Sin retención global del escritor de la verdad (V2-ESC-04): el suelo
+    // de cada locus ([`crate::structural::locus_spans`]) ya empieza donde
+    // empieza su registro alineado, el del alelo de cada copia solo y el de
+    // la combinación de los de una copia en loci seguidos, así que un locus
+    // que se desplaza solo retiene lo que se desplaza. Ver [`LoadedFounders`].
+    let held = vec![None; reference.sequences.len()];
     Ok(LoadedFounders {
         matrix: loaded.matrix,
-        held: loaded.held,
+        held,
+        structurals,
         report,
+    })
+}
+
+/// Los alelos convertidos que se escribieron (V2-SAL-01).
+fn converted_json(counts: Counts) -> Value {
+    json!({"indels": counts.indels, "structurals": counts.structurals})
+}
+
+/// Los alelos convertidos que se quedaron como SNP, por motivo (V2-CON-07,
+/// V2-SAL-01).
+fn kept_json(counts: Counts) -> Value {
+    json!({
+        "structural_rules": counts.structural_rules,
+        "indel_no_anchor": counts.indel_no_anchor,
+        "too_many_alternatives": counts.too_many_alternatives,
     })
 }
 
@@ -604,19 +732,21 @@ impl Occupied {
         Self(spans)
     }
 
-    /// Si la base `pos` (base 0) de la secuencia `seq` es de algo
-    /// suministrado.
-    fn touches(&self, seq: usize, pos: usize) -> bool {
+    /// Si alguna base de `start..end` (base 0) de la secuencia `seq` es de
+    /// algo suministrado.
+    fn overlaps(&self, seq: usize, start: usize, end: usize) -> bool {
         let spans = &self.0[seq];
-        let first = spans.partition_point(|(_, end)| *end <= pos);
-        spans.get(first).is_some_and(|(start, _)| *start <= pos)
+        let first = spans.partition_point(|(_, span_end)| *span_end <= start);
+        spans
+            .get(first)
+            .is_some_and(|(span_start, _)| *span_start < end)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::matrix::{Draw, Locus};
+    use crate::matrix::{Draw, Locus, Site};
 
     fn root() -> RootSeed {
         RootSeed::parse("5eed00000000000000000000000000000000000000000000000000000000f001").unwrap()
@@ -839,7 +969,7 @@ mod tests {
         let occupied = Occupied::new(&supplied, 3);
         let touched: Vec<(usize, usize)> = (0..3)
             .flat_map(|seq| (0..30).map(move |pos| (seq, pos)))
-            .filter(|(seq, pos)| occupied.touches(*seq, *pos))
+            .filter(|(seq, pos)| occupied.overlaps(*seq, *pos, *pos + 1))
             .collect();
         assert_eq!(
             touched,

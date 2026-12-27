@@ -94,6 +94,19 @@ función 1 por publicable.
   de la autofecundación deja un cambio suministrado como 0|1, pero no se ha
   verificado fallando: romperla exige mover el retoque de sitio, no cambiar
   una línea.
+- **Inserciones simbólicas fundidas** (revisión de la entrega 22, menor):
+  `SvRecord::key` no ve el contenido de una inserción, así que una
+  inserción estructural de los fundadores y otra de `[structural]` (lista
+  o sorteada por copia) en la misma ancla y con la misma longitud se
+  escribirían en un solo `<INS>`. Dentro de un sitio de msprime ya no
+  ocurre (miden distinto); entre copias pasa igual en la versión 1. Rarísimo.
+- **Los fundadores escriben la verdad sin retención global** (entrega 22):
+  se apoyan en el suelo por registro del escritor (lo que cada registro se
+  desplaza al alinearse a la izquierda, una a tres bases en el tomate) y en
+  que sus alelos vienen normalizados. Lo sostienen una búsqueda de un millón
+  de casos y 42 escenarios densos idénticos byte a byte, no una
+  demostración; si algún día un registro pisara otro ya escrito, el
+  escritor se detiene con un defecto interno, no escribe algo falso.
 
 
 ## Aceptado, no se corrige

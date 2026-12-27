@@ -284,39 +284,42 @@ fn the_rates_are_checked_at_their_limits() {
 
 /// Las claves de entregas posteriores son un error que dice que aún no
 /// están disponibles, no una clave desconocida; las demás claves
-/// desconocidas, sí.
+/// desconocidas, sí. Desde la entrega 22, solo queda `microsatellite_rate`:
+/// `indel_rate`, `structural_rate` y `[founders.structural]` ya no dicen
+/// «aún no está disponible».
 #[test]
 fn later_keys_are_not_available_yet_and_unknown_keys_are_refused() {
     let dir = with_model("founders_config_later", MODEL);
-    for (line, rest, expected) in [
-        ("indel_rate = 1e-9", "", "[founders] indel_rate (los indels"),
+    let text = config(
+        &format!(
+            "{RATES}
+microsatellite_rate = 1e-5"
+        ),
+        PARAMETERS,
+    );
+    let error = parse(&dir, &text).unwrap_err();
+    assert!(
+        error.contains("[founders] microsatellite_rate (los microsatélites"),
+        "{error}"
+    );
+    assert!(
+        error.contains("aún no está disponible en esta versión de gps"),
+        "{error}"
+    );
+    assert!(!error.contains("unknown field"), "{error}");
+    for (line, rest) in [
+        ("indel_rate = 1e-9", ""),
+        ("structural_rate = 1e-9", ""),
         (
             "structural_rate = 1e-9",
-            "",
-            "[founders] structural_rate (los estructurales",
-        ),
-        (
-            "microsatellite_rate = 1e-5",
-            "",
-            "[founders] microsatellite_rate (los microsatélites",
-        ),
-        (
-            "",
             "[founders.structural]\ninsertion_fraction = 0.5",
-            "[founders.structural] (los estructurales",
         ),
     ] {
         let text = config(
             &format!("{RATES}\n{line}"),
             &format!("{PARAMETERS}\n{rest}"),
         );
-        let error = parse(&dir, &text).unwrap_err();
-        assert!(error.contains(expected), "{expected}: {error}");
-        assert!(
-            error.contains("aún no está disponible en esta versión de gps"),
-            "{error}"
-        );
-        assert!(!error.contains("unknown field"), "{error}");
+        assert!(parse(&dir, &text).is_ok(), "{text}");
     }
     let error = parse(
         &dir,
@@ -324,6 +327,175 @@ fn later_keys_are_not_available_yet_and_unknown_keys_are_refused() {
     )
     .unwrap_err();
     assert!(error.contains("unknown field `mutation_rate`"), "{error}");
+}
+
+/// `indel_rate` y `structural_rate` (V2-FUN-01, V2-CON-01, entrega 22): por
+/// base y generación, 0 por omisión, finitas y no negativas; la suma de las
+/// tres tasas, la que recibe msprime, como mucho 0,01, y el límite exacto
+/// vale (0,005 + 0,003 + 0,002 suma 0,01 en `f64`). Fuera de eso, un error que
+/// nombra la clave o la suma. Muere si se admite una tasa negativa, si la
+/// cota se mira sobre `snp_rate` sola o si el límite se aplica estricto.
+#[test]
+fn indel_and_structural_rates_are_non_negative_and_the_total_is_bounded() {
+    let dir = with_model("founders_config_conversion_rates", MODEL);
+    let read = |lines: &str| {
+        parse(
+            &dir,
+            &config(
+                &format!("snp_rate = 0.005\nrecombination_rate = 1e-8\n{lines}"),
+                PARAMETERS,
+            ),
+        )
+    };
+    let founders = read("").unwrap().founders.unwrap();
+    assert_eq!((founders.indel_rate, founders.structural_rate), (0.0, 0.0));
+    assert_eq!(founders.total_rate(), 0.005);
+    let founders = read("indel_rate = 0.003\nstructural_rate = 0.002")
+        .unwrap()
+        .founders
+        .unwrap();
+    assert_eq!(
+        (founders.indel_rate, founders.structural_rate),
+        (0.003, 0.002)
+    );
+    assert_eq!(founders.total_rate(), 0.01);
+    let founders = read("indel_rate = 0\nstructural_rate = 0")
+        .unwrap()
+        .founders
+        .unwrap();
+    assert_eq!(founders.total_rate(), 0.005);
+    for (lines, expected) in [
+        (
+            "indel_rate = -1e-9",
+            "[founders] indel_rate, la tasa de mutación que da indels por base y generación, \
+             debe ser finita y no negativa; vale -0.000000001",
+        ),
+        (
+            "structural_rate = -1e-9",
+            "[founders] structural_rate, la tasa de mutación que da estructurales",
+        ),
+        ("indel_rate = inf", "[founders] indel_rate"),
+        ("structural_rate = nan", "[founders] structural_rate"),
+        (
+            "indel_rate = 0.003\nstructural_rate = 0.0021",
+            "[founders] la tasa total de mutación, snp_rate + indel_rate + structural_rate, \
+             debe ser como mucho 0.01",
+        ),
+        ("indel_rate = 0.006", "debe ser como mucho 0.01"),
+        ("structural_rate = 0.006", "debe ser como mucho 0.01"),
+        ("indel_rate = \"1e-9\"", "invalid type"),
+    ] {
+        let error = read(lines).unwrap_err();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+}
+
+/// `[founders.structural]` (V2-CON-05, entrega 22): `insertion_fraction` en
+/// [0, 1], 0,5 por omisión; `min_length` 50 por omisión y nunca menos;
+/// `max_length` 2000 por omisión (o `min_length` si es mayor) y como mucho
+/// 10⁶; sin la sección, los valores por omisión. Necesita `structural_rate`
+/// mayor que 0, y una clave desconocida es un error. Muere si se cambian los
+/// valores por omisión o si un límite se aplica estricto.
+#[test]
+fn the_founders_structural_section_has_its_defaults_and_limits() {
+    use genome_population_simulator::config::FoundersStructural;
+    let dir = with_model("founders_config_structural", MODEL);
+    let read = |rate: &str, section: &str| {
+        parse(
+            &dir,
+            &config(
+                &format!("{RATES}\n{rate}"),
+                &format!("{PARAMETERS}\n{section}"),
+            ),
+        )
+    };
+    let shape =
+        |rate: &str, section: &str| read(rate, section).unwrap().founders.unwrap().structural;
+    let rate = "structural_rate = 1e-9";
+    let default = FoundersStructural {
+        insertion_fraction: 0.5,
+        min_length: 50,
+        max_length: 2000,
+    };
+    assert_eq!(shape("", ""), default);
+    assert_eq!(shape(rate, ""), default);
+    assert_eq!(shape(rate, "[founders.structural]"), default);
+    assert_eq!(
+        shape(
+            rate,
+            "[founders.structural]\ninsertion_fraction = 1.0\nmin_length = 50\nmax_length = 1000000"
+        ),
+        FoundersStructural {
+            insertion_fraction: 1.0,
+            min_length: 50,
+            max_length: 1_000_000,
+        }
+    );
+    assert_eq!(
+        shape(
+            rate,
+            "[founders.structural]\ninsertion_fraction = 0.0\nmin_length = 3000"
+        ),
+        FoundersStructural {
+            insertion_fraction: 0.0,
+            min_length: 3000,
+            max_length: 3000,
+        }
+    );
+    assert_eq!(
+        shape(
+            rate,
+            "[founders.structural]\nmin_length = 70\nmax_length = 70"
+        )
+        .max_length,
+        70
+    );
+    for (rate, section, expected) in [
+        (
+            "",
+            "[founders.structural]\ninsertion_fraction = 0.5",
+            "[founders.structural] necesita [founders] structural_rate mayor que 0",
+        ),
+        (
+            "structural_rate = 0",
+            "[founders.structural]",
+            "[founders.structural] necesita [founders] structural_rate mayor que 0",
+        ),
+        (
+            rate,
+            "[founders.structural]\ninsertion_fraction = 1.01",
+            "[founders.structural] insertion_fraction, la fracción de inserciones, debe estar en \
+             [0, 1]; vale 1.01",
+        ),
+        (
+            rate,
+            "[founders.structural]\ninsertion_fraction = -0.1",
+            "insertion_fraction, la fracción de inserciones, debe estar en [0, 1]",
+        ),
+        (
+            rate,
+            "[founders.structural]\nmin_length = 49",
+            "[founders.structural] hace falta 50 ≤ min_length ≤ max_length; valen 49 y 2000",
+        ),
+        (
+            rate,
+            "[founders.structural]\nmin_length = 80\nmax_length = 79",
+            "hace falta 50 ≤ min_length ≤ max_length; valen 80 y 79",
+        ),
+        (
+            rate,
+            "[founders.structural]\nmax_length = 1000001",
+            "[founders.structural] max_length debe ser como mucho 1000000",
+        ),
+        (
+            rate,
+            "[founders.structural]\nmean = 0.5",
+            "unknown field `mean`",
+        ),
+    ] {
+        let error = read(rate, section).unwrap_err();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
 }
 
 /// `selfing` (V2-FUN-01, V2-AUT-01, entrega 21): la tasa de
@@ -450,7 +622,7 @@ fn what_founders_exclude_is_refused_with_what_to_do() {
     rejected(
         &dir,
         &snvs("indels = 0"),
-        "los indels ligados de los fundadores aún no están disponibles",
+        "los indels de los fundadores salen de la genealogía, con la tasa [founders] indel_rate",
     );
     rejected(
         &dir,

@@ -51,6 +51,22 @@ model = "fundadores.yaml"
 # puede tener varios alelos derivados (con más de tres, se descarta y se
 # cuenta en scenario.json).
 snp_rate = 1.25e-7
+# Tasas de mutación que dan indels (de 1 a 49 pb) y estructurales (50 pb o
+# más), por base y generación; 0 por omisión. msprime simula con la suma de
+# las tres tasas, que debe ser como mucho 0.01, y cada alelo derivado, por su
+# cuenta, es un indel con probabilidad indel_rate / suma, un estructural con
+# structural_rate / suma y un SNP en el resto: los indels y los estructurales
+# heredan la genealogía y están ligados a los SNP vecinos. Los indels toman
+# la forma de [snvs] (insertion_fraction, length_geometric_p,
+# max_indel_length) y salen normalizados; los estructurales, la de
+# [founders.structural]. Una deleción manda: las copias que la llevan pierden
+# los alelos de los fundadores que borra, y dos deleciones pequeñas
+# solapadas de una copia borran su unión. Lo que no cabe (un indel en la
+# última base, un estructural sin sitio o que toca a otro de la lista de
+# [structural] en su copia, un tramo de más de 255 alternativos) se queda
+# como SNP y se cuenta por motivo en scenario.json.
+indel_rate = 1.5e-8
+structural_rate = 5e-9
 # Tasa de recombinación uniforme, por base y generación, en [0, 0.5], la
 # misma en todas las secuencias. Hace falta ella o recombination_map, que se
 # excluyen: no hay una recombinación por omisión.
@@ -93,6 +109,18 @@ recombination_rate = 1e-7
 [founders.parameters]
 tamano = 2000
 
+# La forma de los estructurales ligados; solo con structural_rate mayor que
+# 0. Solo deleciones e inserciones (no nacen duplicaciones ni inversiones en
+# la historia simulada): insertion_fraction es la fracción de inserciones,
+# en [0, 1] (0.5 por omisión), y la longitud es uniforme entre min_length (50
+# por omisión, nunca menos) y max_length (2000 por omisión, como mucho
+# 1000000). La deleción se alinea a la izquierda y deja una base detrás; lo
+# insertado sigue la composición de la referencia, como en [structural].
+[founders.structural]
+insertion_fraction = 0.5
+min_length = 50
+max_length = 2000
+
 # ---------------------------------------------------------------------------
 # SNV: con [founders], los sitios compartidos los da la genealogía. No se
 # admiten snps, snp_mean, snp_density, indels, indel_mean, indel_density,
@@ -108,7 +136,8 @@ tamano = 2000
 # referencia y de las demás del sitio) y de las privadas: "uniform" o
 # "human_harris2017_approx". Por omisión, "uniform".
 substitution_profile = "human_harris2017_approx"
-# La forma de los indels de las variantes privadas, como sin fundadores.
+# La forma de los indels de los fundadores ([founders] indel_rate) y de las
+# variantes privadas, como sin fundadores.
 insertion_fraction = 0.34
 length_geometric_p = 0.3
 max_indel_length = 49

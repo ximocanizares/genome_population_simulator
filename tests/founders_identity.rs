@@ -735,3 +735,1270 @@ fn with_selfing_the_identity_holds_with_several_populations() {
         );
     }
 }
+
+/// Un alelo de un registro de la verdad, por copia: el de referencia, un
+/// alternativo (índice en `ALT`, desde 0) o el `*` de DA-2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Call {
+    Reference,
+    Alternate(usize),
+    Star,
+}
+
+/// Un registro de la verdad, con `GT` faseado de `ploidy` alelos.
+#[derive(Clone, Debug)]
+struct Record {
+    sequence: String,
+    position: usize,
+    reference: Vec<u8>,
+    alternates: Vec<Vec<u8>>,
+    /// Si es un estructural (`SVTYPE` en `INFO`).
+    structural: bool,
+    calls: Vec<Call>,
+}
+
+fn read_records(path: &Path, ploidy: u8) -> Vec<Record> {
+    read_gz(path)
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            assert_eq!(fields[8], "GT", "{line}");
+            let alternates: Vec<Vec<u8>> = fields[4]
+                .split(',')
+                .map(|a| a.as_bytes().to_vec())
+                .collect();
+            assert!(
+                alternates.iter().all(|a| !a.starts_with(b"<")),
+                "simbólico: {line}"
+            );
+            let mut calls = Vec::new();
+            for genotype in &fields[9..] {
+                let copies: Vec<&str> = genotype.split('|').collect();
+                assert_eq!(copies.len(), usize::from(ploidy), "{line}");
+                for copy in copies {
+                    let allele: usize = copy.parse().unwrap();
+                    calls.push(match allele {
+                        0 => Call::Reference,
+                        k if alternates[k - 1] == b"*" => Call::Star,
+                        k => Call::Alternate(k - 1),
+                    });
+                }
+            }
+            Record {
+                sequence: fields[0].to_owned(),
+                position: fields[1].parse().unwrap(),
+                reference: fields[3].as_bytes().to_vec(),
+                alternates,
+                structural: fields[7].contains("SVTYPE="),
+                calls,
+            }
+        })
+        .collect()
+}
+
+/// Las secuencias de un FASTA, por nombre.
+fn read_fasta(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut sequences: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut name = String::new();
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        if let Some(header) = line.strip_prefix('>') {
+            name = header.split_whitespace().next().unwrap().to_owned();
+            sequences.insert(name.clone(), Vec::new());
+        } else {
+            sequences
+                .get_mut(&name)
+                .unwrap()
+                .extend(line.trim().bytes());
+        }
+    }
+    sequences
+}
+
+/// El alelo de cada copia en cada sitio del `.trees` con algún alelo
+/// llevado (0, el ancestral; `k`, el `k`-ésimo alelo derivado llevado),
+/// por secuencia y base (base 1), **con** los sitios de más de tres alelos
+/// llevados: con conversión, los *indels* y estructurales no cuentan para
+/// el límite de tres (V2-MUT-03), así que gps puede escribirlos.
+fn trees_alleles_all(dir: &Path, copies: usize) -> TreesAlleles {
+    let text = python("partitions.py", &[dir.display().to_string()]);
+    let mut sites = BTreeMap::new();
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let carried: Vec<&str> = fields[2].split(';').filter(|set| !set.is_empty()).collect();
+        if carried.is_empty() {
+            continue;
+        }
+        let mut alleles = vec![0_u8; copies];
+        for (index, set) in carried.iter().enumerate() {
+            for copy in set.split(',') {
+                alleles[copy.parse::<usize>().unwrap()] = u8::try_from(index + 1).unwrap();
+            }
+        }
+        let position: usize = fields[1].parse().unwrap();
+        sites.insert((fields[0].to_owned(), position + 1), alleles);
+    }
+    sites
+}
+
+/// La forma con que la verdad expresa un alelo de la genealogía.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    Snp(u8),
+    Insertion(Vec<u8>),
+    /// Las bases que borra tras el ancla.
+    Deletion(usize),
+    /// Un estructural: bases que borra y bases que inserta tras el ancla.
+    Structural(usize, Vec<u8>),
+}
+
+/// Un paso de la explicación de un alelo de una copia en un registro.
+#[derive(Clone, Debug)]
+enum Step {
+    /// El sitio (base 1) se expresa con esa forma.
+    Expressed(usize, Shape),
+    /// El sitio cae en las bases que borra una deleción anterior de la
+    /// copia en el mismo registro (V2-CON-06).
+    Dropped(usize),
+}
+
+/// Las explicaciones del alternativo `alternate` de una copia en un
+/// registro de `REF` `reference` que empieza en la base `start` a partir de
+/// los sitios `sites` (bases, en orden) donde la copia lleva un alelo
+/// derivado: cada sitio es un SNP, una inserción o una deleción tras su
+/// base, o cae en lo que borra una deleción anterior; entre sitios, las
+/// bases son las de la referencia. `reference` y `alternate` llevan detrás
+/// las mismas bases de la referencia, que no son del registro: `limits` es
+/// dónde acaban las del registro en cada una. Las añade a `out` (como mucho
+/// [`EXPLANATIONS`]); `steps` es la explicación en curso.
+#[allow(clippy::too_many_arguments)]
+fn explain(
+    reference: &[u8],
+    alternate: &[u8],
+    start: usize,
+    sites: &[usize],
+    limits: (usize, usize),
+    from: (usize, usize),
+    steps: &mut Vec<Step>,
+    out: &mut Vec<Vec<Step>>,
+) {
+    if out.len() >= EXPLANATIONS {
+        return;
+    }
+    let (i, j) = from;
+    let Some((&site, rest)) = sites.split_first() else {
+        if reference[i..] == alternate[j..] {
+            out.push(steps.clone());
+        }
+        return;
+    };
+    let mut go = |step: Step, from: (usize, usize), out: &mut Vec<Vec<Step>>| {
+        steps.push(step);
+        explain(reference, alternate, start, rest, limits, from, steps, out);
+        steps.pop();
+    };
+    let offset = site - start;
+    if offset < i {
+        go(Step::Dropped(site), (i, j), out);
+        return;
+    }
+    let j = j + (offset - i);
+    if alternate.len() <= j || reference[i..offset] != alternate[j - (offset - i)..j] {
+        return;
+    }
+    if alternate[j] != reference[offset] {
+        go(
+            Step::Expressed(site, Shape::Snp(alternate[j])),
+            (offset + 1, j + 1),
+            out,
+        );
+        return;
+    }
+    for length in 1..reference.len() - offset {
+        // Una deleción solo pasa del registro si borra otro sitio de la
+        // copia: es una unión normalizada a la izquierda.
+        if offset + length >= limits.0
+            && rest
+                .first()
+                .is_none_or(|&next| next - start > offset + length)
+        {
+            break;
+        }
+        go(
+            Step::Expressed(site, Shape::Deletion(length)),
+            (offset + 1 + length, j + 1),
+            out,
+        );
+    }
+    for length in 1..alternate.len() - j {
+        // Una inserción no sale de su registro.
+        if j + length >= limits.1 {
+            break;
+        }
+        let inserted = alternate[j + 1..j + 1 + length].to_vec();
+        go(
+            Step::Expressed(site, Shape::Insertion(inserted)),
+            (offset + 1, j + 1 + length),
+            out,
+        );
+    }
+}
+
+/// Como mucho, cuántas explicaciones de una copia se buscan.
+const EXPLANATIONS: usize = 256;
+
+/// Lo que una explicación fija de un alelo (sitio y alelo).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fix {
+    /// Su forma.
+    Exact((usize, u8), Shape),
+    /// Es una deleción de esa longitud que borra otros sitios de su copia
+    /// (con sus alelos): una unión, o una deleción que contiene un SNP. Su
+    /// forma propia es una deleción de como mucho esa longitud, y la
+    /// longitud es la de la unión con las deleciones que borra (V2-CON-06).
+    AtMost((usize, u8), usize, Vec<(usize, u8)>),
+}
+
+/// Lo fijado hasta ahora al elegir explicaciones.
+#[derive(Clone, Debug, Default)]
+struct Fixed {
+    exact: BTreeMap<(usize, u8), Shape>,
+    at_most: BTreeMap<(usize, u8), usize>,
+}
+
+impl Fixed {
+    /// Lo fijado con `fixes` añadido, si casa: un alelo, una forma; dos
+    /// alelos de un sitio, formas distintas; una forma propia de deleción
+    /// no más larga que las uniones del alelo.
+    fn with(&self, fixes: &[Fix]) -> Option<Fixed> {
+        let mut next = self.clone();
+        for fix in fixes {
+            match fix {
+                Fix::Exact(key, shape) => {
+                    if let Some(known) = next.exact.get(key) {
+                        if known != shape {
+                            return None;
+                        }
+                        continue;
+                    }
+                    if next
+                        .exact
+                        .iter()
+                        .any(|((q, a), s)| *q == key.0 && *a != key.1 && s == shape)
+                    {
+                        return None;
+                    }
+                    if let Some(&limit) = next.at_most.get(key)
+                        && !matches!(shape, Shape::Deletion(length) if *length <= limit)
+                    {
+                        return None;
+                    }
+                    next.exact.insert(*key, shape.clone());
+                }
+                Fix::AtMost(key, length, _) => {
+                    if let Some(known) = next.exact.get(key)
+                        && !matches!(known, Shape::Deletion(own) if own <= length)
+                    {
+                        return None;
+                    }
+                    let limit = next.at_most.entry(*key).or_insert(*length);
+                    *limit = (*limit).min(*length);
+                }
+            }
+        }
+        Some(next)
+    }
+
+    /// Si las uniones de `fixes` casan con las formas fijadas: una deleción
+    /// que borra otros sitios llega hasta el final de la más larga de ella
+    /// misma y de las deleciones que borra, cuando todas se conocen.
+    fn unions_hold(&self, fixes: &[Fix]) -> bool {
+        fixes.iter().all(|fix| {
+            let Fix::AtMost(key, length, dropped) = fix else {
+                return true;
+            };
+            let Some(Shape::Deletion(own)) = self.exact.get(key) else {
+                return true;
+            };
+            let mut end = key.0 + own;
+            for other in dropped {
+                match self.exact.get(other) {
+                    Some(Shape::Deletion(l)) => end = end.max(other.0 + l),
+                    Some(_) => {}
+                    None => return true,
+                }
+            }
+            end == key.0 + length
+        })
+    }
+}
+
+/// Elige una explicación por patrón de modo que lo fijado case entre todos
+/// ([`Fixed::with`]), con vuelta atrás. `options[p]` son las explicaciones
+/// del patrón `p`, cada una con lo que fija; `budget` acota los intentos.
+fn choose(
+    options: &[Vec<Vec<Fix>>],
+    fixed: &Fixed,
+    chosen: &mut Vec<usize>,
+    budget: &mut usize,
+) -> bool {
+    let Some(candidates) = options.get(chosen.len()) else {
+        // Al final, las uniones de lo elegido.
+        return options
+            .iter()
+            .zip(chosen.iter())
+            .all(|(candidates, &index)| fixed.unions_hold(&candidates[index]));
+    };
+    for (index, fixes) in candidates.iter().enumerate() {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some(next) = fixed.with(fixes) else {
+            continue;
+        };
+        chosen.push(index);
+        if choose(options, &next, chosen, budget) {
+            return true;
+        }
+        chosen.pop();
+    }
+    false
+}
+
+/// Una deleción que borra otros sitios de su copia: (secuencia, sitio,
+/// alelo, longitud, sitios y alelos borrados).
+type Joined = (String, usize, u8, usize, Vec<(usize, u8)>);
+
+/// La explicación de una copia en un registro: sus pasos (`None`, un `*`)
+/// y los sitios que le anula un estructural suyo.
+type Explanation = (Option<Vec<Step>>, Vec<usize>);
+
+/// Lo que ha ejercitado el juez de la conversión.
+#[derive(Debug, Default)]
+struct ConversionJudged {
+    /// Posiciones de la verdad juzgadas.
+    positions: usize,
+    /// Registros pequeños que expresan alelos de más de un sitio.
+    compound: usize,
+    /// Alelos (sitio y alelo) que la verdad expresa como *indel*, sin
+    /// contar las uniones.
+    indels: usize,
+    /// Alelos expresados como estructural.
+    structurals: usize,
+    /// Alelos de una copia que borra una deleción de los fundadores de la
+    /// misma copia (V2-CON-06).
+    deleted_alleles: usize,
+    /// Sitios que las deleciones dejan sin ninguna copia.
+    erased_sites: usize,
+    /// Copias con `*` (DA-2).
+    stars: usize,
+    /// Uniones comprobadas: una deleción de una copia que se alarga hasta
+    /// el final de otra que borra (V2-CON-06).
+    unions: usize,
+    /// Deleciones que borran otros sitios de su copia sin alargarse por
+    /// ellos (su forma propia es la que se ve).
+    contained: usize,
+    /// Deleciones que borran otro sitio de su copia cuya forma no se pudo
+    /// comprobar porque ninguna copia expresa el alelo por separado.
+    unverified: usize,
+    /// Sitios de más de tres alelos llevados (antes del retoque) que la
+    /// verdad expresa.
+    written_more_than_three: usize,
+    /// Registros compuestos con las bases iniciales recortadas.
+    trimmed: usize,
+    /// Alelos pequeños de una copia que anula un estructural suyo
+    /// (V2-CON-04, reglas de la versión 1).
+    annulled: usize,
+    /// Sitios sin registro porque un estructural anula todas sus copias.
+    annulled_unwritten: usize,
+}
+
+/// **El juez de identidad con conversión** (V2-VAL-01 tras la entrega 22).
+/// Lee el `.trees` con el guion propio (con el retoque de la
+/// autofecundación de `scenario.json`, si lo hay) y la verdad, registro a
+/// registro y en orden, y exige:
+///
+/// - **cada copia de cada registro se explica con sus alelos de la
+///   genealogía** ([`explain`]): sus alelos de los sitios que cubre el
+///   registro, cada uno un SNP, una inserción o una deleción tras su base,
+///   y nada más; las copias con el alelo de referencia no llevan ninguno.
+///   Un estructural, en su registro propio, es el alelo de su sitio;
+/// - **la deleción manda** (V2-CON-06): los alelos de una copia en las
+///   bases que borra una deleción suya (de un registro anterior, o del
+///   mismo registro) no se expresan, y en un registro de otra posición esa
+///   copia lleva `*` (DA-2) o la referencia (cuando el escritor no puede
+///   saber qué bases borró un registro compuesto, F1-VER-04), nunca un
+///   alternativo; una copia con `*` lleva una deleción que se solapa con el
+///   registro;
+/// - **una forma por alelo**: cada alelo de la genealogía (sitio y número)
+///   se expresa igual en todas sus copias, y dos alelos de un sitio, de
+///   forma distinta (V2-CON-02). Así las particiones de copias por alelo
+///   son las del `.trees` menos las copias borradas;
+/// - **las uniones** (V2-CON-06): una deleción que borra otro sitio de su
+///   copia llega hasta el final de la más larga de las deleciones
+///   implicadas, cuando las dos formas se conocen por otras copias;
+/// - un sitio del `.trees` que la verdad no expresa es uno que las
+///   deleciones dejan sin copias o uno de más de tres alelos llevados
+///   (descartado), y estos casan con `scenario.json`; los estructurales e
+///   *indels* expresados son los de `converted`.
+#[allow(clippy::too_many_lines)]
+fn judge_conversion(case: &FoundersCase, generated: &Generated) -> ConversionJudged {
+    let copies = case.copies();
+    let scenario: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
+    let mut equalized: BTreeSet<(String, usize)> = BTreeSet::new();
+    if let Some(individuals) = scenario["founders"]["selfing"]["individuals"].as_array() {
+        for (i, individual) in individuals.iter().enumerate() {
+            for sequence in individual["equalized_sequences"].as_array().unwrap() {
+                equalized.insert((sequence.as_str().unwrap().to_owned(), i));
+            }
+        }
+    }
+    let raw = trees_alleles_all(&generated.trees, copies);
+    let carried_before =
+        |key: &(String, usize)| raw.get(key).map_or(0, |row| *row.iter().max().unwrap());
+    let mut alleles = raw.clone();
+    for ((name, _), row) in &mut alleles {
+        for i in 0..case.individuals {
+            if equalized.contains(&(name.clone(), i)) {
+                row[2 * i + 1] = row[2 * i];
+            }
+        }
+    }
+    let records = read_records(&generated.truth, case.ploidy);
+    let reference = read_fasta(&generated.truth.with_file_name("reference.fa"));
+    // Las posiciones con registro pequeño propio (un estructural va en
+    // registro aparte, y los alelos pequeños de su sitio pueden ir en el
+    // registro de otra posición).
+    let keys: BTreeSet<(String, usize)> = records
+        .iter()
+        .filter(|r| !r.structural)
+        .map(|r| (r.sequence.clone(), r.position))
+        .collect();
+    let mut judged = ConversionJudged::default();
+    // Los alelos que expresa un registro estructural: (secuencia, sitio,
+    // copia).
+    let as_structural: BTreeSet<(String, usize, u32)> = records
+        .iter()
+        .filter(|r| r.structural)
+        .flat_map(|r| {
+            (0u32..)
+                .zip(&r.calls)
+                .filter(|(_, call)| matches!(call, Call::Alternate(_)))
+                .map(|(copy, _)| (r.sequence.clone(), r.position, copy))
+        })
+        .collect();
+    // Las huellas de los estructurales de cada copia (ancla y última base
+    // borrada; la inserción, su ancla), para lo que anulan.
+    let mut svs: BTreeMap<(String, u32), Vec<(usize, usize)>> = BTreeMap::new();
+    for record in records.iter().filter(|r| r.structural) {
+        for (copy, call) in (0u32..).zip(&record.calls) {
+            if let Call::Alternate(_) = call {
+                svs.entry((record.sequence.clone(), copy))
+                    .or_default()
+                    .push((
+                        record.position,
+                        record.position + record.reference.len() - 1,
+                    ));
+            }
+        }
+    }
+    let mut annulled: BTreeSet<(String, usize, u32)> = BTreeSet::new();
+    let mut deleted: BTreeMap<(String, u32), Vec<(usize, usize)>> = BTreeMap::new();
+    let covered = |deleted: &BTreeMap<(String, u32), Vec<(usize, usize)>>,
+                   name: &str,
+                   copy: u32,
+                   from: usize,
+                   to: usize| {
+        deleted
+            .get(&(name.to_owned(), copy))
+            .is_some_and(|ranges| ranges.iter().any(|&(a, b)| a <= to && from <= b))
+    };
+    let mut expressed: BTreeSet<(String, usize)> = BTreeSet::new();
+    let mut in_span: BTreeSet<(String, usize)> = BTreeSet::new();
+    let mut shapes: BTreeMap<(String, usize, u8), Shape> = BTreeMap::new();
+    let set_shape = |shapes: &mut BTreeMap<(String, usize, u8), Shape>,
+                     name: &str,
+                     site: usize,
+                     allele: u8,
+                     shape: Shape| {
+        let previous = shapes.insert((name.to_owned(), site, allele), shape.clone());
+        assert!(
+            previous.as_ref().is_none_or(|p| *p == shape),
+            "{name}:{site} alelo {allele} con dos formas: {previous:?} y {shape:?}"
+        );
+    };
+    // Las formas de los estructurales, antes que nada: así una explicación
+    // de un registro pequeño no puede dar otra forma a un alelo que la
+    // verdad escribe como estructural.
+    for record in records.iter().filter(|r| r.structural) {
+        let Some(site) = alleles.get(&(record.sequence.clone(), record.position)) else {
+            continue;
+        };
+        for (copy, call) in (0u32..).zip(&record.calls) {
+            if let Call::Alternate(k) = call {
+                let shape = Shape::Structural(
+                    record.reference.len() - 1,
+                    record.alternates[*k][1..].to_vec(),
+                );
+                set_shape(
+                    &mut shapes,
+                    &record.sequence,
+                    record.position,
+                    site[copy as usize],
+                    shape,
+                );
+            }
+        }
+    }
+    // Deleciones que borran otro sitio de su copia: (secuencia, sitio,
+    // alelo, longitud, sitios y alelos borrados).
+    let mut joined: Vec<Joined> = Vec::new();
+    let mut start = 0;
+    while start < records.len() {
+        let (name, position) = (records[start].sequence.clone(), records[start].position);
+        let end = start
+            + records[start..]
+                .iter()
+                .take_while(|r| r.sequence == name && r.position == position)
+                .count();
+        let mut group: Vec<&Record> = records[start..end].iter().collect();
+        start = end;
+        group.sort_by_key(|r| !r.structural);
+        judged.positions += 1;
+        let key = (name.clone(), position);
+        if carried_before(&key) > 3 {
+            judged.written_more_than_three += 1;
+        }
+        let mut new_deletions: Vec<(u32, (usize, usize))> = Vec::new();
+        for record in group {
+            if record.structural {
+                let last = position + record.reference.len() - 1;
+                let site = alleles
+                    .get(&key)
+                    .unwrap_or_else(|| panic!("{name}:{position}: estructural sin sitio"));
+                assert!(
+                    record.reference.len() == 1 || record.alternates.iter().all(|a| a.len() == 1),
+                    "{name}:{position}: estructural compuesto"
+                );
+                for (copy, call) in (0u32..).zip(&record.calls) {
+                    match call {
+                        Call::Reference => {}
+                        Call::Star => {
+                            judged.stars += 1;
+                            assert!(covered(&deleted, &name, copy, position, last));
+                        }
+                        Call::Alternate(k) => {
+                            let allele = site[copy as usize];
+                            assert!(
+                                allele > 0 && !covered(&deleted, &name, copy, position, position),
+                                "{name}:{position} copia {copy}: estructural sin alelo ({allele}, {:?})",
+                                deleted.get(&(name.clone(), copy))
+                            );
+                            let removed = record.reference.len() - 1;
+                            let shape =
+                                Shape::Structural(removed, record.alternates[*k][1..].to_vec());
+                            set_shape(&mut shapes, &name, position, allele, shape);
+                            if removed > 0 {
+                                new_deletions.push((copy, (position + 1, last)));
+                            }
+                            expressed.insert(key.clone());
+                        }
+                    }
+                }
+                continue;
+            }
+            // El escritor recorta las bases iniciales comunes a todos los
+            // alelos de un registro (`ATTC` → `AC,ATT` sale `TTC` → `C,TT`,
+            // una base después): se prueba a devolverlas hasta cada uno de
+            // los sitios anteriores seguidos sin registro propio ni sitio en
+            // otro registro, en las 60 bases anteriores (del más lejano al
+            // más cercano: los alelos de esos sitios no se expresan en otro
+            // registro) y, por último, a empezar en el propio registro.
+            let previous: Vec<usize> = alleles
+                .range((name.clone(), position.saturating_sub(60))..(name.clone(), position))
+                .rev()
+                .map(|((_, q), _)| *q)
+                .take_while(|q| {
+                    !keys.contains(&(name.clone(), *q)) && !in_span.contains(&(name.clone(), *q))
+                })
+                .collect();
+            // El propio registro, aunque no sea un sitio: una unión cuya
+            // última base borrada es la de su ancla sale normalizada a la
+            // izquierda, una base antes.
+            let mut begins: Vec<usize> = previous.into_iter().rev().collect();
+            begins.push(position);
+            let mut solution = None;
+            'begins: for &begin in &begins {
+                // Detrás, las bases de la referencia que siguen al registro,
+                // para que una deleción normalizada a la izquierda se
+                // explique en su sitio aunque borre más allá del registro.
+                let sequence = &reference[&name];
+                let last = position + record.reference.len() - 1;
+                let prefix = &sequence[begin - 1..position - 1];
+                let suffix = &sequence[last..sequence.len().min(last + 60)];
+                let extend = |bases: &[u8]| -> Vec<u8> {
+                    if bases == b"*" {
+                        bases.to_vec()
+                    } else {
+                        prefix.iter().chain(bases).chain(suffix).copied().collect()
+                    }
+                };
+                let reference_bases = extend(&record.reference);
+                let alternates: Vec<Vec<u8>> =
+                    record.alternates.iter().map(|a| extend(a)).collect();
+                // Los sitios que cubre el registro: el primero y los de
+                // dentro sin registro propio; los de más de tres alelos
+                // llevados pueden estar descartados.
+                let span: Vec<usize> = alleles
+                    .range((name.clone(), begin)..=(name.clone(), last))
+                    .map(|((_, q), _)| *q)
+                    .filter(|&q| q == position || !keys.contains(&(name.clone(), q)))
+                    .collect();
+                let optional: Vec<usize> = span
+                    .iter()
+                    .copied()
+                    .filter(|&q| q != begin && carried_before(&(name.clone(), q)) > 3)
+                    .collect();
+                let carried = |copy: u32, included: &[usize]| -> Vec<usize> {
+                    included
+                        .iter()
+                        .copied()
+                        .filter(|&q| {
+                            alleles[&(name.clone(), q)][copy as usize] > 0
+                                && !covered(&deleted, &name, copy, q, q)
+                                && !as_structural.contains(&(name.clone(), q, copy))
+                        })
+                        .collect()
+                };
+                for mask in 0..1_usize << optional.len() {
+                    let included: Vec<usize> = span
+                        .iter()
+                        .copied()
+                        .filter(|q| {
+                            optional
+                                .iter()
+                                .position(|o| o == q)
+                                .is_none_or(|bit| mask >> bit & 1 == 0)
+                        })
+                        .collect();
+                    // Las explicaciones de cada copia: con todos sus
+                    // alelos y, si la copia lleva un estructural cuya huella
+                    // toca el registro, con lo que este anula (V2-CON-04,
+                    // reglas de la versión 1: todo, salvo quizá el SNP de su
+                    // ancla).
+                    let mut options: Vec<Vec<Explanation>> = Vec::new();
+                    for (copy, call) in (0u32..).zip(&record.calls) {
+                        let sites = carried(copy, &included);
+                        let alternate = match call {
+                            Call::Star => None,
+                            Call::Reference => Some(&reference_bases),
+                            Call::Alternate(k) => Some(&alternates[*k]),
+                        };
+                        let attempt = |sites: &[usize]| -> Vec<Option<Vec<Step>>> {
+                            match alternate {
+                                None if sites.is_empty() => vec![None],
+                                None => Vec::new(),
+                                Some(alternate) => {
+                                    let mut out = Vec::new();
+                                    let limits = (
+                                        reference_bases.len() - suffix.len(),
+                                        alternate.len() - suffix.len(),
+                                    );
+                                    explain(
+                                        &reference_bases,
+                                        alternate,
+                                        begin,
+                                        sites,
+                                        limits,
+                                        (0, 0),
+                                        &mut Vec::new(),
+                                        &mut out,
+                                    );
+                                    // Primero las más parsimoniosas: las que
+                                    // expresan menos alelos (una deleción
+                                    // larga que borra otros sitios antes que
+                                    // una cadena de piezas que casan con la
+                                    // referencia por azar).
+                                    // A igualdad, las que no borran más allá
+                                    // del registro.
+                                    out.sort_by_key(|steps| {
+                                        let expressed = steps
+                                            .iter()
+                                            .filter(|s| matches!(s, Step::Expressed(..)))
+                                            .count();
+                                        let beyond = steps
+                                            .iter()
+                                            .filter(|s| matches!(s, Step::Expressed(q, Shape::Deletion(l)) if q + l > last))
+                                            .count();
+                                        (expressed, beyond)
+                                    });
+                                    out.into_iter().map(Some).collect()
+                                }
+                            }
+                        };
+                        let mut list: Vec<(Option<Vec<Step>>, Vec<usize>)> = attempt(&sites)
+                            .into_iter()
+                            .map(|e| (e, Vec::new()))
+                            .collect();
+                        if let Some(footprints) = svs.get(&(name.clone(), copy))
+                            && footprints
+                                .iter()
+                                .any(|&(a, b)| a <= last + 1 && begin <= b + 1)
+                            && !sites.is_empty()
+                        {
+                            // Si la huella pisa el registro, lo anulado va
+                            // primero: es lo que hace la versión 1; si solo
+                            // es contigua (el envoltorio puede ser mayor que
+                            // el registro), después.
+                            let touches =
+                                footprints.iter().any(|&(a, b)| a <= last && position <= b);
+                            let normal = std::mem::take(&mut list);
+                            let anchors: Vec<usize> = sites
+                                .iter()
+                                .copied()
+                                .filter(|q| footprints.iter().any(|&(a, _)| a == *q))
+                                .collect();
+                            let mut kept_options = vec![Vec::new()];
+                            if !anchors.is_empty() {
+                                kept_options.insert(0, anchors);
+                            }
+                            for kept in kept_options {
+                                let cancelled: Vec<usize> = sites
+                                    .iter()
+                                    .copied()
+                                    .filter(|q| !kept.contains(q))
+                                    .collect();
+                                list.extend(
+                                    attempt(&kept).into_iter().map(|e| (e, cancelled.clone())),
+                                );
+                            }
+                            if touches {
+                                list.extend(normal);
+                            } else {
+                                list.splice(0..0, normal);
+                            }
+                        }
+                        options.push(list);
+                    }
+                    let fixes_of = |copy: u32, steps: &Option<Vec<Step>>| -> Vec<Fix> {
+                        let Some(steps) = steps else {
+                            return Vec::new();
+                        };
+                        steps
+                            .iter()
+                            .filter_map(|step| match step {
+                                Step::Expressed(q, shape) => {
+                                    let key = (*q, alleles[&(name.clone(), *q)][copy as usize]);
+                                    if let Shape::Deletion(length) = shape
+                                        && steps.iter().any(|s| {
+                                            matches!(s, Step::Dropped(d) if q < d && *d <= q + length)
+                                        })
+                                    {
+                                        let dropped = steps
+                                            .iter()
+                                            .filter_map(|s| match s {
+                                                Step::Dropped(d) if q < d && *d <= q + length => {
+                                                    Some((*d, alleles[&(name.clone(), *d)][copy as usize]))
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect();
+                                        return Some(Fix::AtMost(key, *length, dropped));
+                                    }
+                                    Some(Fix::Exact(key, shape.clone()))
+                                }
+                                Step::Dropped(_) => None,
+                            })
+                            .collect()
+                    };
+                    let fixes: Vec<Vec<Vec<Fix>>> = (0u32..)
+                        .zip(&options)
+                        .map(|(copy, list)| {
+                            list.iter()
+                                .map(|(steps, _)| fixes_of(copy, steps))
+                                .collect()
+                        })
+                        .collect();
+                    // Las formas ya conocidas de los sitios del registro.
+                    let seed = Fixed {
+                        exact: shapes
+                            .range((name.clone(), begin, 0)..=(name.clone(), last, u8::MAX))
+                            .map(|((_, q, a), shape)| ((*q, *a), shape.clone()))
+                            .collect(),
+                        at_most: BTreeMap::new(),
+                    };
+                    // Las copias con las mismas opciones se eligen juntas, y
+                    // primero las que tienen menos.
+                    let mut patterns: Vec<(Vec<Vec<Fix>>, Vec<usize>)> = Vec::new();
+                    for (copy, fix) in fixes.into_iter().enumerate() {
+                        match patterns.iter_mut().find(|(f, _)| *f == fix) {
+                            Some((_, members)) => members.push(copy),
+                            None => patterns.push((fix, vec![copy])),
+                        }
+                    }
+                    patterns.sort_by_key(|(fix, _)| fix.len());
+                    let pattern_fixes: Vec<Vec<Vec<Fix>>> =
+                        patterns.iter().map(|(fix, _)| fix.clone()).collect();
+                    let mut chosen = Vec::new();
+                    let mut budget = 2_000_000;
+                    let explained =
+                        choose(&pattern_fixes, &seed, &mut chosen, &mut budget).then(|| {
+                            let mut index_of = vec![0; options.len()];
+                            for ((_, members), &index) in patterns.iter().zip(&chosen) {
+                                for &copy in members {
+                                    index_of[copy] = index;
+                                }
+                            }
+                            options
+                                .into_iter()
+                                .zip(index_of)
+                                .map(|(mut list, index)| list.swap_remove(index))
+                                .collect::<Vec<_>>()
+                        });
+                    if let Some(explained) = explained {
+                        solution = Some((begin, last, included, explained));
+                        break 'begins;
+                    }
+                }
+            }
+            let Some((begin, last, included, explained)) = solution else {
+                let detail: Vec<String> = (0u32..)
+                    .zip(&record.calls)
+                    .filter(|(copy, call)| {
+                        **call != Call::Reference
+                            || alleles
+                                .range(
+                                    (name.clone(), position)
+                                        ..=(name.clone(), position + record.reference.len()),
+                                )
+                                .any(|(_, row)| row[*copy as usize] > 0)
+                    })
+                    .map(|(copy, call)| {
+                        let alternate = match call {
+                            Call::Alternate(k) => {
+                                String::from_utf8_lossy(&record.alternates[*k]).into_owned()
+                            }
+                            Call::Reference => "REF".to_owned(),
+                            Call::Star => "*".to_owned(),
+                        };
+                        let sites: Vec<(usize, u8)> = alleles
+                            .range(
+                                (name.clone(), position.saturating_sub(60))
+                                    ..(name.clone(), position + 60),
+                            )
+                            .filter(|(_, row)| row[copy as usize] > 0)
+                            .map(|((_, q), row)| (*q, row[copy as usize]))
+                            .collect();
+                        format!("copia {copy} {alternate}: {sites:?}")
+                    })
+                    .collect();
+                panic!(
+                    "{name}:{position}: la verdad no se explica con los alelos del .trees: {} \
+                     (comienzos {begins:?}):\n{}",
+                    String::from_utf8_lossy(&record.reference),
+                    detail.join("\n")
+                );
+            };
+            if begin != position {
+                judged.trimmed += 1;
+            }
+            if included.len() > 1 {
+                judged.compound += 1;
+            }
+            for &q in &included {
+                if q != position {
+                    assert!(
+                        in_span.insert((name.clone(), q)),
+                        "{name}:{q} en dos registros"
+                    );
+                }
+            }
+            for ((copy, (steps, cancelled)), call) in (0u32..).zip(explained).zip(&record.calls) {
+                for q in cancelled {
+                    judged.annulled += 1;
+                    annulled.insert((name.clone(), q, copy));
+                }
+                let Some(steps) = steps else {
+                    judged.stars += 1;
+                    assert!(
+                        covered(&deleted, &name, copy, position, last),
+                        "{name}:{position} copia {copy}: `*` sin deleción que se solape"
+                    );
+                    continue;
+                };
+                // Una copia borrada aquí lleva `*` o, si el escritor no
+                // puede saber qué bases borró su registro compuesto
+                // (`surely_lost` del escritor de la verdad), la referencia;
+                // nunca un alternativo.
+                assert!(
+                    *call == Call::Reference || !covered(&deleted, &name, copy, position, position),
+                    "{name}:{position} copia {copy}: borrada y sin `*` ({:?})",
+                    deleted.get(&(name.clone(), copy))
+                );
+                for step in &steps {
+                    match step {
+                        Step::Dropped(_) => judged.deleted_alleles += 1,
+                        Step::Expressed(q, shape) => {
+                            let allele = alleles[&(name.clone(), *q)][copy as usize];
+                            expressed.insert((name.clone(), *q));
+                            if let Shape::Deletion(length) = shape {
+                                new_deletions.push((copy, (q + 1, q + length)));
+                                let dropped: Vec<(usize, u8)> = steps
+                                    .iter()
+                                    .filter_map(|s| match s {
+                                        Step::Dropped(d) if q < d && *d <= q + length => {
+                                            Some((*d, alleles[&(name.clone(), *d)][copy as usize]))
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
+                                if !dropped.is_empty() {
+                                    joined.push((name.clone(), *q, allele, *length, dropped));
+                                    continue;
+                                }
+                            }
+                            set_shape(&mut shapes, &name, *q, allele, shape.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for (copy, range) in new_deletions {
+            deleted.entry((name.clone(), copy)).or_default().push(range);
+        }
+    }
+    // Las copias borradas por una deleción de otro registro.
+    for ((name, q), row) in &alleles {
+        for (copy, &allele) in (0u32..).zip(row) {
+            if allele > 0
+                && covered(&deleted, name, copy, *q, *q)
+                && !in_span.contains(&(name.clone(), *q))
+            {
+                judged.deleted_alleles += 1;
+            }
+        }
+    }
+    // Las uniones. Primero, las deleciones que solo borran sitios cuyas
+    // formas se conocen y que no las alargan: su forma propia es la que se
+    // ve (una deleción que contiene un SNP, por ejemplo).
+    for (name, q, allele, length, dropped) in &joined {
+        let inner_ends: Option<Vec<usize>> = dropped
+            .iter()
+            .map(|(d, a)| match shapes.get(&(name.clone(), *d, *a))? {
+                Shape::Deletion(other) => Some(d + other),
+                _ => Some(0),
+            })
+            .collect();
+        if inner_ends.is_some_and(|ends| ends.iter().all(|&e| e < q + length)) {
+            set_shape(&mut shapes, name, *q, *allele, Shape::Deletion(*length));
+            judged.contained += 1;
+        }
+    }
+    for (name, q, allele, length, dropped) in &joined {
+        let own = shapes.get(&(name.clone(), *q, *allele));
+        let Some(Shape::Deletion(own)) = own else {
+            assert!(own.is_none(), "{name}:{q} alelo {allele} con dos formas");
+            judged.unverified += 1;
+            continue;
+        };
+        let mut end = Some(q + own);
+        for (d, a) in dropped {
+            match shapes.get(&(name.clone(), *d, *a)) {
+                Some(Shape::Deletion(other)) => end = end.map(|e| e.max(d + other)),
+                Some(_) => {}
+                None => end = None,
+            }
+        }
+        match end {
+            Some(end) => {
+                assert_eq!(
+                    q + length,
+                    end,
+                    "{name}:{q}: la deleción no borra la unión: alelo {allele} propia {own}, \
+                     borrados {:?}",
+                    dropped
+                        .iter()
+                        .map(|(d, a)| (d, a, shapes.get(&(name.clone(), *d, *a))))
+                        .collect::<Vec<_>>()
+                );
+                if *length > *own {
+                    judged.unions += 1;
+                }
+            }
+            None => judged.unverified += 1,
+        }
+    }
+    // Dos alelos de un sitio, de forma distinta.
+    let mut by_site: BTreeMap<(String, usize), Vec<&Shape>> = BTreeMap::new();
+    for ((name, q, _), shape) in &shapes {
+        by_site.entry((name.clone(), *q)).or_default().push(shape);
+        match shape {
+            Shape::Snp(_) => {}
+            Shape::Structural(..) => judged.structurals += 1,
+            Shape::Insertion(_) | Shape::Deletion(_) => judged.indels += 1,
+        }
+    }
+    for (key, list) in &by_site {
+        let distinct: BTreeSet<&&Shape> = list.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            list.len(),
+            "{key:?}: dos alelos con la misma forma"
+        );
+    }
+    let union_only = joined
+        .iter()
+        .map(|(n, q, a, ..)| (n.clone(), *q, *a))
+        .filter(|k| !shapes.contains_key(k))
+        .collect::<BTreeSet<_>>()
+        .len();
+    // Los sitios que la verdad no expresa.
+    let (mut sure, mut maybe) = (0, 0);
+    let mut erased_and_annulled = 0;
+    for (key, row) in &alleles {
+        if expressed.contains(key) || row.iter().all(|&a| a == 0) {
+            continue;
+        }
+        let surviving = (0u32..).zip(row).any(|(copy, &a)| {
+            a > 0
+                && !covered(&deleted, &key.0, copy, key.1, key.1)
+                && !annulled.contains(&(key.0.clone(), key.1, copy))
+        });
+        let more = carried_before(key) > 3;
+        // Un sitio cuyas copias anula todas un estructural suyo cercano
+        // (V2-CON-04) no tiene registro: lo anulado se cuenta igual.
+        let near: Vec<u32> = (0u32..)
+            .zip(row)
+            .filter(|&(copy, &a)| {
+                a > 0
+                    && !covered(&deleted, &key.0, copy, key.1, key.1)
+                    && !annulled.contains(&(key.0.clone(), key.1, copy))
+            })
+            .map(|(copy, _)| copy)
+            .collect();
+        let annullable = near.iter().all(|&copy| {
+            svs.get(&(key.0.clone(), copy)).is_some_and(|footprints| {
+                footprints
+                    .iter()
+                    .any(|&(a, b)| a <= key.1 + 60 && key.1 <= b + 60)
+            })
+        });
+        if surviving && !more && annullable {
+            judged.annulled += near.len();
+            for &copy in &near {
+                annulled.insert((key.0.clone(), key.1, copy));
+            }
+            judged.annulled_unwritten += 1;
+            continue;
+        }
+        match (surviving, more) {
+            (true, true) => sure += 1,
+            (true, false) => panic!("{key:?} falta en la verdad"),
+            (false, true) => maybe += 1,
+            (false, false) => {
+                judged.erased_sites += 1;
+                if (0u32..)
+                    .zip(row)
+                    .any(|(copy, &a)| a > 0 && annulled.contains(&(key.0.clone(), key.1, copy)))
+                {
+                    erased_and_annulled += 1;
+                }
+            }
+        }
+    }
+    let counts = &scenario["founders"]["counts"];
+    let number = |value: &serde_json::Value| value.as_u64().unwrap() as usize;
+    let discarded = number(&counts["discarded_sites"]["more_than_three_alleles"]);
+    assert!(
+        sure <= discarded && discarded <= sure + maybe,
+        "descartados {discarded}, esperados entre {sure} y {}: {counts}",
+        sure + maybe
+    );
+    assert_eq!(
+        number(&counts["converted"]["structurals"]),
+        judged.structurals,
+        "{counts}"
+    );
+    // Ningún sitio sin contar (V2-SAL-01): cada sitio de msprime se escribe,
+    // se descarta, lo deja sin copias el retoque o lo dejan sin copias las
+    // deleciones; por secuencia y en total.
+    let founders = &scenario["founders"];
+    for block in founders["sequences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(std::iter::once(counts))
+    {
+        let gone = &block["discarded_sites"];
+        let selfing = block
+            .get("selfing_lost")
+            .map_or(0, |lost| number(&lost["sites"]));
+        assert_eq!(
+            number(&block["msprime_sites"]),
+            number(&block["sites"])
+                + number(&gone["more_than_three_alleles"])
+                + number(&gone["reference_not_acgt"])
+                + number(&gone["supplied"])
+                + selfing
+                + number(&block["deletion_lost"]["sites"]),
+            "{block}"
+        );
+    }
+    // Los alelos que un estructural anula en todas sus copias no se ven en
+    // la verdad, pero gps los cuenta como convertidos si lo eran.
+    let mut hidden = 0;
+    for ((name, q), row) in &alleles {
+        let mut by_allele: BTreeMap<u8, Vec<u32>> = BTreeMap::new();
+        for (copy, &a) in (0u32..).zip(row) {
+            if a > 0 && !covered(&deleted, name, copy, *q, *q) {
+                by_allele.entry(a).or_default().push(copy);
+            }
+        }
+        for (a, list) in by_allele {
+            let key = (name.clone(), *q, a);
+            if !shapes.contains_key(&key)
+                && !joined
+                    .iter()
+                    .any(|(n, s, b, ..)| (n, s, b) == (name, q, &a))
+                && list
+                    .iter()
+                    .all(|&c| annulled.contains(&(name.clone(), *q, c)))
+            {
+                hidden += 1;
+            }
+        }
+    }
+    // Y una deleción que alarga una unión y no se ve sola tampoco: la
+    // verdad no dice su forma.
+    let extending = joined
+        .iter()
+        .flat_map(|(n, _, _, _, dropped)| dropped.iter().map(move |(d, a)| (n.clone(), *d, *a)))
+        .filter(|k| {
+            !shapes.contains_key(k)
+                && !joined
+                    .iter()
+                    .any(|(n, q, a, ..)| (n, q, a) == (&k.0, &k.1, &k.2))
+        })
+        .collect::<BTreeSet<_>>()
+        .len();
+    let indels = number(&counts["converted"]["indels"]);
+    let seen = judged.indels + union_only;
+    assert!(
+        seen <= indels && indels <= seen + hidden + extending,
+        "indels {indels}, vistos {seen}, {hidden} ocultos y {extending} que pueden alargar una \
+         unión: {counts}"
+    );
+    // Los que dejan sin copias las deleciones: los borrados del juez, salvo
+    // los que tienen alguna copia anulada por un estructural (V2-CON-04:
+    // gps los escribe, la anulación llega después, en el plan de los
+    // estructurales, y el juez no distingue en ellos lo borrado de lo
+    // anulado) y las deleciones que solo alargan una unión (gps las escribe
+    // dentro de ella; el juez las ve borradas).
+    let lost = number(&counts["deletion_lost"]["sites"]);
+    let unexplained = judged.erased_sites - erased_and_annulled;
+    assert!(
+        unexplained.saturating_sub(extending) <= lost && lost <= judged.erased_sites,
+        "deletion_lost {lost}, borrados {} ({erased_and_annulled} con copias anuladas, \
+         {extending} que pueden alargar una unión)",
+        judged.erased_sites
+    );
+    // gps cuenta lo anulado por locus y copia; el juez, por sitio y copia,
+    // y atribuye a la anulación cualquier alelo que falte en una copia con
+    // un estructural que toque su registro, así que solo da una cota alta.
+    let cancelled = number(&scenario["counts"]["structural"]["small_alleles_cancelled"]);
+    assert!(
+        cancelled <= judged.annulled && (cancelled == 0) == (judged.annulled == 0),
+        "anulados {cancelled}, como mucho {}: {}",
+        judged.annulled,
+        scenario["counts"]["structural"]
+    );
+    eprintln!("{judged:?}; {counts}");
+    judged
+}
+
+/// **Identidad con conversión** (V2-VAL-01, V2-CON-01 a 07, entrega 22):
+/// triploide, diversidad de 0,06 por base con un tercio de los alelos
+/// convertidos, para que haya deleciones que borran otros sitios
+/// (V2-CON-06), `*` (DA-2), registros compuestos (también recortados por el
+/// escritor) y estructurales que anulan lo pequeño de su copia (V2-CON-04).
+/// El juez ([`judge_conversion`]) exige que cada caso ocurra. Muere si las
+/// portadoras de un *indel* o un estructural salen de otro alelo o si la
+/// deleción no manda.
+///
+/// **Lo que no puede ejercitar.** Con más diversidad (0,2 por base) la
+/// descomposición de los registros compuestos deja de ser única y el juez
+/// tiene que adivinar; por eso no pide sitios de más de tres alelos
+/// llevados (salen con 0,2). Y las uniones de dos deleciones solapadas solo
+/// se comprueban cuando las dos formas se ven por separado en otras copias,
+/// lo que casi nunca pasa (si una nació sobre la otra, todas las copias de
+/// la joven llevan la vieja): el juez las cuenta, pero no las exige; las
+/// comprueba la prueba unitaria
+/// `two_overlapping_deletions_of_a_copy_delete_their_union`.
+#[test]
+fn the_identity_holds_with_converted_indels_and_structurals() {
+    use common::founders::with_conversion;
+    let case = FoundersCase {
+        ploidy: 3,
+        individuals: 8,
+        population_size: 1000.0,
+        snp_rate: 6e-6,
+        recombination_rate: 1e-5,
+        sequences: 2,
+        length: 6000,
+        seed: 220_101,
+    };
+    let dir = workdir("founders_identity_conversion");
+    let config = with_conversion(
+        &founders_config(&case, ""),
+        2.5e-6,
+        5e-7,
+        "min_length = 50\nmax_length = 200",
+    );
+    let generated = generate_with(CONSTANT_MODEL, &config, &dir);
+    let judged = judge_conversion(&case, &generated);
+    assert!(judged.positions > 500, "{judged:?}");
+    assert!(judged.indels > 150, "{judged:?}");
+    assert!(judged.structurals > 20, "{judged:?}");
+    assert!(judged.deleted_alleles > 100, "{judged:?}");
+    assert!(judged.stars > 100, "{judged:?}");
+    assert!(judged.compound > 20, "{judged:?}");
+    assert!(judged.trimmed > 0, "{judged:?}");
+}
+
+/// **Identidad con conversión y autofecundación** (V2-VAL-01, entregas 21 y
+/// 22): diploide, `selfing = 0.6`, con *indels* y estructurales. El juez de
+/// la conversión aplica antes el retoque que anota `scenario.json`: las
+/// deleciones de la verdad son las de las copias ya retocadas. Muere si la
+/// conversión ve las portadoras de antes del retoque.
+#[test]
+fn the_identity_holds_with_conversion_and_selfing() {
+    use common::founders::with_conversion;
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 20,
+        population_size: 1000.0,
+        snp_rate: 4e-6,
+        recombination_rate: 1e-6,
+        sequences: 3,
+        length: 6000,
+        seed: 220_102,
+    };
+    let dir = workdir("founders_identity_conversion_selfing");
+    let config = with_selfing(
+        &with_conversion(
+            &founders_config(&case, ""),
+            2e-6,
+            1e-6,
+            "min_length = 50\nmax_length = 300",
+        ),
+        0.6,
+    );
+    let generated = generate_with(CONSTANT_MODEL, &config, &dir);
+    let judged = judge_conversion(&case, &generated);
+    assert!(judged.positions > 200, "{judged:?}");
+    assert!(judged.indels > 50, "{judged:?}");
+    assert!(judged.deleted_alleles > 5, "{judged:?}");
+    assert!(judged.structurals > 5, "{judged:?}");
+}

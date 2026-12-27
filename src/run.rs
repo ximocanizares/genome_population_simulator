@@ -262,6 +262,9 @@ struct LoadedMatrix {
     /// Los cambios suministrados por copia tal como se escribieron, en orden
     /// (los juzga [`classify`] frente a los tractos, PC-2).
     changes: Vec<Site>,
+    /// Los estructurales de los fundadores, uno por copia portadora
+    /// (V2-CON-04); vacío sin `[founders]`.
+    founder_structurals: Vec<Structural>,
 }
 
 /// La matriz: lo suministrado de cada forma (que no puede chocar entre sí)
@@ -275,6 +278,7 @@ fn load_matrix(
     scenario: &Scenario,
     reference: &Reference,
     tracts: &[Tract],
+    listed: &[Structural],
     seed: RootSeed,
     dir: &Path,
 ) -> Result<LoadedMatrix, String> {
@@ -421,15 +425,25 @@ fn load_matrix(
     let mut parts = Vec::with_capacity(2);
     let mut generation = Value::Null;
     let mut founders_report = Value::Null;
+    let mut founder_structurals = Vec::new();
     if let Some(founders) = &scenario.founders {
         // Con `[founders]`, `[snvs]` solo puede dar el perfil de
-        // sustituciones (y lo suministrado): no se genera nada sin ligamiento.
-        let loaded =
-            crate::founders::load(scenario, founders, reference, &supplied_matrix, seed, dir)?;
+        // sustituciones, la forma de los *indels* (y lo suministrado): no se
+        // genera nada sin ligamiento.
+        let loaded = crate::founders::load(
+            scenario,
+            founders,
+            reference,
+            &supplied_matrix,
+            listed,
+            seed,
+            dir,
+        )?;
         for (held, founders_held) in held.iter_mut().zip(loaded.held) {
             *held = (*held).max(founders_held);
         }
         founders_report = loaded.report;
+        founder_structurals = loaded.structurals;
         parts.push((loaded.matrix, crate::founders::SOURCE.to_owned()));
     } else if let Some(generated) = &snvs.generated {
         let mut regions = Vec::with_capacity(generated.regions.len());
@@ -507,6 +521,7 @@ fn load_matrix(
         founders: founders_report,
         held,
         changes,
+        founder_structurals,
     })
 }
 
@@ -800,6 +815,33 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
         microsatellites.map_or_else(Vec::new, |config| detect(&reference, &config.criteria));
     let undetected: Vec<PlantedTract> =
         undetected(&planted, &tracts).into_iter().cloned().collect();
+    // La lista de estructurales por copia de `[structural]`. Con
+    // `[founders]` se lee antes de los fundadores, porque manda sobre sus
+    // estructurales (V2-CON-07); sin ellos, donde siempre, después de la
+    // matriz, para que los errores salgan en el mismo orden que antes.
+    let read_listed = || -> Result<Vec<Structural>, String> {
+        let Some(path) = scenario.structural.as_ref().and_then(|c| c.list.as_ref()) else {
+            return Ok(Vec::new());
+        };
+        let individuals: Vec<String> = scenario
+            .individuals()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let text = supplied::read_text(path)?;
+        structural::parse_list(
+            &text,
+            &reference,
+            &individuals,
+            usize::from(scenario.ploidy),
+            seed,
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let mut listed = match scenario.founders {
+        Some(_) => Some(read_listed()?),
+        None => None,
+    };
     let LoadedMatrix {
         matrix,
         generation,
@@ -807,7 +849,15 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
         founders,
         held,
         changes: supplied_changes,
-    } = load_matrix(scenario, &reference, &tracts, seed, dir)?;
+        founder_structurals,
+    } = load_matrix(
+        scenario,
+        &reference,
+        &tracts,
+        listed.as_deref().unwrap_or(&[]),
+        seed,
+        dir,
+    )?;
     let (matrix, repeats, fates, report) = match microsatellites {
         None => (matrix, Vec::new(), Vec::new(), None),
         Some(config) => {
@@ -886,30 +936,56 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
                 .collect::<Result<_, String>>()?
         }
     };
-    let structural = match &scenario.structural {
-        None => None,
-        Some(config) => {
-            let individuals: Vec<String> = scenario
-                .individuals()
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect();
-            let ploidy = usize::from(scenario.ploidy);
-            let listed = match &config.list {
-                None => Vec::new(),
-                Some(path) => {
-                    let text = supplied::read_text(path)?;
-                    structural::parse_list(&text, &reference, &individuals, ploidy, seed)
-                        .map_err(|e| format!("{}: {e}", path.display()))?
-                }
-            };
-            let (svs, report) =
-                structural::draw(config, listed, &reference, seed, &individuals, ploidy)?;
-            Some((
-                Plan::new(svs, &matrix, &repeats, &reference).with_divergence(config, &reference),
-                report,
-            ))
+    // Los estructurales: los de cada copia de `[structural]` (la lista y lo
+    // sorteado, que no toca a los heredados de su copia) y los heredados de
+    // los fundadores (V2-CON-04), en un solo plan. Con fundadores que pueden
+    // tenerlos, hay plan aunque no salga ninguno, para que `scenario.json`
+    // tenga siempre la misma forma.
+    let founders_structural = scenario
+        .founders
+        .as_ref()
+        .is_some_and(|founders| founders.structural_rate > 0.0);
+    let structural = if scenario.structural.is_none() && !founders_structural {
+        None
+    } else {
+        let (mut svs, mut report) = match &scenario.structural {
+            None => (Vec::new(), DrawReport::default()),
+            Some(config) => {
+                let individuals: Vec<String> = scenario
+                    .individuals()
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                let listed = match listed.take() {
+                    Some(listed) => listed,
+                    None => read_listed()?,
+                };
+                structural::draw_around(
+                    config,
+                    listed,
+                    &founder_structurals,
+                    &reference,
+                    seed,
+                    &individuals,
+                    usize::from(scenario.ploidy),
+                )?
+            }
+        };
+        // Por clase, los heredados cuentan con los de cada copia, y aparte
+        // en `founders` (V2-SAL-01).
+        if founders_structural {
+            report.add_inherited(&founder_structurals);
         }
+        if !founder_structurals.is_empty() {
+            svs.extend(founder_structurals);
+            svs.sort_by_key(|s| (s.seq, s.anchor, s.class, s.copy, s.length));
+        }
+        let plan = Plan::new(svs, &matrix, &repeats, &reference);
+        let plan = match &scenario.structural {
+            Some(config) => plan.with_divergence(config, &reference),
+            None => plan,
+        };
+        Some((plan, report))
     };
     Ok(Prepared {
         reference,
@@ -2226,6 +2302,9 @@ fn scenario_document(
         });
         for (class, placed) in structural::Class::ALL.iter().zip(report.placed) {
             value[class.key()] = json!(placed);
+        }
+        if let Some(inherited) = report.inherited {
+            value["founders"] = json!(inherited);
         }
         value
     });

@@ -1013,3 +1013,244 @@ fn selfing_reduces_the_recombination_of_the_first_copies_by_one_minus_f() {
         "σ²_d de las primeras copias, cociente {decay:.3}"
     );
 }
+
+/// La tasa de SNP del escenario de la conversión (entrega 22).
+const CONVERSION_SNP_RATE: f64 = 1.25e-7;
+/// La de *indels*: un 40 % de la tasa total.
+const CONVERSION_INDEL_RATE: f64 = 1e-7;
+/// La de estructurales: un 10 % de la tasa total.
+const CONVERSION_STRUCTURAL_RATE: f64 = 2.5e-8;
+/// La proporción esperada de *indels* entre los alelos (V2-CON-01):
+/// `indel_rate / total`.
+const EXPECTED_INDEL_SHARE: f64 = 0.4;
+/// La de estructurales: `structural_rate / total`.
+const EXPECTED_STRUCTURAL_SHARE: f64 = 0.1;
+/// El cociente esperado entre el ligamiento de un *indel* con sus SNP
+/// vecinos y el de un SNP con los suyos: 1, porque la clase de cada alelo
+/// se sortea sin mirar la genealogía.
+const EXPECTED_LINKAGE_RATIO: f64 = 1.0;
+
+/// La clase de un alelo de la verdad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlleleKind {
+    Snp,
+    Indel,
+    Structural,
+}
+
+/// Un registro de la verdad con *indels* y estructurales: posición, la
+/// clase de cada alternativo (sin el `*`) y, si es bialélico y sin `*`, la
+/// copia lleva o no el alternativo, como 0 y 1.
+struct ConvertedRecord {
+    position: usize,
+    kinds: Vec<AlleleKind>,
+    biallelic: Option<Vec<f64>>,
+}
+
+/// La verdad por secuencia, en orden ([`ConvertedRecord`]).
+fn read_converted(path: &std::path::Path) -> Vec<Vec<ConvertedRecord>> {
+    let mut out: Vec<(String, Vec<ConvertedRecord>)> = Vec::new();
+    for line in common::read_gz(path)
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let structural = fields[7].contains("SVTYPE=");
+        let alternates: Vec<&str> = fields[4].split(',').collect();
+        let kinds = alternates
+            .iter()
+            .filter(|a| **a != "*")
+            .map(|a| match () {
+                () if structural => AlleleKind::Structural,
+                () if a.len() == fields[3].len() => AlleleKind::Snp,
+                () => AlleleKind::Indel,
+            })
+            .collect();
+        let biallelic = (alternates == [alternates[0]] && alternates[0] != "*").then(|| {
+            fields[9..]
+                .iter()
+                .flat_map(|g| g.split('|'))
+                .map(|a| if a == "0" { 0.0 } else { 1.0 })
+                .collect()
+        });
+        let record = ConvertedRecord {
+            position: fields[1].parse().unwrap(),
+            kinds,
+            biallelic,
+        };
+        match out.last_mut() {
+            Some((name, records)) if name == fields[0] => records.push(record),
+            _ => out.push((fields[0].to_owned(), vec![record])),
+        }
+    }
+    out.into_iter().map(|(_, records)| records).collect()
+}
+
+/// El escenario de la conversión: el principal ([`main_case`]) con la tasa
+/// total de 2,5·10⁻⁷ repartida en SNP, *indels* y estructurales (40 % de
+/// *indels*, 10 % de estructurales), generado una sola vez.
+fn conversion_truth() -> &'static (FoundersCase, Vec<Vec<ConvertedRecord>>, serde_json::Value) {
+    static TRUTH: OnceLock<(FoundersCase, Vec<Vec<ConvertedRecord>>, serde_json::Value)> =
+        OnceLock::new();
+    TRUTH.get_or_init(|| {
+        let case = FoundersCase {
+            snp_rate: CONVERSION_SNP_RATE,
+            seed: 220_201,
+            ..main_case()
+        };
+        let config = common::founders::with_conversion(
+            &founders_config(&case, ""),
+            CONVERSION_INDEL_RATE,
+            CONVERSION_STRUCTURAL_RATE,
+            "",
+        );
+        let generated = generate_with(
+            CONSTANT_MODEL,
+            &config,
+            &workdir("founders_statistics_conversion"),
+        );
+        let scenario =
+            serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
+        (case, read_converted(&generated.truth), scenario)
+    })
+}
+
+/// **Proporción de *indels* y de estructurales entre los alelos**
+/// (V2-CON-01, V2-VAL-02, entrega 22), y la tasa total que recibe msprime.
+/// Se cuentan los alternativos de la verdad por clase (estructural, si el
+/// registro lleva `SVTYPE`; *indel*, si su longitud no es la de `REF`; SNP,
+/// el resto).
+///
+/// - Esperado: [`EXPECTED_INDEL_SHARE`] = 0,4 y
+///   [`EXPECTED_STRUCTURAL_SHARE`] = 0,1. **Calibración analítica**: la
+///   clase de cada alelo se sortea por su cuenta, así que, dado el número
+///   de alelos (unos 2200 aquí), el de cada clase es binomial; desviación
+///   típica √(p(1 − p)/n): 0,010 y 0,0064. Tolerancia: 4 desviaciones
+///   (falsa alarma de 6·10⁻⁵ por proporción con la aproximación normal).
+///   Lo que la verdad pierde (alelos que una deleción borra en todas sus
+///   copias, los que se quedan como SNP, menos de un 1 %) mueve las
+///   proporciones mucho menos que la tolerancia. Con la tasa de *indels*
+///   ×2, la proporción esperada pasa a 0,57 (17 desviaciones); con la de
+///   estructurales ×2, a 0,18 (12 desviaciones); con las probabilidades
+///   intercambiadas, a 0,1 y 0,4.
+/// - La tasa total: los alelos de la verdad (contados por sitio, como en
+///   [`segregating_sites_match_watterson`]) entre θ · L · a_n con la tasa
+///   **total**, con la misma tolerancia que allí (±15 %, cinco
+///   desviaciones de 0,030 medidas con 200 réplicas de msprime del mismo
+///   escenario). Si msprime recibiera solo la tasa de SNP, el cociente
+///   saldría 0,5.
+#[test]
+fn indels_and_structurals_are_their_share_of_the_alleles() {
+    let (case, truth, scenario) = conversion_truth();
+    let mut count = [0usize; 3];
+    for record in truth.iter().flatten() {
+        for kind in &record.kinds {
+            count[*kind as usize] += 1;
+        }
+    }
+    let total: usize = count.iter().sum();
+    let share = |kind: AlleleKind| count[kind as usize] as f64 / total as f64;
+    let sd = |p: f64| (p * (1.0 - p) / total as f64).sqrt();
+    let (indels, structurals) = (share(AlleleKind::Indel), share(AlleleKind::Structural));
+    eprintln!(
+        "alelos {total}: indels {indels:.4} (esperado {EXPECTED_INDEL_SHARE}), estructurales \
+         {structurals:.4} (esperado {EXPECTED_STRUCTURAL_SHARE}); {}",
+        scenario["founders"]["counts"]
+    );
+    assert!(total > 1500, "{total}");
+    assert!(
+        (indels - EXPECTED_INDEL_SHARE).abs() <= 4.0 * sd(EXPECTED_INDEL_SHARE),
+        "proporción de indels {indels:.4}"
+    );
+    assert!(
+        (structurals - EXPECTED_STRUCTURAL_SHARE).abs() <= 4.0 * sd(EXPECTED_STRUCTURAL_SHARE),
+        "proporción de estructurales {structurals:.4}"
+    );
+    // La tasa total.
+    let total_rate = CONVERSION_SNP_RATE + CONVERSION_INDEL_RATE + CONVERSION_STRUCTURAL_RATE;
+    let sites: usize = truth.iter().map(Vec::len).sum();
+    let theta = 2.0 * f64::from(case.ploidy) * case.population_size * total_rate;
+    let expected = theta * (case.sequences * case.length) as f64 * harmonic(case.copies());
+    let ratio = sites as f64 / expected;
+    eprintln!("sitios / E[S] con la tasa total = {ratio:.4}");
+    assert!((ratio - 1.0).abs() <= 0.15, "S / E[S] = {ratio:.4}");
+}
+
+/// Distancias, en bases, de los pares del ligamiento de la conversión:
+/// desde 50, para que una deleción no borre al vecino, hasta 1000.
+const CONVERSION_LINKAGE_DISTANCES: std::ops::Range<usize> = 50..1000;
+
+/// Por secuencia, Σ D² y Σ p(1 − p) q(1 − q) de los pares (*indel*, SNP) y
+/// de los pares (SNP, SNP) de sitios bialélicos no únicos (de 2 a n − 2
+/// copias) a una distancia de [`CONVERSION_LINKAGE_DISTANCES`]:
+/// `[indel-SNP numerador, denominador, SNP-SNP numerador, denominador]`.
+fn conversion_linkage_terms(records: &[ConvertedRecord]) -> [f64; 4] {
+    let sites: Vec<(usize, AlleleKind, &Vec<f64>)> = records
+        .iter()
+        .filter_map(|r| {
+            let vector = r.biallelic.as_ref()?;
+            let carriers = vector.iter().sum::<f64>() as usize;
+            (r.kinds[0] != AlleleKind::Structural && carriers >= 2 && carriers <= vector.len() - 2)
+                .then_some((r.position, r.kinds[0], vector))
+        })
+        .collect();
+    let mut terms = [0.0; 4];
+    for (i, (left, a, x)) in sites.iter().enumerate() {
+        for (right, b, y) in &sites[i + 1..] {
+            if right - left >= CONVERSION_LINKAGE_DISTANCES.end {
+                break;
+            }
+            if !CONVERSION_LINKAGE_DISTANCES.contains(&(right - left)) {
+                continue;
+            }
+            let (d2, pq) = linkage(x, y);
+            match (a, b) {
+                (AlleleKind::Snp, AlleleKind::Snp) => {
+                    terms[2] += d2;
+                    terms[3] += pq;
+                }
+                (AlleleKind::Snp, AlleleKind::Indel) | (AlleleKind::Indel, AlleleKind::Snp) => {
+                    terms[0] += d2;
+                    terms[1] += pq;
+                }
+                _ => {}
+            }
+        }
+    }
+    terms
+}
+
+/// **Ligamiento entre un *indel* y los SNP vecinos** (V2-CON-02,
+/// V2-VAL-02, entrega 22): R = σ²_d de los pares (*indel*, SNP) entre σ²_d
+/// de los pares (SNP, SNP), a 50–1000 bases
+/// ([`conversion_linkage_terms`]), en la verdad del escenario de la
+/// conversión. Esperado: [`EXPECTED_LINKAGE_RATIO`] = 1, porque un *indel*
+/// es una mutación de la genealogía como las demás.
+///
+/// **Calibración** (27/12/2026), con 200 réplicas simuladas directamente
+/// con msprime (sin gps) del mismo escenario (diploide, 25 individuos,
+/// N = 1000, r = 10⁻⁶, 50 secuencias de 10 kb, tasa 2,5·10⁻⁷), con un 40 %
+/// de los alelos marcados como *indel* al azar y un 10 % apartados (los
+/// estructurales): R = 1,001 con desviación típica 0,059 (la del jackknife
+/// sobre las secuencias sale 0,061 de media). Tolerancia: |R − 1| ≤ 0,25
+/// (4,3 desviaciones; falsa alarma del orden de 2·10⁻⁵ con la aproximación
+/// normal; ninguna réplica pasó de 2,9). Con las portadoras de cada *indel*
+/// permutadas al azar (la variante defectuosa: portadoras que no salen de
+/// su alelo), R = 0,072 con desviación 0,006 en 20 réplicas.
+#[test]
+fn an_indel_is_linked_to_its_neighbouring_snps_like_a_snp() {
+    let (_, truth, _) = conversion_truth();
+    let terms = truth
+        .iter()
+        .map(|records| conversion_linkage_terms(records))
+        .fold([0.0; 4], |acc, t| {
+            [acc[0] + t[0], acc[1] + t[1], acc[2] + t[2], acc[3] + t[3]]
+        });
+    let ratio = (terms[0] / terms[1]) / (terms[2] / terms[3]);
+    eprintln!("R = {ratio:.4} (esperado {EXPECTED_LINKAGE_RATIO}); términos {terms:?}");
+    assert!(terms[1] > 0.0 && terms[3] > 0.0);
+    assert!(
+        (ratio - EXPECTED_LINKAGE_RATIO).abs() <= 0.25,
+        "R = {ratio:.4}"
+    );
+}
