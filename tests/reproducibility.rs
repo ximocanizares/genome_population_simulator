@@ -415,3 +415,68 @@ fn zero_conversion_rates_are_the_same_as_no_keys() {
     let compared = same_but_trees(&dir.join("without"), &dir.join("zero"));
     assert!(compared > 5, "{compared}");
 }
+
+/// **Con microsatélites ligados** (entrega 23, V2-LOT-02, V2-SSR-02): la
+/// semilla de cada llamada de microsatélites sale del ámbito de msprime de
+/// su secuencia y de la identidad de su grupo (repeticiones del antepasado
+/// y máximo), no de un contador, así que con 1 y 8 hilos todas las salidas
+/// salvo los `.trees` son idénticas byte a byte, también la tabla de tractos
+/// y con autofecundación, conversión y lecturas; y los estados de los
+/// tractos en los `.trees`, que lee `tests/founders/repeats.py`, también.
+/// Exige que la genealogía haya mutado los microsatélites.
+#[test]
+fn with_linked_microsatellites_every_output_but_the_trees_is_identical_across_threads() {
+    use common::founders::{
+        CONSTANT_MODEL, FoundersCase, founders_config, python, with_conversion,
+        with_microsatellites, with_selfing,
+    };
+    let dir = workdir("reproducibility_microsatellites");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 8,
+        population_size: 1000.0,
+        snp_rate: 1e-6,
+        recombination_rate: 1e-6,
+        sequences: 3,
+        length: 8000,
+        seed: 230_401,
+    };
+    let config = with_microsatellites(
+        &with_selfing(
+            &with_conversion(
+                &founders_config(
+                    &case,
+                    "haplotypes = true\n[reads]\ncoverage = 2\n\
+                     [private]\nsnp_mean = 2.0\nindel_mean = 1.0\n",
+                ),
+                6e-7,
+                2e-7,
+                "max_length = 400",
+            ),
+            0.5,
+        ),
+        5e-5,
+        "write_tracts = true\n\
+         [[microsatellites.planted]]\nmotif = \"A\"\nper_mb = 1500\nmean_extra_copies = 3.0\n\
+         [[microsatellites.planted]]\nmotif = \"CA\"\nper_mb = 1000\nmean_extra_copies = 4.0",
+    );
+    fs::write(dir.join("config.toml"), &config).unwrap();
+    run_ok(&dir.join("config.toml"), &dir.join("one"), 1);
+    run_ok(&dir.join("config.toml"), &dir.join("eight"), 8);
+    let compared = same_but_trees(&dir.join("one"), &dir.join("eight"));
+    assert!(compared > 10, "{compared}");
+    assert!(dir.join("one/microsatellites.tsv").exists());
+    let states = |run: &str| {
+        python(
+            "repeats.py",
+            &[dir.join(run).join("trees").display().to_string()],
+        )
+    };
+    assert_eq!(states("one"), states("eight"));
+    let scenario: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("one/scenario.json")).unwrap()).unwrap();
+    let counts = &scenario["founders"]["counts"]["microsatellites"];
+    assert!(counts["calls"].as_u64().unwrap() > 3, "{counts}");
+    assert!(counts["mutations"].as_u64().unwrap() > 30, "{counts}");
+}

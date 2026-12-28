@@ -30,10 +30,13 @@ pub const ENVIRONMENT_LOCK: &str = include_str!("../helper/environment.py.lock")
 /// descargar CPython 3.13.12.
 pub const MIN_UV_VERSION: (u64, u64, u64) = (0, 9, 30);
 
-/// Versión de la petición: la 2 trae el mapa de recombinación (entrega 20).
-const REQUEST_FORMAT: u32 = 2;
-/// Versión del binario.
-const OUTPUT_FORMAT: u32 = 1;
+/// Versión de la petición: la 2 trae el mapa de recombinación (entrega 20);
+/// la 3, la máscara de los tractos y las llamadas de microsatélites
+/// (entrega 23).
+const REQUEST_FORMAT: u32 = 3;
+/// Versión del binario: la 2 trae, por secuencia, las repeticiones de cada
+/// copia en cada tracto (entrega 23).
+const OUTPUT_FORMAT: u32 = 2;
 const MAGIC: &[u8; 8] = b"GPSFOUND";
 const BLOCK_TAG: &[u8; 4] = b"GSEQ";
 const TRAILER: &[u8; 8] = b"GPSFEND!";
@@ -69,6 +72,26 @@ pub struct RateSegments {
     pub rates: Vec<f64>,
 }
 
+/// Una llamada de mutaciones de microsatélites de una secuencia (V2-SSR-02,
+/// V2-ESC-05): los tractos que comparten repeticiones del antepasado y
+/// límites, mutados de una vez con el modelo de un paso.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MicrosatelliteCall {
+    /// Semilla de su `sim_mutations`, de 1 a 2³² − 1 (V2-LOT-02).
+    pub seed: u32,
+    /// Las repeticiones del antepasado: las de la tirada pura más larga de
+    /// cada tracto en la referencia, al menos 1.
+    pub ancestral: u32,
+    /// El máximo de repeticiones de esa tirada: con él, el tracto entero
+    /// llega a `max_units` y no pasa. Al menos 2 y al menos `ancestral`; el
+    /// mínimo es siempre 1.
+    pub maximum: u32,
+    /// Cada tracto: la posición de msprime (base 0) de su primera base, en
+    /// orden creciente, y su tasa por generación, `microsatellite_rate` por
+    /// las repeticiones del tracto entero.
+    pub tracts: Vec<(u64, f64)>,
+}
+
 /// Una secuencia de la referencia, tal como la recibe el ayudante.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SequenceRequest {
@@ -82,6 +105,12 @@ pub struct SequenceRequest {
     /// [`HelperRequest::recombination_rate`]. Exactamente una de las dos
     /// formas, en todas las secuencias.
     pub recombination_map: Option<RateSegments>,
+    /// Los tramos `[inicio, fin)` de msprime (base 0), ordenados, disjuntos y
+    /// sin tocarse, donde la tasa de SNP, *indels* y estructurales es 0: cada
+    /// tracto con su base de anclaje (V2-SSR-03). Vacío sin tractos.
+    pub masked: Vec<(u64, u64)>,
+    /// Las llamadas de microsatélites, en el orden en que se hacen.
+    pub microsatellites: Vec<MicrosatelliteCall>,
 }
 
 /// Todo lo que el ayudante necesita (V2-AYU-04).
@@ -97,6 +126,9 @@ pub struct HelperRequest {
     /// La tasa uniforme (V2-REC-01); `None` con un mapa, que lleva cada
     /// secuencia en [`SequenceRequest::recombination_map`].
     pub recombination_rate: Option<f64>,
+    /// `u` del modelo de microsatélites, `expansion_bias` en (0, 1); `None`
+    /// sin `[microsatellites]`, y entonces ninguna secuencia lleva llamadas.
+    pub expansion_bias: Option<f64>,
     pub sequences: Vec<SequenceRequest>,
 }
 
@@ -123,11 +155,21 @@ pub fn msprime_seeds(root: RootSeed, sequence_id: &str) -> MsprimeSeeds {
     }
 }
 
-/// Una semilla uniforme de 1 a 2³² − 1 de la etapa `stage` de una secuencia.
-/// La entrega 23 la usará también para cada llamada de microsatélites.
+/// Una semilla uniforme de 1 a 2³² − 1 de la etapa `stage` de una secuencia:
+/// `ancestry`, `mutations` o, desde la entrega 23, la de cada llamada de
+/// microsatélites ([`microsatellite_stage`]).
 #[must_use]
 pub fn msprime_seed(root: RootSeed, sequence_id: &str, stage: &str) -> u32 {
     seed_from(&mut root.stream(SEED_SCOPE, &[sequence_id, stage]))
+}
+
+/// La etapa de la llamada de microsatélites de los tractos con `ancestral`
+/// repeticiones del antepasado y `maximum` de máximo (V2-LOT-02): depende
+/// de lo que define el grupo, no de su orden, así que añadir un tracto de
+/// otro grupo no cambia la semilla de este.
+#[must_use]
+pub fn microsatellite_stage(ancestral: u32, maximum: u32) -> String {
+    format!("microsatellites_{ancestral}_{maximum}")
 }
 
 /// Uniforme de 1 a 2³² − 1: msprime rechaza el 0 y lo que no cabe en 32 bits.
@@ -193,6 +235,7 @@ struct RequestJson<'a> {
     samples: Vec<SampleJson<'a>>,
     mutation_rate: f64,
     recombination_rate: Option<f64>,
+    expansion_bias: Option<f64>,
     sequences: Vec<SequenceJson<'a>>,
     output: &'a str,
 }
@@ -211,6 +254,16 @@ struct SequenceJson<'a> {
     mutation_seed: u32,
     trees: Option<String>,
     recombination_map: Option<&'a RateSegments>,
+    masked: &'a [(u64, u64)],
+    microsatellites: Vec<CallJson<'a>>,
+}
+
+#[derive(Serialize)]
+struct CallJson<'a> {
+    seed: u32,
+    ancestral: u32,
+    maximum: u32,
+    tracts: &'a [(u64, f64)],
 }
 
 fn request_json(request: &HelperRequest) -> Result<String, String> {
@@ -231,6 +284,18 @@ fn request_json(request: &HelperRequest) -> Result<String, String> {
             } else {
                 "y no hay tasa uniforme"
             }
+        ));
+    }
+    if request.expansion_bias.is_none()
+        && let Some(sequence) = request
+            .sequences
+            .iter()
+            .find(|sequence| !sequence.microsatellites.is_empty())
+    {
+        return Err(format!(
+            "petición del ayudante: la secuencia «{}» lleva llamadas de microsatélites sin \
+             expansion_bias",
+            sequence.id
         ));
     }
     let mut sequences = Vec::with_capacity(request.sequences.len());
@@ -257,6 +322,17 @@ fn request_json(request: &HelperRequest) -> Result<String, String> {
             mutation_seed: sequence.seeds.mutations,
             trees,
             recombination_map: sequence.recombination_map.as_ref(),
+            masked: &sequence.masked,
+            microsatellites: sequence
+                .microsatellites
+                .iter()
+                .map(|call| CallJson {
+                    seed: call.seed,
+                    ancestral: call.ancestral,
+                    maximum: call.maximum,
+                    tracts: &call.tracts,
+                })
+                .collect(),
         });
     }
     let json = RequestJson {
@@ -273,6 +349,7 @@ fn request_json(request: &HelperRequest) -> Result<String, String> {
             .collect(),
         mutation_rate: request.mutation_rate,
         recombination_rate: request.recombination_rate,
+        expansion_bias: request.expansion_bias,
         sequences,
         output: OUTPUT_FILE,
     };
@@ -673,6 +750,38 @@ impl FounderSite {
     }
 }
 
+/// Qué valor lleva cada copia en un tracto (sección 4 del formato).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TractCopies {
+    /// Todas el único valor.
+    Same,
+    /// Hasta 256 valores: el índice de cada copia en un byte.
+    Bytes(Vec<u8>),
+    /// Más de 256: en dos bytes.
+    Wide(Vec<u16>),
+}
+
+/// Las repeticiones de la tirada pura más larga de un tracto en cada copia
+/// (V2-SSR-02): los valores distintos que llevan las copias, en orden
+/// creciente, y el de cada copia.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TractValues {
+    pub values: Vec<u32>,
+    pub copies: TractCopies,
+}
+
+impl TractValues {
+    /// Las repeticiones de la copia `copy`.
+    #[must_use]
+    pub fn value(&self, copy: usize) -> u32 {
+        match &self.copies {
+            TractCopies::Same => self.values[0],
+            TractCopies::Bytes(bytes) => self.values[usize::from(bytes[copy])],
+            TractCopies::Wide(words) => self.values[usize::from(words[copy])],
+        }
+    }
+}
+
 /// Una secuencia del binario.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FounderSequence {
@@ -684,6 +793,12 @@ pub struct FounderSequence {
     /// Alelos derivados que no lleva ninguna copia (V2-MUT-04).
     pub uncarried_alleles: u64,
     pub sites: Vec<FounderSite>,
+    /// Mutaciones de microsatélites que puso msprime, silenciosas incluidas
+    /// (las que cruzarían un límite).
+    pub microsatellite_mutations: u64,
+    /// Un elemento por tracto de las llamadas de la petición, en su orden
+    /// (llamada a llamada y, dentro, tracto a tracto).
+    pub microsatellites: Vec<TractValues>,
 }
 
 /// Lector del binario del ayudante, secuencia a secuencia (sección 4 del
@@ -693,6 +808,9 @@ pub struct FoundersReader {
     path: PathBuf,
     copies: usize,
     lengths: Vec<u64>,
+    /// Por secuencia, el máximo de repeticiones de cada tracto de sus
+    /// llamadas, en su orden.
+    maxima: Vec<Vec<u32>>,
     next: usize,
     finished: bool,
     versions: EnvironmentVersions,
@@ -711,6 +829,17 @@ impl FoundersReader {
                 .sequences
                 .iter()
                 .map(|sequence| sequence.length)
+                .collect(),
+            maxima: request
+                .sequences
+                .iter()
+                .map(|sequence| {
+                    sequence
+                        .microsatellites
+                        .iter()
+                        .flat_map(|call| std::iter::repeat_n(call.maximum, call.tracts.len()))
+                        .collect()
+                })
                 .collect(),
             next: 0,
             finished: false,
@@ -825,6 +954,29 @@ impl FoundersReader {
                 "secuencia {index}: los sitios ocupan {consumed} bytes y el bloque dice {payload}"
             )));
         }
+        let tracts = self.u64("los tractos")?;
+        let microsatellite_mutations = self.u64("las mutaciones de microsatélites")?;
+        let payload = self.u64("los bytes de los tractos")?;
+        let maxima = std::mem::take(&mut self.maxima[self.next]);
+        if tracts != maxima.len() as u64 {
+            return Err(self.error(&format!(
+                "secuencia {index}: {tracts} tractos; la petición, {}",
+                maxima.len()
+            )));
+        }
+        let mut consumed = 0_u64;
+        let mut microsatellites = Vec::with_capacity(maxima.len());
+        for (tract, maximum) in maxima.iter().enumerate() {
+            microsatellites.push(self.tract(index, tract, *maximum, &mut consumed)?);
+            if consumed > payload {
+                break;
+            }
+        }
+        if consumed != payload {
+            return Err(self.error(&format!(
+                "secuencia {index}: los tractos ocupan {consumed} bytes y el bloque dice {payload}"
+            )));
+        }
         self.next += 1;
         Ok(Some(FounderSequence {
             index: self.next - 1,
@@ -832,7 +984,83 @@ impl FoundersReader {
             msprime_sites,
             uncarried_alleles,
             sites,
+            microsatellite_mutations,
+            microsatellites,
         }))
+    }
+
+    /// Las repeticiones de cada copia en el tracto `tract` (desde 0, en el
+    /// orden de las llamadas) de la secuencia `index`, con `maximum` de
+    /// máximo: los valores distintos, crecientes, de 1 a `maximum` y todos
+    /// llevados por alguna copia.
+    fn tract(
+        &mut self,
+        index: u64,
+        tract: usize,
+        maximum: u32,
+        consumed: &mut u64,
+    ) -> Result<TractValues, String> {
+        let count = self.u32("los valores de un tracto")?;
+        *consumed += 4;
+        let where_ = format!("secuencia {index}, tracto {tract}");
+        if count == 0 || count > maximum {
+            return Err(self.error(&format!("{where_}: {count} valores distintos")));
+        }
+        let mut values = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            values.push(self.u32("los valores de un tracto")?);
+        }
+        *consumed += 4 * u64::from(count);
+        if values.first().is_some_and(|v| *v < 1)
+            || values.last().is_some_and(|v| *v > maximum)
+            || values.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(self.error(&format!(
+                "{where_}: valores {values:?}, no crecientes o fuera de 1 a {maximum}"
+            )));
+        }
+        let copies = self.copies;
+        let assigned = if count == 1 {
+            TractCopies::Same
+        } else if count <= 256 {
+            let mut bytes = vec![0_u8; copies];
+            self.fill(&mut bytes, "las repeticiones de un tracto")?;
+            *consumed += bytes.len() as u64;
+            TractCopies::Bytes(bytes)
+        } else {
+            let mut raw = vec![0_u8; copies * 2];
+            self.fill(&mut raw, "las repeticiones de un tracto")?;
+            *consumed += raw.len() as u64;
+            TractCopies::Wide(
+                raw.chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect(),
+            )
+        };
+        let mut carried = vec![false; count as usize];
+        for copy in 0..copies {
+            let slot = match &assigned {
+                TractCopies::Same => 0,
+                TractCopies::Bytes(bytes) => usize::from(bytes[copy]),
+                TractCopies::Wide(words) => usize::from(words[copy]),
+            };
+            if slot >= count as usize {
+                return Err(self.error(&format!(
+                    "{where_}: la copia {copy} lleva el valor {slot} de {count}"
+                )));
+            }
+            carried[slot] = true;
+        }
+        if let Some(missing) = carried.iter().position(|found| !found) {
+            return Err(self.error(&format!(
+                "{where_}: ninguna copia lleva {} repeticiones",
+                values[missing]
+            )));
+        }
+        Ok(TractValues {
+            values,
+            copies: assigned,
+        })
     }
 
     fn site(
@@ -957,6 +1185,7 @@ mod tests {
             }],
             mutation_rate: 1e-8,
             recombination_rate: Some(0.0),
+            expansion_bias: Some(0.5),
             sequences: lengths
                 .iter()
                 .enumerate()
@@ -969,9 +1198,45 @@ mod tests {
                     },
                     trees: None,
                     recombination_map: None,
+                    masked: Vec::new(),
+                    microsatellites: Vec::new(),
                 })
                 .collect(),
         }
+    }
+
+    /// Una llamada de microsatélites con `tracts` tractos y `maximum` de
+    /// máximo, para el lector (que solo mira cuántos tractos y su máximo).
+    fn call(tracts: usize, maximum: u32) -> MicrosatelliteCall {
+        MicrosatelliteCall {
+            seed: 1,
+            ancestral: 2,
+            maximum,
+            tracts: (0..tracts as u64).map(|p| (p, 1e-4)).collect(),
+        }
+    }
+
+    /// Un tracto escrito a mano con la sección 4 del formato, a partir de
+    /// las repeticiones de cada copia.
+    fn tract_record(per_copy: &[u32]) -> Vec<u8> {
+        let mut values: Vec<u32> = per_copy.to_vec();
+        values.sort_unstable();
+        values.dedup();
+        let mut out = Vec::new();
+        out.extend_from_slice(&(values.len() as u32).to_le_bytes());
+        for value in &values {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        let slot = |value: &u32| values.binary_search(value).unwrap();
+        if values.len() == 1 {
+        } else if values.len() <= 256 {
+            out.extend(per_copy.iter().map(|value| slot(value) as u8));
+        } else {
+            for value in per_copy {
+                out.extend_from_slice(&(slot(value) as u16).to_le_bytes());
+            }
+        }
+        out
     }
 
     /// Un sitio escrito a mano: posición de msprime, derivados y alelo de
@@ -981,9 +1246,21 @@ mod tests {
     /// Un binario escrito a mano con la sección 4 del formato: cada sitio es
     /// (posición de msprime, derivados, alelo de cada copia).
     fn binary(ploidy: u32, copies: usize, sequences: &[(u64, Vec<HandSite>)]) -> Vec<u8> {
+        let none = vec![Vec::new(); sequences.len()];
+        binary_with_tracts(ploidy, copies, sequences, &none)
+    }
+
+    /// Como [`binary`], con los tractos de cada secuencia ya escritos
+    /// ([`tract_record`]).
+    fn binary_with_tracts(
+        ploidy: u32,
+        copies: usize,
+        sequences: &[(u64, Vec<HandSite>)],
+        tracts: &[Vec<Vec<u8>>],
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&2_u32.to_le_bytes());
         out.extend_from_slice(&ploidy.to_le_bytes());
         out.extend_from_slice(&(copies as u64).to_le_bytes());
         out.extend_from_slice(&(sequences.len() as u64).to_le_bytes());
@@ -1022,6 +1299,12 @@ mod tests {
                 out.extend_from_slice(&value.to_le_bytes());
             }
             out.extend_from_slice(&payload);
+            let records = &tracts[index];
+            let bytes: Vec<u8> = records.concat();
+            for value in [records.len() as u64, 7, bytes.len() as u64] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            out.extend_from_slice(&bytes);
         }
         out.extend_from_slice(TRAILER);
         out
@@ -1051,14 +1334,20 @@ mod tests {
     fn sample_file() -> (HelperRequest, Vec<u8>) {
         // Tres copias (haploides): un sitio de un derivado, uno de dos, y
         // otro de 300 derivados no cabe en tres copias, así que el ancho de
-        // dos bytes se prueba aparte.
-        let request = request(1, 3, &[10, 5]);
-        let bytes = binary(
+        // dos bytes se prueba aparte. La primera secuencia lleva dos
+        // tractos, uno con un solo valor y otro con tres.
+        let mut request = request(1, 3, &[10, 5]);
+        request.sequences[0].microsatellites = vec![call(2, 30)];
+        let bytes = binary_with_tracts(
             1,
             3,
             &[
                 (10, vec![(0, 1, vec![1, 0, 1]), (9, 2, vec![2, 1, 0])]),
                 (5, vec![(4, 1, vec![0, 1, 0])]),
+            ],
+            &[
+                vec![tract_record(&[12, 12, 12]), tract_record(&[30, 1, 11])],
+                Vec::new(),
             ],
         );
         (request, bytes)
@@ -1083,6 +1372,81 @@ mod tests {
         );
         assert_eq!(sequences[1].sites[0].position, 5);
         assert_eq!(sequences[1].index, 1);
+        let tracts = &sequences[0].microsatellites;
+        assert_eq!(sequences[0].microsatellite_mutations, 7);
+        assert_eq!(tracts.len(), 2);
+        assert_eq!(tracts[0].copies, TractCopies::Same);
+        assert_eq!(
+            (0..3).map(|c| tracts[0].value(c)).collect::<Vec<_>>(),
+            [12; 3]
+        );
+        assert_eq!(tracts[1].values, [1, 11, 30]);
+        assert_eq!(
+            (0..3).map(|c| tracts[1].value(c)).collect::<Vec<_>>(),
+            [30, 1, 11]
+        );
+        assert!(sequences[1].microsatellites.is_empty());
+    }
+
+    /// Un tracto con más de 256 valores distintos lleva dos bytes por copia.
+    #[test]
+    fn wide_tracts_read_two_bytes_per_copy() {
+        let mut request = request(1, 300, &[2]);
+        request.sequences[0].microsatellites = vec![call(1, 400)];
+        let values: Vec<u32> = (1..=300).collect();
+        let bytes = binary_with_tracts(1, 300, &[(2, Vec::new())], &[vec![tract_record(&values)]]);
+        let sequences = read_all(&bytes, &request, "wide-tract.bin").unwrap();
+        let tract = &sequences[0].microsatellites[0];
+        assert!(matches!(tract.copies, TractCopies::Wide(_)));
+        assert_eq!((0..300).map(|c| tract.value(c)).collect::<Vec<_>>(), values);
+    }
+
+    /// Los tractos que no cuadran con la petición o entre sí son errores: su
+    /// número, valores fuera de 1 a su máximo o no crecientes, un índice
+    /// fuera de los valores, un valor que nadie lleva y un tamaño que no es
+    /// el del bloque.
+    #[test]
+    fn inconsistent_tracts_are_errors() {
+        let mut request = request(1, 3, &[10]);
+        request.sequences[0].microsatellites = vec![call(1, 30)];
+        let raw = |count: u32, values: &[u32], slots: &[u8]| {
+            let mut out = count.to_le_bytes().to_vec();
+            for value in values {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            out.extend_from_slice(slots);
+            out
+        };
+        let cases: [(&str, Vec<Vec<u8>>); 7] = [
+            ("0 tractos; la petición, 1", Vec::new()),
+            ("1 tractos; la petición, 2", vec![tract_record(&[3; 3])]),
+            ("fuera de 1 a 30", vec![tract_record(&[31, 2, 2])]),
+            ("fuera de 1 a 30", vec![tract_record(&[0, 2, 2])]),
+            ("no crecientes", vec![raw(2, &[5, 4], &[0, 1, 1])]),
+            ("lleva el valor 2 de 2", vec![raw(2, &[4, 5], &[0, 1, 2])]),
+            ("ninguna copia lleva 5", vec![raw(2, &[4, 5], &[0, 0, 0])]),
+        ];
+        for (index, (expected, records)) in cases.into_iter().enumerate() {
+            let mut asked = request.clone();
+            if index == 1 {
+                asked.sequences[0].microsatellites = vec![call(2, 30)];
+            }
+            let bytes = binary_with_tracts(1, 3, &[(10, Vec::new())], &[records]);
+            let error = read_all(&bytes, &asked, "tract.bin").unwrap_err();
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        // El tamaño Q del bloque de tractos, uno de más.
+        let mut bytes =
+            binary_with_tracts(1, 3, &[(10, Vec::new())], &[vec![tract_record(&[3, 4, 4])]]);
+        let block = bytes
+            .windows(4)
+            .position(|window| window == BLOCK_TAG)
+            .unwrap();
+        let field = block + 4 + 6 * 8 + 2 * 8;
+        let size = u64::from_le_bytes(bytes[field..field + 8].try_into().unwrap());
+        bytes[field..field + 8].copy_from_slice(&(size + 1).to_le_bytes());
+        let error = read_all(&bytes, &request, "tract-size.bin").unwrap_err();
+        assert!(error.contains("los tractos ocupan"), "{error}");
     }
 
     #[test]
@@ -1143,11 +1507,11 @@ mod tests {
                 .unwrap_err()
                 .contains("longitud 6")
         );
-        bytes[8] = 2;
+        bytes[8] = 3;
         assert!(
             read_all(&bytes, &request, "version.bin")
                 .unwrap_err()
-                .contains("versión de formato 2")
+                .contains("versión de formato 3")
         );
         bytes[0] = b'X';
         assert!(
@@ -1190,7 +1554,9 @@ mod tests {
                 .contains("alelo 1")
         );
         let mut bytes = binary(1, 3, &[(10, vec![(1, 1, vec![1, 0, 0])])]);
-        let bits = bytes.len() - TRAILER.len() - 1;
+        // El último byte de los sitios: delante de los tres u64 de los
+        // tractos (sin tractos) y de la marca final.
+        let bits = bytes.len() - TRAILER.len() - 3 * 8 - 1;
         bytes[bits] |= 0b1000;
         assert!(
             read_all(&bytes, &request, "pad.bin")
@@ -1295,8 +1661,14 @@ mod tests {
         request.sequences[0].trees = Some(PathBuf::from("trees/s0.trees"));
         let json: serde_json::Value =
             serde_json::from_str(&request_json(&request).unwrap()).unwrap();
-        assert_eq!(json["format"], 2);
+        assert_eq!(json["format"], 3);
         assert_eq!(json["recombination_rate"], 0.0);
+        assert_eq!(json["expansion_bias"], 0.5);
+        assert_eq!(json["sequences"][0]["masked"], serde_json::json!([]));
+        assert_eq!(
+            json["sequences"][0]["microsatellites"],
+            serde_json::json!([])
+        );
         assert!(json["sequences"][0]["recombination_map"].is_null());
         assert_eq!(json["ploidy"], 2);
         assert_eq!(json["samples"][0]["individuals"], 3);
@@ -1309,6 +1681,51 @@ mod tests {
             Path::new(trees).is_absolute() && trees.ends_with("trees/s0.trees"),
             "{trees}"
         );
+    }
+
+    /// La máscara y las llamadas de microsatélites van en cada secuencia
+    /// (sección 2 del formato); sin `expansion_bias`, una secuencia con
+    /// llamadas no llega al ayudante.
+    #[test]
+    fn masks_and_microsatellite_calls_go_in_each_sequence() {
+        let mut request = request(2, 3, &[100]);
+        request.sequences[0].masked = vec![(9, 30), (40, 52)];
+        request.sequences[0].microsatellites = vec![MicrosatelliteCall {
+            seed: 77,
+            ancestral: 10,
+            maximum: 190,
+            tracts: vec![(10, 5e-4), (41, 2.5e-4)],
+        }];
+        let json: serde_json::Value =
+            serde_json::from_str(&request_json(&request).unwrap()).unwrap();
+        assert_eq!(
+            json["sequences"][0]["masked"],
+            serde_json::json!([[9, 30], [40, 52]])
+        );
+        assert_eq!(
+            json["sequences"][0]["microsatellites"],
+            serde_json::json!([{
+                "seed": 77, "ancestral": 10, "maximum": 190,
+                "tracts": [[10, 5e-4], [41, 2.5e-4]],
+            }])
+        );
+        request.expansion_bias = None;
+        let error = request_json(&request).unwrap_err();
+        assert!(error.contains("sin expansion_bias"), "{error}");
+    }
+
+    /// La etapa de una llamada depende de lo que define su grupo, así que su
+    /// semilla no cambia al añadir otro grupo, y dos grupos distintos tienen
+    /// semillas distintas (V2-LOT-02).
+    #[test]
+    fn microsatellite_seeds_depend_on_the_group() {
+        let seed = |ancestral, maximum| {
+            msprime_seed(root(), "chr1", &microsatellite_stage(ancestral, maximum))
+        };
+        assert_eq!(seed(10, 190), seed(10, 190));
+        assert_ne!(seed(10, 190), seed(11, 190));
+        assert_ne!(seed(10, 190), seed(10, 191));
+        assert_ne!(seed(10, 190), msprime_seeds(root(), "chr1").mutations);
     }
 
     /// Con un mapa, la tasa uniforme va como `null` y cada secuencia lleva

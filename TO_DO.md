@@ -107,6 +107,11 @@ función 1 por publicable.
   de casos y 42 escenarios densos idénticos byte a byte, no una
   demostración; si algún día un registro pisara otro ya escrito, el
   escritor se detiene con un defecto interno, no escribe algo falso.
+- **Memoria con microsatélites y `.trees`** (entrega 23): sin `.trees`, el
+  tomate de 10 Mb con 5000 individuos y 5424 tractos se queda en 3,15 GB;
+  con `trees = true` el ayudante junta al final las mutaciones de los
+  tractos (17 millones) y, extrapolando desde 2 Mb (1,19 GB), pasaría de
+  4 GB (unos 4,8). No medido; la guía da la cifra de 2 Mb.
 
 
 ## Aceptado, no se corrige

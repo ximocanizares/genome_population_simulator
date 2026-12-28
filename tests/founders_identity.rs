@@ -2002,3 +2002,477 @@ fn the_identity_holds_with_conversion_and_selfing() {
     assert!(judged.deleted_alleles > 5, "{judged:?}");
     assert!(judged.structurals > 5, "{judged:?}");
 }
+
+/// Los motivos plantados de las pruebas de los microsatélites ligados: una
+/// densidad alta (unos 3000 tractos por Mb) para que haya decenas en pocas
+/// kb.
+const PLANTED: &str = "\
+[[microsatellites.planted]]
+motif = \"A\"
+per_mb = 1500
+mean_extra_copies = 3.0
+[[microsatellites.planted]]
+motif = \"AC\"
+per_mb = 1000
+mean_extra_copies = 5.0
+[[microsatellites.planted]]
+motif = \"AAT\"
+per_mb = 500
+mean_extra_copies = 2.0";
+
+/// Lo que ha ejercitado [`judge_repeats`].
+#[derive(Debug, Default)]
+struct RepeatsJudged {
+    /// Tractos de las genealogías comparados con la verdad.
+    tracts: usize,
+    /// Tractos con más de un valor entre las copias del `.trees`.
+    varying: usize,
+    /// Registros de microsatélite de la verdad.
+    records: usize,
+    /// Pares (secuencia, individuo) igualados por la autofecundación cuyas
+    /// dos copias tienen repeticiones distintas en algún tracto del `.trees`.
+    differing_equalized: BTreeSet<(String, usize)>,
+    /// Tractos interrumpidos (el tracto no es una sola tirada pura) de la
+    /// genealogía.
+    interrupted: usize,
+    /// Tractos interrumpidos con alguna copia fuera del antepasado cuyo alelo
+    /// se ha comparado base a base.
+    interrupted_varying: usize,
+    /// Mutaciones silenciosas de los tractos en el `.trees` (las que
+    /// cruzarían un borde), que `mutations` no debe contar.
+    silent: u64,
+    /// Tractos cuyo registro de la verdad abarca más que el tracto (dos
+    /// microsatélites pegados en un registro): de esos solo se comparan las
+    /// repeticiones, no las bases.
+    fused: usize,
+}
+
+/// La tirada pura más larga de `motif` (o de una rotación suya) en `bases`:
+/// su inicio y sus unidades completas, la de más a la izquierda si hay
+/// empate (F1-SSR-03). Escrita aquí aparte de la de gps.
+fn pure_run(bases: &[u8], motif: &[u8]) -> (usize, usize) {
+    let period = motif.len();
+    let rotations: Vec<Vec<u8>> = (0..period)
+        .map(|shift| [&motif[shift..], &motif[..shift]].concat())
+        .collect();
+    let mut best = (0, 0);
+    for start in 0..bases.len().saturating_sub(period - 1) {
+        if !rotations
+            .iter()
+            .any(|r| bases[start..start + period] == r[..])
+        {
+            continue;
+        }
+        let mut end = start + period;
+        while end < bases.len() && bases[end] == bases[end - period] {
+            end += 1;
+        }
+        let units = (end - start) / period;
+        if units > best.1 {
+            best = (start, units);
+        }
+    }
+    best
+}
+
+/// El alelo esperado de un tracto de bases `bases` cuya tirada más larga
+/// empieza en `start` y tiene `units` unidades, con `value` repeticiones en
+/// esa tirada: las unidades se ganan o se pierden al principio de la
+/// tirada y el resto del tracto no cambia (V2-SSR-04, F1-SSR-03).
+fn expected_allele(
+    bases: &[u8],
+    period: usize,
+    start: usize,
+    units: usize,
+    value: usize,
+) -> Vec<u8> {
+    let unit = &bases[start..start + period];
+    let mut allele = bases[..start].to_vec();
+    if value >= units {
+        allele.extend(unit.repeat(value - units));
+        allele.extend_from_slice(&bases[start..]);
+    } else {
+        allele.extend_from_slice(&bases[start + (units - value) * period..]);
+    }
+    allele
+}
+
+/// Los tractos de `microsatellites.tsv` de una salida: por (secuencia, base
+/// de anclaje), las bases del tracto en la referencia escrita
+/// (`reference.fa`) y su motivo.
+fn listed_tracts(generated: &Generated) -> BTreeMap<(String, usize), (Vec<u8>, Vec<u8>)> {
+    let mut reference: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut name = String::new();
+    for line in std::fs::read_to_string(generated.truth.with_file_name("reference.fa"))
+        .unwrap()
+        .lines()
+    {
+        if let Some(header) = line.strip_prefix('>') {
+            name = header.split_whitespace().next().unwrap().to_owned();
+            reference.insert(name.clone(), Vec::new());
+        } else {
+            reference
+                .get_mut(&name)
+                .unwrap()
+                .extend(line.trim().bytes());
+        }
+    }
+    let listed =
+        std::fs::read_to_string(generated.truth.with_file_name("microsatellites.tsv")).unwrap();
+    listed
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let first: usize = fields[2].parse().unwrap();
+            let last: usize = fields[3].parse().unwrap();
+            let bases = reference[fields[0]][first - 1..last].to_ascii_uppercase();
+            (
+                (fields[0].to_owned(), fields[1].parse().unwrap()),
+                (bases, fields[4].as_bytes().to_vec()),
+            )
+        })
+        .collect()
+}
+
+/// **Juez de los microsatélites ligados** (V2-VAL-01, V2-SSR-02, V2-SSR-04,
+/// entrega 23). El lado de msprime lo lee `tests/founders/repeats.py` de los
+/// `.trees`, con la procedencia de cada llamada de microsatélites, sin el
+/// ayudante. Exige:
+///
+/// - que cada copia de cada tracto de la genealogía tenga en la verdad un
+///   alelo cuyas repeticiones (las del antepasado más lo que el alelo gana
+///   o pierde, en motivos) sean su estado en el `.trees`; con
+///   autofecundación, la segunda copia de un individuo igualado en la
+///   secuencia (`equalized`), el estado de su primera copia. Un tracto sin
+///   registro en la verdad debe estar en el antepasado en todas las copias;
+/// - que todo registro de microsatélite de la verdad sea un tracto de la
+///   genealogía (en estas pruebas nada suministrado toca un tracto);
+/// - que el alelo de cada copia sea, **base a base**, el tracto de la
+///   referencia con las unidades ganadas o perdidas al principio de su
+///   tirada pura más larga ([`pure_run`], [`expected_allele`]), también en
+///   los tractos interrumpidos; salvo si el registro abarca dos tractos
+///   pegados, donde solo se comparan las repeticiones;
+/// - las repeticiones del antepasado: las de la tirada pura más larga del
+///   tracto (`microsatellites.tsv`, que la prueba pide con `write_tracts`);
+///   el máximo, las que llevan el tracto entero a `max_units`; la tasa,
+///   `microsatellite_rate` por las repeticiones del tracto entero; la
+///   semilla, la de la llamada de su grupo en `scenario.json`, y los
+///   recuentos de `counts.microsatellites` (tractos);
+/// - que `mutations`, por secuencia y en total, sean las mutaciones de los
+///   tractos del `.trees` que cambian el número de repeticiones (las
+///   silenciosas de los bordes no cuentan; las cuenta `repeats.py`).
+fn judge_repeats(
+    generated: &Generated,
+    ploidy: u8,
+    rate: f64,
+    max_units: usize,
+    equalized: &BTreeSet<(String, usize)>,
+) -> RepeatsJudged {
+    use common::founders::{read_repeat_records, repeats_side};
+    let side = repeats_side(&generated.trees);
+    let records = read_repeat_records(&generated.truth, ploidy);
+    let listed = listed_tracts(generated);
+    let by_anchor: BTreeMap<(String, usize), &common::founders::RepeatRecord> = records
+        .iter()
+        .map(|record| ((record.name.clone(), record.anchor), record))
+        .collect();
+    let scenario: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
+    let founders = &scenario["founders"];
+    assert_eq!(founders["microsatellite_rate"], rate, "{founders}");
+    let mut judged = RepeatsJudged {
+        records: records.len(),
+        ..RepeatsJudged::default()
+    };
+    let mut groups: BTreeSet<(String, u32, u32)> = BTreeSet::new();
+    let mut matched = BTreeSet::new();
+    let ploidy = usize::from(ploidy);
+    for tract in &side.tracts {
+        judged.tracts += 1;
+        groups.insert((tract.name.clone(), tract.ancestral, tract.maximum));
+        let distinct: BTreeSet<u32> = tract.values.iter().copied().collect();
+        judged.varying += usize::from(distinct.len() > 1);
+        // El valor que debe tener cada copia: el del `.trees`, con el
+        // retoque de la autofecundación.
+        let mut expected = tract.values.clone();
+        for individual in 0..expected.len() / ploidy {
+            if equalized.contains(&(tract.name.clone(), individual)) {
+                if tract.values[2 * individual] != tract.values[2 * individual + 1] {
+                    judged
+                        .differing_equalized
+                        .insert((tract.name.clone(), individual));
+                }
+                expected[2 * individual + 1] = expected[2 * individual];
+            }
+        }
+        // La primera base del tracto es la `position + 1` (base 1); su
+        // ancla, la `position`.
+        let Some(record) = by_anchor.get(&(tract.name.clone(), tract.position)) else {
+            assert!(
+                expected.iter().all(|value| *value == tract.ancestral),
+                "{}:{} varía en el .trees y no está en la verdad",
+                tract.name,
+                tract.position
+            );
+            continue;
+        };
+        matched.insert((tract.name.clone(), tract.position));
+        let (bases, motif) = &listed[&(tract.name.clone(), tract.position)];
+        assert_eq!(&record.motif, motif, "{record:?}");
+        let period = motif.len();
+        let units = bases.len() as f64 / period as f64;
+        let (run_start, run_units) = pure_run(bases, motif);
+        let interrupted = run_units * period != bases.len();
+        judged.interrupted += usize::from(interrupted);
+        assert_eq!(tract.ancestral as usize, run_units, "{record:?}");
+        assert_eq!(
+            tract.maximum as usize - tract.ancestral as usize,
+            (max_units * period - bases.len()) / period,
+            "{record:?}"
+        );
+        assert!(
+            (tract.rate - rate * units).abs() <= 1e-12 * rate * units,
+            "{}: tasa {} y no {rate} × {units}",
+            tract.name,
+            tract.rate
+        );
+        let single = record.reference == *bases;
+        judged.fused += usize::from(!single);
+        for (copy, value) in expected.iter().enumerate() {
+            assert_eq!(
+                record.units(copy, tract.ancestral),
+                Some(i64::from(*value)),
+                "{}:{} copia {copy}",
+                tract.name,
+                tract.position
+            );
+            if single {
+                let allele = match record.alleles[copy].unwrap() {
+                    0 => &record.reference,
+                    k => &record.alternates[k - 1],
+                };
+                assert_eq!(
+                    *allele,
+                    expected_allele(bases, period, run_start, run_units, *value as usize),
+                    "{}:{} copia {copy}: alelo de la verdad y esperado",
+                    tract.name,
+                    tract.position
+                );
+            }
+        }
+        judged.interrupted_varying +=
+            usize::from(single && interrupted && expected.iter().any(|v| *v != tract.ancestral));
+        // La semilla de su llamada, en `scenario.json`.
+        let sequence = founders["sequences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == tract.name.as_str())
+            .unwrap();
+        let call = sequence["microsatellites"]["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|call| call["ancestral"] == tract.ancestral && call["maximum"] == tract.maximum)
+            .unwrap_or_else(|| panic!("sin llamada para {tract:?}"));
+        assert_eq!(call["seed"], tract.seed, "{call}");
+    }
+    let unmatched: Vec<_> = records
+        .iter()
+        .filter(|record| !matched.contains(&(record.name.clone(), record.anchor)))
+        .map(|record| (&record.name, record.anchor))
+        .collect();
+    assert!(
+        unmatched.is_empty(),
+        "microsatélites de la verdad sin tracto: {unmatched:?}"
+    );
+    let counts = &founders["counts"]["microsatellites"];
+    assert_eq!(counts["tracts"], judged.tracts, "{counts}");
+    assert!(counts.get("groups").is_none(), "{counts}");
+    // Las mutaciones que cambian el número de repeticiones, por secuencia y
+    // en total, contadas en el `.trees` por `repeats.py`.
+    let mut changing = 0;
+    for (name, changed, all) in &side.mutations {
+        let sequence = founders["sequences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == name.as_str())
+            .unwrap();
+        assert_eq!(sequence["microsatellites"]["mutations"], *changed, "{name}");
+        changing += changed;
+        judged.silent += all - changed;
+    }
+    assert_eq!(counts["mutations"], changing, "{counts}");
+    assert_eq!(counts["calls"], groups.len(), "{counts}");
+    judged
+}
+
+/// **Identidad de los microsatélites ligados** (V2-VAL-01, V2-SSR-02,
+/// V2-SSR-04, entrega 23). Diploide, 20 individuos, dos secuencias de 20 kb
+/// con unos 120 tractos plantados (A, AC y AAT), `microsatellite_rate =
+/// 1.5e-5` (θ de 0,06 por repetición, en torno a 0,6 en un tracto de 10:
+/// unos tractos varían y otros no) y `expansion_bias = 0.6`. El juez ([`judge_repeats`]) compara las
+/// repeticiones de cada copia en la verdad con su estado en el `.trees`, y
+/// las repeticiones del antepasado, el máximo, la tasa y la semilla de cada
+/// tracto con la referencia y `scenario.json`.
+///
+/// Muere si el alelo de un tracto se construye con otra cuenta (otro
+/// antepasado, unidades de más o de menos), si las copias se desalinean, si
+/// un tracto desliza además con el modelo de la versión 1, si la tasa no es
+/// por repetición del tracto entero o si la semilla no es la de su grupo.
+#[test]
+fn the_repeats_of_each_copy_are_the_states_of_the_trees() {
+    use common::founders::with_microsatellites;
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 20,
+        population_size: 1000.0,
+        snp_rate: 1e-6,
+        recombination_rate: 1e-6,
+        sequences: 2,
+        length: 20_000,
+        seed: 230_101,
+    };
+    let dir = workdir("founders_identity_repeats");
+    let config = with_microsatellites(
+        &founders_config(&case, ""),
+        1.5e-5,
+        &format!("expansion_bias = 0.6\nwrite_tracts = true\n{PLANTED}"),
+    );
+    let generated = generate_with(CONSTANT_MODEL, &config, &dir);
+    let judged = judge_repeats(&generated, case.ploidy, 1.5e-5, 200, &BTreeSet::new());
+    eprintln!("{judged:?}");
+    // Se ejercitan los tres casos: tractos que varían, tractos sin
+    // registro (todas las copias en el antepasado) y, como hay más
+    // registros que tractos que varían, alguno con todas las copias en un
+    // mismo alelo derivado.
+    assert!(judged.tracts > 80, "{judged:?}");
+    assert!(judged.varying > 60, "{judged:?}");
+    assert!(judged.tracts >= judged.records + 5, "{judged:?}");
+    assert!(judged.records > judged.varying, "{judged:?}");
+}
+
+/// **Microsatélites con autofecundación** (V2-AUT-02, V2-SSR-04, entrega
+/// 23): diploide, 30 individuos, `selfing = 0.6`. La segunda copia de un
+/// individuo igualado en una secuencia lleva en cada tracto las repeticiones
+/// de su primera copia, aunque en el `.trees` sus dos nodos difieran (el
+/// juez exige que haya decenas de esos casos, para que el retoque se
+/// ejercite). Muere si el retoque no se aplica a los microsatélites o si se
+/// aplica al revés.
+#[test]
+fn with_selfing_the_equalized_second_copy_carries_the_repeats_of_the_first() {
+    use common::founders::with_microsatellites;
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 30,
+        population_size: 1000.0,
+        snp_rate: 5e-7,
+        recombination_rate: 1e-6,
+        sequences: 3,
+        length: 10_000,
+        seed: 230_102,
+    };
+    let dir = workdir("founders_identity_repeats_selfing");
+    let config = with_selfing(
+        &with_microsatellites(
+            &founders_config(&case, ""),
+            1e-4,
+            &format!("write_tracts = true\n{PLANTED}"),
+        ),
+        0.6,
+    );
+    let generated = generate_with(CONSTANT_MODEL, &config, &dir);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
+    let mut equalized = BTreeSet::new();
+    for (i, individual) in scenario["founders"]["selfing"]["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        for sequence in individual["equalized_sequences"].as_array().unwrap() {
+            equalized.insert((sequence.as_str().unwrap().to_owned(), i));
+        }
+    }
+    let judged = judge_repeats(&generated, case.ploidy, 1e-4, 200, &equalized);
+    eprintln!("{judged:?}");
+    assert!(equalized.len() > 20, "{} igualados", equalized.len());
+    assert!(
+        judged.differing_equalized.len() > 10,
+        "{} igualados con repeticiones distintas en el .trees",
+        judged.differing_equalized.len()
+    );
+}
+
+/// Una referencia FASTA de una secuencia `chr1` con `blocks` microsatélites
+/// **interrumpidos**: dos tiradas del motivo separadas por una unidad con
+/// una base cambiada (`(CA)×a TA (CA)×b`, `(GAT)×a GAA (GAT)×b`…), con
+/// `b` casi siempre mayor que `a`, para que la tirada más larga sea la
+/// segunda y no empiece en la primera base del tracto. Entre bloques, dos o
+/// tres bases que no prolongan ninguna tirada.
+fn interrupted_reference(blocks: usize) -> String {
+    let motifs: [(&str, &str); 4] = [("CA", "TA"), ("GAT", "GAA"), ("TC", "TA"), ("AAG", "AGG")];
+    let spacers = ["GT", "CG", "TG", "GC", "ACG", "TGC"];
+    let mut sequence = String::from("ACGTTGCA");
+    for i in 0..blocks {
+        let (motif, broken) = motifs[i % motifs.len()];
+        let first = 3 + i % 3;
+        let second = first + 1 + i % 4;
+        let (first, second) = if i % 7 == 6 {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        sequence.push_str(spacers[i % spacers.len()]);
+        sequence.push_str(&motif.repeat(first));
+        sequence.push_str(broken);
+        sequence.push_str(&motif.repeat(second));
+    }
+    sequence.push_str("GATTACAGGCT");
+    let lines: Vec<&str> = sequence
+        .as_bytes()
+        .chunks(60)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap())
+        .collect();
+    format!(">chr1\n{}\n", lines.join("\n"))
+}
+
+/// **Tractos interrumpidos** (V2-SSR-02, V2-SSR-04, entrega 23, revisión):
+/// una referencia de 80 microsatélites con una interrupción cada uno
+/// ([`interrupted_reference`]), diploide, 10 individuos, una diversidad
+/// alta (`microsatellite_rate = 2e-3`, `max_units = 22`) y sesgo 0,4. El
+/// juez ([`judge_repeats`]) exige, en cada tracto, que el antepasado sea la
+/// tirada pura más larga (no el tracto entero), que la tasa sea por
+/// repetición del tracto entero (con fracción: no la del antepasado) y que
+/// el alelo de cada copia sea, base a base, el tracto con las unidades
+/// ganadas o perdidas al principio de esa tirada. Muere si gps gana o pierde
+/// las unidades al principio del tracto en vez de al de la tirada, o si la
+/// tasa se cuenta con las repeticiones del antepasado.
+#[test]
+fn interrupted_tracts_change_their_longest_pure_run() {
+    use common::founders::generate_with_files;
+    let dir = workdir("founders_identity_interrupted");
+    let reference = interrupted_reference(80);
+    let config = "seed = \"5eed00000000000000000000000000000000000000000000000000000000f0ab\"\n\
+         [reference]\nfasta = \"ref.fa\"\n\
+         [[populations]]\nid = \"P\"\nsize = 10\n\
+         [founders]\nmodel = \"model.yaml\"\nrecombination_rate = 1e-6\nsnp_rate = 1e-6\n\
+         microsatellite_rate = 2e-3\n\
+         [founders.parameters]\nN = 1000\n\
+         [output]\ntrees = true\n\
+         [microsatellites]\nmax_units = 22\nexpansion_bias = 0.4\nwrite_tracts = true\n";
+    let generated = generate_with_files(CONSTANT_MODEL, config, &[("ref.fa", &reference)], &dir);
+    let judged = judge_repeats(&generated, 2, 2e-3, 22, &BTreeSet::new());
+    eprintln!("{judged:?}");
+    // De los 80 bloques, la detección da 67 tractos (60 interrumpidos);
+    // todos varían a esta diversidad.
+    assert!(judged.tracts >= 60, "{judged:?}");
+    assert!(judged.interrupted >= 50, "{judged:?}");
+    assert!(judged.interrupted_varying >= 50, "{judged:?}");
+    // Con `max_units = 22` y esta diversidad, las mutaciones silenciosas
+    // de los bordes abundan: el recuento `mutations` debe dejarlas fuera.
+    assert!(judged.silent > 100, "{judged:?}");
+}

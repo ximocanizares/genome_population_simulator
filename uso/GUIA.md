@@ -27,7 +27,7 @@ población, generados con un espectro de frecuencias o suministrados;
 Hardy-Weinberg, endogamia F (por población o por individuo) y tramos de
 homocigosis, sorteados o dados en una lista (estos dos, solo diploides); **microsatélites** de motivo de 1 a
 6 pb, detectados en la referencia (y plantados si es simulada), con alelos
-por deslizamiento; **estructurales** de 50 pb o más por copia (deleciones,
+por deslizamiento (con fundadores, por mutación en la genealogía); **estructurales** de 50 pb o más por copia (deleciones,
 inserciones, duplicaciones en tándem y dispersas, con divergencia y
 orientación invertida, e inversiones; cada uno lo lleva una sola copia de
 un solo individuo: no segregan en la población, salvo los que nacen de los
@@ -41,17 +41,16 @@ Con **fundadores generados con msprime** (`[founders]`, desde la versión 2)
 los SNP que comparte la población salen de una genealogía: hay
 desequilibrio de ligamiento dentro de cada secuencia, poblaciones que se
 separan, cambian de tamaño y migran, y autofecundación. También pueden
-salir de ella *indels* y estructurales (deleciones e inserciones) ligados a
-los SNP. Sin `[founders]`
+salir de ella *indels*, estructurales (deleciones e inserciones) y alelos de
+microsatélite ligados a los SNP. Sin `[founders]`
 cada sitio se sortea por separado, como en la versión 1, y no hay
 ligamiento.
 
 No hace: BAM ni CRAM (solo FASTQ), lecturas largas o de un solo extremo,
 varias bibliotecas por escenario, genomas grandes, selección natural,
 conversión génica, cruces, pedigríes, translocaciones, estimación previa de
-recursos ni interfaz gráfica. Con fundadores, todavía no hay
-microsatélites (ni ligados ni de ningún otro tipo) ni duplicaciones o
-inversiones ligadas (sección 7). Tampoco, por
+recursos ni interfaz gráfica. Con fundadores, todavía no hay duplicaciones
+ni inversiones ligadas (sección 7). Tampoco, por
 ahora, releer una verdad con estructurales como entrada.
 
 ## 2. Instalación
@@ -66,7 +65,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 2.0.0-alfa.4`) y `gps --help` resume
+`gps --version` da la versión (`gps 2.0.0-alfa.5`) y `gps --help` resume
 órdenes, salida y nombre de lectura. Para ejecutarlo no hace falta nada más,
 **salvo con `[founders]`**, que necesita uv 0.9.30 o posterior y, la primera
 vez, red (sección 4.1). `bcftools` y `tabix` 1.24 solo sirven para
@@ -185,7 +184,7 @@ directorio del TOML; las posiciones van en base 1.
 | `[reference]` | Referencia simulada (`composition`, `sequences`, que suman como mucho 10⁸ bases) o suministrada (`fasta`, sin comprimir). Por encima de 10 Mb, simulada o suministrada, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a la longitud (10 Mb con 100 individuos a 30× y 8 hilos: unos 4 min y 22 GB) |
 | `[snvs]` | SNV compartidos: generados (`snps`, `snp_mean` o `snp_density`; ídem `indels`; perfil; `[[snvs.regions]]`) y suministrados (`tsv`, `vcf`, `genotypes`, `changes`). `snp_density` e `indel_density` van **por base elegible**, no por base de la referencia: A, C, G o T, con peso positivo según las regiones y fuera de lo suministrado; para un *indel*, además, ni la última base de la secuencia ni un microsatélite ni la base anterior a uno |
 | `[[populations]]` | `id`, `size` o `individual_ids`, `inbreeding`, `individual_inbreeding` (la F propia de cada individuo, que sustituye a `inbreeding`; ver abajo), `frequencies` (obligatoria con SNV generados); como mucho 100 000 individuos en el escenario. Por encima de 1000, `gps run` avisa y simula igual: el tiempo y el disco crecen en proporción a los individuos (1000 en 1 Mb a 30× y 8 hilos: unos 4 min y 22 GB; 10 000, unos 70 min y 220 GB) |
-| `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20). `write_tracts = true` escribe la lista de los tractos detectados y su destino (sección 5.6) |
+| `[microsatellites]` | Detección y deslizamiento (`mean_steps`); `[[microsatellites.planted]]` planta motivos en la referencia simulada. Con `[founders]` no se da `mean_steps` y los alelos salen de la genealogía (sección 4.1, «Microsatélites ligados»). El número de tractos plantados se redondea **en cada secuencia** (`⌊D × L / 10⁶ + ½⌋`, con `D` la suma de los `per_mb`): con muchas secuencias cortas, lo plantado se aleja de lo pedido (100 secuencias de 1 kb a 400 por Mb no plantan ninguno; a 600, 100). Lo realizado sale en `counts.microsatellites.planted`. Orientación: R0 planta 620 por Mb (`A` 330, `AC` 120, `AG` y `AT` 60 cada uno, `AAT` 30 y `AAG` 20). `write_tracts = true` escribe la lista de los tractos detectados y su destino (sección 5.6) |
 | `[reads]` | Lecturas: `coverage` (obligatoria y sin tope; si cobertura × longitud de la referencia × individuos pasa de 3·10¹⁰ bases, diez veces R1, `gps run` avisa y simula igual, ver la sección 6), longitud, inserto (`insert_mean` e `insert_sd` de un normal **redondeado a enteros y truncado** a `[insert_min, insert_max]`, en el que cada longitud pesa además por las posiciones donde cabe en el haplotipo: en secuencias de pocos cientos de bases sale más corto, unas `σ² / (S − μ)` bases en una de `S`, 2,7 con 500 pb y el inserto por omisión; una media fuera de los límites o cerca de un borde se recorta; si la media esperada se aleja más de un 1 % de `insert_mean`, `gps run` avisa, sección 6; si ninguna longitud con peso cabe en ninguna secuencia, no sale ninguna pareja y también avisa). La profundidad media es la pedida, pero con muchas secuencias cortas el interior de cada una queda por encima y sus extremos por debajo (sección 5.3); `errors`, `quality_read_sd` y `quality_base_sd` (dispersión de las calidades por lectura y por base, cada una 0 o de 0,01 a 10; se escriben en los siete niveles de un HiSeq X y el error medio de cada ciclo es el de la curva del perfil; con las dos en 0, la curva fija) |
 | `[reads.stutter]` | Tartamudeo; exige `[microsatellites]`. Sin él no hay tartamudeo, tampoco con PCR. `rates` es el **techo** de una curva por longitud del tracto, no la fracción de moléculas que tartamudean (ver abajo). `write_events = true` escribe qué tartamudeó cada pareja (sección 5.3) |
 | `[reads.pcr]` | Duplicados y tartamudeo clonal (`duplicate_fraction`, `cycles`, `efficiency`; opcionales, `early_cycles`, `gc_curve` y `homopolymer_pcr_fold`). `duplicate_fraction` es la fracción **esperada de una biblioteca homogénea**, no la que sale: con `early_cycles` mayor que 0 (3 por omisión) y `efficiency` menor que 1, las familias salen desiguales y la realizada queda **por encima** (con eficiencia 0,9, de un 4 % a un 6 % más con fracciones de 0,02 a 0,3: 0,1 pedido da 0,104; con 0,5, 0,122); `gc_curve` no neutra la **baja**. Los dos efectos se suman: con los dos, el signo depende de cuál pese más (con los ciclos por omisión y una curva suave puede seguir por encima). Sin curva, con `efficiency = 1` o `early_cycles = 0`, centrada. La que vale es `counts.pcr.duplicate_fraction_realized` |
@@ -342,8 +341,8 @@ secuencias.
 
 | Quieres probar o controlar… | Usa |
 |---|---|
-| Imputación, faseado, refinado de genotipos con ligamiento o cualquier cosa que dependa de la población y de su estructura (también con *indels* y estructurales que segregan) | `[founders]` |
-| Un número exacto de SNP o de *indels*, sus frecuencias, microsatélites, tartamudeo, F por individuo o tramos de homocigosis | La matriz generada de la versión 1 (sin `[founders]`) |
+| Imputación, faseado, refinado de genotipos con ligamiento o cualquier cosa que dependa de la población y de su estructura (también con *indels*, estructurales y microsatélites que segregan, con o sin tartamudeo) | `[founders]` |
+| Un número exacto de SNP o de *indels*, sus frecuencias, microsatélites por deslizamiento (`mean_steps`), F por individuo o tramos de homocigosis | La matriz generada de la versión 1 (sin `[founders]`) |
 
 #### Un ejemplo mínimo
 
@@ -406,6 +405,7 @@ retoque deja sin portadoras alelos que solo llevaban segundas copias.
 | `snp_rate` | Tasa de mutación que da SNP, por base y generación | Obligatoria, en (0, 0,01] |
 | `indel_rate` | Tasa de mutación que da *indels* ligados (de 1 a 49 pb) | 0 por omisión |
 | `structural_rate` | Tasa de mutación que da estructurales ligados (50 pb o más) | 0 por omisión; `snp_rate + indel_rate + structural_rate`, como mucho 0,01 |
+| `microsatellite_rate` | Tasa de mutación de los microsatélites ligados, **por repetición** y generación | En (0, 0,01]; obligatoria con `[microsatellites]` y error sin esa sección; sin valor por omisión |
 | `recombination_rate` | Tasa de recombinación uniforme, por base y generación | En [0, 0,5] |
 | `recombination_map` | Mapa de recombinación en formato HapMap, relativo al TOML | |
 | `selfing` | Tasa de autofecundación *s* | En [0, 1); solo con `ploidy = 2`; por omisión, sin autofecundación |
@@ -418,9 +418,6 @@ Hace falta **una y solo una** de `recombination_rate` y `recombination_map`:
 no hay recombinación por omisión.
 
 `[founders.structural]` solo se admite con `structural_rate` mayor que 0.
-Aún **no está disponible** (llega en una versión posterior) la clave
-`microsatellite_rate` (microsatélites ligados): escribirla da un error que
-lo dice.
 
 **Qué se admite junto a `[founders]`:**
 
@@ -432,7 +429,8 @@ lo dice.
 | `[snvs]` `insertion_fraction`, `length_geometric_p`, `max_indel_length` | La forma de los *indels* de los fundadores (con `indel_rate`) y de las variantes privadas |
 | `[[populations]]` `inbreeding`, `individual_inbreeding` | **Error**: la endogamia sale de `selfing` |
 | `[[populations]]` `frequencies` | **Error**: las frecuencias salen de la genealogía |
-| `[roh]`, `[microsatellites]` | **Error**. Sin microsatélites tampoco hay tartamudeo (`[reads.stutter]` los exige) |
+| `[roh]` | **Error** |
+| `[microsatellites]` | Se admite con `[founders] microsatellite_rate`, sin `mean_steps` y con `expansion_bias` distinto de 0 y 1 (ver «Microsatélites ligados»). `[reads.stutter]` funciona como siempre |
 | `[structural]`, `[private]` | Como siempre: se sortean por copia, **sin ligamiento**, y se suman a los fundadores (incluidos los estructurales ligados) |
 | `[reads]`, `[output]`, `[reference]` (simulada o FASTA) | Como siempre |
 
@@ -700,6 +698,77 @@ inserciones).
   estructurales al azar de `[structural]` se colocan sin tocar a los de los
   fundadores.
 
+#### Microsatélites ligados
+
+Con `[microsatellites]`, los alelos de cada microsatélite salen de la misma
+genealogía que los SNP, así que **heredan la historia** y están ligados a sus
+vecinos. Hacen falta la sección y la tasa, que van juntas. Para el ejemplo
+mínimo, añade `microsatellite_rate` a `[founders]`, y la sección al final:
+
+```toml
+microsatellite_rate = 5e-5      # dentro de [founders]
+```
+
+```toml
+[microsatellites]
+write_tracts = true
+
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 200
+mean_extra_copies = 5.0
+```
+
+Con esta semilla hay 11 microsatélites (8 plantados) y 148 registros en la
+verdad. Uno de ellos, con 13 `AC` en la referencia, tiene además alelos de
+11, 12, 15 y 16.
+
+**La tasa.** Cada tracto muta a `microsatellite_rate` multiplicada por las
+repeticiones del **tracto entero en la referencia** (interrupciones
+incluidas): con 5·10⁻⁵, uno de 10 repeticiones muta a 5·10⁻⁴ por generación y
+uno de 3, a 1,5·10⁻⁴. No tiene valor por omisión, porque depende de la
+especie.
+
+**La mutación.** Es el modelo de un paso: cada mutación suma o resta una
+repetición, y suma con probabilidad `expansion_bias` (0,5 por omisión; con
+fundadores, mayor que 0 y menor que 1). Como en el deslizamiento de la versión
+1, cambia la **tirada pura más larga** del tracto. La tirada conserva al menos
+1 repetición y el tracto entero no pasa de `max_units`; una mutación que
+cruzaría un límite no ocurre. `mean_steps` es un error: el número de pasos
+sale de la genealogía y la tasa.
+
+Lo que conviene saber antes de interpretar los resultados:
+
+- Con diversidad alta, **la longitud media de un tracto corto sube algo**,
+  porque se pierden contracciones y no expansiones.
+- La tasa no cambia a lo largo de la historia: **un alelo que ha crecido no
+  muta más deprisa**.
+- **Añadir un tracto cambia todas las mutaciones de su secuencia** (SNP
+  incluidos). Lo mismo pasa al poner o quitar `[microsatellites]`: con la misma
+  semilla salen otros sitios (en el ejemplo, 148 registros en vez de 154).
+- En cada tracto y en su base de anclaje **no hay SNP, *indels* ni
+  estructurales** de los fundadores. Una deleción pequeña se sortea de modo
+  que acabe antes del ancla del tracto siguiente; si no cabe ninguna, ese
+  alelo es una inserción.
+- Un **estructural** que alcanza un tracto (de los fundadores o de
+  `[structural]`) anula el microsatélite en esa copia, como sin fundadores
+  (secciones 5.1 y 7).
+- Un tracto que **toca algo que has dado tú** (`[snvs]` `tsv`, `vcf`,
+  `genotypes`, `changes`) sigue las reglas de la versión 1, sin deslizamiento
+  ni mutaciones de msprime: absorbe tus variantes como alelos suyos o se
+  retira (sección 5.4).
+- Un tracto con más de 256 alelos distintos se retira: todas las copias llevan
+  el de la referencia.
+- Un **`max_units` muy alto hace lento a msprime**: construir su modelo de
+  mutación cuesta en torno a 1 s con 1000 repeticiones y 7 s con 3000, una vez
+  por cada tope distinto de las tiradas.
+- Con autofecundación, los alelos de microsatélite se igualan como los demás.
+- El **tartamudeo** de `[reads.stutter]` funciona como siempre: es un error de
+  laboratorio en las lecturas, no una mutación heredada.
+
+La verdad de cada microsatélite tiene la forma de siempre (`RUS`, `RUC`…,
+sección 5.1). Lo que cambia en `scenario.json` está en la sección 5.7.
+
 #### Lotes con fundadores
 
 En `gps batch`, los valores de `[founders.parameters]` de la plantilla pueden
@@ -866,7 +935,8 @@ se escribe.
   alelo de 44 pb da `RUC=14.666666666666666`. La cabecera lo declara
   `Float`, y `bcftools query` lo lee en precisión simple (`9.66667`): para
   comparar, usa `RB` y `RUL`.
-  Los alelos salen por **deslizamiento**: en un tracto con interrupciones,
+  Los alelos salen por **deslizamiento** (con `[founders]`, por las
+  mutaciones de msprime, sección 4.1): en un tracto con interrupciones,
   las unidades se añaden o quitan al principio de su tirada pura más larga
   (la de la izquierda si empatan), con las unidades **contadas en cualquier
   rotación del motivo**, como el tartamudeo (5.3). En
@@ -1206,7 +1276,7 @@ media y las longitudes a `null`.
 | Fracción de duplicados de PCR | `counts.pcr.duplicate_fraction_realized` (y `…_requested`, la pedida: con `early_cycles` y `efficiency` menor que 1 la realizada sube sobre ella, y `gc_curve` no neutra la baja; con los dos, el signo depende de cuál pese más; sección 4, fila de `[reads.pcr]`) |
 | Cuántos estructurales de cada clase | `counts.structural.deletions`, `insertions`, `tandem_duplications`, `inversions`, `dispersed_duplications` (`counts.deletions` son las deleciones **pequeñas** de la matriz). Incluyen, por copia, los ligados de los fundadores, que `counts.structural.founders` da aparte (sección 5.7) |
 | Tartamudeo | `individuals[i].stutter_events` (sin PCR) e `individuals[i].clonal_net_steps_written` (clonal, con PCR; su suma es `counts.pcr.clonal_net_steps_written`) |
-| Microsatélites | `counts.microsatellites.loci`, `planted`, `planted_not_detected`, `retired` (ver abajo), `absorbed_sites` |
+| Microsatélites | `counts.microsatellites.loci`, `planted`, `planted_not_detected`, `retired` (ver abajo), `absorbed_sites`. Con fundadores, además `founders.counts.microsatellites` (sección 5.7) |
 | Contaminación de cada individuo | `individuals[i].contamination.fraction` (la usada: sorteada, indicada o 0) y `fraction_realized`; con donante indicado, también `donor` |
 
 Los nombres de las claves dicen lo que cuentan. Conviene saber que `sites`,
@@ -1296,6 +1366,12 @@ tartamudea en ningún individuo**, tampoco en las copias que lo llevan
 intacto: quien mida el tartamudeo buscando tractos en las lecturas o en los
 haplotipos lo encontrará como un tracto más que nunca tartamudea. `scenario.json` dice cuántos se retiraron, no cuáles; la lista de microsatélites (5.6) dice cuáles.
 
+Con `[founders]`, un tracto se retira además si tiene más de 256 alelos
+distintos (`founders.counts.microsatellites.too_many_alleles`, también incluido
+en `retired`). Las claves `slippage_steps_…` quedan a 0, y en
+`parameters.microsatellites`, `mean_steps` y `slippage_limitations` son
+`null`.
+
 Con contaminación, también `read_bases`, `sequencing_errors`,
 `pcr_duplicates`, `stutter_events`, `clonal_net_steps_written` y
 `chimeras.chimeric_pairs` (en `counts` y, los que están, por individuo)
@@ -1376,7 +1452,7 @@ referencia en **base 1 y cerradas**, como el VCF:
 | `motif` | El motivo, el `RUS` del registro |
 | `reference_units` | Unidades en la referencia, `(end − start + 1) / longitud del motivo`, escritas como `RUC` (`12`, o `48.5` en un `(AC)×40 T (AC)×8`) |
 | `fate` | `locus` si es un microsatélite de la verdad, tenga registro o no; `retired` si se retiró (5.4) |
-| `absorbed_sites` | Sitios de la matriz que absorbió como alelos suyos (generados o suministrados); 0 si se retiró |
+| `absorbed_sites` | Sitios de la matriz que absorbió como alelos suyos (generados o suministrados); 0 si se retiró. Con `[founders]` solo puede absorber lo suministrado: los alelos que da msprime no cuentan aquí |
 
 Las filas cuadran con `counts.microsatellites`: son `detected`; las de
 `locus`, `loci`; las de `retired`, `retired`; y la suma de
@@ -1416,6 +1492,11 @@ a `vcf_records`. La clave `counts.structural.founders` da aparte los ligados
 `structural_rate` mayor que 0, `counts.structural` existe aunque no haya
 `[structural]`, y solo entonces aparece `founders`.
 
+Los **microsatélites** son los de siempre: `counts.microsatellites`,
+`microsatellites.tsv` y los registros con `RUS` se leen igual (5.1, 5.4 y
+5.6), aunque sus alelos los dé msprime. Las claves que añaden los fundadores
+están en la tabla de abajo y solo aparecen con `[microsatellites]`.
+
 **El bloque `founders` de `scenario.json`** (sin `[founders]` no existe y el
 resto del fichero no cambia):
 
@@ -1426,9 +1507,11 @@ resto del fichero no cambia):
 | `snp_rate`, `indel_rate`, `structural_rate`, `recombination_rate` | Las tasas. Con mapa, `recombination_rate` es `null` y hay además `recombination_map` (`file` y `blake3`) |
 | `structural` | `insertion_fraction`, `min_length` y `max_length` usados; `null` sin `structural_rate` |
 | `helper` | `runner` (`uv` o `python`) y `versions` de Python, msprime, tskit, demes y numpy |
+| `microsatellite_rate` | La tasa, por repetición y generación |
 | `trees` | Si se escribió la genealogía |
-| `sequences` | Por secuencia: `id`, `ancestry_seed` y `mutation_seed` (las semillas de msprime), `msprime_sites`, `discarded_sites`, `uncarried_alleles`, `sites`, `converted`, `kept_as_snp`, con mapa `map_filled_bases` y con autofecundación `selfing_lost` (`alleles` y `sites` que el retoque dejó sin portadoras) y con conversión `deletion_lost` |
+| `sequences` | Por secuencia: `id`, `ancestry_seed` y `mutation_seed` (las semillas de msprime), `msprime_sites`, `discarded_sites`, `uncarried_alleles`, `sites`, `converted`, `kept_as_snp`, con mapa `map_filled_bases` y con autofecundación `selfing_lost` (`alleles` y `sites` que el retoque dejó sin portadoras), con conversión `deletion_lost` y con `[microsatellites]` `microsatellites` (`tracts`, `mutations`, `too_many_alleles` y `calls`, las llamadas a msprime, cada una con `ancestral` y `maximum`, repeticiones de la tirada en la referencia y su tope, `tracts` y `seed`) |
 | `counts` | Los totales: `msprime_sites`, `discarded_sites` (`more_than_three_alleles`, `reference_not_acgt`, `supplied`), `uncarried_alleles` (alelos que no lleva ninguna copia y no se escriben), `sites` (los que llegan a la verdad, solos o dentro de un registro compuesto), `loci`, `converted` (`indels` y `structurals`: alelos escritos como tales), `kept_as_snp` (`structural_rules`, `indel_no_anchor`, `too_many_alternatives`: los que se quedaron como SNP) y, con autofecundación, `selfing_lost`; con `indel_rate` o `structural_rate`, `deletion_lost` (`sites` que las deleciones de los fundadores dejaron sin portadoras y no se escriben). `msprime_sites` es la suma de `sites`, los tres descartes, `selfing_lost.sites` y `deletion_lost.sites` |
+| `counts.microsatellites` | Con `[microsatellites]`: `tracts` (tractos que muta msprime), `touched_by_supplied` (los que toca lo que has dado tú, sin mutaciones), `calls` (las llamadas a msprime, una por grupo de tractos), `mutations` (las de msprime que cambian el número de repeticiones de un tracto; no cuentan las que no ocurren por estar en un límite) y `too_many_alleles` |
 | `selfing` | `null` sin autofecundación. Con ella, `rate` (*s*), `inbreeding` (F), `recombination_factor` (1 − F) e `individuals`, uno por individuo: `id`, `generations` (su `T`) y `equalized_sequences` (las secuencias en las que su segunda copia se igualó a la primera) |
 
 **La genealogía.** Con `[output] trees = true` (solo con `[founders]`), gps
@@ -1436,8 +1519,13 @@ escribe `trees/<secuencia>.trees`, el fichero de tskit de cada secuencia con
 las mutaciones de msprime. El individuo *i* es el individuo *i* de gps (el
 orden de las columnas del VCF), sus nodos son sus copias en orden, y la
 posición `p` es la base `p + 1`. Lleva todos los sitios de msprime, también
-los que gps descarta. **No recoge** las bases (las sortea gps), el retoque de
+los que gps descarta. Cada microsatélite es un sitio en la primera base del
+tracto cuyos estados son **números de repeticiones** de la tirada que muta (un
+tracto sin mutaciones no tiene sitio). **No recoge** las bases (las sortea gps), el retoque de
 la autofecundación, las variantes privadas ni los estructurales por copia.
+Con microsatélites, guardar sus mutaciones en el `.trees` **gasta más
+memoria**: en el tomate de 2 Mb con 5000 individuos, 1,19 GB con `.trees`
+frente a 0,64 GB sin él.
 
 Los `.trees` **no son idénticos byte a byte** entre dos ejecuciones (tskit
 anota la fecha y un identificador único). Para compararlos, compara sus
@@ -1608,10 +1696,14 @@ Fundadores (`[founders]`):
   no se escribe (`uncarried_alleles`). Es raro.
 - **El retoque de la autofecundación iguala secuencias enteras**, no tramos:
   razonable con secuencias cortas y tosco con secuencias largas.
-- **Todavía no hay microsatélites** (`[microsatellites]` es un error con
-  `[founders]`) ni, por tanto, tartamudeo. Por lo mismo, los *indels* de los
-  fundadores no evitan los tramos repetitivos de la referencia como hacen los
-  generados de la versión 1.
+- **Microsatélites ligados:** modelo de un paso, sin saltos de varias
+  repeticiones ni sesgo que dependa de la longitud; la tasa de un tracto se
+  fija con la referencia (un alelo que ha crecido no muta más deprisa); con
+  diversidad alta, los tractos cortos se alargan algo de media; muta solo la
+  tirada pura más larga; y añadir un tracto cambia todas las mutaciones de su
+  secuencia. Sin `[microsatellites]`, los *indels* de los fundadores no evitan
+  los tramos repetitivos de la referencia como hacen los generados de la
+  versión 1.
 - **Estructurales ligados:** solo deleciones e inserciones. No hay
   inversiones ni duplicaciones ligadas. Los estructurales de `[structural]` y
   las variantes privadas se sortean por copia, sin ligamiento.
@@ -1622,7 +1714,7 @@ Fundadores (`[founders]`):
 Población y verdad sin fundadores:
 
 - Cada locus se sortea independiente: no hay desequilibrio de ligamiento.
-- Microsatélites (anotadas en `parameters.microsatellites.slippage_limitations`):
+- Microsatélites por deslizamiento (anotadas en `parameters.microsatellites.slippage_limitations`):
   no hay genealogía. Los alelos de un locus salen de un **abanico** de
   tantos linajes como copias haplotípicas tiene el escenario (individuos de
   todas las poblaciones por la ploidía), cada uno desde el alelo de la
@@ -1788,6 +1880,7 @@ directorios padres que creó para ella (si siguen vacíos).
 | `[reads.contamination] el donante «P2_1» da a sus receptores una fracción que suma 1.2 …` | Baja las fracciones de sus receptores indicados o `max` |
 | `tramos.tsv: línea 3 de la lista de tramos: el tramo 4900-5100 está fuera de la secuencia «chr2» …` | Corrige la fila: base 1, cerrado, dentro de la secuencia |
 | `[[microsatellites.planted]] solo se admite con la referencia simulada` | Con `fasta` no se planta |
+| `[microsatellites] necesita mean_steps, …` | Sin `[founders]` es obligatoria |
 | `el motivo «AC» no cabe en la secuencia … baje la densidad` | Baja `per_mb` |
 | `el locus compuesto que empieza en chr1:5 tiene 264 alelos alternativos (máximo 255); baje …` | Matriz generada demasiado densa: baja `snps`, `indels` o su media o densidad |
 | `… solo se admite en diploides` (`[roh]`, endogamia) | `ploidy = 2` o quita la sección |
@@ -1804,7 +1897,8 @@ directorios padres que creó para ella (si siguen vacíos).
 | `--after salió con exit status: 3` (escenario `failed`) | Arregla la orden y relanza: rehace solo ese |
 
 **Con fundadores.** Mensajes comprobados con gps 2.0.0-alfa (los de *indels*
-y estructurales ligados, con la alfa.4). Los que
+y estructurales ligados, con la alfa.4; los de microsatélites, con la
+alfa.5). Los que
 empiezan por «el ayudante de Python (msprime) salió con el código 2» llevan el
 motivo en la línea siguiente.
 
@@ -1823,7 +1917,11 @@ motivo en la línea siguiente.
 | `[founders] model: no se puede leer el modelo demes no.yaml: …` | La ruta es relativa al TOML (en un lote, a la plantilla) |
 | `el modelo demes no es válido: ValueError: …` | El modelo ya relleno es inválido: revisa los valores de los huecos y el YAML |
 | `el modelo demes trae selfing_rate en el deme «norte»: …` | Quítalo del YAML y usa `selfing` |
-| `[founders] microsatellite_rate (…) aún no está disponible en esta versión de gps` | Quita la clave |
+| `[microsatellites] con [founders] necesita [founders] microsatellite_rate, …` | Da la tasa o quita la sección |
+| `[founders] microsatellite_rate, …, necesita la sección [microsatellites]: …` | Añade la sección o quita la clave |
+| `[founders] microsatellite_rate, …, debe estar en (0, 0.01]; vale 0` | Una tasa positiva, como mucho 0,01 |
+| `[microsatellites] mean_steps no se admite con [founders]: …` | Quítala; los pasos salen de la genealogía y la tasa |
+| `[microsatellites] expansion_bias debe estar en (0, 1) con [founders]: …; vale 0` | Un valor entre 0 y 1, sin los extremos |
 | `[founders] indel_rate, la tasa de mutación que da indels por base y generación, debe ser finita y no negativa; vale -1` (igual `structural_rate`) | Pon 0 o una tasa positiva |
 | `[founders] la tasa total de mutación, snp_rate + indel_rate + structural_rate, debe ser como mucho 0.01 …` | Baja alguna de las tres |
 | `[founders.structural] necesita [founders] structural_rate mayor que 0: …` | Da la tasa o quita la sección |
@@ -1831,7 +1929,7 @@ motivo en la línea siguiente.
 | ``[snvs] `snps` no se admite con [founders]: …`` | Quítala; el número de SNP lo da `snp_rate` y la historia |
 | ``[snvs] `indels` no se admite con [founders]: …; los indels de los fundadores salen de la genealogía, con la tasa [founders] indel_rate y la forma de insertion_fraction, length_geometric_p y max_indel_length de [snvs]`` (igual `indel_mean`, `indel_density`) | Quítala y da `[founders] indel_rate` |
 | ``la población «norte»: `inbreeding` no se admite con [founders]; …`` (igual `individual_inbreeding` y `frequencies`) | Quítala; la endogamia es `selfing` |
-| `[roh] no se admite con [founders]: …`; `[microsatellites] aún no se admite con [founders] …` | Quita la sección |
+| `[roh] no se admite con [founders]: …` | Quita la sección |
 | `[founders] recombination_map m.txt, línea 1: la primera línea debe ser la cabecera, con las columnas «Chromosome Position(bp) Rate(cM/Mb)» …` | Añade la cabecera |
 | `… línea 4: la posición 100000 no es menor que la longitud de la secuencia «chr1» (100000); …` | Recorta el mapa a la ventana simulada (sección 4.1) |
 | `[founders] recombination_map m.txt: la secuencia «chr2» de la referencia no tiene filas en el mapa; …` | Añade al menos una fila de esa secuencia |
@@ -1845,5 +1943,6 @@ Para simular con gps, lee REPO/uso/GUIA.md (sustituye REPO por la ruta del repos
 Qué cambió desde la versión 0.7.0: REPO/uso/CAMBIOS.md.
 Para poblaciones con ligamiento o estructura usa [founders] (guía, 4.1): necesita uv
 0.9.30 o posterior y red la primera vez; sus indels y estructurales ligados salen de
-[founders] indel_rate y structural_rate; con fundadores no hay microsatélites. Mide un escenario antes de lanzar un lote (guía, 6).
+[founders] indel_rate y structural_rate; sus microsatélites, de [microsatellites] con
+[founders] microsatellite_rate (sin mean_steps). Mide un escenario antes de lanzar un lote (guía, 6).
 ```

@@ -51,7 +51,9 @@ use crate::individual::{
     Edit, GenotypeSampler, PlacedRepeat, apply_edits, inbreeding_threshold, sites_per_copy,
 };
 use crate::matrix::{self, Draw, GenerateConfig, Matrix, Region, Site, SiteKind};
-use crate::microsatellite::{Classified, Microsatellite, RepeatReport, TractFate, classify};
+use crate::microsatellite::{
+    Classified, Inherited, Microsatellite, RepeatReport, TractFate, classify, touched_by,
+};
 use crate::pcr::PcrStats;
 use crate::planting::{PlantedTract, plant, undetected};
 use crate::private::{self, PrivateReport};
@@ -265,6 +267,9 @@ struct LoadedMatrix {
     /// Los estructurales de los fundadores, uno por copia portadora
     /// (V2-CON-04); vacío sin `[founders]`.
     founder_structurals: Vec<Structural>,
+    /// Los alelos que hereda cada tracto de los fundadores (V2-SSR-04);
+    /// vacío sin `[founders]`.
+    inherited: Vec<Inherited>,
 }
 
 /// La matriz: lo suministrado de cada forma (que no puede chocar entre sí)
@@ -426,19 +431,26 @@ fn load_matrix(
     let mut generation = Value::Null;
     let mut founders_report = Value::Null;
     let mut founder_structurals = Vec::new();
+    let mut inherited = Vec::new();
     if let Some(founders) = &scenario.founders {
         // Con `[founders]`, `[snvs]` solo puede dar el perfil de
         // sustituciones, la forma de los *indels* (y lo suministrado): no se
-        // genera nada sin ligamiento.
+        // genera nada sin ligamiento. Los tractos que toca lo suministrado
+        // siguen las reglas de la versión 1, sin mutaciones de msprime
+        // (V2-SSR-04).
+        let touched = touched_by(tracts, &supplied_matrix, &changes);
         let loaded = crate::founders::load(
             scenario,
             founders,
             reference,
             &supplied_matrix,
             listed,
+            tracts,
+            &touched,
             seed,
             dir,
         )?;
+        inherited = loaded.inherited;
         for (held, founders_held) in held.iter_mut().zip(loaded.held) {
             *held = (*held).max(founders_held);
         }
@@ -522,6 +534,7 @@ fn load_matrix(
         held,
         changes,
         founder_structurals,
+        inherited,
     })
 }
 
@@ -850,6 +863,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
         held,
         changes: supplied_changes,
         founder_structurals,
+        inherited,
     } = load_matrix(
         scenario,
         &reference,
@@ -877,6 +891,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
                 config.criteria.max_units,
                 copies,
                 scenario.populations.len(),
+                &inherited,
             )?;
             (matrix, repeats, fates, Some(report))
         }

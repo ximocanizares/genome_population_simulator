@@ -2,7 +2,8 @@
 
 - **Fecha:** 24 de diciembre de 2026 (entrega 19, pieza del ayudante);
   petición 2, con el mapa de recombinación, el 27 de diciembre de 2026
-  (entrega 20).
+  (entrega 20); petición 3 y binario 2, con la máscara de los tractos y los
+  microsatélites ligados, el 27 de diciembre de 2026 (entrega 23).
 - **Qué es:** el contrato interno entre gps y el ayudante en Python que
   llama a msprime (V2-AYU-01 a V2-AYU-05 de
   `design/especificaciones-version-2-0.1.md`). **No es una salida del
@@ -100,12 +101,13 @@ ayudante.
 
 | Clave | Tipo | Qué es |
 |---|---|---|
-| `format` | entero | Versión de la petición: **2** (la 1, de la entrega 19, no tenía el mapa de recombinación) |
+| `format` | entero | Versión de la petición: **3** (la 1, de la entrega 19, no tenía el mapa de recombinación; la 2, de la entrega 20, no tenía la máscara ni los microsatélites) |
 | `model` | cadena | El modelo demes **ya rellenado** (V2-FUN-06), como texto YAML |
 | `ploidy` | entero, 1 a 10 | La ploidía (V2-FUN-05) |
 | `samples` | lista de `{deme, individuals}` | Los demes muestreados en el presente y cuántos individuos de cada uno, en el orden de los individuos de gps. Uno por población del escenario, en su orden (V2-FUN-03; en la entrega 19, solo uno) |
 | `mutation_rate` | número > 0 | La tasa total que recibe msprime, por base y generación (en la 19, `snp_rate`; desde la 22, la suma de V2-CON-01) |
 | `recombination_rate` | número ≥ 0, o `null` | Tasa uniforme por base y generación (V2-REC-01); `null` si la recombinación la da un mapa, en cada secuencia |
+| `expansion_bias` | número en (0, 1), o `null` | El sesgo de expansión `u` del modelo de microsatélites (`[microsatellites] expansion_bias`, V2-SSR-02); `null` sin `[microsatellites]`. Obligatorio si alguna secuencia lleva llamadas de microsatélites |
 | `sequences` | lista | Una por secuencia de la referencia, en su orden |
 | `output` | cadena | Ruta del binario que escribe el ayudante |
 
@@ -119,6 +121,34 @@ Cada elemento de `sequences`:
 | `mutation_seed` | entero, 1 a 2³² − 1 | Semilla de `sim_mutations` |
 | `trees` | cadena o `null` | Si no es `null`, ruta donde escribir el `.trees` de la secuencia (V2-SAL-02); su directorio debe existir |
 | `recombination_map` | objeto o `null` | Los tramos del mapa de recombinación de la secuencia (V2-REC-02), o `null` con `recombination_rate` |
+| `masked` | lista de `[inicio, fin]` | Los tramos donde la tasa de SNP, *indels* y estructurales es 0 (V2-SSR-03), en coordenadas de msprime, `fin` excluido; vacía sin microsatélites |
+| `microsatellites` | lista | Las llamadas de microsatélites de la secuencia (V2-SSR-02), en el orden en que se hacen; vacía sin microsatélites |
+
+**La máscara (V2-SSR-03).** gps pone un tramo por tracto de microsatélite
+de la referencia, de su base de anclaje a su última base: `[inicio − 1,
+fin)` con `inicio` la primera base del tracto en base 0 (la base de anclaje
+es la anterior, F1-SSR-01). Dos tractos cuyos tramos se tocan o se solapan
+van en un solo tramo. Los tramos van ordenados, no se tocan entre sí y caen
+dentro de la secuencia (`0 ≤ inicio < fin ≤ length`).
+
+**Cada llamada de microsatélites** es un objeto con estas cuatro claves:
+
+| Clave | Tipo | Qué es |
+|---|---|---|
+| `seed` | entero, 1 a 2³² − 1 | Semilla de su `sim_mutations` |
+| `ancestral` | entero ≥ 1 | Repeticiones del antepasado: las de la tirada pura más larga del tracto en la referencia (V2-SSR-02) |
+| `maximum` | entero ≥ 2, ≥ `ancestral` | El estado más alto: las repeticiones de la tirada con las que el tracto entero llega a `max_units` unidades |
+| `tracts` | lista no vacía de `[posición, tasa]` | Los tractos del grupo: la posición de su primera base (base 0), creciente, y su tasa por generación, `microsatellite_rate` × las repeticiones del tracto entero (longitud / periodo, con fracción), número finito > 0 |
+
+gps agrupa en una llamada los tractos con las mismas `ancestral` y
+`maximum` (V2-ESC-05), y ordena las llamadas por ese par, de menor a mayor.
+Cada posición de tracto cae dentro de un tramo de `masked` y no aparece en
+dos llamadas. La tirada puede subir de 1 a `maximum`: es la cota de la
+versión 1, que no deja contraer una tirada de una repetición ni expandir si
+el tracto pasaría de `max_units`. Como un tracto detectado empieza con
+dos copias de su motivo, `maximum` es siempre 2 o más (el ayudante rechaza
+una llamada con menos). gps no manda los tractos que toca lo suministrado
+(V2-SSR-04): siguen la regla de la versión 1.
 
 **Con autofecundación** (entrega 21, V2-AUT-01, V2-REC-04), la petición no
 cambia: `recombination_rate` y cada tasa de `recombination_map` llegan ya
@@ -149,8 +179,9 @@ que se relee igual, y Python los lee al mismo valor.
 
 **Las semillas (V2-LOT-02).** gps las deriva de la semilla raíz con el
 ámbito `founders_msprime` y dos componentes: el identificador de la
-secuencia y la etapa (`ancestry`, `mutations`; desde la entrega 23, cada
-llamada de microsatélites). Cada semilla es un entero uniforme de 1 a
+secuencia y la etapa (`ancestry`, `mutations`; desde la entrega 23, la
+de cada llamada de microsatélites, `microsatellites_<ancestral>_<maximum>`,
+que nombra el grupo por su identidad y no por su orden). Cada semilla es un entero uniforme de 1 a
 2³² − 1. Como la identidad de la secuencia es un componente, añadir una
 secuencia no cambia las semillas de las demás.
 
@@ -172,18 +203,56 @@ secuencia no cambia las semillas de las demás.
    (las mismas tablas con la misma semilla, comprobado con msprime 1.4.5),
    y admite tramos de tasa 0.
 3. `msprime.sim_mutations` con `mutation_rate`, `msprime.InfiniteAlleles()`,
-   genoma discreto y `mutation_seed` (V2-MUT-01).
-4. Si se pide, escribe el `.trees` (`ts.dump`), con las mutaciones.
-5. Recorre los sitios con `ts.variants`, con los nodos de las copias en el
+   genoma discreto y `mutation_seed` (V2-MUT-01). Si `masked` no está vacía,
+   la tasa es un `msprime.RateMap` que vale `mutation_rate` fuera de los
+   tramos y 0 dentro (V2-SSR-03); si está vacía, el número tal cual, como
+   en la petición 2 (las mismas tablas con la misma semilla).
+4. Una llamada de `msprime.sim_mutations` por elemento de
+   `microsatellites`, en su orden, **sobre la genealogía sin mutaciones**
+   (la del punto 2, sin `keep`), con genoma discreto, la semilla de la
+   llamada, una tasa
+   `RateMap` que vale la del tracto en la base de su posición y 0 en el
+   resto, y el modelo `msprime.MicrosatMutationModel(s=0, u=expansion_bias,
+   v=0, p=1, m=1, lo=1, hi=maximum)`, con la distribución de la raíz
+   concentrada en `ancestral`: un paso por mutación, hacia arriba con
+   probabilidad `u` (V2-SSR-02). msprime divide las tasas del modelo por la
+   mayor suma de fila, `M`: con un estado interior (`maximum` ≥ 3), `M = 1`,
+   y en los bordes la mutación que cruzaría el límite es silenciosa (queda
+   como mutación en el `.trees`, con el mismo estado). Con dos estados
+   (`maximum` = 2) no hay estado interior y `M = max(u, 1 − u)`: el
+   ayudante multiplica la tasa por `M`, para que subir ocurra a `tasa · u`
+   y bajar a `tasa · (1 − u)`. msprime no admite `u` igual a 0 ni a 1, ni
+   `maximum` = 1. De cada llamada se leen los estados de sus tractos (punto
+   8) y se suelta. Hasta la revisión de la entrega 23 las llamadas se
+   encadenaban con `keep=True` sobre la genealogía con las mutaciones
+   anteriores; cada una copiaba las de todas las anteriores y, en
+   genealogías grandes, la memoria se doblaba. Las mutaciones son las
+   mismas (la tasa de una llamada es 0 fuera de sus tractos, donde no hay
+   otras): la verdad sale idéntica byte a byte. La matriz de transición de
+   cada modelo (mismo sesgo y máximo) se construye una sola vez: msprime la
+   hace con bucles de Python, y con miles de estados tarda segundos.
+5. Si se pide, escribe el `.trees` (`ts.dump`), con las mutaciones,
+   también las de los microsatélites: los sitios y las mutaciones de cada
+   llamada se añaden a las tablas del punto 3, se ordenan, se recalculan
+   los padres de las mutaciones y se añade la procedencia de cada llamada,
+   en su orden. Sin microsatélites, el `.trees` del punto 3 tal cual. La
+   procedencia de cada
+   `sim_mutations` guarda su tasa, su semilla y su modelo; de ahí lee las
+   pruebas sus tractos (`tests/founders/repeats.py`).
+6. Recorre los sitios del punto 3 con `ts.variants` (los de los tractos
+   van aparte, punto 8), con los nodos de las copias en el
    orden de los individuos y, dentro de cada uno, de sus copias: la copia
    `k` (desde 0) del individuo `i` (desde 0) es la columna `i · ploidía +
    k`, la misma numeración que usa gps para las copias del escenario.
-6. En cada sitio, numera de nuevo los alelos derivados que **lleva alguna
+7. En cada sitio, numera de nuevo los alelos derivados que **lleva alguna
    copia**, de 1 a *k*, en el orden de tskit (el de las mutaciones del
    sitio); el 0 es el ancestral. Un alelo derivado que no lleva ninguna
    copia (V2-MUT-04) no se escribe y se cuenta; un sitio sin ningún alelo
    derivado llevado no se escribe (con alelos infinitos no ocurre: queda
    como diferencia entre los sitios de msprime y los escritos).
+8. En cada tracto, el estado de cada copia en su sitio es su número de
+   repeticiones de la tirada; un tracto sin sitio no mutó y todas las copias
+   llevan `ancestral`.
 
 El ayudante **no** pone bases, no descarta sitios por motivo de gps
 (V2-MUT-03) ni convierte alelos: eso es de gps.
@@ -198,7 +267,7 @@ ploidía).
 | Tamaño | Qué es |
 |---|---|
 | 8 bytes | `GPSFOUND` (ASCII) |
-| u32 | Versión de formato: **1** |
+| u32 | Versión de formato: **2** (la 1, hasta la entrega 22, no tenía la sección de los tractos) |
 | u32 | Ploidía |
 | u64 | Copias `C` |
 | u64 | Secuencias `N` |
@@ -212,11 +281,15 @@ ploidía).
 | 4 bytes | `GSEQ` (ASCII) |
 | u64 | Índice de la secuencia en la petición (desde 0) |
 | u64 | Longitud en bases |
-| u64 | Sitios de msprime (`ts.num_sites`) |
+| u64 | Sitios de msprime fuera de los tractos (`ts.num_sites` menos los de los tractos) |
 | u64 | Alelos derivados que no lleva ninguna copia (V2-MUT-04) |
 | u64 | Sitios escritos `S` |
 | u64 | Bytes `P` de los sitios que siguen |
 | `P` bytes | Los `S` sitios |
+| u64 | Tractos `T`: los de todas las llamadas de la secuencia |
+| u64 | Mutaciones de msprime en los tractos que cambian el número de repeticiones: las de estado derivado distinto del de su padre (el derivado de la mutación padre o, sin ella, el ancestral del sitio); las silenciosas de los bordes no cuentan |
+| u64 | Bytes `Q` de los tractos que siguen |
+| `Q` bytes | Los `T` tractos, llamada a llamada en el orden de la petición y, dentro de cada una, en el de sus posiciones |
 
 **Cada sitio:**
 
@@ -235,6 +308,17 @@ El alelo de cada copia, según `k`:
 - **`2 ≤ k ≤ 255`:** un byte por copia, con el índice del alelo (0 a `k`).
 - **`k ≥ 256`:** dos bytes (u16) por copia.
 
+**Cada tracto:**
+
+| Tamaño | Qué es |
+|---|---|
+| u32 | Valores distintos `n` (≥ 1) |
+| `n` × u32 | Los valores, las repeticiones de la tirada, de menor a mayor, de 1 a `maximum` |
+| según `n` | La casilla de cada copia, el índice de su valor (0 a `n` − 1) |
+
+Con `n = 1` no sigue nada (todas las copias llevan el único valor); con
+`2 ≤ n ≤ 256`, un byte por copia; con `n > 256`, dos bytes (u16) por copia.
+
 **Final:** 8 bytes `GPSFEND!` (ASCII), y nada más.
 
 El lector puede leer una secuencia, entregarla y pasar a la siguiente sin
@@ -246,9 +330,9 @@ saltar un bloque sin interpretarlo.
 `src/helper.rs` lee el binario contra la petición y da un error, que nombra
 el fichero, si:
 
-- la marca inicial no es `GPSFOUND`, o la versión del binario no es 1
+- la marca inicial no es `GPSFOUND`, o la versión del binario no es 2
   (la del binario y la de la petición son independientes: la petición 2
-  no cambió el binario);
+  no cambió el binario; la 3 llegó con el binario 2);
 - la ploidía, las copias o el número de secuencias no son los de la
   petición;
 - el bloque de versiones no es un JSON con las cinco cadenas;
@@ -260,7 +344,15 @@ el fichero, si:
   lleva ninguna copia; un bit de relleno a 1; los sitios no ocupan
   exactamente `P` bytes, o no son `S`; los sitios escritos son más que los
   de msprime;
+- en los tractos: `T` no es el número de tractos de las llamadas de la
+  petición; un tracto sin valores, con valores que no crecen o fuera de 1
+  a `maximum`, con una casilla que no corresponde a ningún valor o con un
+  valor que no lleva ninguna copia; los tractos no ocupan exactamente `Q`
+  bytes;
 - falta la marca final `GPSFEND!` o hay bytes detrás.
+
+Además, al leer cada secuencia, gps trata como un defecto interno un sitio
+de alelos infinitos que caiga en un tramo de `masked` (V2-VAL-04).
 
 ## 6. Reproducibilidad
 

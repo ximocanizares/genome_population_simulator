@@ -17,9 +17,14 @@
 //!      deleción solo tiene las longitudes que dejan una base detrás, no
 //!      borran una N y la dejan alineada a la izquierda, y si no queda
 //!      ninguna es una inserción; la inserción, con su última base distinta
-//!      del ancla. **Las reglas de los tractos** (ni en un tracto ni en la
-//!      base anterior, y la deleción cortada antes del tracto siguiente) no se
-//!      aplican: con `[founders]` no hay microsatélites hasta la entrega 23.
+//!      del ancla. **Las reglas de los tractos** (V2-CON-03, entrega 23): el
+//!      ancla nunca cae en un tracto ni en su base de anclaje, porque ahí la
+//!      tasa de msprime es 0 (V2-SSR-03), y la deleción solo tiene las
+//!      longitudes que se quedan antes de la base de anclaje del tracto
+//!      siguiente; si no queda ninguna, es una inserción, como en la
+//!      versión 1. Los estructurales no se cortan: como los de la versión 1,
+//!      el que alcanza un tracto anula el microsatélite de sus copias
+//!      (F1-EST-06).
 //!    - Un estructural (V2-CON-05) es una inserción con probabilidad
 //!      `insertion_fraction` y si no una deleción, de longitud uniforme entre
 //!      `min_length` y `max_length`; la deleción, entre las longitudes que
@@ -248,6 +253,10 @@ impl Conversion {
     /// Sortea la clase y la forma de los `derived` alelos del sitio de la
     /// base `pos` (base 0) de la secuencia `id` de bases `bases`: una palabra
     /// de `words` por alelo, y la forma de los convertidos de su propio flujo.
+    /// `limit` es la primera base, después de `pos`, que una deleción
+    /// pequeña no puede borrar: la de anclaje del tracto siguiente
+    /// (V2-CON-03), o `usize::MAX` si no hay.
+    #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn draw_site(
         &self,
@@ -255,6 +264,7 @@ impl Conversion {
         id: &str,
         bases: &[u8],
         pos: usize,
+        limit: usize,
         derived: u32,
         words: &mut LocalRng,
     ) -> Vec<Drawn> {
@@ -264,7 +274,7 @@ impl Conversion {
             let u = open_unit(words);
             let allele = if u < self.indel {
                 let mut rng = seed.stream(INDEL_SCOPE, &[id, &position, &number.to_string()]);
-                match self.indel_form(bases, pos, &drawn, &mut rng) {
+                match self.indel_form(bases, pos, limit, &drawn, &mut rng) {
                     Some((reference, alternate)) => Drawn {
                         form: Form::Indel {
                             reference,
@@ -310,11 +320,12 @@ impl Conversion {
 
     /// La forma de un *indel* anclado en `anchor` (F1-SNV-03), distinta de
     /// las de los *indels* ya sorteados del sitio (`previous`); `None` si no
-    /// cabe ninguna.
+    /// cabe ninguna. Una deleción no borra `limit` ni lo que sigue.
     fn indel_form(
         &self,
         bases: &[u8],
         anchor: usize,
+        limit: usize,
         previous: &[Drawn],
         rng: &mut LocalRng,
     ) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -336,8 +347,9 @@ impl Conversion {
         let mut deletion_weights = vec![0.0; self.geometric.len()];
         for (index, weight) in self.geometric.iter().enumerate() {
             let last = anchor + index + 1;
-            // Sin base detrás o sobre una N, toda longitud mayor tampoco.
-            if last + 1 >= bases.len() || !is_acgt(bases[last]) {
+            // Sin base detrás, sobre una N o sobre el ancla del tracto
+            // siguiente, toda longitud mayor tampoco.
+            if last + 1 >= bases.len() || !is_acgt(bases[last]) || last >= limit {
                 break;
             }
             let used = taken.iter().any(|(r, _)| r.len() == index + 2);
@@ -1478,7 +1490,9 @@ mod tests {
         let mut words = root().stream(CONVERSION_SCOPE, &["chr1"]);
         let (mut indels, mut structurals, mut total) = (0, 0, 0);
         for pos in 0..2000 {
-            for drawn in conversion.draw_site(root(), "chr1", &b, pos * 2, 10, &mut words) {
+            for drawn in
+                conversion.draw_site(root(), "chr1", &b, pos * 2, usize::MAX, 10, &mut words)
+            {
                 total += 1;
                 match drawn.form {
                     Form::Indel { .. } => indels += 1,
@@ -1522,7 +1536,7 @@ mod tests {
                     continue;
                 }
                 let id = format!("chr{round}");
-                let drawn = conversion.draw_site(root(), &id, &b, pos, 1, &mut words);
+                let drawn = conversion.draw_site(root(), &id, &b, pos, usize::MAX, 1, &mut words);
                 let Form::Indel {
                     reference,
                     alternate,
@@ -1553,7 +1567,7 @@ mod tests {
             "{deletions} {insertions}"
         );
         let last = b.len() - 1;
-        let drawn = conversion.draw_site(root(), "chr1", &b, last, 1, &mut words);
+        let drawn = conversion.draw_site(root(), "chr1", &b, last, usize::MAX, 1, &mut words);
         assert_eq!(drawn[0].reverted, Some(Reason::IndelNoAnchor));
         assert!(drawn[0].is_snp());
     }
@@ -1571,7 +1585,7 @@ mod tests {
         let mut seen = [0usize; 2];
         let (mut shortest, mut longest) = (usize::MAX, 0);
         for pos in 0..800 {
-            for drawn in conversion.draw_site(root(), "chr1", &b, pos, 2, &mut words) {
+            for drawn in conversion.draw_site(root(), "chr1", &b, pos, usize::MAX, 2, &mut words) {
                 let Form::Structural {
                     class,
                     length,
@@ -1602,7 +1616,9 @@ mod tests {
         let mut reverted = 0;
         for round in 0..200 {
             let id = format!("chr{round}");
-            for drawn in conversion.draw_site(root(), &id, &b, b.len() - 40, 1, &mut words) {
+            for drawn in
+                conversion.draw_site(root(), &id, &b, b.len() - 40, usize::MAX, 1, &mut words)
+            {
                 match (&drawn.form, drawn.reverted) {
                     (_, Some(Reason::StructuralRules)) => reverted += 1,
                     (Form::Structural { class, .. }, None) => assert_eq!(*class, Class::Insertion),
@@ -1635,7 +1651,7 @@ mod tests {
         .unwrap();
         let mut words = root().stream(CONVERSION_SCOPE, &["chr1"]);
         for pos in 0..300 {
-            let drawn = conversion.draw_site(root(), "chr1", &b, pos, 3, &mut words);
+            let drawn = conversion.draw_site(root(), "chr1", &b, pos, usize::MAX, 3, &mut words);
             let lengths: Vec<usize> = drawn[..2]
                 .iter()
                 .map(|d| match (&d.form, d.reverted) {
@@ -1660,7 +1676,8 @@ mod tests {
         // elección.
         let only_deletions = conversion((0.0, 1.0, 0.0), (0.0, 0.5, 1));
         for pos in 0..30 {
-            let drawn = only_deletions.draw_site(root(), "chr1", &b, pos, 2, &mut words);
+            let drawn =
+                only_deletions.draw_site(root(), "chr1", &b, pos, usize::MAX, 2, &mut words);
             assert_ne!(drawn[0], drawn[1], "{pos}: {drawn:?}");
             let Form::Indel { reference, .. } = &drawn[1].form else {
                 panic!()
@@ -1669,7 +1686,8 @@ mod tests {
         }
         let only_insertions = conversion((0.0, 1.0, 0.0), (1.0, 0.5, 1));
         for pos in 0..30 {
-            let drawn = only_insertions.draw_site(root(), "chr1", &b, pos, 4, &mut words);
+            let drawn =
+                only_insertions.draw_site(root(), "chr1", &b, pos, usize::MAX, 4, &mut words);
             let forms: Vec<&Form> = drawn[..3].iter().map(|d| &d.form).collect();
             assert!(forms[0] != forms[1] && forms[0] != forms[2] && forms[1] != forms[2]);
             assert_eq!(drawn[3].reverted, Some(Reason::IndelNoAnchor), "{drawn:?}");

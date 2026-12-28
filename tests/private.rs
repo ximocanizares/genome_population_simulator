@@ -157,8 +157,10 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     ("drawn", "truth.vcf.gz", 0x9a09afc42a7dbeca),
     // Rehecha el 24/12/2026 con la versión 2.0.0-alfa.1 (entrega 19): solo
     // cambia el índice, por la longitud de la versión en la cabecera; el
-    // mismo árbol con la versión 1.0.0 da la huella de antes.
-    ("drawn", "truth.vcf.gz.tbi", 0x36e303301fd91dcd),
+    // mismo árbol con la versión 1.0.0 da la huella de antes. Rehecha el
+    // 28/12/2026 con la 2.0.0-alfa.5 (entrega 23), por la misma causa: con
+    // el código de la entrega 23 y la versión aún en alfa.4, la de antes pasa.
+    ("drawn", "truth.vcf.gz.tbi", 0xf35bab4c5f542fb3),
     ("duplications", "haplotypes/I1.fa", 0xf465586bb42650f2),
     ("duplications", "haplotypes/I2.fa", 0x3179b780b4092087),
     ("duplications", "reference.fa", 0x58f307ecabe83208),
@@ -178,8 +180,9 @@ const ENTREGA_6B_DIGESTS: &[(&str, &str, u64)] = &[
     // 27/12/2026 con la 2.0.0-alfa.3 (entrega 21): solo cambia el índice,
     // porque la versión de la cabecera cambia el tamaño comprimido de su
     // bloque y desplaza las posiciones que guarda; el VCF, sin la versión,
-    // es el mismo.
-    ("duplications", "truth.vcf.gz.tbi", 0x3529b5b68844b599),
+    // es el mismo. Rehecha el 28/12/2026 con la 2.0.0-alfa.5 (entrega 23),
+    // por la misma causa.
+    ("duplications", "truth.vcf.gz.tbi", 0xf8a5d79cf829e76e),
 ];
 
 /// **Sin `[private]`, sin F por individuo y sin `[roh]`, la salida es la de

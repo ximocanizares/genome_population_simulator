@@ -1,6 +1,6 @@
 # Novedades de `gps` desde la versión 0.7.0
 
-Para quien usaba la 0.7.0 y pasa a la 2.0.0-alfa.4. Cómo se usa cada cosa,
+Para quien usaba la 0.7.0 y pasa a la 2.0.0-alfa.5. Cómo se usa cada cosa,
 en `GUIA.md`.
 
 ## Lo que puede romper algo
@@ -20,7 +20,9 @@ en `GUIA.md`.
   Sin `[founders]`, gps no necesita Python.
 - **El bloque `founders` de `scenario.json`** tiene claves nuevas en la
   2.0.0-alfa.4; sin `indel_rate` ni `structural_rate`, la verdad y las
-  lecturas salen como en la alfa.3.
+  lecturas salen como en la alfa.3. La 2.0.0-alfa.5 añade otras con
+  `[microsatellites]`; sin esa sección, la verdad y las lecturas salen como en
+  la alfa.4.
 
 ## 0.8.0
 
@@ -103,9 +105,21 @@ en `GUIA.md`.
   estructurales ligados cuentan en las clases de `counts.structural`, y
   aparte en `counts.structural.founders`.
 
-## Lo que aún no está en la 2.0.0-alfa.4
+## 2.0.0-alfa.5
 
-Con `[founders]` no hay microsatélites (ni ligados, con la clave
-`microsatellite_rate`, ni con `[microsatellites]`) ni inversiones o
-duplicaciones ligadas, ni se admiten `[roh]` ni la endogamia por población o
-individuo.
+- **Microsatélites ligados**: `[microsatellites]` ya se admite con
+  `[founders]`, con la clave nueva **`[founders] microsatellite_rate`** (tasa
+  por repetición y generación, sin valor por omisión). msprime pone mutaciones
+  de un paso en cada tracto y sus alelos heredan la genealogía. Con
+  fundadores, `mean_steps` es un error y `expansion_bias` no puede ser 0 ni 1.
+  El tartamudeo de las lecturas funciona como siempre.
+- Con `[microsatellites]` y `[founders]`, en los tractos no hay SNP, *indels*
+  ni estructurales de los fundadores, y añadir un tracto cambia las mutaciones
+  de su secuencia.
+- `scenario.json` anota `founders.microsatellite_rate`,
+  `founders.counts.microsatellites` y `microsatellites` por secuencia.
+
+## Lo que aún no está en la 2.0.0-alfa.5
+
+Con `[founders]` no hay inversiones ni duplicaciones ligadas, ni se admiten
+`[roh]` ni la endogamia por población o individuo.

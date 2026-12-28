@@ -10,6 +10,7 @@ castellano en ``stderr``; cualquier otro, un error imprevisto (con la traza
 de Python).
 """
 
+import bisect
 import importlib.metadata
 import json
 import struct
@@ -25,8 +26,8 @@ PINNED = {
     "numpy": "2.5.5",
 }
 
-REQUEST_FORMAT = 2
-OUTPUT_FORMAT = 1
+REQUEST_FORMAT = 3
+OUTPUT_FORMAT = 2
 MAGIC = b"GPSFOUND"
 BLOCK_TAG = b"GSEQ"
 TRAILER = b"GPSFEND!"
@@ -96,7 +97,7 @@ def read_request(path):
         raise HelperError(f"no se pudo leer la petición {path}: {exc}") from None
     keys = (
         "format", "model", "ploidy", "samples", "mutation_rate",
-        "recombination_rate", "sequences", "output",
+        "recombination_rate", "expansion_bias", "sequences", "output",
     )  # fmt: skip
     _exact_keys(request, keys, "")
     if _field(request, "format", int, "") != REQUEST_FORMAT:
@@ -120,6 +121,13 @@ def read_request(path):
         if not 0 <= recombination < float("inf"):
             raise HelperError(f"petición inválida: tasa de recombinación {recombination}")
         request["recombination_rate"] = recombination
+    if "expansion_bias" not in request:
+        raise HelperError("petición inválida: falta expansion_bias")
+    if request["expansion_bias"] is not None:
+        bias = _field(request, "expansion_bias", float, "")
+        if not 0 < bias < 1:
+            raise HelperError(f"petición inválida: expansion_bias {bias} fuera de (0, 1)")
+        request["expansion_bias"] = bias
     samples = _field(request, "samples", list, "")
     if not samples:
         raise HelperError("petición inválida: samples está vacía")
@@ -134,7 +142,10 @@ def read_request(path):
     for sequence in sequences:
         _exact_keys(
             sequence,
-            ("id", "length", "ancestry_seed", "mutation_seed", "trees", "recombination_map"),
+            (
+                "id", "length", "ancestry_seed", "mutation_seed", "trees",
+                "recombination_map", "masked", "microsatellites",
+            ),  # fmt: skip
             "sequences.",
         )
         _field(sequence, "id", str, "sequences.")
@@ -159,7 +170,110 @@ def read_request(path):
             raise HelperError("petición inválida: falta sequences.trees")
         if sequence["trees"] is not None and not isinstance(sequence["trees"], str):
             raise HelperError("petición inválida: sequences.trees debe ser una cadena o null")
+        sequence["masked"] = _masked(_field(sequence, "masked", list, "sequences."), length)
+        sequence["microsatellites"] = _calls(
+            _field(sequence, "microsatellites", list, "sequences."),
+            sequence["masked"],
+            request["expansion_bias"],
+        )
     return request
+
+
+def _integer(value, where):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise HelperError(f"petición inválida: {where} debe ser un entero")
+    return value
+
+
+def _masked(intervals, length):
+    """Los tramos sin SNP, *indels* ni estructurales (sección 2 del formato).
+
+    Devuelve una lista de ``(inicio, fin)``: ordenados, disjuntos, sin
+    tocarse y dentro de la secuencia, o ``HelperError``.
+    """
+    where = "sequences.masked"
+    checked = []
+    for interval in intervals:
+        if not isinstance(interval, list) or len(interval) != 2:
+            raise HelperError(f"petición inválida: {where} lleva pares [inicio, fin]")
+        start, end = (_integer(value, where) for value in interval)
+        if not 0 <= start < end <= length:
+            raise HelperError(
+                f"petición inválida: {where} [{start}, {end}) fuera de la secuencia de "
+                f"longitud {length} o vacío"
+            )
+        if checked and start <= checked[-1][1]:
+            raise HelperError(
+                f"petición inválida: {where} [{start}, {end}) no va después del anterior sin "
+                "tocarlo"
+            )
+        checked.append((start, end))
+    return checked
+
+
+def _calls(calls, masked, bias):
+    """Las llamadas de microsatélites validadas (sección 2 del formato).
+
+    Cada posición de tracto ha de caer dentro de un tramo enmascarado (así
+    ningún sitio de SNP, *indel* o estructural puede coincidir con ella) y
+    no repetirse entre llamadas.
+    """
+    if calls and bias is None:
+        raise HelperError("petición inválida: llamadas de microsatélites sin expansion_bias")
+    where = "sequences.microsatellites."
+    starts = [start for start, _ in masked]
+    seen = set()
+    checked = []
+    for call in calls:
+        _exact_keys(call, ("seed", "ancestral", "maximum", "tracts"), where)
+        seed = _field(call, "seed", int, where)
+        if not 1 <= seed <= MAX_SEED:
+            raise HelperError(f"petición inválida: {where}seed {seed} fuera de 1 a 2³² − 1")
+        ancestral = _field(call, "ancestral", int, where)
+        maximum = _field(call, "maximum", int, where)
+        if not 1 <= ancestral <= maximum or maximum < 2:
+            raise HelperError(
+                f"petición inválida: {where}ancestral {ancestral} y maximum {maximum}: hace "
+                "falta 1 ≤ ancestral ≤ maximum y maximum ≥ 2"
+            )
+        tracts = _field(call, "tracts", list, where)
+        if not tracts:
+            raise HelperError(f"petición inválida: {where}tracts está vacía")
+        positions = []
+        rates = []
+        for tract in tracts:
+            if not isinstance(tract, list) or len(tract) != 2:
+                raise HelperError(f"petición inválida: {where}tracts lleva pares [posición, tasa]")
+            position = _integer(tract[0], f"{where}tracts")
+            rate = tract[1]
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+                raise HelperError(f"petición inválida: {where}tracts lleva tasas numéricas")
+            if not 0 < rate < float("inf"):
+                raise HelperError(f"petición inválida: {where}tracts tiene la tasa {rate}")
+            if positions and position <= positions[-1]:
+                raise HelperError(f"petición inválida: {where}tracts no crece en {position}")
+            if position in seen:
+                raise HelperError(f"petición inválida: la posición {position} está en dos llamadas")
+            # Los tramos van ordenados y sin solaparse: el candidato es el
+            # último que empieza en la posición o antes (búsqueda binaria).
+            candidate = bisect.bisect_right(starts, position) - 1
+            if candidate < 0 or position >= masked[candidate][1]:
+                raise HelperError(
+                    f"petición inválida: el tracto de la posición {position} no está enmascarado"
+                )
+            seen.add(position)
+            positions.append(position)
+            rates.append(float(rate))
+        checked.append(
+            {
+                "seed": seed,
+                "ancestral": ancestral,
+                "maximum": maximum,
+                "positions": positions,
+                "rates": rates,
+            }
+        )
+    return checked
 
 
 def _rate_map(table, length):
@@ -241,8 +355,124 @@ def demography_of(model_text, samples):
         ) from None
 
 
+def mutation_rate_of(request, sequence):
+    """La tasa de SNP, *indels* y estructurales (V2-MUT-01, V2-SSR-03).
+
+    Sin tramos enmascarados, la tasa total tal cual (como antes de la entrega
+    23); con ellos, un ``RateMap`` con esa tasa fuera de los tramos y 0
+    dentro.
+    """
+    import msprime
+
+    rate = request["mutation_rate"]
+    if not sequence["masked"]:
+        return rate
+    positions, rates = [0], []
+    for start, end in sequence["masked"]:
+        if start > positions[-1]:
+            rates.append(rate)
+            positions.append(start)
+        rates.append(0.0)
+        positions.append(end)
+    if positions[-1] < sequence["length"]:
+        rates.append(rate)
+        positions.append(sequence["length"])
+    return msprime.RateMap(position=positions, rate=rates)
+
+
+def microsatellite_model(call, bias):
+    """El modelo de un paso de una llamada y el factor de su tasa (V2-SSR-02).
+
+    ``MicrosatMutationModel`` con ``s = 0``, ``p = 1``, ``m = 1`` y ``u`` el
+    sesgo de expansión, estados de 1 a ``maximum`` y el antepasado en
+    ``ancestral``. msprime divide las tasas del modelo por la mayor suma de
+    fila, ``M``. Con un estado interior (``maximum ≥ 3``) esa suma es 1 (sube
+    con ``u``, baja con ``1 − u``) y en los bordes la mutación que cruzaría
+    el límite es silenciosa, como pide V2-SSR-02. Con solo dos estados
+    (``maximum = 2``) no hay estado interior y ``M = max(u, 1 − u) < 1``: la
+    tasa se multiplica por ``M`` para que subir siga ocurriendo a ``tasa ·
+    u`` y bajar a ``tasa · (1 − u)``.
+    """
+    import msprime
+    import numpy as np
+
+    reuse_microsatellite_matrices()
+    maximum = call["maximum"]
+    root = np.zeros(maximum)
+    root[call["ancestral"] - 1] = 1.0
+    model = msprime.MicrosatMutationModel(
+        s=0, u=bias, v=0, p=1, m=1, lo=1, hi=maximum, root_distribution=root
+    )
+    factor = max(bias, 1 - bias) if maximum == 2 else 1.0
+    return model, factor
+
+
+_MATRICES = {}
+
+
+def reuse_microsatellite_matrices():
+    """Que msprime construya una sola vez la matriz de transición de cada
+    modelo de microsatélites (mismo sesgo y mismo máximo). msprime la
+    construye con bucles de Python, y con ``max_units`` grandes cuesta
+    segundos por llamada (0,76 s con 1000 estados, 7,2 s con 3000); los
+    grupos con el mismo máximo y distinto antepasado comparten matriz. Cada
+    llamada recibe una copia."""
+    from msprime import mutations
+
+    original = mutations.general_microsat_rate_matrix
+    if getattr(original, "reused", False):
+        return
+
+    def matrix(*parameters):
+        if parameters not in _MATRICES:
+            _MATRICES[parameters] = original(*parameters)
+        return _MATRICES[parameters].copy()
+
+    matrix.reused = True
+    mutations.general_microsat_rate_matrix = matrix
+
+
+def microsatellite_rate_map(call, factor, length):
+    """La tasa de una llamada: la de cada tracto en su primera base, 0 fuera."""
+    import msprime
+
+    positions, rates = [0], []
+    for position, rate in zip(call["positions"], call["rates"]):
+        if position > positions[-1]:
+            rates.append(0.0)
+            positions.append(position)
+        rates.append(rate * factor)
+        positions.append(position + 1)
+    if positions[-1] < length:
+        rates.append(0.0)
+        positions.append(length)
+    return msprime.RateMap(position=positions, rate=rates)
+
+
 def simulate(request, sequence, demography):
-    """La secuencia de árboles de una secuencia de gps, con sus mutaciones."""
+    """La genealogía de una secuencia de gps, con sus mutaciones.
+
+    Devuelve ``(ts, copias, repeticiones, mutaciones, piezas)``:
+
+    - ``ts``: la genealogía con las mutaciones de SNP, *indels* y
+      estructurales, con alelos infinitos y la máscara de los tractos;
+    - ``copias``: los nodos de las copias ([`copy_nodes`]);
+    - ``repeticiones``: por posición de tracto con sitio, las repeticiones de
+      cada copia;
+    - ``mutaciones``: las de msprime en los tractos que cambian el número de
+      repeticiones ([`changing_mutations`]);
+    - ``piezas``: si se pide el ``.trees``, los sitios, las mutaciones y la
+      procedencia de cada llamada de microsatélites, para juntarlas a ``ts``
+      ([`with_microsatellites`]); si no, ``None``.
+
+    Cada llamada de microsatélites (una por grupo de tractos, en el orden de
+    la petición) se hace **sobre la genealogía sin mutaciones**, sin
+    ``keep``: se leen los estados de sus tractos y se suelta. Encadenarlas
+    con ``keep=True`` sobre ``ts`` copiaba en cada llamada las mutaciones de
+    todas las anteriores, y en genealogías grandes la memoria se doblaba
+    (entrega 23, revisión). Las mutaciones son las mismas: la tasa de una
+    llamada es 0 fuera de sus tractos, y en ellos no hay otras mutaciones.
+    """
     import msprime
 
     ploidy = request["ploidy"]
@@ -256,8 +486,12 @@ def simulate(request, sequence, demography):
         msprime.SampleSet(sample["individuals"], population=sample["deme"], ploidy=ploidy, time=0)
         for sample in request["samples"]
     ]
+    copies = ploidy * sum(sample["individuals"] for sample in request["samples"])
+    repeats = {}
+    mutations = 0
+    pieces = [] if sequence["trees"] is not None else None
     try:
-        ts = msprime.sim_ancestry(
+        ancestry = msprime.sim_ancestry(
             samples=sample_sets,
             demography=demography,
             ploidy=ploidy,
@@ -266,17 +500,101 @@ def simulate(request, sequence, demography):
             recombination_rate=recombination,
             random_seed=sequence["ancestry_seed"],
         )
-        return msprime.sim_mutations(
-            ts,
-            rate=request["mutation_rate"],
+        nodes = copy_nodes(ancestry, copies, ploidy)
+        ts = msprime.sim_mutations(
+            ancestry,
+            rate=mutation_rate_of(request, sequence),
             model=msprime.InfiniteAlleles(),
             discrete_genome=True,
             random_seed=sequence["mutation_seed"],
         )
+        for call in sequence["microsatellites"]:
+            model, factor = microsatellite_model(call, request["expansion_bias"])
+            called = msprime.sim_mutations(
+                ancestry,
+                rate=microsatellite_rate_map(call, factor, sequence["length"]),
+                model=model,
+                discrete_genome=True,
+                random_seed=call["seed"],
+            )
+            mutations += changing_mutations(called)
+            read_repeats(called, nodes, repeats)
+            if pieces is not None:
+                tables = called.tables
+                provenance = called.provenance(called.num_provenances - 1)
+                pieces.append((tables.sites.copy(), tables.mutations.copy(), provenance))
+            del called
+    except HelperError:
+        raise
     except Exception as exc:  # msprime lanza varias clases según la causa
         raise HelperError(
             f"msprime rechazó la secuencia «{sequence['id']}»: {type(exc).__name__}: {exc}"
         ) from None
+    return ts, nodes, repeats, mutations, pieces
+
+
+def changing_mutations(ts):
+    """Las mutaciones de ``ts`` cuyo estado derivado no es el de su padre (el
+    derivado de la mutación ``parent`` o, sin ella, el ancestral del sitio):
+    las que cambian el número de repeticiones. Las silenciosas de los bordes
+    (una mutación que cruzaría 1 o ``maximum``) no cuentan."""
+    import numpy as np
+    import tskit
+
+    tables = ts.tables
+    mutations = tables.mutations
+    derived = np.array(
+        tskit.unpack_strings(mutations.derived_state, mutations.derived_state_offset)
+    )
+    ancestral = np.array(
+        tskit.unpack_strings(tables.sites.ancestral_state, tables.sites.ancestral_state_offset)
+    )
+    if derived.size == 0:
+        return 0
+    parent = mutations.parent
+    before = np.where(parent >= 0, derived[np.maximum(parent, 0)], ancestral[mutations.site])
+    return int(np.count_nonzero(derived != before))
+
+
+def read_repeats(ts, nodes, repeats):
+    """Las repeticiones de cada copia en cada sitio de ``ts``, una llamada de
+    microsatélites: el estado de msprime es el número de repeticiones."""
+    import numpy as np
+
+    for variant in ts.variants(samples=nodes, copy=False):
+        states = np.array([int(allele) for allele in variant.alleles], dtype=np.int64)
+        repeats[int(variant.site.position)] = states[variant.genotypes]
+
+
+def with_microsatellites(ts, pieces):
+    """``ts`` con los sitios, las mutaciones y la procedencia de cada llamada
+    de microsatélites (``piezas`` de [`simulate`]), para el ``.trees``
+    (V2-SAL-02): las tablas de las llamadas se añaden a las de ``ts``, se
+    ordenan y se recalculan los padres de las mutaciones. Los sitios de los
+    tractos no coinciden con ninguno de ``ts`` (están enmascarados)."""
+    import numpy as np
+
+    tables = ts.dump_tables()
+    for sites, mutations, provenance in pieces:
+        offset = tables.sites.num_rows
+        tables.sites.append_columns(
+            position=sites.position,
+            ancestral_state=sites.ancestral_state,
+            ancestral_state_offset=sites.ancestral_state_offset,
+        )
+        tables.mutations.append_columns(
+            site=mutations.site + offset,
+            node=mutations.node,
+            time=mutations.time,
+            derived_state=mutations.derived_state,
+            derived_state_offset=mutations.derived_state_offset,
+            parent=np.full(mutations.num_rows, -1, dtype=np.int32),
+        )
+        tables.provenances.add_row(record=provenance.record, timestamp=provenance.timestamp)
+    tables.sort()
+    tables.build_index()
+    tables.compute_mutation_parents()
+    return tables.tree_sequence()
 
 
 def copy_nodes(ts, copies, ploidy):
@@ -296,15 +614,16 @@ def copy_nodes(ts, copies, ploidy):
 
 
 def write_sites(out, ts, nodes):
-    """Los sitios de una secuencia (sección 4 del formato).
-
-    Devuelve los sitios escritos y los alelos derivados que no lleva nadie.
+    """Los sitios de una secuencia (sección 4 del formato), sin los de los
+    tractos, que van aparte. Devuelve los sitios escritos y los alelos
+    derivados que no lleva nadie.
     """
     import numpy as np
 
     written = 0
     uncarried = 0
     for variant in ts.variants(samples=nodes, copy=False):
+        position = int(variant.site.position)
         genotypes = variant.genotypes
         if genotypes.min(initial=0) < 0:
             raise HelperError("msprime devolvió una copia sin alelo (datos ausentes)")
@@ -317,7 +636,6 @@ def write_sites(out, ts, nodes):
             continue
         if derived > MAX_DERIVED:
             raise HelperError(f"un sitio con {derived} alelos derivados (el máximo es {MAX_DERIVED})")
-        position = int(variant.site.position)
         out.write(struct.pack("<QI", position, derived))
         if derived == alleles - 1:
             recoded = genotypes
@@ -335,6 +653,30 @@ def write_sites(out, ts, nodes):
     return written, uncarried
 
 
+def write_tracts(out, sequence, repeats, copies):
+    """Las repeticiones de cada copia en cada tracto (sección 4 del formato).
+
+    Un tracto sin sitio no mutó: todas las copias llevan las repeticiones del
+    antepasado.
+    """
+    import numpy as np
+
+    for call in sequence["microsatellites"]:
+        for position in call["positions"]:
+            states = repeats.get(position)
+            if states is None:
+                states = np.full(copies, call["ancestral"], dtype=np.int64)
+            values, slots = np.unique(states, return_inverse=True)
+            out.write(struct.pack("<I", len(values)))
+            out.write(values.astype("<u4").tobytes())
+            if len(values) == 1:
+                continue
+            if len(values) <= 256:
+                out.write(slots.astype(np.uint8).tobytes())
+            else:
+                out.write(slots.astype("<u2").tobytes())
+
+
 def run(request):
     versions = check_versions()
     demography = demography_of(request["model"], request["samples"])
@@ -347,22 +689,31 @@ def run(request):
         out.write(struct.pack("<IIQQI", OUTPUT_FORMAT, ploidy, copies, len(sequences), len(encoded)))
         out.write(encoded)
         for index, sequence in enumerate(sequences):
-            ts = simulate(request, sequence, demography)
+            ts, nodes, repeats, mutations, pieces = simulate(request, sequence, demography)
             if sequence["trees"] is not None:
-                ts.dump(sequence["trees"])
-            nodes = copy_nodes(ts, copies, ploidy)
+                # Sin microsatélites, el .trees de siempre, sin reordenar.
+                (with_microsatellites(ts, pieces) if pieces else ts).dump(sequence["trees"])
+                del pieces
             out.write(BLOCK_TAG)
             header = out.tell()
-            out.write(struct.pack("<6Q", index, sequence["length"], ts.num_sites, 0, 0, 0))
+            out.write(struct.pack("<6Q", index, sequence["length"], 0, 0, 0, 0))
             start = out.tell()
             written, uncarried = write_sites(out, ts, nodes)
             end = out.tell()
+            # Los sitios de ``ts`` son solo los de SNP, indels y estructurales.
+            sites = ts.num_sites
             out.seek(header)
             out.write(
-                struct.pack(
-                    "<6Q", index, sequence["length"], ts.num_sites, uncarried, written, end - start
-                )
+                struct.pack("<6Q", index, sequence["length"], sites, uncarried, written, end - start)
             )
+            out.seek(end)
+            count = sum(len(call["positions"]) for call in sequence["microsatellites"])
+            out.write(struct.pack("<QQQ", count, mutations, 0))
+            start = out.tell()
+            write_tracts(out, sequence, repeats, copies)
+            end = out.tell()
+            out.seek(start - 8)
+            out.write(struct.pack("<Q", end - start))
             out.seek(end)
         out.write(TRAILER)
 

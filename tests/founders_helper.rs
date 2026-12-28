@@ -13,7 +13,7 @@ use std::process::Command;
 
 use genome_population_simulator::helper::{
     DemeSample, FounderSequence, FoundersReader, HELPER_SOURCE, HelperRequest, Interpreter,
-    RateSegments, SequenceRequest, msprime_seeds, resolve_python, run_helper,
+    MicrosatelliteCall, RateSegments, SequenceRequest, msprime_seeds, resolve_python, run_helper,
 };
 use genome_population_simulator::rng::RootSeed;
 
@@ -58,6 +58,8 @@ fn sequence(id: &str, length: u64, trees: Option<PathBuf>) -> SequenceRequest {
         seeds: msprime_seeds(root(), id),
         trees,
         recombination_map: None,
+        masked: Vec::new(),
+        microsatellites: Vec::new(),
     }
 }
 
@@ -71,6 +73,7 @@ fn request(ploidy: u8, individuals: u64, sequences: Vec<SequenceRequest>) -> Hel
         }],
         mutation_rate: 1e-5,
         recombination_rate: Some(1e-6),
+        expansion_bias: None,
         sequences,
     }
 }
@@ -261,6 +264,8 @@ fn the_same_seeds_give_the_same_bytes() {
                 seeds: msprime_seeds(root, "chr1"),
                 trees: None,
                 recombination_map: None,
+                masked: Vec::new(),
+                microsatellites: Vec::new(),
             }],
         )
     };
@@ -583,12 +588,13 @@ fn a_malformed_recombination_in_the_request_is_refused_by_the_helper() {
     fs::write(dir.join("founders_helper.py"), HELPER_SOURCE).unwrap();
     let python = resolve_python(&uv()).unwrap();
     let base = serde_json::json!({
-        "format": 2,
+        "format": 3,
         "model": MODEL,
         "ploidy": 2,
         "samples": [{"deme": "pop", "individuals": 2}],
         "mutation_rate": 1e-5,
         "recombination_rate": null,
+        "expansion_bias": null,
         "sequences": [{
             "id": "chr1",
             "length": 100,
@@ -596,6 +602,8 @@ fn a_malformed_recombination_in_the_request_is_refused_by_the_helper() {
             "mutation_seed": 2,
             "trees": null,
             "recombination_map": {"positions": [0, 50], "rates": [1e-8, 0.0]},
+            "masked": [],
+            "microsatellites": [],
         }],
         "output": "out.bin",
     });
@@ -612,7 +620,7 @@ fn a_malformed_recombination_in_the_request_is_refused_by_the_helper() {
         .unwrap()
         .remove("recombination_map");
     let mut old = base.clone();
-    old["format"] = serde_json::json!(1);
+    old["format"] = serde_json::json!(2);
     let cases = [
         (
             both,
@@ -623,7 +631,7 @@ fn a_malformed_recombination_in_the_request_is_refused_by_the_helper() {
             "no puede ser null sin recombination_rate",
         ),
         (missing, "falta sequences.recombination_map"),
-        (old, "formato 1, se esperaba 2"),
+        (old, "formato 2, se esperaba 3"),
         (
             map(serde_json::json!({"positions": [0], "rates": [0.0], "end": 9})),
             "clave desconocida sequences.recombination_map.end",
@@ -707,4 +715,294 @@ fn a_malformed_recombination_in_the_request_is_refused_by_the_helper() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(dir.join("out.bin").is_file());
+}
+
+/// El juez de los microsatélites del ayudante: por cada posición pedida, la
+/// tasa con que msprime la mutó (de la procedencia del `.trees`), las
+/// repeticiones de cada copia (individuo a individuo) y, del modelo de
+/// microsatélites de msprime construido **aquí**, con el sesgo dado y los
+/// estados de la procedencia, la probabilidad de subir desde el estado más
+/// bajo, de bajar desde el más alto y, si hay un estado interior, de subir y
+/// bajar desde él.
+const REPEATS_JUDGE: &str = r#"
+import json, sys
+import msprime, numpy as np, tskit
+ts = tskit.load(sys.argv[1])
+bias = float(sys.argv[2])
+column = {int(node): index for index, node in enumerate(ts.samples())}
+order = [column[int(node)] for individual in ts.individuals() for node in individual.nodes]
+out = {}
+for provenance in ts.provenances():
+    parameters = json.loads(provenance.record)["parameters"]
+    if parameters.get("command") != "sim_mutations":
+        continue
+    if parameters["model"]["__class__"] != "msprime.mutations.MicrosatMutationModel":
+        continue
+    root = np.array(parameters["model"]["root_distribution"]["__ndarray__"])
+    hi = len(root)
+    model = msprime.MicrosatMutationModel(s=0, u=bias, v=0, p=1, m=1, lo=1, hi=hi, root_distribution=root)
+    matrix = model.transition_matrix
+    edges = parameters["rate"]["position"]["__ndarray__"]
+    for left, rate in zip(edges, parameters["rate"]["rate"]["__ndarray__"]):
+        if rate > 0:
+            out[int(left)] = {
+                "rate": rate,
+                "ancestral": int(np.argmax(root)) + 1,
+                "up_low": matrix[0][1],
+                "down_high": matrix[hi - 1][hi - 2],
+                "interior": [matrix[1][2], matrix[1][0]] if hi > 2 else None,
+            }
+for variant in ts.variants():
+    position = int(variant.site.position)
+    if position in out:
+        alleles = [int(a) for a in variant.alleles]
+        out[position]["values"] = [alleles[variant.genotypes[c]] for c in order]
+print(json.dumps(out))
+"#;
+
+/// **Las llamadas de microsatélites del ayudante** (V2-SSR-02, V2-SSR-03,
+/// formato 3 de la petición y 2 del binario): dos llamadas, una de dos
+/// estados (antepasado 2 y máximo 2) y otra de 50 estados con dos tractos,
+/// con sesgo 0,7. El binario lleva, tracto a tracto, las repeticiones de
+/// cada copia que dice el `.trees`. La tasa de cada tracto en la procedencia
+/// del `.trees`, multiplicada por la probabilidad de cada movimiento en un
+/// modelo que **construye el juez** con el sesgo de la prueba, es la pedida
+/// por `u` al subir y por `1 − u` al bajar, también en los bordes y con solo
+/// dos estados, donde msprime normaliza por `max(u, 1 − u)` y el ayudante lo
+/// compensa. Ningún sitio de alelos infinitos cae en la máscara.
+///
+/// Lo que **no** mira: el sesgo que usó el ayudante. La procedencia de
+/// msprime no guarda `u` (solo la clase del modelo y la distribución de la
+/// raíz), así que un ayudante que ignorara el sesgo o lo invirtiera pasaría
+/// esta prueba; eso lo caza la del desplazamiento medio de las repeticiones
+/// en `founders_statistics.rs`. Muere si se quita la compensación (la tasa
+/// de dos estados sale multiplicada por 1 / 0,7), si las repeticiones se
+/// leen desalineadas o si la máscara no se aplica.
+#[test]
+fn microsatellite_calls_round_trip_with_their_effective_rates() {
+    const BIAS: f64 = 0.7;
+    let dir = workdir("microsatellite_calls");
+    let trees = dir.join("chr1.trees");
+    let mut sequence = sequence("chr1", 400, Some(trees.clone()));
+    sequence.masked = vec![(9, 31), (49, 61), (99, 111)];
+    sequence.microsatellites = vec![
+        MicrosatelliteCall {
+            seed: 11,
+            ancestral: 2,
+            maximum: 2,
+            tracts: vec![(10, 2e-3)],
+        },
+        MicrosatelliteCall {
+            seed: 12,
+            ancestral: 6,
+            maximum: 50,
+            tracts: vec![(50, 3e-3), (100, 1e-3)],
+        },
+    ];
+    let mut request = request(2, 30, vec![sequence]);
+    request.expansion_bias = Some(BIAS);
+    request.mutation_rate = 2e-4;
+    let (sequences, _) = run_and_read(&request, &dir);
+    let read = &sequences[0];
+    assert_eq!(read.microsatellites.len(), 3);
+    // El juez propio, sobre el `.trees`.
+    let python = resolve_python(&uv()).unwrap();
+    let script = dir.join("repeats_judge.py");
+    fs::write(&script, REPEATS_JUDGE).unwrap();
+    let output = Command::new(python)
+        .arg("-I")
+        .arg(&script)
+        .arg(&trees)
+        .arg(BIAS.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+    let mut varied = 0;
+    for (index, (position, requested)) in [(10, 2e-3), (50, 3e-3), (100, 1e-3)]
+        .into_iter()
+        .enumerate()
+    {
+        let tract = &json[position.to_string()];
+        let rate = tract["rate"].as_f64().unwrap();
+        let effective = |key: &str| rate * tract[key].as_f64().unwrap();
+        assert!(close(effective("up_low"), requested * BIAS), "{tract}");
+        assert!(
+            close(effective("down_high"), requested * (1.0 - BIAS)),
+            "{tract}"
+        );
+        if let Some(interior) = tract["interior"].as_array() {
+            assert!(close(
+                rate * interior[0].as_f64().unwrap(),
+                requested * BIAS
+            ));
+            assert!(close(
+                rate * interior[1].as_f64().unwrap(),
+                requested * (1.0 - BIAS)
+            ));
+        }
+        let values: Vec<u32> = match tract["values"].as_array() {
+            Some(values) => values.iter().map(|v| v.as_u64().unwrap() as u32).collect(),
+            None => vec![tract["ancestral"].as_u64().unwrap() as u32; 60],
+        };
+        let found: Vec<u32> = (0..60)
+            .map(|copy| read.microsatellites[index].value(copy))
+            .collect();
+        assert_eq!(found, values, "tracto {position}");
+        varied += usize::from(values.iter().any(|v| *v != values[0]));
+    }
+    assert!(varied >= 2, "solo {varied} tractos varían");
+    assert!(read.microsatellite_mutations > 0);
+    // Ninguno de los sitios de alelos infinitos cae en la máscara, y hay
+    // muchos fuera.
+    assert!(read.sites.len() > 100, "{} sitios", read.sites.len());
+    for site in &read.sites {
+        let p = site.position - 1;
+        assert!(
+            !request.sequences[0]
+                .masked
+                .iter()
+                .any(|(start, end)| (*start..*end).contains(&p)),
+            "sitio en {p}"
+        );
+    }
+}
+
+/// Una máscara o una llamada mal formadas son un error del ayudante con
+/// código 2, que dice qué falla, y sin binario (sección 2 del formato): una
+/// posición sin máscara, tramos que se tocan o desordenados, un máximo
+/// menor que 2 o que el antepasado, una posición en dos llamadas, una
+/// llamada sin `expansion_bias` y un sesgo de 1.
+#[test]
+fn a_malformed_mask_or_call_is_refused_by_the_helper() {
+    let dir = workdir("malformed_calls");
+    fs::write(dir.join("founders_helper.py"), HELPER_SOURCE).unwrap();
+    let python = resolve_python(&uv()).unwrap();
+    let call = |seed: u32, ancestral: u32, maximum: u32, tracts: serde_json::Value| serde_json::json!({"seed": seed, "ancestral": ancestral, "maximum": maximum, "tracts": tracts});
+    let base = serde_json::json!({
+        "format": 3,
+        "model": MODEL,
+        "ploidy": 2,
+        "samples": [{"deme": "pop", "individuals": 2}],
+        "mutation_rate": 1e-5,
+        "recombination_rate": 1e-8,
+        "expansion_bias": 0.5,
+        "sequences": [{
+            "id": "chr1",
+            "length": 100,
+            "ancestry_seed": 1,
+            "mutation_seed": 2,
+            "trees": null,
+            "recombination_map": null,
+            "masked": [[9, 20], [30, 40]],
+            "microsatellites": [call(5, 4, 10, serde_json::json!([[10, 1e-3], [31, 1e-3]]))],
+        }],
+        "output": "out.bin",
+    });
+    let with = |key: &str, value: serde_json::Value| {
+        let mut request = base.clone();
+        request["sequences"][0][key] = value;
+        request
+    };
+    let mut no_bias = base.clone();
+    no_bias["expansion_bias"] = serde_json::Value::Null;
+    let mut one = base.clone();
+    one["expansion_bias"] = serde_json::json!(1.0);
+    let cases = [
+        (
+            with(
+                "microsatellites",
+                serde_json::json!([call(5, 4, 10, serde_json::json!([[25, 1e-3]]))]),
+            ),
+            "el tracto de la posición 25 no está enmascarado",
+        ),
+        (
+            with("masked", serde_json::json!([[9, 20], [20, 40]])),
+            "no va después del anterior sin tocarlo",
+        ),
+        (
+            with("masked", serde_json::json!([[30, 40], [9, 20]])),
+            "no va después del anterior sin tocarlo",
+        ),
+        (
+            with("masked", serde_json::json!([[90, 101]])),
+            "fuera de la secuencia",
+        ),
+        (
+            with(
+                "microsatellites",
+                serde_json::json!([call(5, 1, 1, serde_json::json!([[10, 1e-3]]))]),
+            ),
+            "maximum ≥ 2",
+        ),
+        (
+            with(
+                "microsatellites",
+                serde_json::json!([call(5, 11, 10, serde_json::json!([[10, 1e-3]]))]),
+            ),
+            "1 ≤ ancestral ≤ maximum",
+        ),
+        (
+            with(
+                "microsatellites",
+                serde_json::json!([
+                    call(5, 4, 10, serde_json::json!([[10, 1e-3]])),
+                    call(6, 5, 10, serde_json::json!([[10, 1e-3]])),
+                ]),
+            ),
+            "la posición 10 está en dos llamadas",
+        ),
+        (
+            with(
+                "microsatellites",
+                serde_json::json!([call(5, 4, 10, serde_json::json!([[31, 1e-3], [10, 1e-3]]))]),
+            ),
+            "tracts no crece en 10",
+        ),
+        (
+            with(
+                "microsatellites",
+                serde_json::json!([call(5, 4, 10, serde_json::json!([[10, 0.0]]))]),
+            ),
+            "tracts tiene la tasa 0.0",
+        ),
+        (no_bias, "llamadas de microsatélites sin expansion_bias"),
+        (one, "expansion_bias 1.0 fuera de (0, 1)"),
+    ];
+    for (request, expected) in cases {
+        fs::write(dir.join("request.json"), request.to_string()).unwrap();
+        let output = Command::new(&python)
+            .arg("-I")
+            .arg("founders_helper.py")
+            .arg("request.json")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{expected}: {stderr}");
+        assert!(
+            stderr.contains("petición inválida") && stderr.contains(expected),
+            "{expected}: {stderr}"
+        );
+        assert!(!dir.join("out.bin").exists(), "{expected}");
+    }
+    // La petición de partida es válida.
+    fs::write(dir.join("request.json"), base.to_string()).unwrap();
+    let output = Command::new(&python)
+        .arg("-I")
+        .arg("founders_helper.py")
+        .arg("request.json")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

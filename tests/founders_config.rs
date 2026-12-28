@@ -282,31 +282,12 @@ fn the_rates_are_checked_at_their_limits() {
     );
 }
 
-/// Las claves de entregas posteriores son un error que dice que aún no
-/// están disponibles, no una clave desconocida; las demás claves
-/// desconocidas, sí. Desde la entrega 22, solo queda `microsatellite_rate`:
-/// `indel_rate`, `structural_rate` y `[founders.structural]` ya no dicen
-/// «aún no está disponible».
+/// Todas las claves de la 2.0 están disponibles desde la entrega 23
+/// (V2-FUN-01): ninguna dice ya «aún no está disponible», y una clave
+/// desconocida sigue siendo un error de clave desconocida.
 #[test]
-fn later_keys_are_not_available_yet_and_unknown_keys_are_refused() {
+fn every_key_is_available_and_unknown_keys_are_refused() {
     let dir = with_model("founders_config_later", MODEL);
-    let text = config(
-        &format!(
-            "{RATES}
-microsatellite_rate = 1e-5"
-        ),
-        PARAMETERS,
-    );
-    let error = parse(&dir, &text).unwrap_err();
-    assert!(
-        error.contains("[founders] microsatellite_rate (los microsatélites"),
-        "{error}"
-    );
-    assert!(
-        error.contains("aún no está disponible en esta versión de gps"),
-        "{error}"
-    );
-    assert!(!error.contains("unknown field"), "{error}");
     for (line, rest) in [
         ("indel_rate = 1e-9", ""),
         ("structural_rate = 1e-9", ""),
@@ -314,6 +295,7 @@ microsatellite_rate = 1e-5"
             "structural_rate = 1e-9",
             "[founders.structural]\ninsertion_fraction = 0.5",
         ),
+        ("microsatellite_rate = 1e-5", "[microsatellites]"),
     ] {
         let text = config(
             &format!("{RATES}\n{line}"),
@@ -327,6 +309,131 @@ microsatellite_rate = 1e-5"
     )
     .unwrap_err();
     assert!(error.contains("unknown field `mutation_rate`"), "{error}");
+}
+
+/// `microsatellite_rate` y `[microsatellites]` con fundadores (V2-FUN-01,
+/// V2-SSR-02, V2-SUM-01, entrega 23): la tasa se lee, en (0, 0,01], sin
+/// valor por omisión; es obligatoria con la sección y un error sin ella;
+/// `mean_steps` es un error que remite a la tasa y ya no se exige;
+/// `expansion_bias` ha de estar en (0, 1) (msprime no admite 0 ni 1), y
+/// `max_units` se lee como siempre. Cada mensaje dice qué hacer.
+#[test]
+fn microsatellites_with_founders_need_their_rate_and_refuse_mean_steps() {
+    let dir = with_model("founders_config_microsatellites", MODEL);
+    let with = |line: &str, section: &str| {
+        config(
+            &format!("{RATES}\n{line}"),
+            &format!("{PARAMETERS}\n{section}"),
+        )
+    };
+    let scenario = parse(
+        &dir,
+        &with(
+            "microsatellite_rate = 5e-5",
+            "[microsatellites]\nexpansion_bias = 0.6\nmax_units = 50",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        scenario.founders.as_ref().unwrap().microsatellite_rate,
+        Some(5e-5)
+    );
+    let microsatellites = scenario.microsatellites.as_ref().unwrap();
+    assert_eq!(microsatellites.slippage.expansion_bias, 0.6);
+    assert_eq!(microsatellites.slippage.mean_steps, 0.0);
+    assert_eq!(microsatellites.criteria.max_units, 50);
+    // Los extremos del rango: 0,01 sí; 0, negativo, más de 0,01, infinito o
+    // NaN, no.
+    assert!(
+        parse(
+            &dir,
+            &with("microsatellite_rate = 0.01", "[microsatellites]")
+        )
+        .is_ok()
+    );
+    for value in ["0.0", "-1e-5", "0.0100001", "inf", "nan"] {
+        rejected(
+            &dir,
+            &with(
+                &format!("microsatellite_rate = {value}"),
+                "[microsatellites]",
+            ),
+            "[founders] microsatellite_rate, la tasa de mutación de los microsatélites por \
+             repetición y generación, debe estar en (0, 0.01]",
+        );
+    }
+    rejected(
+        &dir,
+        &with("", "[microsatellites]"),
+        "[microsatellites] con [founders] necesita [founders] microsatellite_rate",
+    );
+    rejected(
+        &dir,
+        &with("microsatellite_rate = 5e-5", ""),
+        "[founders] microsatellite_rate, la tasa de mutación de los microsatélites, necesita \
+         la sección [microsatellites]",
+    );
+    for section in [
+        "[microsatellites]\nmean_steps = 1.0",
+        "[microsatellites]\nmean_steps = 0.0",
+    ] {
+        rejected(
+            &dir,
+            &with("microsatellite_rate = 5e-5", section),
+            "[microsatellites] mean_steps no se admite con [founders]: el número de pasos de \
+             cada microsatélite sale de la genealogía y de la tasa [founders] \
+             microsatellite_rate",
+        );
+    }
+    for bias in ["0.0", "1.0"] {
+        rejected(
+            &dir,
+            &with(
+                "microsatellite_rate = 5e-5",
+                &format!("[microsatellites]\nexpansion_bias = {bias}"),
+            ),
+            "[microsatellites] expansion_bias debe estar en (0, 1) con [founders]: el modelo de \
+             microsatélites de msprime no admite 0 ni 1",
+        );
+    }
+    // Fuera de [0, 1], el mensaje de siempre.
+    rejected(
+        &dir,
+        &with(
+            "microsatellite_rate = 5e-5",
+            "[microsatellites]\nexpansion_bias = 2.0",
+        ),
+        "[microsatellites] expansion_bias debe estar en [0, 1]",
+    );
+}
+
+/// Sin `[founders]`, `mean_steps` sigue siendo obligatoria, ahora con un
+/// mensaje propio en vez del de una clave que falta, y `expansion_bias` de
+/// 0 o 1 sigue admitiéndose.
+#[test]
+fn without_founders_mean_steps_is_still_required() {
+    let dir = workdir("founders_config_mean_steps");
+    let text = |section: &str| {
+        format!(
+            "[reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n\
+             [[populations]]\nid = \"P1\"\nsize = 3\n{section}\n"
+        )
+    };
+    rejected(
+        &dir,
+        &text("[microsatellites]"),
+        "[microsatellites] necesita mean_steps, la media de pasos de deslizamiento por linaje",
+    );
+    for bias in ["0.0", "1.0"] {
+        let scenario = parse(
+            &dir,
+            &text(&format!(
+                "[microsatellites]\nmean_steps = 1.0\nexpansion_bias = {bias}"
+            )),
+        )
+        .unwrap();
+        assert!(scenario.founders.is_none());
+    }
 }
 
 /// `indel_rate` y `structural_rate` (V2-FUN-01, V2-CON-01, entrega 22): por
@@ -680,11 +787,6 @@ fn what_founders_exclude_is_refused_with_what_to_do() {
         &dir,
         &format!("{base}[roh]\nmean = 1.0\n"),
         "[roh] no se admite con [founders]",
-    );
-    rejected(
-        &dir,
-        &format!("{base}[microsatellites]\nmean_steps = 1.0\n"),
-        "[microsatellites] aún no se admite con [founders]",
     );
 }
 

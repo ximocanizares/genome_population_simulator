@@ -24,6 +24,13 @@ comprueba que el individuo `i` del `.trees` es de la población a la que gps
 asigna su columna `i`. Lo lee de la tabla de nodos y de los metadatos de las
 poblaciones que escribe msprime, no del orden de las peticiones.
 
+Con microsatélites (entrega 23), el `.trees` lleva además una llamada de
+`sim_mutations` por grupo de tractos, con el modelo de microsatélites de
+msprime. La semilla de las mutaciones es la de la llamada con alelos
+infinitos, y los sitios de los tractos (las posiciones con tasa en las
+llamadas de microsatélites, leídas de la procedencia) no se escriben aquí:
+los lee `repeats.py`.
+
 Uso: python -I partitions.py DIRECTORIO
 """
 
@@ -35,15 +42,41 @@ import numpy as np
 import tskit
 
 
-def seed_of(ts, command: str) -> int:
-    found = [
-        json.loads(p.record)["parameters"]["random_seed"]
+INFINITE_ALLELES = "msprime.mutations.InfiniteAlleles"
+MICROSATELLITES = "msprime.mutations.MicrosatMutationModel"
+
+
+def records(ts, command: str):
+    return [
+        json.loads(p.record)["parameters"]
         for p in ts.provenances()
         if json.loads(p.record)["parameters"].get("command") == command
+    ]
+
+
+def seed_of(ts, command: str) -> int:
+    found = [
+        parameters["random_seed"]
+        for parameters in records(ts, command)
+        if command != "sim_mutations" or parameters["model"]["__class__"] == INFINITE_ALLELES
     ]
     if len(found) != 1:
         sys.exit(f"{command}: {len(found)} registros de procedencia, se esperaba 1")
     return found[0]
+
+
+def tract_positions(ts) -> set:
+    """Las posiciones con tasa de las llamadas de microsatélites."""
+    positions = set()
+    for parameters in records(ts, "sim_mutations"):
+        if parameters["model"]["__class__"] != MICROSATELLITES:
+            continue
+        rate = parameters["rate"]
+        edges = rate["position"]["__ndarray__"]
+        for left, value in zip(edges, rate["rate"]["__ndarray__"]):
+            if value > 0:
+                positions.add(int(left))
+    return positions
 
 
 def main():
@@ -73,7 +106,10 @@ def main():
             f"{seed_of(ts, 'sim_ancestry')} {seed_of(ts, 'sim_mutations')} {','.join(demes)}\n"
         )
         copies = copy_of[ts.samples()]
+        tracts = tract_positions(ts)
         for var in ts.variants():
+            if int(var.site.position) in tracts:
+                continue
             sets = []
             for allele in range(1, len(var.alleles)):
                 carriers = np.sort(copies[var.genotypes == allele])

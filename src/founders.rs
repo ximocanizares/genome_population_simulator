@@ -45,6 +45,23 @@
 //!    reglas de la versión 1. Su origen se nombra por la secuencia y la
 //!    posición, no por un fichero y una línea.
 //!
+//! 6. **Microsatélites ligados** (entrega 23, sección 8.2). Cada tracto
+//!    detectado, con su base de anclaje, va en la máscara de la petición:
+//!    ahí la tasa de SNP, *indels* y estructurales es 0 (V2-SSR-03). Los
+//!    tractos que no toca lo suministrado ([`crate::microsatellite::touched_by`])
+//!    se agrupan por repeticiones del antepasado (las de su tirada pura más
+//!    larga en la referencia) y máximo (las que la llevan a `max_units` con
+//!    el tracto entero), y cada grupo es una llamada de msprime con el
+//!    modelo de un paso y su propia semilla (V2-SSR-02, V2-ESC-05,
+//!    V2-LOT-02); la tasa de cada tracto es `microsatellite_rate` por las
+//!    repeticiones del tracto entero. Con las repeticiones de cada copia
+//!    (retocadas por la autofecundación, como los demás alelos), cada
+//!    tracto se construye directamente: su tirada gana o pierde unidades
+//!    como en el deslizamiento de la versión 1, y sus alelos van a
+//!    [`crate::microsatellite::classify`] como un locus fijado
+//!    ([`Inherited`]), sin pasar por la forma 2 (V2-SSR-04). Los que toca lo
+//!    suministrado siguen las reglas de la versión 1, sin deslizamiento.
+//!
 //! Nada de lo generado hace abortar (V2-MUT-06): con alelos de un solo
 //! nucleótido, a lo sumo tres por sitio y una sola base por sitio, la reunión
 //! de loci no puede rechazar nada (cada copia lleva un alelo por sitio y los
@@ -56,18 +73,22 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::config::{Founders, Recombination, RecombinationMap, Scenario};
+use crate::config::{Founders, MicrosatelliteConfig, Recombination, RecombinationMap, Scenario};
+use crate::detection::Tract;
 use crate::helper::{
-    DemeSample, FounderSite, FoundersReader, HelperRequest, Interpreter, RateSegments,
-    SequenceRequest, SiteGenotypes, msprime_seeds, run_helper,
+    DemeSample, FounderSite, FoundersReader, HelperRequest, Interpreter, MicrosatelliteCall,
+    RateSegments, SequenceRequest, SiteGenotypes, TractValues, microsatellite_stage, msprime_seed,
+    msprime_seeds, run_helper,
 };
 use crate::matrix::{
     DEFAULT_INSERTION_FRACTION, DEFAULT_LENGTH_GEOMETRIC_P, MAX_INDEL_LENGTH, Matrix,
     SubstitutionProfile, substitution_weights,
 };
+use crate::microsatellite::{Inherited, stepped};
 use crate::reference::Reference;
 use crate::rng::{RootSeed, WordSource, categorical, open_unit};
 use crate::structural::Structural;
+use crate::stutter::longest_run;
 use crate::supplied::FixedBuilder;
 
 pub mod conversion;
@@ -149,20 +170,173 @@ pub struct LoadedFounders {
     /// en vez de escribir un registro que pise otro.
     pub held: Vec<Option<usize>>,
     pub structurals: Vec<Structural>,
+    /// Los alelos que hereda cada tracto detectado, en su orden (V2-SSR-04):
+    /// [`Inherited::No`] los que toca lo suministrado.
+    pub inherited: Vec<Inherited>,
     pub report: Value,
+}
+
+/// Lo que los fundadores hacen con los tractos detectados (entrega 23).
+struct TractPlan {
+    /// Por secuencia, los tramos sin SNP, *indels* ni estructurales: cada
+    /// tracto con su base de anclaje, juntos los que se tocan (V2-SSR-03).
+    masked: Vec<Vec<(u64, u64)>>,
+    /// Por secuencia, las llamadas de microsatélites, en orden de grupo.
+    calls: Vec<Vec<MicrosatelliteCall>>,
+    /// Por secuencia, el tracto (su índice) de cada tracto de las llamadas,
+    /// en su orden.
+    order: Vec<Vec<usize>>,
+    /// Por tracto que muta, dónde empieza su tirada pura más larga dentro
+    /// del tracto y sus repeticiones en la referencia.
+    runs: Vec<Option<(usize, u32)>>,
+    /// Por tracto: [`Inherited::No`] los que toca lo suministrado; los
+    /// demás se rellenan al leer el binario.
+    inherited: Vec<Inherited>,
+    /// Cuántos toca lo suministrado.
+    touched: u64,
+}
+
+impl TractPlan {
+    /// El plan de `tracts` (en orden de secuencia y posición) con
+    /// `[microsatellites]` `config` y la tasa `rate`; `touched`, los que toca
+    /// lo suministrado. Sin `config` no hay tractos.
+    fn new(
+        config: Option<(&MicrosatelliteConfig, f64)>,
+        reference: &Reference,
+        tracts: &[Tract],
+        touched: &[bool],
+        seed: RootSeed,
+    ) -> Self {
+        let sequences = reference.sequences.len();
+        let mut plan = Self {
+            masked: vec![Vec::new(); sequences],
+            calls: vec![Vec::new(); sequences],
+            order: vec![Vec::new(); sequences],
+            runs: vec![None; tracts.len()],
+            inherited: vec![Inherited::No; tracts.len()],
+            touched: 0,
+        };
+        let Some((config, rate)) = config else {
+            debug_assert!(tracts.is_empty());
+            return plan;
+        };
+        let max_units = config.criteria.max_units;
+        let mut groups: Vec<std::collections::BTreeMap<(u32, u32), Vec<usize>>> =
+            vec![std::collections::BTreeMap::new(); sequences];
+        for (index, tract) in tracts.iter().enumerate() {
+            plan.masked[tract.seq].push((tract.start as u64 - 1, tract.end as u64));
+            if touched[index] {
+                plan.touched += 1;
+                continue;
+            }
+            let bases = &reference.sequences[tract.seq].bases[tract.start..tract.end];
+            let (run_start, run_units) = longest_run(bases, &tract.motif)
+                .expect("a detected tract starts with two copies of its motif");
+            let period = tract.motif.len();
+            // Lo que puede crecer la tirada sin que el tracto entero pase de
+            // `max_units` (la misma cota que el deslizamiento de la versión
+            // 1); la detección ya lo deja en `max_units` o menos.
+            let room = (max_units * period).saturating_sub(tract.len()) / period;
+            let ancestral = u32::try_from(run_units).expect("a run fits in u32");
+            let maximum = u32::try_from(run_units + room).expect("max_units fits in u32");
+            // Un tracto detectado empieza con dos copias de su motivo: su
+            // tirada tiene al menos 2 y msprime recibe siempre dos estados o
+            // más.
+            debug_assert!(maximum >= 2);
+            plan.runs[index] = Some((run_start, ancestral));
+            groups[tract.seq]
+                .entry((ancestral, maximum))
+                .or_default()
+                .push(index);
+        }
+        for (seq, groups) in groups.into_iter().enumerate() {
+            let id = &reference.sequences[seq].id;
+            for ((ancestral, maximum), mut members) in groups {
+                members.sort_by_key(|index| tracts[*index].start);
+                plan.calls[seq].push(MicrosatelliteCall {
+                    seed: msprime_seed(seed, id, &microsatellite_stage(ancestral, maximum)),
+                    ancestral,
+                    maximum,
+                    tracts: members
+                        .iter()
+                        .map(|index| {
+                            let tract = &tracts[*index];
+                            (tract.start as u64, rate * tract.units())
+                        })
+                        .collect(),
+                });
+                plan.order[seq].extend(members);
+            }
+            let masked = &mut plan.masked[seq];
+            masked.sort_unstable();
+            let mut merged: Vec<(u64, u64)> = Vec::with_capacity(masked.len());
+            for &(start, end) in masked.iter() {
+                match merged.last_mut() {
+                    Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                    _ => merged.push((start, end)),
+                }
+            }
+            *masked = merged;
+        }
+        plan
+    }
+}
+
+/// Los alelos de un tracto de bases `bases` (el de la referencia) cuya
+/// tirada pura más larga empieza en `run_start` y tiene `ancestral`
+/// repeticiones, con `per_copy` las repeticiones de esa tirada en cada copia
+/// (V2-SSR-02, V2-SSR-04): la tirada gana o pierde unidades al principio,
+/// como en el deslizamiento de la versión 1 (F1-SSR-03), y el resto del
+/// tracto no cambia. El alelo 0 es el de la referencia; los demás, en orden
+/// de longitud. Con más de 256 alelos distintos, [`Inherited::Retired`].
+fn tract_alleles(
+    bases: &[u8],
+    period: usize,
+    run_start: usize,
+    ancestral: u32,
+    per_copy: &[u32],
+) -> Inherited {
+    let mut values: Vec<u32> = per_copy
+        .iter()
+        .copied()
+        .filter(|value| *value != ancestral)
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    if values.len() + 1 > 256 {
+        return Inherited::Retired;
+    }
+    let mut alleles = Vec::with_capacity(values.len() + 1);
+    alleles.push(bases.to_vec());
+    for value in &values {
+        let delta = i64::from(*value) - i64::from(ancestral);
+        alleles.push(stepped(bases, period, run_start, delta));
+    }
+    let copies = per_copy
+        .iter()
+        .map(|value| match values.binary_search(value) {
+            Ok(position) => u8::try_from(position + 1).expect("at most 255 alternates"),
+            Err(_) => 0,
+        })
+        .collect();
+    Inherited::Alleles(alleles, copies)
 }
 
 /// Genera los fundadores de `scenario` (que lleva `[founders]`) y los
 /// convierte en loci fijados y estructurales. `supplied` es la matriz de lo
 /// suministrado, que manda; `listed`, los estructurales de la lista de
-/// `[structural]`, que también mandan (V2-CON-07); `dir`, el directorio
-/// temporal del escenario.
+/// `[structural]`, que también mandan (V2-CON-07); `tracts`, los tractos
+/// detectados, y `touched`, cuáles toca lo suministrado (entrega 23); `dir`,
+/// el directorio temporal del escenario.
+#[allow(clippy::too_many_arguments)]
 pub fn load(
     scenario: &Scenario,
     founders: &Founders,
     reference: &Reference,
     supplied: &Matrix,
     listed: &[Structural],
+    tracts: &[Tract],
+    touched: &[bool],
     seed: RootSeed,
     dir: &Path,
 ) -> Result<LoadedFounders, String> {
@@ -221,6 +395,12 @@ pub fn load(
             .collect();
         (rate, generations, equalized)
     });
+    let copies = individuals.len() * ploidy;
+    let microsatellites = scenario
+        .microsatellites
+        .as_ref()
+        .zip(founders.microsatellite_rate);
+    let mut plan = TractPlan::new(microsatellites, reference, tracts, touched, seed);
     let trees = scenario.trees.then(|| dir.join(TREES_DIR));
     if let Some(trees) = &trees {
         fs::create_dir(trees).map_err(|e| format!("no se puede crear {}: {e}", trees.display()))?;
@@ -232,10 +412,12 @@ pub fn load(
         // La tasa total (V2-MUT-01, V2-CON-01).
         mutation_rate: founders.total_rate(),
         recombination_rate: recombination_rate.map(|rate| rate * factor),
+        expansion_bias: microsatellites.map(|(config, _)| config.slippage.expansion_bias),
         sequences: reference
             .sequences
             .iter()
-            .map(|sequence| SequenceRequest {
+            .enumerate()
+            .map(|(seq, sequence)| SequenceRequest {
                 id: sequence.id.clone(),
                 length: sequence.bases.len() as u64,
                 seeds: msprime_seeds(seed, &sequence.id),
@@ -251,6 +433,8 @@ pub fn load(
                         rates: segments.rates.iter().map(|rate| rate * factor).collect(),
                     }
                 }),
+                masked: std::mem::take(&mut plan.masked[seq]),
+                microsatellites: std::mem::take(&mut plan.calls[seq]),
             })
             .collect(),
     };
@@ -302,7 +486,8 @@ pub fn load(
     let (mut msprime_sites, mut uncarried, mut kept_sites) = (0_u64, 0_u64, 0_u64);
     let mut deletion_lost = 0_u64;
     let mut lost_total = Lost::default();
-    let copies = request.copies() as usize;
+    debug_assert_eq!(copies as u64, request.copies());
+    let mut repeats_total = RepeatCounts::default();
     while let Some(sequence) = reader.next_sequence()? {
         let seq = sequence.index;
         let bases = &reference.sequences[seq].bases;
@@ -321,14 +506,32 @@ pub fn load(
             .as_ref()
             .map(|_| seed.stream(CONVERSION_SCOPE, &[id]));
         let mut pending: Vec<Pending> = Vec::new();
+        // La máscara de la secuencia (V2-SSR-03): ningún sitio cae en ella, y
+        // una deleción pequeña no llega a su tramo siguiente (V2-CON-03).
+        let masked = &request.sequences[seq].masked;
+        let mut next_masked = 0;
         for site in &sequence.sites {
             let pos = usize::try_from(site.position - 1).expect("checked against the length");
+            while masked.get(next_masked).is_some_and(|m| m.1 <= pos as u64) {
+                next_masked += 1;
+            }
+            let limit = match masked.get(next_masked) {
+                Some(&(start, _)) if start <= pos as u64 => {
+                    return Err(format!(
+                        "defecto interno: msprime puso un sitio en la base {} de «{id}», dentro \
+                         de un microsatélite o de su base de anclaje",
+                        pos + 1
+                    ));
+                }
+                Some(&(start, _)) => start as usize,
+                None => usize::MAX,
+            };
             let reference_base = bases[pos];
             // La clase y la forma de cada alelo (V2-CON-01): una palabra por
             // alelo derivado, gaste o no el sitio.
             let drawn: Vec<Drawn> = match (&conversion, &mut words) {
                 (Some(conversion), Some(words)) => {
-                    conversion.draw_site(seed, id, bases, pos, site.derived, words)
+                    conversion.draw_site(seed, id, bases, pos, limit, site.derived, words)
                 }
                 _ => vec![
                     Drawn {
@@ -402,6 +605,30 @@ pub fn load(
         uncarried += sequence.uncarried_alleles;
         kept_sites += kept;
         total.add(discarded);
+        // Los microsatélites de la secuencia (V2-SSR-04): cada tracto de las
+        // llamadas, con las repeticiones de cada copia retocadas como los
+        // demás alelos.
+        let calls = &request.sequences[seq].microsatellites;
+        let mut repeats = RepeatCounts {
+            tracts: plan.order[seq].len() as u64,
+            calls: calls.len() as u64,
+            mutations: sequence.microsatellite_mutations,
+            too_many_alleles: 0,
+        };
+        for (values, &index) in sequence.microsatellites.iter().zip(&plan.order[seq]) {
+            let tract = &tracts[index];
+            let (run_start, ancestral) = plan.runs[index].expect("a mutated tract has its run");
+            let per_copy = retouched_values(values, copies, equalized);
+            let inherited = tract_alleles(
+                &bases[tract.start..tract.end],
+                tract.motif.len(),
+                run_start,
+                ancestral,
+                &per_copy,
+            );
+            repeats.too_many_alleles += u64::from(inherited == Inherited::Retired);
+            plan.inherited[index] = inherited;
+        }
         let seeds = request.sequences[seq].seeds;
         let mut entry = json!({
             "id": id,
@@ -426,6 +653,22 @@ pub fn load(
         if selfing.is_some() {
             entry["selfing_lost"] = lost.json();
             lost_total.add(lost);
+        }
+        // Los microsatélites, solo con `[microsatellites]`: los tractos que
+        // mutó msprime, sus llamadas con su semilla y las mutaciones.
+        if microsatellites.is_some() {
+            entry["microsatellites"] = json!({
+                "tracts": repeats.tracts,
+                "calls": calls.iter().map(|call| json!({
+                    "ancestral": call.ancestral,
+                    "maximum": call.maximum,
+                    "tracts": call.tracts.len(),
+                    "seed": call.seed,
+                })).collect::<Vec<_>>(),
+                "mutations": repeats.mutations,
+                "too_many_alleles": repeats.too_many_alleles,
+            });
+            repeats_total.add(repeats);
         }
         sequences.push(entry);
     }
@@ -480,6 +723,20 @@ pub fn load(
     if conversion.is_some() {
         report["counts"]["deletion_lost"] = json!({"sites": deletion_lost});
     }
+    // Los microsatélites ligados (entrega 23), solo con `[microsatellites]`:
+    // la tasa y, en los recuentos, los tractos que mutó msprime, los que toca
+    // lo suministrado, los grupos (uno por llamada), las mutaciones y los
+    // tractos retirados por tener más de 256 alelos.
+    if let Some((_, rate)) = microsatellites {
+        report["microsatellite_rate"] = json!(rate);
+        report["counts"]["microsatellites"] = json!({
+            "tracts": repeats_total.tracts,
+            "touched_by_supplied": plan.touched,
+            "calls": repeats_total.calls,
+            "mutations": repeats_total.mutations,
+            "too_many_alleles": repeats_total.too_many_alleles,
+        });
+    }
     // La autofecundación (V2-SAL-01): `null` sin ella; con ella, s, F, el
     // factor de la recombinación y, por individuo en su orden, T y las
     // secuencias en las que su segunda copia se igualó a la primera. Las
@@ -533,8 +790,41 @@ pub fn load(
         matrix: loaded.matrix,
         held,
         structurals,
+        inherited: plan.inherited,
         report,
     })
+}
+
+/// Los recuentos de los microsatélites ligados de una secuencia o de todas.
+#[derive(Clone, Copy, Debug, Default)]
+struct RepeatCounts {
+    tracts: u64,
+    calls: u64,
+    mutations: u64,
+    too_many_alleles: u64,
+}
+
+impl RepeatCounts {
+    fn add(&mut self, other: Self) {
+        self.tracts += other.tracts;
+        self.calls += other.calls;
+        self.mutations += other.mutations;
+        self.too_many_alleles += other.too_many_alleles;
+    }
+}
+
+/// Las repeticiones de cada copia en un tracto, con el retoque de la
+/// autofecundación (V2-AUT-02): la segunda copia de un individuo igualado
+/// lleva las de su primera. `equalized`, los individuos igualados en la
+/// secuencia, o `None`.
+fn retouched_values(values: &TractValues, copies: usize, equalized: Option<&[bool]>) -> Vec<u32> {
+    let mut per_copy: Vec<u32> = (0..copies).map(|copy| values.value(copy)).collect();
+    if let Some(equalized) = equalized {
+        for (individual, _) in equalized.iter().enumerate().filter(|(_, e)| **e) {
+            per_copy[2 * individual + 1] = per_copy[2 * individual];
+        }
+    }
+    per_copy
 }
 
 /// Los alelos convertidos que se escribieron (V2-SAL-01).

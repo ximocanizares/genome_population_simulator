@@ -401,3 +401,182 @@ pub fn with_conversion(
     }
     config
 }
+
+/// La configuración `config` (de [`founders_config`] o
+/// [`populations_config`]) con `[founders] microsatellite_rate = <rate>`
+/// detrás de `snp_rate` y una sección `[microsatellites]` al final con las
+/// líneas `section` (entrega 23).
+pub fn with_microsatellites(config: &str, rate: f64, section: &str) -> String {
+    let line = config
+        .lines()
+        .find(|line| line.starts_with("snp_rate = "))
+        .expect("the configuration has a SNP rate");
+    let mut config = config.replacen(line, &format!("{line}\nmicrosatellite_rate = {rate:e}"), 1);
+    if !config.ends_with('\n') {
+        config.push('\n');
+    }
+    config.push_str(&format!("[microsatellites]\n{section}\n"));
+    config
+}
+
+/// Un tracto de una genealogía, como lo lee `tests/founders/repeats.py` de
+/// la procedencia del `.trees`: su posición de msprime (base 0, la de su
+/// primera base), las repeticiones del antepasado, el máximo, la tasa y la
+/// semilla de su llamada, y las repeticiones de cada copia.
+#[derive(Clone, Debug)]
+pub struct TreeTract {
+    pub name: String,
+    pub position: usize,
+    pub ancestral: u32,
+    pub maximum: u32,
+    pub rate: f64,
+    pub seed: u64,
+    pub values: Vec<u32>,
+}
+
+/// Lo que `repeats.py` lee de las genealogías de un directorio: los
+/// tractos, los tramos de tasa 0 de la llamada con alelos infinitos (la
+/// máscara) y la posición de cada sitio que no es de un tracto.
+#[derive(Clone, Debug, Default)]
+pub struct RepeatsSide {
+    pub tracts: Vec<TreeTract>,
+    pub masked: Vec<(String, usize, usize)>,
+    pub sites: Vec<(String, usize)>,
+    /// Por secuencia, las mutaciones de los tractos que cambian el número
+    /// de repeticiones y todas las de los tractos (silenciosas incluidas).
+    pub mutations: Vec<(String, u64, u64)>,
+}
+
+pub fn repeats_side(trees: &Path) -> RepeatsSide {
+    let mut side = RepeatsSide::default();
+    for line in python("repeats.py", &[trees.display().to_string()]).lines() {
+        if let Some(rest) = line.strip_prefix("#masked ") {
+            let fields: Vec<&str> = rest.split(' ').collect();
+            side.masked.push((
+                fields[0].to_owned(),
+                fields[1].parse().unwrap(),
+                fields[2].parse().unwrap(),
+            ));
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#mutations ") {
+            let fields: Vec<&str> = rest.split(' ').collect();
+            side.mutations.push((
+                fields[0].to_owned(),
+                fields[1].parse().unwrap(),
+                fields[2].parse().unwrap(),
+            ));
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#site ") {
+            let fields: Vec<&str> = rest.split(' ').collect();
+            side.sites
+                .push((fields[0].to_owned(), fields[1].parse().unwrap()));
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        side.tracts.push(TreeTract {
+            name: fields[0].to_owned(),
+            position: fields[1].parse().unwrap(),
+            ancestral: fields[2].parse().unwrap(),
+            maximum: fields[3].parse().unwrap(),
+            rate: fields[4].parse().unwrap(),
+            seed: fields[5].parse().unwrap(),
+            values: fields[6].split(',').map(|v| v.parse().unwrap()).collect(),
+        });
+    }
+    side
+}
+
+/// Un registro de microsatélite de la verdad (`RUS` en `INFO`): su
+/// secuencia, la posición de su base de anclaje (base 1), su motivo, el
+/// tracto de la referencia y los alternativos sin el ancla, y el alelo de
+/// cada copia (0, la referencia; `k`, el alternativo `k`; `None`, `*`).
+#[derive(Clone, Debug)]
+pub struct RepeatRecord {
+    pub name: String,
+    pub anchor: usize,
+    pub motif: Vec<u8>,
+    pub reference: Vec<u8>,
+    pub alternates: Vec<Vec<u8>>,
+    pub alleles: Vec<Option<usize>>,
+}
+
+impl RepeatRecord {
+    /// Las repeticiones de la tirada que muta en la copia `copy`, si el
+    /// tracto tiene `ancestral` en la referencia: las de la referencia más
+    /// lo que el alelo de la copia gana o pierde, en motivos enteros; `None`
+    /// con `*`.
+    pub fn units(&self, copy: usize, ancestral: u32) -> Option<i64> {
+        let allele = self.alleles[copy]?;
+        let bases = if allele == 0 {
+            &self.reference
+        } else {
+            &self.alternates[allele - 1]
+        };
+        let difference = bases.len() as i64 - self.reference.len() as i64;
+        let period = self.motif.len() as i64;
+        assert_eq!(difference % period, 0, "{self:?}");
+        Some(i64::from(ancestral) + difference / period)
+    }
+}
+
+/// Los registros de microsatélite de la verdad, con `GT` faseado de
+/// `ploidy` alelos.
+pub fn read_repeat_records(truth: &Path, ploidy: u8) -> Vec<RepeatRecord> {
+    let text = read_gz(truth);
+    let mut records = Vec::new();
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let Some(motif) = fields[7]
+            .split(';')
+            .find_map(|entry| entry.strip_prefix("RUS="))
+            .map(|value| value.split(',').next().unwrap().as_bytes().to_vec())
+        else {
+            continue;
+        };
+        let reference = fields[3].as_bytes()[1..].to_vec();
+        let alternates = fields[4]
+            .split(',')
+            .map(|alt| alt.as_bytes()[1..].to_vec())
+            .collect();
+        let mut alleles = Vec::new();
+        for genotype in &fields[9..] {
+            let copies: Vec<&str> = genotype.split('|').collect();
+            assert_eq!(copies.len(), usize::from(ploidy), "{genotype}");
+            alleles.extend(
+                copies
+                    .iter()
+                    .map(|copy| (*copy != "*").then(|| copy.parse().unwrap())),
+            );
+        }
+        records.push(RepeatRecord {
+            name: fields[0].to_owned(),
+            anchor: fields[1].parse().unwrap(),
+            motif,
+            reference,
+            alternates,
+            alleles,
+        });
+    }
+    records
+}
+
+/// Cada registro de la verdad como `(secuencia, primera base, última base,
+/// es microsatélite)`, en base 1 y con el ancla: las bases de `REF`.
+pub fn record_spans(truth: &Path) -> Vec<(String, usize, usize, bool)> {
+    read_gz(truth)
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let position: usize = fields[1].parse().unwrap();
+            (
+                fields[0].to_owned(),
+                position,
+                position + fields[3].len() - 1,
+                fields[7].contains("RUS="),
+            )
+        })
+        .collect()
+}

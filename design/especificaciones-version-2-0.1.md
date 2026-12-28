@@ -475,6 +475,12 @@ estructurales por copia y los lotes funcionan como en la versión 1.
     con los recuentos, en `selfing_lost`, por secuencia y en total.
   - los sitios que una deleción de los fundadores dejó sin portadoras
     (V2-CON-06), en `deletion_lost`, por secuencia y en total (E22).
+  - con `[microsatellites]` (E23): `microsatellite_rate` y, por secuencia
+    y en total, los tractos, las llamadas a msprime (una por grupo, con sus
+    repeticiones del antepasado, su máximo y su semilla), las mutaciones y
+    los tractos retirados por pasar de 256 alelos. Solo cuentan las
+    mutaciones que cambian el número de repeticiones, no las que se quedan
+    en un límite (decidido por el responsable el 28/12/2026).
 
   Sin `[founders]`, `scenario.json` no cambia.
 - **V2-SAL-02 (E19). La genealogía.** `[output] trees = true` escribe

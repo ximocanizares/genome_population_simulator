@@ -67,6 +67,17 @@ snp_rate = 1.25e-7
 # como SNP y se cuenta por motivo en scenario.json.
 indel_rate = 1.5e-8
 structural_rate = 5e-9
+# Tasa de mutación de los microsatélites, por repetición y generación, en
+# (0, 0.01]. Obligatoria con [microsatellites] y error sin ella; no tiene
+# valor por omisión, porque depende de la especie. Cada tracto muta a esta
+# tasa por las repeticiones del tracto entero en la referencia: con 5e-5, uno
+# de 10 repeticiones muta a 5e-4 por generación. msprime pone las mutaciones
+# con el modelo de un paso (cada una suma o resta una repetición, suma con
+# probabilidad expansion_bias de [microsatellites]) en la tirada pura más
+# larga del tracto, que conserva al menos 1 repetición; el tracto entero no
+# pasa de max_units. En cada tracto y su base de anclaje no hay SNP, indels
+# ni estructurales de los fundadores.
+microsatellite_rate = 5e-5
 # Tasa de recombinación uniforme, por base y generación, en [0, 0.5], la
 # misma en todas las secuencias. Hace falta ella o recombination_map, que se
 # excluyen: no hay una recombinación por omisión.
@@ -154,10 +165,34 @@ size = 10
 #individual_ids = ["P1_01", "P1_02"]
 
 # ---------------------------------------------------------------------------
+# Microsatélites: se detectan y se plantan como sin fundadores (ver
+# uso/referencia.toml), pero sus alelos salen de la genealogía, con
+# [founders] microsatellite_rate. mean_steps no se admite con [founders].
+# expansion_bias debe estar en (0, 1) (msprime no admite 0 ni 1) y max_units
+# es el tope del tracto entero. Un tracto que toca lo suministrado sigue las
+# reglas de la versión 1, sin mutaciones de msprime.
+[microsatellites]
+expansion_bias = 0.5
+min_copies = [8, 6, 6, 6, 5, 4]
+max_units = 200
+write_tracts = false
+
+# 500 tractos plantados por Mb, como en uso/referencia.toml.
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 300
+mean_extra_copies = 2.0
+
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 200
+mean_extra_copies = 5.0
+
+# ---------------------------------------------------------------------------
 # Lo que sigue funciona como sin fundadores (ver uso/referencia.toml): los
 # estructurales por copia, sin ligamiento; las variantes privadas; las
-# lecturas; y las salidas. No se admiten [roh] (la endogamia sale de
-# [founders] selfing) ni, de momento, [microsatellites].
+# lecturas; y las salidas. No se admite [roh] (la endogamia sale de
+# [founders] selfing).
 [structural.deletions]
 mean = 0.2
 
@@ -169,9 +204,10 @@ coverage = 2
 
 [output]
 # Escribir trees/<secuencia>.trees, la genealogía de cada secuencia en
-# formato tskit, con las mutaciones de msprime. Solo con [founders]. No
-# recoge las bases (las sortea gps), ni lo que gps descarta, ni las variantes
-# privadas o los estructurales por copia. No es idéntico byte a byte entre
+# formato tskit, con las mutaciones de msprime, también las repeticiones de
+# los microsatélites. Solo con [founders]. No recoge las bases (las sortea
+# gps), ni lo que gps descarta, ni las variantes privadas o los estructurales
+# por copia. No es idéntico byte a byte entre
 # dos ejecuciones (tskit anota la fecha y un identificador único): dos
 # ejecuciones se comparan por sus tablas. Por omisión, false.
 trees = true

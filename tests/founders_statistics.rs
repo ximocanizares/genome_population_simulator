@@ -1254,3 +1254,229 @@ fn an_indel_is_linked_to_its_neighbouring_snps_like_a_snp() {
         "R = {ratio:.4}"
     );
 }
+
+/// La tasa de mutación de los microsatélites del escenario de la varianza
+/// de las repeticiones (entrega 23), por repetición y generación.
+const REPEATS_RATE: f64 = 2e-5;
+/// La varianza esperada de las repeticiones de un tracto, por repetición
+/// del tracto entero, en una población constante de `N` = 1000 diploides:
+/// con el modelo de un paso simétrico en cuanto a la varianza (cada
+/// mutación suma o resta una repetición), E[s²] = 2·N·μ_tracto con
+/// μ_tracto = `microsatellite_rate` × repeticiones del tracto
+/// (V2-SSR-02), así que Σ s² / Σ repeticiones = 2·N·`microsatellite_rate`
+/// = 0,04. Escrita aparte del cálculo, como pide la prueba.
+const EXPECTED_REPEAT_VARIANCE: f64 = 0.04;
+
+/// Σ s² / Σ repeticiones de los tractos de una ejecución con `write_tracts`:
+/// s² es la varianza muestral (con n − 1) de la longitud de los alelos de
+/// las copias en unidades del motivo, en cada registro de microsatélite de
+/// la verdad (`RUS=`); el denominador, la suma de las repeticiones del
+/// tracto entero de la referencia (longitud / periodo) de todos los tractos
+/// de `microsatellites.tsv`, varíen o no. Devuelve también el número de
+/// tractos.
+fn repeat_variance(generated: &common::founders::Generated) -> (f64, usize) {
+    let listed =
+        std::fs::read_to_string(generated.truth.with_file_name("microsatellites.tsv")).unwrap();
+    let mut tracts = std::collections::BTreeMap::new();
+    for line in listed.lines().skip(1) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let first: usize = fields[2].parse().unwrap();
+        let last: usize = fields[3].parse().unwrap();
+        tracts.insert(
+            (fields[0].to_owned(), fields[1].to_owned()),
+            (fields[4].len(), last - first + 1),
+        );
+    }
+    let mut numerator = 0.0;
+    for line in common::read_gz(&generated.truth).lines() {
+        if line.starts_with('#') || !line.contains("RUS=") {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let (period, _) = tracts[&(fields[0].to_owned(), fields[1].to_owned())];
+        let alleles: Vec<&str> = std::iter::once(fields[3])
+            .chain(fields[4].split(','))
+            .collect();
+        let values: Vec<f64> = fields[9..]
+            .iter()
+            .flat_map(|g| g.split('|'))
+            .map(|a| alleles[a.parse::<usize>().unwrap()].len() as f64 / period as f64)
+            .collect();
+        let n = values.len() as f64;
+        let mean = values.iter().sum::<f64>() / n;
+        numerator += values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
+    }
+    let denominator: f64 = tracts
+        .values()
+        .map(|(period, length)| *length as f64 / *period as f64)
+        .sum();
+    (numerator / denominator, tracts.len())
+}
+
+/// **Varianza de las repeticiones de los microsatélites** (V2-SSR-02,
+/// V2-VAL-02, entrega 23): sobre unos 300 tractos plantados (A, AC y AAT)
+/// en 4 secuencias de 25 kb, 50 diploides de una población constante de
+/// N = 1000 y `microsatellite_rate` = 2·10⁻⁵, Σ s² / Σ repeticiones frente
+/// a [`EXPECTED_REPEAT_VARIANCE`] = 0,04 ([`repeat_variance`]).
+///
+/// **Calibración** (27/12/2026, con `gps run` y 100 semillas del mismo
+/// escenario, guion fuera del árbol): media 0,0403, desviación típica
+/// 0,0032, de 0,034 a 0,048; los bordes del modelo (1 y `max_units`) no se
+/// notan a esta diversidad. Tolerancia: ±0,0126, cuatro desviaciones
+/// (falsa alarma de 6·10⁻⁵ con la aproximación normal). Con la tasa ×2
+/// (30 semillas): media 0,0804, desviación típica 0,0073, mínimo 0,069; el
+/// límite superior, 0,0526, queda 3,8 de esas desviaciones por debajo de la
+/// media (probabilidad de no verlo, unos 7·10⁻⁵). Si la tasa no se
+/// multiplicara por las repeticiones del tracto (10,4 de media aquí), el
+/// cociente bajaría a una décima parte.
+#[test]
+fn the_variance_of_the_repeats_is_two_n_times_the_rate() {
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 50,
+        population_size: 1000.0,
+        snp_rate: 1e-7,
+        recombination_rate: 5e-5,
+        sequences: 4,
+        length: 25_000,
+        seed: 230_201,
+    };
+    let config = common::founders::with_microsatellites(
+        &founders_config(&case, ""),
+        REPEATS_RATE,
+        "write_tracts = true\n\
+         [[microsatellites.planted]]\nmotif = \"A\"\nper_mb = 1500\nmean_extra_copies = 3.0\n\
+         [[microsatellites.planted]]\nmotif = \"AC\"\nper_mb = 1000\nmean_extra_copies = 5.0\n\
+         [[microsatellites.planted]]\nmotif = \"AAT\"\nper_mb = 500\nmean_extra_copies = 2.0",
+    );
+    let generated = generate_with(
+        CONSTANT_MODEL,
+        &config,
+        &workdir("founders_statistics_repeats"),
+    );
+    let (variance, tracts) = repeat_variance(&generated);
+    eprintln!(
+        "Σ s² / Σ repeticiones = {variance:.5} (esperado {EXPECTED_REPEAT_VARIANCE}) en {tracts} \
+         tractos"
+    );
+    assert!(tracts > 250, "{tracts} tractos");
+    assert!(
+        (variance - EXPECTED_REPEAT_VARIANCE).abs() <= 0.0126,
+        "Σ s² / Σ repeticiones = {variance:.5}"
+    );
+}
+
+/// El sesgo de expansión del escenario del desplazamiento de las
+/// repeticiones (entrega 23, revisión): distinto de 0,5, para que se note.
+const DISPLACEMENT_BIAS: f64 = 0.7;
+/// El desplazamiento medio esperado de las repeticiones, por repetición del
+/// tracto entero: cada mutación suma una repetición con probabilidad `u` y
+/// resta una con `1 − u`, así que una copia gana de media (2u − 1)·μ_tracto
+/// por generación de su camino hasta la raíz, y ese camino mide de media
+/// el tiempo hasta el antepasado común de la muestra, 4N(1 − 1/n) con N
+/// diploides y n copias. Con u = 0,7, `microsatellite_rate` = 2·10⁻⁵,
+/// N = 1000 y n = 40: 0,4 · 2·10⁻⁵ · 4000 · 0,975 = 0,0312. Escrito aparte
+/// del cálculo.
+const EXPECTED_REPEAT_DISPLACEMENT: f64 = 0.0312;
+
+/// Σ_tractos (media de las repeticiones ganadas por las copias) /
+/// Σ_tractos repeticiones del tracto entero, sobre la verdad y
+/// `microsatellites.tsv` (como [`repeat_variance`]). Devuelve también el
+/// número de tractos.
+fn repeat_displacement(generated: &common::founders::Generated) -> (f64, usize) {
+    let listed =
+        std::fs::read_to_string(generated.truth.with_file_name("microsatellites.tsv")).unwrap();
+    let mut tracts = std::collections::BTreeMap::new();
+    for line in listed.lines().skip(1) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let first: usize = fields[2].parse().unwrap();
+        let last: usize = fields[3].parse().unwrap();
+        tracts.insert(
+            (fields[0].to_owned(), fields[1].to_owned()),
+            (fields[4].len(), last - first + 1),
+        );
+    }
+    let mut numerator = 0.0;
+    for line in common::read_gz(&generated.truth).lines() {
+        if line.starts_with('#') || !line.contains("RUS=") {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        let (period, _) = tracts[&(fields[0].to_owned(), fields[1].to_owned())];
+        let alleles: Vec<&str> = std::iter::once(fields[3])
+            .chain(fields[4].split(','))
+            .collect();
+        let gains: Vec<f64> = fields[9..]
+            .iter()
+            .flat_map(|g| g.split('|'))
+            .map(|a| {
+                (alleles[a.parse::<usize>().unwrap()].len() as f64 - fields[3].len() as f64)
+                    / period as f64
+            })
+            .collect();
+        numerator += gains.iter().sum::<f64>() / gains.len() as f64;
+    }
+    let denominator: f64 = tracts
+        .values()
+        .map(|(period, length)| *length as f64 / *period as f64)
+        .sum();
+    (numerator / denominator, tracts.len())
+}
+
+/// **El sesgo de expansión** (V2-SSR-02, V2-VAL-02, entrega 23, revisión):
+/// con `expansion_bias` = 0,7, unos 1460 tractos plantados (A, AC y AAT) en
+/// 12 secuencias de 40 kb, 20 diploides de una población constante de
+/// N = 1000 y `microsatellite_rate` = 2·10⁻⁵, el desplazamiento medio de
+/// las repeticiones ([`repeat_displacement`]) frente a
+/// [`EXPECTED_REPEAT_DISPLACEMENT`] = 0,0312. La procedencia del `.trees`
+/// no guarda el sesgo, así que esta es la prueba que mira que el ayudante
+/// lo use y en qué sentido.
+///
+/// **Calibración** (28/12/2026, con `gps run` y semillas distintas del
+/// mismo escenario, guion fuera del árbol): con u = 0,7, 100 semillas,
+/// media 0,0311, desviación típica 0,0015, de 0,027 a 0,035. Tolerancia:
+/// ±0,0061, cuatro desviaciones (falsa alarma de 6·10⁻⁵ con la
+/// aproximación normal). Con el sesgo al revés (u = 0,3, 30 semillas):
+/// media −0,0310, desviación 0,0017; con el sesgo ignorado (u = 0,5, 30
+/// semillas): media −0,0005, desviación 0,0014, y el límite inferior,
+/// 0,0251, queda a 18 de esas desviaciones. La recombinación (10⁻⁵ por
+/// base) basta para que tractos vecinos, a unas 330 bases, tengan
+/// genealogías casi independientes, y mantiene la prueba en unos segundos.
+#[test]
+fn the_repeats_drift_upwards_with_an_expansion_bias_above_one_half() {
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 20,
+        population_size: 1000.0,
+        snp_rate: 1e-7,
+        recombination_rate: 1e-5,
+        sequences: 12,
+        length: 40_000,
+        seed: 230_202,
+    };
+    let config = common::founders::with_microsatellites(
+        &founders_config(&case, ""),
+        REPEATS_RATE,
+        &format!(
+            "expansion_bias = {DISPLACEMENT_BIAS}\nwrite_tracts = true\n\
+             [[microsatellites.planted]]\nmotif = \"A\"\nper_mb = 1500\nmean_extra_copies = 3.0\n\
+             [[microsatellites.planted]]\nmotif = \"AC\"\nper_mb = 1000\nmean_extra_copies = 5.0\n\
+             [[microsatellites.planted]]\nmotif = \"AAT\"\nper_mb = 500\nmean_extra_copies = 2.0"
+        ),
+    );
+    let generated = generate_with(
+        CONSTANT_MODEL,
+        &config,
+        &workdir("founders_statistics_displacement"),
+    );
+    let (displacement, tracts) = repeat_displacement(&generated);
+    eprintln!(
+        "desplazamiento medio por repetición = {displacement:.5} (esperado \
+         {EXPECTED_REPEAT_DISPLACEMENT}) en {tracts} tractos"
+    );
+    assert!(tracts > 1300, "{tracts} tractos");
+    assert!(
+        (displacement - EXPECTED_REPEAT_DISPLACEMENT).abs() <= 0.0061,
+        "desplazamiento medio por repetición = {displacement:.5}"
+    );
+}

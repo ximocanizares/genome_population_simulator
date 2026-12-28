@@ -4385,3 +4385,77 @@ fn founders_indels_and_structurals_pass_the_external_gate() {
         .count();
     assert!(stars > 0, "no record carries a star");
 }
+
+/// **Con microsatélites ligados a la genealogía** (entrega 23, V2-SSR-01 a
+/// 04, V2-VAL-03): la puerta externa pasa cuando las repeticiones de los
+/// microsatélites salen de la genealogía, con *indels* y estructurales de
+/// los fundadores, variantes privadas, deleciones por copia y
+/// autofecundación encima: `bcftools norm
+/// --check-ref e` no se queja, `bcftools consensus` de cada copia da su
+/// haplotipo y cada registro de microsatélite pasa la comprobación propia de
+/// sus anotaciones. Exige que haya muchos registros de microsatélite y que
+/// la genealogía los haya mutado.
+#[test]
+fn founders_with_linked_microsatellites_pass_the_external_gate() {
+    use common::founders::{
+        CONSTANT_MODEL, FoundersCase, founders_config, with_conversion, with_microsatellites,
+        with_selfing,
+    };
+    check_versions();
+    let dir = workdir("gate_founders_microsatellites");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 6,
+        population_size: 1000.0,
+        snp_rate: 6e-6,
+        recombination_rate: 1e-5,
+        sequences: 2,
+        length: 20000,
+        seed: 230_501,
+    };
+    let config = with_microsatellites(
+        &with_selfing(
+            &with_conversion(
+                &founders_config(
+                    &case,
+                    "haplotypes = true\n\
+                     [private]\nsnp_mean = 2.0\nindel_mean = 1.0\n\
+                     [structural.deletions]\nmean = 0.5\nmin_length = 50\nmax_length = 300\n",
+                ),
+                3e-6,
+                1e-6,
+                "insertion_fraction = 0.5\nmin_length = 50\nmax_length = 300",
+            ),
+            0.5,
+        ),
+        5e-5,
+        "expansion_bias = 0.6\n\
+         [[microsatellites.planted]]\nmotif = \"A\"\nper_mb = 1500\nmean_extra_copies = 3.0\n\
+         [[microsatellites.planted]]\nmotif = \"CA\"\nper_mb = 1000\nmean_extra_copies = 4.0\n\
+         [[microsatellites.planted]]\nmotif = \"AAT\"\nper_mb = 500\nmean_extra_copies = 2.0",
+    );
+    fs::write(dir.join("config.toml"), config).unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts {
+        records,
+        compared,
+        repeats,
+        ..
+    } = gate(&out, 2);
+    assert!(records > 300, "{records}");
+    assert_eq!(compared, 6 * 2 * 2);
+    assert!(repeats > 60, "{repeats}");
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let counts = &scenario["founders"]["counts"]["microsatellites"];
+    assert!(counts["mutations"].as_u64().unwrap() > 100, "{counts}");
+    assert!(
+        scenario["founders"]["counts"]["converted"]["indels"]
+            .as_u64()
+            .unwrap()
+            > 50,
+        "{scenario}"
+    );
+}

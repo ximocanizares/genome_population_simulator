@@ -274,7 +274,7 @@ fn slippage_fan(
 
 /// El alelo de un tracto con `delta` unidades de más o de menos, ganadas o
 /// perdidas al principio de la tirada que empieza en `run_start`.
-fn stepped(tract_bases: &[u8], period: usize, run_start: usize, delta: i64) -> Vec<u8> {
+pub(crate) fn stepped(tract_bases: &[u8], period: usize, run_start: usize, delta: i64) -> Vec<u8> {
     let mut allele = tract_bases[..run_start].to_vec();
     if delta >= 0 {
         for _ in 0..delta {
@@ -307,37 +307,29 @@ pub struct Classified {
     pub report: RepeatReport,
 }
 
-/// Clasifica la matriz frente a los tractos, genera los abanicos y prepara
-/// el sorteo de cada microsatélite. `lineages` son las copias haplotípicas
-/// del escenario y `populations`, cuántas hay.
-///
-/// `supplied_changes` son los cambios suministrados por copia (formas 2 y
-/// 3) tal como se escribieron, uno por `REF`/`ALT` llevado por alguna
-/// copia, en orden de secuencia y posición. Un locus fijado se juzga por el
-/// alelo de cada copia (sus sitios) **y** por cada uno de esos cambios, como
-/// se juzgan los sitios de la forma 1 (*decidido por el responsable el
-/// 21/12/2026*, PC-2; F1-SSR-05): el alelo de una copia con una deleción que
-/// acaba en el ancla del tracto y una inserción en el ancla no toca el
-/// tracto (sustituye bases de fuera), pero la inserción sí lo toca y la
-/// deleción queda fuera, así que no cabe y el tracto se retira, como con
-/// frecuencias. Hasta la 0.7.0 solo se miraba el alelo, y el tracto quedaba
-/// como locus y deslizaba.
-#[allow(clippy::too_many_arguments)]
-pub fn classify(
-    tracts: Vec<Tract>,
-    matrix: Matrix,
+/// Los alelos que un tracto hereda de los fundadores (versión 2, entrega 23,
+/// V2-SSR-04).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inherited {
+    /// Sin fundadores, o un tracto que toca lo suministrado: las reglas de la
+    /// versión 1, sin mutaciones de msprime.
+    No,
+    /// Los alelos del tracto (el 0, el de la referencia) y el índice del de
+    /// cada copia, de las repeticiones que dio msprime.
+    Alleles(Vec<Vec<u8>>, Vec<u8>),
+    /// Más de 256 alelos distintos, que no caben en un índice de un byte: el
+    /// tracto se retira y todas las copias llevan el de la referencia.
+    Retired,
+}
+
+/// El tracto en que cabe entero cada locus compuesto de la matriz, si lo hay,
+/// y los tractos que se retiran porque un locus los toca sin caber (los dos
+/// primeros pasos de [`classify`]).
+fn targets(
+    tracts: &[Tract],
+    matrix: &Matrix,
     supplied_changes: &[Site],
-    reference: &Reference,
-    seed: RootSeed,
-    slippage: Slippage,
-    max_units: usize,
-    lineages: u64,
-    populations: usize,
-) -> Result<Classified, String> {
-    let mut report = RepeatReport {
-        detected: tracts.len() as u64,
-        ..RepeatReport::default()
-    };
+) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut retired = vec![false; tracts.len()];
     // Para cada locus compuesto: el tracto en que cabe entero, si lo hay.
     let mut target: Vec<Option<usize>> = vec![None; matrix.loci.len()];
@@ -362,7 +354,7 @@ pub fn classify(
             _ => &[],
         };
         for site in matrix.sites[locus.first..locus.last].iter().chain(changes) {
-            let relations = touched(site, &tracts);
+            let relations = touched(site, tracts);
             if relations.is_empty() {
                 apart = true;
             }
@@ -385,6 +377,81 @@ pub fn classify(
                 }
             }
         }
+    }
+    (target, retired)
+}
+
+/// Qué tractos toca la matriz `matrix` (con los cambios suministrados por
+/// copia tal como se escribieron), con la misma regla que [`classify`]: los
+/// que absorbería o retiraría. Con fundadores, son los que toca lo
+/// suministrado, que siguen las reglas de la versión 1 y no reciben
+/// mutaciones de msprime (V2-SSR-04).
+#[must_use]
+pub fn touched_by(tracts: &[Tract], matrix: &Matrix, supplied_changes: &[Site]) -> Vec<bool> {
+    let (target, mut touched) = targets(tracts, matrix, supplied_changes);
+    for tract in target.into_iter().flatten() {
+        touched[tract] = true;
+    }
+    touched
+}
+
+/// Clasifica la matriz frente a los tractos, genera los abanicos y prepara
+/// el sorteo de cada microsatélite. `lineages` son las copias haplotípicas
+/// del escenario y `populations`, cuántas hay.
+///
+/// `supplied_changes` son los cambios suministrados por copia (formas 2 y
+/// 3) tal como se escribieron, uno por `REF`/`ALT` llevado por alguna
+/// copia, en orden de secuencia y posición. Un locus fijado se juzga por el
+/// alelo de cada copia (sus sitios) **y** por cada uno de esos cambios, como
+/// se juzgan los sitios de la forma 1 (*decidido por el responsable el
+/// 21/12/2026*, PC-2; F1-SSR-05): el alelo de una copia con una deleción que
+/// acaba en el ancla del tracto y una inserción en el ancla no toca el
+/// tracto (sustituye bases de fuera), pero la inserción sí lo toca y la
+/// deleción queda fuera, así que no cabe y el tracto se retira, como con
+/// frecuencias. Hasta la 0.7.0 solo se miraba el alelo, y el tracto quedaba
+/// como locus y deslizaba.
+///
+/// `inherited` son los alelos que cada tracto hereda de los fundadores
+/// (V2-SSR-04), en el orden de `tracts`, o vacío sin fundadores. Un tracto
+/// con alelos heredados no desliza ni absorbe nada: es un locus fijado con
+/// el alelo de cada copia. Que la matriz no lo toque es un invariante (la
+/// máscara de las tasas y el corte de las deleciones de los fundadores, y
+/// lo suministrado solo toca los que no heredan, [`touched_by`]); si no se
+/// cumple, es un defecto interno.
+#[allow(clippy::too_many_arguments)]
+pub fn classify(
+    tracts: Vec<Tract>,
+    matrix: Matrix,
+    supplied_changes: &[Site],
+    reference: &Reference,
+    seed: RootSeed,
+    slippage: Slippage,
+    max_units: usize,
+    lineages: u64,
+    populations: usize,
+    inherited: &[Inherited],
+) -> Result<Classified, String> {
+    let mut report = RepeatReport {
+        detected: tracts.len() as u64,
+        ..RepeatReport::default()
+    };
+    let inherited_of = |index: usize| inherited.get(index).unwrap_or(&Inherited::No);
+    let (target, mut retired) = targets(&tracts, &matrix, supplied_changes);
+    if let Some(index) = (0..tracts.len())
+        .find(|&index| retired[index] && *inherited_of(index) != Inherited::No)
+        .or_else(|| {
+            target
+                .iter()
+                .flatten()
+                .copied()
+                .find(|&index| *inherited_of(index) != Inherited::No)
+        })
+    {
+        return Err(format!(
+            "defecto interno: la matriz toca el microsatélite heredado de los fundadores en {}:{}",
+            reference.sequences[tracts[index].seq].id,
+            tracts[index].start + 1
+        ));
     }
     // Absorbidos por tracto, y la suma de sus frecuencias por población.
     let mut absorbed: Vec<Vec<usize>> = vec![Vec::new(); tracts.len()];
@@ -437,7 +504,28 @@ pub fn classify(
     let mut repeats = Vec::new();
     let mut fates = Vec::with_capacity(tracts.len());
     for (index, tract) in tracts.into_iter().enumerate() {
-        if retired[index] {
+        if let Inherited::Alleles(alleles, copies) = inherited_of(index) {
+            let id = format!(
+                "{}:{}-{}:{}",
+                reference.sequences[tract.seq].id,
+                tract.start + 1,
+                tract.end,
+                String::from_utf8_lossy(&tract.motif)
+            );
+            fates.push(TractFate {
+                tract: tract.clone(),
+                retired: false,
+                absorbed_sites: 0,
+            });
+            repeats.push(Microsatellite {
+                tract,
+                id,
+                alleles: alleles.clone(),
+                draw: Draw::Fixed(copies.clone().into()),
+            });
+            continue;
+        }
+        if retired[index] || *inherited_of(index) == Inherited::Retired {
             report.retired += 1;
             fates.push(TractFate {
                 tract,
@@ -765,6 +853,7 @@ mod tests {
             200,
             lineages,
             1,
+            &[],
         )
     }
 
@@ -856,6 +945,7 @@ mod tests {
                 200,
                 4,
                 1,
+                &[],
             )
             .unwrap()
         };
@@ -922,6 +1012,7 @@ mod tests {
                 200,
                 4,
                 1,
+                &[],
             )
             .unwrap();
             assert_eq!(out.report.detected, 1, "{rows}");
@@ -997,6 +1088,7 @@ mod tests {
                 200,
                 4,
                 1,
+                &[],
             )
             .unwrap();
             assert_eq!(out.report.retired, 0, "{rows}");
@@ -1055,6 +1147,7 @@ mod tests {
             200,
             4,
             1,
+            &[],
         )
         .unwrap();
         assert_eq!(out.report.retired, 0);
@@ -1103,6 +1196,7 @@ mod tests {
             200,
             4,
             1,
+            &[],
         )
         .unwrap();
         assert_eq!(out.report.retired, 0);
@@ -1168,6 +1262,7 @@ mod tests {
             200,
             300,
             1,
+            &[],
         )
         .unwrap();
         assert!(out.repeats.is_empty());
@@ -1200,6 +1295,7 @@ mod tests {
             200,
             4,
             1,
+            &[],
         )
         .unwrap()
     }
@@ -1397,6 +1493,56 @@ mod tests {
         assert_eq!(crowded.matrix.sites.len(), 2);
     }
 
+    /// **Entrega 23** (V2-SSR-03): un tracto que hereda sus alelos de los
+    /// fundadores está enmascarado, así que ninguna variante de la matriz
+    /// puede tocarlo; si lo toca (un SNP dentro, o una inserción en su
+    /// ancla, que sin herencia se absorberían), es un defecto interno, no una
+    /// absorción.
+    /// Sin variantes que lo toquen, el tracto es un locus con los alelos
+    /// heredados y las copias fijadas. Esta guarda es la que hace fallar la
+    /// prueba del caso saturado de `tests/founders_microsatellites.rs`
+    /// cuando la máscara no llega a msprime.
+    #[test]
+    fn a_matrix_touching_an_inherited_tract_is_an_internal_defect() {
+        let bases = ca12();
+        let reference = reference_of(&bases);
+        let inherited = [Inherited::Alleles(
+            vec![b"CA".repeat(12), b"CA".repeat(13)],
+            vec![0, 1, 1, 0],
+        )];
+        let run = |sites: Vec<Site>| {
+            let tracts = detect(&reference, &Criteria::default());
+            let matrix = build(sites, &reference, false).unwrap();
+            classify(
+                tracts,
+                matrix,
+                &[],
+                &reference,
+                RootSeed::from_bytes([41; 32]),
+                NO_SLIPPAGE,
+                200,
+                10,
+                1,
+                &inherited,
+            )
+        };
+        let error = run(vec![site(10, "C", "T", 0.4)]).err().unwrap();
+        assert!(
+            error.starts_with("defecto interno: la matriz toca"),
+            "{error}"
+        );
+        let error = run(vec![site(3, "G", "GT", 0.2)]).err().unwrap();
+        assert!(
+            error.starts_with("defecto interno: la matriz toca"),
+            "{error}"
+        );
+        let out = run(vec![site(29, "T", "C", 0.3)]).unwrap();
+        assert_eq!(out.matrix.sites.len(), 1);
+        let repeat = &out.repeats[0];
+        assert_eq!(repeat.alleles, [b"CA".repeat(12), b"CA".repeat(13)]);
+        assert!(matches!(&repeat.draw, Draw::Fixed(copies) if *copies == [0u8, 1, 1, 0][..]));
+    }
+
     /// Caso límite 27: la inserción `G>GT` anclada en la base anterior al
     /// tracto lo toca y se absorbe; su alelo es `T(CA)12`.
     #[test]
@@ -1522,6 +1668,7 @@ mod tests {
             max_units,
             400,
             1,
+            &[],
         )
         .unwrap();
         out.repeats[0].alleles.clone()

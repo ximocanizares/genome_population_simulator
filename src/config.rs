@@ -58,9 +58,7 @@ struct RawConfig {
     founders: Option<RawFounders>,
 }
 
-/// `[founders]`, los fundadores generados con msprime (V2-FUN-01). Las claves
-/// de entregas posteriores no son campos: las rechaza antes
-/// [`check_later_founders_keys`] con un mensaje propio.
+/// `[founders]`, los fundadores generados con msprime (V2-FUN-01).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFounders {
@@ -68,6 +66,7 @@ struct RawFounders {
     snp_rate: f64,
     indel_rate: Option<f64>,
     structural_rate: Option<f64>,
+    microsatellite_rate: Option<f64>,
     recombination_rate: Option<f64>,
     recombination_map: Option<String>,
     selfing: Option<f64>,
@@ -141,7 +140,7 @@ struct RawStructuralClass {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawMicrosatellites {
-    mean_steps: f64,
+    mean_steps: Option<f64>,
     expansion_bias: Option<f64>,
     min_copies: Option<Vec<usize>>,
     max_units: Option<usize>,
@@ -485,6 +484,10 @@ pub struct Founders {
     /// Tasa de mutación que da estructurales (50 pb o más), por base y
     /// generación, ≥ 0; 0 sin la clave (V2-CON-01).
     pub structural_rate: f64,
+    /// Tasa de mutación de los microsatélites, por repetición y generación,
+    /// en (0, 10⁻²] (V2-SSR-02, entrega 23); `None` sin la clave. Va con
+    /// `[microsatellites]` y solo con ella.
+    pub microsatellite_rate: Option<f64>,
     /// La forma de los estructurales ligados, de `[founders.structural]`
     /// (V2-CON-05); los valores por omisión sin la sección.
     pub structural: FoundersStructural,
@@ -936,11 +939,6 @@ impl Scenario {
 
     /// Valida el texto TOML; `base` es el directorio de las rutas relativas.
     pub fn parse(text: &str, base: &Path) -> Result<Self, String> {
-        // Un TOML sintácticamente inválido no pasa de aquí y da abajo el
-        // mismo error de siempre.
-        if let Ok(table) = text.parse::<toml::Table>() {
-            check_later_founders_keys(&table)?;
-        }
         let mut raw: RawConfig =
             toml::from_str(text).map_err(|e| format!("configuración inválida: {e}"))?;
         let seed = raw.seed.as_deref().map(RootSeed::parse).transpose()?;
@@ -953,6 +951,7 @@ impl Scenario {
             Some(founders) => {
                 check_founders_compatibility(&raw)?;
                 let founders = parse_founders(founders, base)?;
+                check_founders_microsatellites(&founders, raw.microsatellites.as_ref())?;
                 // V2-AUT-01: el retoque iguala la segunda copia a la primera,
                 // y el reescalado de Nordborg es el de un diploide.
                 if founders.selfing.is_some() && ploidy != 2 {
@@ -1026,7 +1025,7 @@ impl Scenario {
         }
         let microsatellites = raw
             .microsatellites
-            .map(|raw| parse_microsatellites(raw, &reference))
+            .map(|raw| parse_microsatellites(raw, &reference, founders.is_some()))
             .transpose()?;
         let reads = raw.reads.map(parse_reads).transpose()?;
         if let Some(reads) = &reads {
@@ -1159,10 +1158,12 @@ impl Scenario {
             "microsatellites": self.microsatellites.as_ref().map(|m| json!({
                 "min_copies": m.criteria.min_copies,
                 "max_units": m.criteria.max_units,
-                "mean_steps": m.slippage.mean_steps,
+                // Con fundadores no hay deslizamiento de la versión 1
+                // (V2-SSR-02): ni media de pasos ni sus limitaciones.
+                "mean_steps": self.founders.is_none().then_some(m.slippage.mean_steps),
                 "expansion_bias": m.slippage.expansion_bias,
                 "planting_margin": PLANTING_MARGIN,
-                "slippage_limitations": SLIPPAGE_LIMITATIONS,
+                "slippage_limitations": self.founders.is_none().then_some(SLIPPAGE_LIMITATIONS),
                 "planted": m.planted.iter().map(|row| json!({
                     "motif": String::from_utf8_lossy(&row.motif),
                     "per_mb": row.per_mb,
@@ -1588,31 +1589,6 @@ fn spectrum_json(model: Option<&str>, spectrum: &Spectrum) -> Value {
     })
 }
 
-/// Las claves de `[founders]` que llegan en entregas posteriores de la
-/// versión 2 (V2-FUN-01), con qué son y qué hacer mientras tanto. No son
-/// claves desconocidas: el error dice que aún no están disponibles.
-const LATER_FOUNDERS_KEYS: [(&str, &str); 1] = [(
-    "microsatellite_rate",
-    "los microsatélites ligados; de momento, [microsatellites] no se admite con [founders]",
-)];
-
-/// Rechaza, con su propio mensaje, las claves de `[founders]` que aún no
-/// están disponibles. Se mira en el TOML sin tipar, antes de leerlo en las
-/// estructuras `Raw…`, para que esas claves no sean campos.
-fn check_later_founders_keys(table: &toml::Table) -> Result<(), String> {
-    let Some(toml::Value::Table(founders)) = table.get("founders") else {
-        return Ok(());
-    };
-    for (key, what) in LATER_FOUNDERS_KEYS {
-        if founders.contains_key(key) {
-            return error(format!(
-                "[founders] {key} ({what}) aún no está disponible en esta versión de gps"
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Lo que no se admite junto a `[founders]` (V2-SUM-01, V2-AUT-03,
 /// V2-FUN-03), comprobado sobre el TOML leído y antes de validar nada más,
 /// para que el mensaje diga qué hacer con los fundadores y no otra cosa.
@@ -1683,11 +1659,55 @@ fn check_founders_compatibility(raw: &RawConfig) -> Result<(), String> {
              selfing, la tasa de autofecundación",
         );
     }
-    if raw.microsatellites.is_some() {
+    if raw
+        .microsatellites
+        .as_ref()
+        .is_some_and(|m| m.mean_steps.is_some())
+    {
         return error(
-            "[microsatellites] aún no se admite con [founders] en esta versión de gps: los \
-             microsatélites ligados de los fundadores aún no están disponibles",
+            "[microsatellites] mean_steps no se admite con [founders]: el número de pasos de \
+             cada microsatélite sale de la genealogía y de la tasa [founders] \
+             microsatellite_rate, la tasa de mutación de los microsatélites por repetición y \
+             generación",
         );
+    }
+    Ok(())
+}
+
+/// `[founders] microsatellite_rate` y `[microsatellites]` van juntas
+/// (V2-FUN-01): la tasa es obligatoria con la sección, porque no tiene valor
+/// por omisión (depende de la especie), y un error sin ella, porque no habría
+/// tractos que mutar. Con fundadores, `expansion_bias` ha de estar en (0, 1):
+/// el modelo de microsatélites de msprime no admite 0 ni 1 (V2-SSR-02).
+fn check_founders_microsatellites(
+    founders: &Founders,
+    microsatellites: Option<&RawMicrosatellites>,
+) -> Result<(), String> {
+    match (founders.microsatellite_rate, microsatellites) {
+        (None, Some(_)) => {
+            return error(
+                "[microsatellites] con [founders] necesita [founders] microsatellite_rate, la \
+                 tasa de mutación de los microsatélites por repetición y generación: no tiene \
+                 valor por omisión, porque depende de la especie",
+            );
+        }
+        (Some(_), None) => {
+            return error(
+                "[founders] microsatellite_rate, la tasa de mutación de los microsatélites, \
+                 necesita la sección [microsatellites]: sin ella no hay microsatélites que \
+                 muten; añádela o quita la clave",
+            );
+        }
+        _ => {}
+    }
+    if let Some(bias) = microsatellites.and_then(|m| m.expansion_bias)
+        && (0.0..=1.0).contains(&bias)
+        && (bias <= 0.0 || bias >= 1.0)
+    {
+        return error(format!(
+            "[microsatellites] expansion_bias debe estar en (0, 1) con [founders]: el modelo de \
+             microsatélites de msprime no admite 0 ni 1; vale {bias}"
+        ));
     }
     Ok(())
 }
@@ -1710,6 +1730,14 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         )),
     };
     let indel_rate = rate(raw.indel_rate, "indel_rate", "indels")?;
+    if let Some(value) = raw.microsatellite_rate
+        && !(value > 0.0 && value <= MAX_FOUNDERS_TOTAL_RATE)
+    {
+        return error(format!(
+            "[founders] microsatellite_rate, la tasa de mutación de los microsatélites por \
+             repetición y generación, debe estar en (0, 0.01]; vale {value}"
+        ));
+    }
     let structural_rate = rate(raw.structural_rate, "structural_rate", "estructurales")?;
     let total = raw.snp_rate + indel_rate + structural_rate;
     if total > MAX_FOUNDERS_TOTAL_RATE {
@@ -1790,6 +1818,7 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         snp_rate: raw.snp_rate,
         indel_rate,
         structural_rate,
+        microsatellite_rate: raw.microsatellite_rate,
         structural,
         recombination,
         selfing: raw.selfing,
@@ -2242,11 +2271,26 @@ fn parse_spectrum(raw: RawFrequencies, population: &str) -> Result<Spectrum, Str
     }
 }
 
+/// `[microsatellites]`. Con `[founders]` (`founders`), `mean_steps` ya se ha
+/// rechazado y el deslizamiento de la versión 1 no se usa: queda en 0, que
+/// solo deja sus alelos a lo que suministrado absorbe un tracto
+/// (V2-SSR-04).
 fn parse_microsatellites(
     raw: RawMicrosatellites,
     reference: &ReferenceSource,
+    founders: bool,
 ) -> Result<MicrosatelliteConfig, String> {
-    if !raw.mean_steps.is_finite() || !(0.0..=MAX_MEAN_STEPS).contains(&raw.mean_steps) {
+    let mean_steps = match raw.mean_steps {
+        Some(value) => value,
+        None if founders => 0.0,
+        None => {
+            return error(
+                "[microsatellites] necesita mean_steps, la media de pasos de deslizamiento por \
+                 linaje",
+            );
+        }
+    };
+    if !mean_steps.is_finite() || !(0.0..=MAX_MEAN_STEPS).contains(&mean_steps) {
         return error(format!(
             "[microsatellites] mean_steps debe estar entre 0 y {MAX_MEAN_STEPS}"
         ));
@@ -2299,7 +2343,7 @@ fn parse_microsatellites(
     Ok(MicrosatelliteConfig {
         criteria,
         slippage: Slippage {
-            mean_steps: raw.mean_steps,
+            mean_steps,
             expansion_bias,
         },
         planted,
