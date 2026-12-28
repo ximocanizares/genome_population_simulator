@@ -237,15 +237,16 @@ normativos se usan como siempre: allí son la referencia exacta.
 
 Simulador de poblaciones genómicas en Rust 2024. La **función 1** (genomas
 de menos de 1 Mb, muchos individuos y miles de escenarios para probar
-llamadores de variantes, rápido) está cerrada en la versión 1.0.0. Ahora se
-prepara la **versión 2**: individuos generados con msprime a partir de una
-historia demográfica. `#![forbid(unsafe_code)]` en los dos raíces de crate
+llamadores de variantes, rápido) está cerrada en la versión 1.0.0. La
+**versión 2** (individuos generados con msprime a partir de una historia
+demográfica) está cerrada en la 2.0.0 desde el 28/12/2026. `#![forbid(unsafe_code)]` en los dos raíces de crate
 (`src/lib.rs` y `src/main.rs`). Binario `gps`.
 
 - **Rama `version-2`**, creada el 23/12/2026 desde el planteamiento de la
-  versión 2. La versión 1 está congelada en la etiqueta `v1.0.0`, que es
-  también `main`, y en la rama `funcion-1`; no se tocan salvo para una
-  corrección de la 1.x que el responsable pida. El programa anterior a la
+  versión 2; la 2.0.0 está en la etiqueta `v2.0.0`, que es también `main`
+  desde el 28/12/2026. La versión 1 está congelada en la etiqueta `v1.0.0` y
+  en la rama `funcion-1`; no se tocan salvo para una corrección de la 1.x
+  que el responsable pida. El programa anterior a la
   función 1 está congelado en la etiqueta `v0.2.0-alfa-f5` y en la rama
   `desarrollo`, que tampoco se tocan; lo que se trasplante de él se recupera
   con `git show v0.2.0-alfa-f5:<ruta>`, junto con sus pruebas unitarias.
@@ -259,6 +260,7 @@ historia demográfica. `#![forbid(unsafe_code)]` en los dos raíces de crate
 | Qué | Dónde |
 |---|---|
 | Planteamiento de la versión 2 (msprime) y sus decisiones | `design/planteamiento-version-2-msprime-0.1.md` |
+| Requisitos de la versión 2 | `design/especificaciones-version-2-0.1.md` |
 | Requisitos de la función 1 | `design/especificaciones-funcion-1-0.1.md` |
 | Plan por entregas y decisiones del responsable | `design/propuesta-replanteamiento-funcion-1-0.1.md`, sección 8 y tabla de la sección 9 |
 | Casos límite que deben ser pruebas | `design/casos-limite-funcion-1-0.1.md` |

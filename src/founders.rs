@@ -87,7 +87,7 @@ use crate::matrix::{
 use crate::microsatellite::{Inherited, stepped};
 use crate::reference::Reference;
 use crate::rng::{RootSeed, WordSource, categorical, open_unit};
-use crate::structural::Structural;
+use crate::structural::{Shared, Structural};
 use crate::stutter::longest_run;
 use crate::supplied::FixedBuilder;
 
@@ -148,7 +148,7 @@ impl Discarded {
 
 /// Lo que dejan los fundadores: sus loci fijados, la retención del escritor
 /// de la verdad por secuencia (la del último *indel*, si hay), sus
-/// estructurales, uno por copia portadora (V2-CON-04), y el bloque
+/// estructurales, cada uno con sus copias portadoras (V2-CON-04), y el bloque
 /// `founders` de `scenario.json` (V2-SAL-01).
 pub struct LoadedFounders {
     pub matrix: Matrix,
@@ -169,7 +169,7 @@ pub struct LoadedFounders {
     /// alguna vez no bastara, el escritor se detiene con un defecto interno
     /// en vez de escribir un registro que pise otro.
     pub held: Vec<Option<usize>>,
-    pub structurals: Vec<Structural>,
+    pub structurals: Vec<Shared>,
     /// Los alelos que hereda cada tracto detectado, en su orden (V2-SSR-04):
     /// [`Inherited::No`] los que toca lo suministrado.
     pub inherited: Vec<Inherited>,
@@ -488,7 +488,7 @@ pub fn load(
     let mut lost_total = Lost::default();
     debug_assert_eq!(copies as u64, request.copies());
     let mut repeats_total = RepeatCounts::default();
-    while let Some(sequence) = reader.next_sequence()? {
+    while let Some(mut sequence) = reader.next_sequence()? {
         let seq = sequence.index;
         let bases = &reference.sequences[seq].bases;
         let id = &reference.sequences[seq].id;
@@ -510,7 +510,11 @@ pub fn load(
         // una deleción pequeña no llega a su tramo siguiente (V2-CON-03).
         let masked = &request.sequences[seq].masked;
         let mut next_masked = 0;
-        for site in &sequence.sites {
+        // Los sitios se consumen: el genotipo empaquetado de cada uno se
+        // libera en cuanto da sus portadoras, en vez de seguir vivo junto a
+        // ellas hasta el final de la secuencia (entrega 24: en el tomate de
+        // 10 Mb, unos 1250 bytes por sitio y 340 000 sitios).
+        for site in std::mem::take(&mut sequence.sites) {
             let pos = usize::try_from(site.position - 1).expect("checked against the length");
             while masked.get(next_masked).is_some_and(|m| m.1 <= pos as u64) {
                 next_masked += 1;
@@ -568,7 +572,7 @@ pub fn load(
                 discarded.supplied += 1;
                 continue;
             }
-            let mut site_carriers = carriers(site, copies);
+            let mut site_carriers = carriers(&site, copies);
             if let Some(equalized) = equalized {
                 for list in &mut site_carriers {
                     *list = retouched(list, equalized);
@@ -581,6 +585,16 @@ pub fn load(
                 continue;
             }
             kept += 1;
+            // Sin conversión, cada sitio se reúne en cuanto se lee
+            // ([`conversion::snp_alleles`]): la resolución no cambiaría nada.
+            if conversion.is_none() {
+                for allele in
+                    conversion::snp_alleles(seq, pos, reference_base, &alternates, site_carriers)
+                {
+                    builder.push(allele);
+                }
+                continue;
+            }
             pending.push(Pending {
                 pos,
                 reference_base,
@@ -591,7 +605,7 @@ pub fn load(
         // La conversión de la secuencia (V2-CON-02 a V2-CON-07): la deleción
         // manda, los estructurales que tocan a otro de su copia y los tramos
         // de más de 255 alternativos se quedan como SNP. Sin conversión,
-        // cada alelo es el SNP de la entrega 19.
+        // `pending` llega vacío: cada sitio se reunió al leerlo.
         let resolved = conversion::resolve(seq, bases, pending, listed);
         kept -= resolved.discarded_sites + resolved.deletion_lost;
         discarded.more_than_three_alleles += resolved.discarded_sites;
@@ -922,17 +936,33 @@ fn retouched(carriers: &[u32], equalized: &[bool]) -> Vec<u32> {
 fn warn_filled(map: &RecombinationMap) {
     let mut message = String::new();
     for sequence in map.sequences.iter().filter(|s| s.filled > 0) {
-        // La tasa en notación científica con su forma más corta (`1e-7`),
-        // como en `scenario.json` y en la petición.
         message.push_str(&format!(
             "{WARNING}[founders] recombination_map {}: la secuencia «{}» empieza en la \
              posición {} del mapa; sus primeras {} bases no tenían tasa y se rellenaron con \
-             la de su primera fila, {:e} por base y generación\n",
-            map.name, sequence.id, sequence.filled, sequence.filled, sequence.rates[0]
+             la de su primera fila, {} por base y generación\n",
+            map.name,
+            sequence.id,
+            sequence.filled,
+            sequence.filled,
+            readable_rate(sequence.rates[0])
         ));
     }
     // Sin pánico si `stderr` está cerrado.
     let _ = std::io::stderr().write_all(message.as_bytes());
+}
+
+/// Una tasa para un aviso: `0`, en decimal de 0,001 a 10 000 (`0.5`) y, fuera
+/// de ahí, en notación científica con su forma más corta (`1e-7`), como en
+/// `scenario.json` y en la petición. Con `{:e}` a secas, 0 y 0,5 salían como
+/// `0e0` y `5e-1` (revisión de cierre de la 2.0.0).
+fn readable_rate(rate: f64) -> String {
+    if rate == 0.0 {
+        "0".to_string()
+    } else if (1e-3..1e4).contains(&rate.abs()) {
+        format!("{rate}")
+    } else {
+        format!("{rate:e}")
+    }
 }
 
 /// El prefijo de los avisos de gps: `gps batch` reenvía las líneas del
@@ -1040,6 +1070,17 @@ mod tests {
 
     fn root() -> RootSeed {
         RootSeed::parse("5eed00000000000000000000000000000000000000000000000000000000f001").unwrap()
+    }
+
+    /// Las tasas de los avisos se leen: 0 y 0,5 tal cual, no `0e0` ni
+    /// `5e-1`; las muy pequeñas o muy grandes, en notación científica.
+    #[test]
+    fn warning_rates_are_written_readably() {
+        let written: Vec<String> = [0.0, 0.5, 1.5, 0.001, 2e-4, 1e-7, 1e4]
+            .into_iter()
+            .map(readable_rate)
+            .collect();
+        assert_eq!(written, ["0", "0.5", "1.5", "0.001", "2e-4", "1e-7", "1e4"]);
     }
 
     /// Las bases derivadas son distintas entre sí y de la de referencia, en

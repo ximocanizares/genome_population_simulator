@@ -347,12 +347,52 @@ def demography_of(model_text, samples):
                 f"{graph[name].end_time} (en las unidades del modelo); solo se muestrea en el "
                 "tiempo 0"
             )
+    check_common_history(graph, [sample["deme"] for sample in samples])
     try:
         return msprime.Demography.from_demes(graph)
     except Exception as exc:  # msprime rechaza lo que no admite de demes
         raise HelperError(
             f"msprime no admite el modelo demes: {type(exc).__name__}: {exc}"
         ) from None
+
+
+def check_common_history(graph, sampled):
+    """``HelperError`` si dos demes muestreados no tienen historia común.
+
+    Sin un ancestro común, ni migraciones ni pulsos que los unan, sus linajes
+    no coalescen nunca: msprime no acaba (con recombinación) o falla con
+    «Infinite waiting time» (sin ella). Se unen los demes por sus ancestros,
+    sus migraciones y sus pulsos, y todos los muestreados deben quedar en el
+    mismo grupo (revisión de cierre de la 2.0.0).
+    """
+    parent = {deme.name: deme.name for deme in graph.demes}
+
+    def root(name):
+        while parent[name] != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    def join(a, b):
+        parent[root(a)] = root(b)
+
+    for deme in graph.demes:
+        for ancestor in deme.ancestors:
+            join(deme.name, ancestor)
+    for migration in graph.migrations:
+        join(migration.source, migration.dest)
+    for pulse in graph.pulses:
+        for source in pulse.sources:
+            join(source, pulse.dest)
+    first = sampled[0] if sampled else None
+    for name in sampled[1:]:
+        if root(name) != root(first):
+            raise HelperError(
+                f"las poblaciones «{first}» y «{name}» no tienen historia común en el modelo "
+                "demes: sus demes no comparten ningún ancestro ni los une ninguna migración ni "
+                "ningún pulso, así que sus linajes no coalescerían nunca y msprime no acabaría; "
+                "da a los dos un ancestro común o una migración entre ellos"
+            )
 
 
 def mutation_rate_of(request, sequence):

@@ -138,7 +138,9 @@ const ENTREGA_7B_DIGESTS: &[(&str, u64)] = &[
     // Rehecha el 28/12/2026 con la 2.0.0-alfa.5 (entrega 23): solo cambia el
     // índice, por la versión de la cabecera; con la versión aún en alfa.4,
     // la huella de antes pasa.
-    ("truth.vcf.gz.tbi", 0x7fa0_ce9f_15a1_12bb),
+    // Rehecha el 28/12/2026 con la 2.0.0 (entrega 24), por la misma causa:
+    // solo cambia el índice.
+    ("truth.vcf.gz.tbi", 0xbf9b_151c_3bcb_d8b0),
 ];
 
 /// Una pareja tal como sale en los ficheros: los cuatro renglones de R1 y

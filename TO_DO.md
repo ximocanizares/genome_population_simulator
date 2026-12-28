@@ -88,7 +88,9 @@ función 1 por publicable.
 - **Cifras del ejemplo mínimo de la guía sin vigilar** (revisión de la
   entrega 21, menor): «154 registros», «2670 parejas» y «unos 142 sitios»
   de la sección 4.1 de `uso/GUIA.md` son correctas el 27/12/2026, pero
-  ninguna prueba las comprueba; un cambio que las mueva no avisaría.
+  ninguna prueba las comprueba; un cambio que las mueva no avisaría. Lo
+  mismo con las unas 25 cifras del ejemplo trabajado del tomate (entrega
+  24), correctas el 28/12/2026 según la revisión de cierre.
 - **Retoque y lo suministrado, sin mutación** (entrega 21): la prueba
   `selfing_does_not_retouch_the_supplied_changes` comprueba que el retoque
   de la autofecundación deja un cambio suministrado como 0|1, pero no se ha
@@ -107,6 +109,11 @@ función 1 por publicable.
   de casos y 42 escenarios densos idénticos byte a byte, no una
   demostración; si algún día un registro pisara otro ya escrito, el
   escritor se detiene con un defecto interno, no escribe algo falso.
+- **Historia común parcial sin detectar** (revisión de cierre, 28/12/2026):
+  gps da error si dos demes muestreados no tienen ningún vínculo, pero no
+  detecta un vínculo parcial (un pulso de proporción menor que 1 entre dos
+  raíces, o una migración solo en una ventana de tiempo cerrada), con el
+  que msprime tampoco acaba. La guía lo dice.
 - **Memoria con microsatélites y `.trees`** (entrega 23): sin `.trees`, el
   tomate de 10 Mb con 5000 individuos y 5424 tractos se queda en 3,15 GB;
   con `trees = true` el ayudante junta al final las mutaciones de los

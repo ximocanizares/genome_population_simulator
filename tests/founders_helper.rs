@@ -355,6 +355,68 @@ demes:
     assert!(error.contains("«anc» no existe en el presente"), "{error}");
 }
 
+/// Dos demes del presente, `P1` y `P2`, cada uno raíz de su propia
+/// historia; `link` añade lo que los une (nada, una migración o un pulso).
+fn two_roots(link: &str) -> String {
+    format!(
+        "\
+time_units: generations
+demes:
+  - name: P1
+    epochs:
+      - start_size: 100
+  - name: P2
+    epochs:
+      - start_size: 100
+{link}"
+    )
+}
+
+/// **Dos poblaciones sin historia común son un error claro** (revisión de
+/// cierre de la 2.0.0): sin ancestro común, ni migración ni pulso, sus
+/// linajes no coalescen nunca y msprime no acababa (con recombinación) o
+/// fallaba con «Infinite waiting time» (sin ella). Se pide sin
+/// recombinación para que, si la comprobación faltara, la prueba muera con
+/// el mensaje de msprime en vez de quedarse colgada. Con una migración o un
+/// pulso entre los dos, el mismo modelo funciona: la comprobación no
+/// rechaza lo que sí está unido.
+#[test]
+fn sampled_demes_without_a_common_history_are_an_error() {
+    let run = |model: String, name: &str| {
+        let mut request = request(2, 2, vec![sequence("chr1", 500, None)]);
+        request.model = model;
+        request.recombination_rate = Some(0.0);
+        request.samples = vec![
+            DemeSample {
+                deme: "P1".to_string(),
+                individuals: 2,
+            },
+            DemeSample {
+                deme: "P2".to_string(),
+                individuals: 2,
+            },
+        ];
+        run_helper(&request, &uv(), &workdir(name))
+    };
+    let error = run(two_roots(""), "isolated_demes").unwrap_err();
+    assert!(
+        error.contains("«P1» y «P2» no tienen historia común"),
+        "{error}"
+    );
+    run(
+        two_roots("migrations:\n  - demes: [P1, P2]\n    rate: 1e-3\n"),
+        "migrating_demes",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    run(
+        two_roots(
+            "pulses:\n  - sources: [P1]\n    dest: P2\n    time: 10\n    proportions: [1.0]\n",
+        ),
+        "pulsed_demes",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// Un binario real truncado en cualquier punto es un error del lector.
 #[test]
 fn a_truncated_binary_is_an_error() {

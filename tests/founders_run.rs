@@ -828,11 +828,44 @@ fn the_configured_substitution_profile_reaches_the_founder_bases() {
     assert!(human_ts > uniform_ts + 0.15, "{uniform_ts} {human_ts}");
 }
 
-/// **El `PYTHONPATH` del usuario no estorba al preparar el entorno**
-/// (V2-AYU-03; menor 2 de la revisión de la entrega 19). Un
+/// `gps run --no-reads` de la configuración `config` hacia `dir/<name>`,
+/// con las variables `env` añadidas a las del proceso de pruebas.
+fn run_with_env(dir: &Path, name: &str, config: &str, env: &[(&str, &Path)]) -> PathBuf {
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let path = dir.join(format!("{name}.toml"));
+    fs::write(&path, config).unwrap();
+    let out = dir.join(name);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gps"))
+        .args([
+            "run",
+            path.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--no-reads",
+        ])
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    out
+}
+
+/// **El `PYTHONPATH` y el `PYTHONHOME` del usuario no estorban al preparar
+/// el entorno** (V2-AYU-03; menor 2 de la revisión de la entrega 19). Un
 /// `sitecustomize.py` que escribe en la salida al arrancar Python se colaba
-/// en la ruta del intérprete que devuelve uv. Con el entorno limpio, los
-/// fundadores salen iguales que sin él.
+/// en la ruta del intérprete que devuelve uv; un `PYTHONHOME` que no existe
+/// impide arrancar al Python con que uv prepara el entorno. Con el entorno
+/// limpio, los fundadores salen iguales que sin ellos.
+///
+/// El caso de `PYTHONPATH` lo salvan dos defensas (la limpieza de las
+/// variables `PYTHON*` y quedarse con la última línea de la salida), así que
+/// no muere si falta solo una; el de `PYTHONHOME` solo lo salva la limpieza
+/// (el ayudante se lanza después con `-I`, que ya lo ignora) y muere sin
+/// ella (revisión de cierre de la 2.0.0).
 #[test]
 fn a_user_pythonpath_does_not_reach_the_environment_lookup() {
     let case = small_case();
@@ -845,19 +878,111 @@ fn a_user_pythonpath_does_not_reach_the_environment_lookup() {
         "print('hola desde sitecustomize')\n",
     )
     .unwrap();
+    let config = founders_config(&case, "");
+    let polluted = run_with_env(&dir, "polluted", &config, &[("PYTHONPATH", &site)]);
+    assert_eq!(records(&polluted), plain);
+    let home = run_with_env(
+        &dir,
+        "home",
+        &config,
+        &[("PYTHONHOME", Path::new("/nonexistent"))],
+    );
+    assert_eq!(records(&home), plain);
+}
+
+/// **Las variables `UV_*` del usuario no cambian el entorno del ayudante**
+/// (medio 1 de la revisión de cierre de la 2.0.0). `--no-config` no las
+/// quita: con `UV_EXCLUDE_NEWER` en una fecha anterior al bloqueo, uv decía
+/// que el bloqueo «necesita actualizarse»; con `UV_NO_CACHE`, el entorno se
+/// borraba al salir uv, antes de lanzar el ayudante; `UV_RESOLUTION` y
+/// `UV_PRERELEASE` cambiarían la resolución. Con todas puestas, la verdad
+/// es la misma que sin ellas.
+#[test]
+fn user_uv_variables_do_not_reach_the_environment() {
+    let case = small_case();
+    let dir = workdir("founders_run_uv_variables");
+    let plain = records(&run_ok(&dir, "plain", &founders_config(&case, "")));
+    let polluted = run_with_env(
+        &dir,
+        "polluted",
+        &founders_config(&case, ""),
+        &[
+            ("UV_EXCLUDE_NEWER", Path::new("2020-01-01T00:00:00Z")),
+            ("UV_NO_CACHE", Path::new("1")),
+            ("UV_RESOLUTION", Path::new("lowest")),
+            ("UV_PRERELEASE", Path::new("allow")),
+        ],
+    );
+    assert_eq!(records(&polluted), plain);
+}
+
+/// **Sin caché donde escribir, el error dice qué hacer** (revisión de cierre
+/// de la 2.0.0): con `HOME=/nonexistent` y sin `XDG_CACHE_HOME`, gps no
+/// puede crear el directorio del entorno, y el mensaje remite a
+/// `XDG_CACHE_HOME` y a la clave `python`.
+#[test]
+fn an_unwritable_cache_suggests_xdg_cache_home_or_the_python_key() {
+    let case = small_case();
+    let dir = workdir("founders_run_unwritable_cache");
     fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
-    let config = dir.join("polluted.toml");
+    let config = dir.join("cache.toml");
     fs::write(&config, founders_config(&case, "")).unwrap();
-    let out = dir.join("polluted");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_gps"))
-        .args([
-            "run",
-            config.to_str().unwrap(),
-            "--output",
-            out.to_str().unwrap(),
-            "--no-reads",
-        ])
-        .env("PYTHONPATH", &site)
+        .args(["run", config.to_str().unwrap(), "--output"])
+        .arg(dir.join("out"))
+        .arg("--no-reads")
+        .env("HOME", "/nonexistent")
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("/nonexistent/.cache/gps"), "{stderr}");
+    assert!(
+        stderr.contains("da en XDG_CACHE_HOME un directorio donde se pueda escribir")
+            && stderr.contains("o la clave python de [founders]"),
+        "{stderr}"
+    );
+    assert!(!dir.join("out").exists());
+}
+
+/// **Una clave `python` relativa se resuelve desde el TOML y no depende del
+/// directorio del ayudante** (V2-AYU-02; revisión de cierre de la 2.0.0).
+/// `gps` se lanza desde `dir`, con la configuración por la ruta relativa
+/// `sub/key.toml` y `python = "./python-wrapper.sh"`, que queda como
+/// `sub/./python-wrapper.sh`: relativa al directorio de `gps`, no al del
+/// ayudante, que es otro. La verdad es la de uv, y el envoltorio deja
+/// constancia de que se usó. Muere si `resolve_python` no hace absoluta la
+/// ruta.
+#[test]
+fn a_relative_python_key_is_resolved_before_the_helper_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = small_case();
+    let dir = workdir("founders_run_relative_python");
+    let uv = run_ok(&dir, "uv", &founders_config(&case, ""));
+    let sub = dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let used = dir.join("used.log");
+    let wrapper = sub.join("python-wrapper.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
+            used.display(),
+            locked_python().display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = founders_config(&case, "").replace(
+        "[founders.parameters]",
+        "python = \"./python-wrapper.sh\"\n[founders.parameters]",
+    );
+    fs::write(sub.join("key.toml"), config).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_gps"))
+        .current_dir(&dir)
+        .args(["run", "sub/key.toml", "--output", "key", "--no-reads"])
         .output()
         .unwrap();
     assert!(
@@ -865,7 +990,12 @@ fn a_user_pythonpath_does_not_reach_the_environment_lookup() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(records(&out), plain);
+    let log = fs::read_to_string(&used).expect("the python key was not used");
+    assert!(log.contains("founders_helper.py request.json"), "{log}");
+    assert_eq!(
+        fs::read(uv.join("truth.vcf.gz")).unwrap(),
+        fs::read(dir.join("key/truth.vcf.gz")).unwrap()
+    );
 }
 
 /// Un deme `P` del presente y su ancestro `ANC`, que termina hace 100

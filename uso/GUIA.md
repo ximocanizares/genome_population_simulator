@@ -1,7 +1,7 @@
 # Guía de uso de `gps`
 
-`gps` simula poblaciones de genomas pequeños (hasta 1 Mb) con su verdad
-conocida: una referencia, un VCF faseado con todas las variantes de cada
+`gps` simula poblaciones de genomas pequeños con su verdad conocida (hasta
+1 Mb sin fundadores; con fundadores, decenas de Mb: sección 6): una referencia, un VCF faseado con todas las variantes de cada
 individuo y, si se piden, lecturas Illumina pareadas. Sirve para generar
 cientos o miles de escenarios con los que probar llamadores de variantes.
 Desde la versión 2 los individuos pueden salir también de una **historia
@@ -37,21 +37,20 @@ los errores y calidades de un perfil HiSeq X, con tartamudeo, PCR,
 quimeras, salto de índice y contaminación (al azar o con un donante
 indicado por receptor) opcionales.
 
-Con **fundadores generados con msprime** (`[founders]`, desde la versión 2)
+Con **fundadores generados con msprime** (`[founders]`)
 los SNP que comparte la población salen de una genealogía: hay
 desequilibrio de ligamiento dentro de cada secuencia, poblaciones que se
 separan, cambian de tamaño y migran, y autofecundación. También pueden
 salir de ella *indels*, estructurales (deleciones e inserciones) y alelos de
 microsatélite ligados a los SNP. Sin `[founders]`
-cada sitio se sortea por separado, como en la versión 1, y no hay
+cada sitio se sortea por separado y no hay
 ligamiento.
 
 No hace: BAM ni CRAM (solo FASTQ), lecturas largas o de un solo extremo,
 varias bibliotecas por escenario, genomas grandes, selección natural,
 conversión génica, cruces, pedigríes, translocaciones, estimación previa de
-recursos ni interfaz gráfica. Con fundadores, todavía no hay duplicaciones
-ni inversiones ligadas (sección 7). Tampoco, por
-ahora, releer una verdad con estructurales como entrada.
+recursos ni interfaz gráfica. Con fundadores no hay duplicaciones ni
+inversiones ligadas (sección 7). Tampoco se puede releer una verdad con estructurales como entrada.
 
 ## 2. Instalación
 
@@ -65,7 +64,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 2.0.0-alfa.5`) y `gps --help` resume
+`gps --version` da la versión (`gps 2.0.0`) y `gps --help` resume
 órdenes, salida y nombre de lectura. Para ejecutarlo no hace falta nada más,
 **salvo con `[founders]`**, que necesita uv 0.9.30 o posterior y, la primera
 vez, red (sección 4.1). `bcftools` y `tabix` 1.24 solo sirven para
@@ -342,7 +341,7 @@ secuencias.
 | Quieres probar o controlar… | Usa |
 |---|---|
 | Imputación, faseado, refinado de genotipos con ligamiento o cualquier cosa que dependa de la población y de su estructura (también con *indels*, estructurales y microsatélites que segregan, con o sin tartamudeo) | `[founders]` |
-| Un número exacto de SNP o de *indels*, sus frecuencias, microsatélites por deslizamiento (`mean_steps`), F por individuo o tramos de homocigosis | La matriz generada de la versión 1 (sin `[founders]`) |
+| Un número exacto de SNP o de *indels*, sus frecuencias, microsatélites por deslizamiento (`mean_steps`), F por individuo o tramos de homocigosis | La matriz generada (sin `[founders]`) |
 
 #### Un ejemplo mínimo
 
@@ -671,8 +670,11 @@ inserciones).
   `deletion_lost`.
 - **Lo pequeño dentro de un estructural se anula:** un SNP o *indel* de los
   fundadores que toca a un estructural de los fundadores de la misma copia
-  se anula en esa copia, como en la versión 1, y se cuenta en
-  `small_alleles_cancelled`. Ojo: la regla vale para todo el registro que
+  se anula en esa copia, como sin fundadores, y se cuenta en
+  `small_alleles_cancelled`. Lo que cae dentro de una **deleción**
+  estructural de los fundadores no llega a esta regla: lo quita antes «la
+  deleción manda» y no se cuenta por alelo (el sitio que se queda sin
+  portadoras va a `deletion_lost`). Ojo: la regla vale para todo el registro que
   toque el estructural, y un registro compuesto puede alargarse por la
   deleción de otra copia. Con densidades realistas son unos pocos alelos;
   con densidades extremas (del orden de una variante cada cinco bases) una
@@ -682,8 +684,8 @@ inserciones).
   (si no queda longitud libre, la segunda se queda como SNP y cuenta en
   `structural_rules`).
 - Con el `max_length` por omisión (2000), los estructurales de más de
-  1000 pb se escriben **simbólicos** (`<DEL>`, `<INS>`), como en la versión 1
-  (sección 5.1).
+  1000 pb se escriben **simbólicos** (`<DEL>`, `<INS>`), como los de
+  `[structural]` (sección 5.1).
 - **Lo que no cabe se queda como SNP**, sin abortar, y se cuenta por motivo en
   `scenario.json` (`kept_as_snp`, sección 5.7): un *indel* en la última base de
   la secuencia o que no pueda ser distinto de los otros alelos de su sitio
@@ -731,8 +733,8 @@ especie.
 
 **La mutación.** Es el modelo de un paso: cada mutación suma o resta una
 repetición, y suma con probabilidad `expansion_bias` (0,5 por omisión; con
-fundadores, mayor que 0 y menor que 1). Como en el deslizamiento de la versión
-1, cambia la **tirada pura más larga** del tracto. La tirada conserva al menos
+fundadores, mayor que 0 y menor que 1). Como en el deslizamiento sin
+fundadores, cambia la **tirada pura más larga** del tracto. La tirada conserva al menos
 1 repetición y el tracto entero no pasa de `max_units`; una mutación que
 cruzaría un límite no ocurre. `mean_steps` es un error: el número de pasos
 sale de la genealogía y la tasa.
@@ -754,14 +756,17 @@ Lo que conviene saber antes de interpretar los resultados:
   `[structural]`) anula el microsatélite en esa copia, como sin fundadores
   (secciones 5.1 y 7).
 - Un tracto que **toca algo que has dado tú** (`[snvs]` `tsv`, `vcf`,
-  `genotypes`, `changes`) sigue las reglas de la versión 1, sin deslizamiento
-  ni mutaciones de msprime: absorbe tus variantes como alelos suyos o se
+  `genotypes`, `changes`) sigue las reglas de sin fundadores, sin
+  deslizamiento ni mutaciones de msprime: absorbe tus variantes como alelos suyos o se
   retira (sección 5.4).
 - Un tracto con más de 256 alelos distintos se retira: todas las copias llevan
   el de la referencia.
 - Un **`max_units` muy alto hace lento a msprime**: construir su modelo de
   mutación cuesta en torno a 1 s con 1000 repeticiones y 7 s con 3000, una vez
-  por cada tope distinto de las tiradas.
+  por cada tope distinto de las tiradas, y **su memoria crece con el cuadrado
+  del tope**: en el ejemplo mínimo, 80 MB con 1000, 0,34 GB con 3000 y 1,2 GB
+  con 6000. No lo subas «para quitar el tope»: el de omisión, 200, sobra para
+  los tractos reales.
 - Con autofecundación, los alelos de microsatélite se igualan como los demás.
 - El **tartamudeo** de `[reads.stutter]` funciona como siempre: es un error de
   laboratorio en las lecturas, no una mutación heredada.
@@ -814,6 +819,180 @@ de ellas se **descarta entero, en todas las copias**, y se cuenta en
 `founders.counts.discarded_sites.supplied`. Se descartan también, y se
 cuentan aparte, los sitios con más de tres alelos nuevos (no quedan bases) y
 los que caen sobre una base de la referencia que no es A, C, G ni T.
+
+#### Ejemplo trabajado: el tomate
+
+Un caso con todo lo anterior a la vez: tres grupos de tomate que se
+autofecundan, con SNP, *indels*, estructurales y microsatélites ligados. La
+versión de aquí es pequeña (200 kb y 60 individuos) y se ejecuta en un par de
+segundos.
+
+**La historia** (`tomate.yaml`). Una población antigua se parte hace 2000
+generaciones en la especie silvestre, `sp` (*S. pimpinellifolium*), y en un
+linaje que pasa por un cuello de botella de 100 individuos. Hace 1500
+generaciones ese linaje se parte en `slc` (*S. lycopersicum* var.
+*cerasiforme*) y `sl` (var. *lycopersicum*), los dos de tamaño 100. No hay
+migración. Es el modelo de `REPO/benchmarks/version-2/tomate-50.yaml`;
+si no tienes el repositorio, copia este.
+
+```yaml
+# Tres grupos de tomate, en tamaños efectivos (individuos) y generaciones.
+time_units: generations
+demes:
+  - name: ANC0
+    epochs:
+      - start_size: 150000
+        end_time: 2000
+  - name: sp            # S. pimpinellifolium
+    ancestors: [ANC0]
+    epochs:
+      - start_size: 150000
+  - name: ANC1          # linaje domesticado, con cuello de botella
+    ancestors: [ANC0]
+    epochs:
+      - start_size: 100
+        end_time: 1500
+  - name: slc           # var. cerasiforme
+    ancestors: [ANC1]
+    epochs:
+      - start_size: 100
+  - name: sl            # var. lycopersicum
+    ancestors: [ANC1]
+    epochs:
+      - start_size: 100
+```
+
+**La configuración** (`tomate.toml`). `model` se busca junto al TOML, así que
+los dos ficheros van en el mismo directorio (o ajusta la ruta).
+
+```toml
+seed = "5eed00000000000000000000000000000000000000000000000000000000e024"
+ploidy = 2
+
+[reference]
+composition = { A = 0.33, C = 0.17, G = 0.17, T = 0.33 }
+sequences = [{ id = "chr1", length = 100000 }, { id = "chr2", length = 100000 }]
+
+[founders]
+model = "tomate.yaml"
+snp_rate = 6.3e-9
+indel_rate = 7e-10
+structural_rate = 1e-10
+microsatellite_rate = 5e-6
+recombination_rate = 1e-7
+selfing = 0.85
+
+[[populations]]
+id = "sp"
+size = 20
+
+[[populations]]
+id = "slc"
+size = 20
+
+[[populations]]
+id = "sl"
+size = 20
+
+[microsatellites]
+
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 300
+mean_extra_copies = 2.0
+
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 200
+mean_extra_copies = 5.0
+
+[reads]
+coverage = 4
+```
+
+| Clave | Para qué está en este ejemplo |
+|---|---|
+| `composition` | Referencia rica en A y T, como la de una planta |
+| `sequences` | Dos secuencias: ligamiento dentro de cada una, ninguno entre ellas |
+| `snp_rate`, `indel_rate`, `structural_rate` | Mutación por base y generación para cada clase. Suman 7,1e-9: un 89 % SNP, un 10 % *indels* y un 1 % estructurales |
+| `microsatellite_rate` | Mutación por repetición y generación; los tractos varían mucho más que las bases. Su diversidad crece con la tasa por el tamaño efectivo, y el de `sp` es muy grande (150 000): con 5e-6 cada tracto tiene en `sp` unos 9 alelos entre 40 copias; con 5e-5 serían unos 15, con una longitud media un 50 % mayor que la de la referencia (ver «Microsatélites ligados») |
+| `recombination_rate` | La del organismo. gps la reduce por la autofecundación |
+| `selfing = 0.85` | El 85 % de los descendientes sale de autofecundarse: F esperada 0,74 |
+| `[[populations]]` | Cada `id` es un grupo del modelo; `size`, los individuos que se muestrean |
+| `[[microsatellites.planted]]` | 300 tractos de `A` y 200 de `AC` por Mb en la referencia |
+| `coverage = 4` | Cobertura baja, el caso en que más importa imputar |
+
+`gps run tomate.toml --output salida` termina con:
+
+```
+gps: escenario terminado: 3468 registros en la verdad, 160020 parejas de lecturas
+```
+
+La salida ocupa 35 MB y la ejecución gasta unos 65 MB de memoria. Lo que dice
+`scenario.json` de lo realizado:
+
+| Clave | Valor | Qué significa |
+|---|---|---|
+| `founders.counts.msprime_sites` | 3686 | Posiciones con mutación en la genealogía |
+| `founders.counts.selfing_lost.sites` | 298 | Sitios que el retoque de la autofecundación dejó sin portadoras |
+| `founders.counts.deletion_lost.sites` | 64 | Sitios que las deleciones dejaron sin portadoras |
+| `founders.counts.sites` | 3324 | Posiciones que llegan a la verdad |
+| `counts.snps`, `insertions`, `deletions` | 2993, 117, 211 | SNP e *indels* (cada alelo cuenta) |
+| `founders.counts.converted` | 328 *indels*, 38 estructurales | Alelos de msprime escritos así |
+| `founders.counts.kept_as_snp` | 0 | Nada se quedó sin convertir |
+| `counts.structural` | 38 registros; 1006 alelos en las copias | Deleciones e inserciones, contadas en cada copia que las lleva |
+| `counts.structural.small_alleles_cancelled` | 355 | SNP e *indels* anulados por un estructural de su copia |
+| `counts.microsatellites` | 150 detectados, 100 plantados | 50 ya estaban en la referencia simulada |
+| `founders.selfing.inbreeding` | 0,739 | F esperada |
+| `founders.selfing.recombination_factor` | 0,261 | Lo que se multiplica la recombinación (1 − F) |
+
+**Qué esperar, biológicamente.** Contando en la verdad:
+
+| Grupo | Registros que varían dentro del grupo | De ellos, microsatélites |
+|---|---:|---:|
+| `sp` | 3426 | 150 |
+| `slc` | 8 | 7 |
+| `sl` | 16 | 14 |
+
+- **`sp` es muy diverso** y los dos cultivados casi no varían: con tamaño 100
+  durante 2000 generaciones se pierde casi toda la variación heredada. En
+  `slc` y `sl` quedan sobre todo los microsatélites, que mutan más deprisa.
+  La mayoría de sus microsatélites (134 de 150 en `slc` y 127 en `sl`) están
+  fijados en un alelo distinto del de la referencia: la referencia es el
+  estado del antepasado, y el cuello de botella fijó uno de los muchos alelos
+  que había en la población antigua.
+- **Los microsatélites de `sp`** tienen unos 9 alelos por tracto (hasta 16),
+  con una desviación típica de unas 3,5 repeticiones, y la misma longitud
+  media que en la referencia.
+  Los 38 estructurales segregan en `sp`; en `slc` y `sl`, ninguno.
+- **Hay homocigosis por la autofecundación**, y desigual entre individuos.
+  `founders.selfing.individuals` da, para cada uno, las secuencias en las que
+  su segunda copia se igualó a la primera (`equalized_sequences`). En `sp`,
+  los 11 individuos con las dos secuencias igualadas no tienen ningún
+  registro heterocigoto; los 4 con una tienen unos 510 de media, y los 5 sin
+  ninguna, unos 1040. Con lecturas a 4×, un llamador verá mucha homocigosis y
+  algunos individuos claramente heterocigotos.
+- El retoque iguala secuencias enteras. Con secuencias de 100 kb, cada una es
+  entera homocigota o entera sin retocar (ver «Autofecundación»).
+
+**Cómo escalarlo al genoma real.** La referencia no puede pasar de 10⁸ bases
+(100 Mb) en total: el genoma entero del tomate, de varios cientos de Mb, no
+cabe. Simula la parte que necesites.
+
+- **Parte el genoma en secuencias cortas** (100 kb, o las que necesite el
+  ligamiento que quieras estudiar). msprime tarda de 4 a 6 veces más al doblar
+  la longitud de una secuencia. Con 10 Mb, 5000 individuos de `sp` y solo SNP
+  (sin lecturas): 21 min en una secuencia y 3,8 min en 100 secuencias de
+  100 kb. A cambio se **pierde todo el ligamiento entre secuencias**.
+- **Con todo activado** (tres grupos, 5000 individuos, 10 Mb en una sola
+  secuencia, sin lecturas, con microsatélites a 5e-5): 30 min y 3,0 GB de
+  memoria. Partido en secuencias
+  no se ha medido.
+- **No juntes dos ejecuciones** para hacer un genoma mayor: cada una genera
+  individuos distintos. Todas las secuencias de unos mismos individuos tienen
+  que ir en el mismo escenario.
+- **Las lecturas cuestan aparte** (sección 6): con 100 individuos a 30× sobre
+  1 Mb, 25 s y 2,3 GB de disco.
 
 #### Python y uv
 
@@ -1509,8 +1688,8 @@ resto del fichero no cambia):
 | `helper` | `runner` (`uv` o `python`) y `versions` de Python, msprime, tskit, demes y numpy |
 | `microsatellite_rate` | La tasa, por repetición y generación |
 | `trees` | Si se escribió la genealogía |
-| `sequences` | Por secuencia: `id`, `ancestry_seed` y `mutation_seed` (las semillas de msprime), `msprime_sites`, `discarded_sites`, `uncarried_alleles`, `sites`, `converted`, `kept_as_snp`, con mapa `map_filled_bases` y con autofecundación `selfing_lost` (`alleles` y `sites` que el retoque dejó sin portadoras), con conversión `deletion_lost` y con `[microsatellites]` `microsatellites` (`tracts`, `mutations`, `too_many_alleles` y `calls`, las llamadas a msprime, cada una con `ancestral` y `maximum`, repeticiones de la tirada en la referencia y su tope, `tracts` y `seed`) |
-| `counts` | Los totales: `msprime_sites`, `discarded_sites` (`more_than_three_alleles`, `reference_not_acgt`, `supplied`), `uncarried_alleles` (alelos que no lleva ninguna copia y no se escriben), `sites` (los que llegan a la verdad, solos o dentro de un registro compuesto), `loci`, `converted` (`indels` y `structurals`: alelos escritos como tales), `kept_as_snp` (`structural_rules`, `indel_no_anchor`, `too_many_alternatives`: los que se quedaron como SNP) y, con autofecundación, `selfing_lost`; con `indel_rate` o `structural_rate`, `deletion_lost` (`sites` que las deleciones de los fundadores dejaron sin portadoras y no se escriben). `msprime_sites` es la suma de `sites`, los tres descartes, `selfing_lost.sites` y `deletion_lost.sites` |
+| `sequences` | Por secuencia: `id`, `ancestry_seed` y `mutation_seed` (las semillas de msprime), `msprime_sites`, `discarded_sites`, `uncarried_alleles`, `sites`, `converted`, `kept_as_snp`, con mapa `map_filled_bases` y con autofecundación `selfing_lost` (`alleles` y `sites` que el retoque dejó sin portadoras), con conversión `deletion_lost` y con `[microsatellites]` `microsatellites` (`tracts`, `mutations`, `too_many_alleles` y `calls`, las llamadas a msprime, cada una con `ancestral` y `maximum`, repeticiones de la tirada en la referencia y su tope, `tracts` y `seed`). Las semillas de msprime son de 32 bits: en lotes muy grandes (unas 10⁵ secuencias) cabe esperar una pareja con la misma `ancestry_seed`, que con el mismo modelo, longitud y muestras daría la misma genealogía (con otras mutaciones) |
+| `counts` | Los totales: `msprime_sites`, `discarded_sites` (`more_than_three_alleles`, `reference_not_acgt`, `supplied`), `uncarried_alleles` (alelos que no lleva ninguna copia y no se escriben), `sites` (los que llegan a la verdad, solos o dentro de un registro compuesto), `loci`, `converted` (`indels` y `structurals`: alelos escritos como tales), `kept_as_snp` (`structural_rules`, `indel_no_anchor`, `too_many_alternatives`: los que se quedaron como SNP) y, con autofecundación, `selfing_lost`; con `indel_rate` o `structural_rate`, `deletion_lost` (`sites` que las deleciones de los fundadores dejaron sin portadoras y no se escriben). `msprime_sites` es la suma de `sites`, los tres descartes, `selfing_lost.sites` y `deletion_lost.sites`. Ojo: este `sites` cuenta **posiciones** de msprime; el `counts.sites` de fuera de `founders` cuenta los sitios pequeños de la verdad como sin fundadores, y no tiene por qué coincidir |
 | `counts.microsatellites` | Con `[microsatellites]`: `tracts` (tractos que muta msprime), `touched_by_supplied` (los que toca lo que has dado tú, sin mutaciones), `calls` (las llamadas a msprime, una por grupo de tractos), `mutations` (las de msprime que cambian el número de repeticiones de un tracto; no cuentan las que no ocurren por estar en un límite) y `too_many_alleles` |
 | `selfing` | `null` sin autofecundación. Con ella, `rate` (*s*), `inbreeding` (F), `recombination_factor` (1 − F) e `individuals`, uno por individuo: `id`, `generations` (su `T`) y `equalized_sequences` (las secuencias en las que su segunda copia se igualó a la primera) |
 
@@ -1521,8 +1700,10 @@ orden de las columnas del VCF), sus nodos son sus copias en orden, y la
 posición `p` es la base `p + 1`. Lleva todos los sitios de msprime, también
 los que gps descarta. Cada microsatélite es un sitio en la primera base del
 tracto cuyos estados son **números de repeticiones** de la tirada que muta (un
-tracto sin mutaciones no tiene sitio). **No recoge** las bases (las sortea gps), el retoque de
-la autofecundación, las variantes privadas ni los estructurales por copia.
+tracto sin mutaciones no tiene sitio). **No recoge** las bases (las sortea
+gps), qué alelos son *indels* o estructurales, los alelos que una deleción
+quita a sus portadoras, el retoque de la autofecundación, las variantes
+privadas ni los estructurales por copia.
 Con microsatélites, guardar sus mutaciones en el `.trees` **gasta más
 memoria**: en el tomate de 2 Mb con 5000 individuos, 1,19 GB con `.trees`
 frente a 0,64 GB sin él.
@@ -1542,7 +1723,7 @@ print("mismas tablas")' salida_a/trees/chr1.trees salida_b/trees/chr1.trees
 ## 6. Cuánto tarda y cuánto ocupa
 
 Medido en una máquina de 14 núcleos, con las calidades variables por
-omisión (desde la entrega 8b). La memoria máxima se queda en unos MiB
+omisión. La memoria máxima se queda en unos MiB
 (mebibytes, como la columna `memoria_mib` del banco): con 1 hilo, 6 en R0 y
 11 en R1; con 8 hilos, 13 en R0 y 31 en R1. El banco está en
 `REPO/benchmarks/funcion-1/resultados.tsv`.
@@ -1666,16 +1847,25 @@ tamaño efectivo 150 000 y autofecundación 0,85, cuya recombinación efectiva
 | Tomate, 10 Mb en 100 secuencias de 100 kb | 8–10 s | 11 s | 15 s | 92 MB |
 | Tomate, 50 Mb en una secuencia | parada tras hora y media (unas 10 h, extrapolado) | — | — | — |
 
-gps entero, con msprime, 5000 individuos, sin lecturas ni haplotipos:
+gps entero, con msprime y 8 hilos, medido el 28/12/2026 con el código de la
+2.0.0 (una medida cada vez, con la máquina libre):
 
-| Caso | Tiempo | Memoria máxima |
-|---|---:|---:|
-| Tomate, 10 Mb en una secuencia | 22 min (casi todo msprime) | 2,8 GB |
-| Tomate, 10 Mb en 100 secuencias de 100 kb | 4 min | 0,8 GB |
-| Humano, 50 Mb en una secuencia | 2,3 min | 1,7 GB |
+| Caso | Sitios | Tiempo | Memoria máxima | Disco |
+|---|---:|---:|---:|---:|
+| Tomate (`sp`), 10 Mb en una secuencia, 5000 individuos, solo SNP | 401 822 | 21 min (casi todo msprime) | 2,7 GB | 0,29 GB |
+| Tomate (`sp`), 10 Mb en 100 secuencias de 100 kb, 5000, solo SNP | 403 474 | 3,8 min | 0,8 GB | 0,29 GB |
+| Humano, 50 Mb en una secuencia, 5000, solo SNP | 242 562 | 2,2 min | 1,6 GB | 0,22 GB |
+| Tomate con todo (tres grupos, autofecundación, *indels*, estructurales, microsatélites a 5e-5, diez veces la tasa del ejemplo de 4.1: un caso exigente), 10 Mb en una secuencia, 5000 | 343 281 | 30 min | 3,0 GB | 0,17 GB |
+| Tomate con todo, 1 Mb, 100 individuos, **con lecturas a 30×** (10 millones de parejas) | 18 383 | 25 s | 0,15 GB | 2,3 GB |
+
+Las cuatro primeras filas son sin lecturas ni haplotipos; la última, sin
+haplotipos. «Sitios» es `founders.counts.sites`. La memoria es la del mayor
+de los dos procesos, gps o el de Python. Las configuraciones están en
+`REPO/benchmarks/version-2/entrega-24/` y las medidas en
+`REPO/benchmarks/version-2/resultados-entrega-24.tsv`.
 
 La memoria de gps depende de la secuencia más grande, no del genoma entero.
-Las lecturas cuestan aparte lo de la tabla y las reglas de arriba.
+Las lecturas cuestan aparte lo de la primera tabla y las reglas de arriba.
 
 **Cuándo partir el genoma.** Al doblar la longitud de una secuencia, msprime
 tarda de 4 a 6 veces más. Si la historia recombina mucho y no necesitas
@@ -1701,9 +1891,7 @@ Fundadores (`[founders]`):
   fija con la referencia (un alelo que ha crecido no muta más deprisa); con
   diversidad alta, los tractos cortos se alargan algo de media; muta solo la
   tirada pura más larga; y añadir un tracto cambia todas las mutaciones de su
-  secuencia. Sin `[microsatellites]`, los *indels* de los fundadores no evitan
-  los tramos repetitivos de la referencia como hacen los generados de la
-  versión 1.
+  secuencia.
 - **Estructurales ligados:** solo deleciones e inserciones. No hay
   inversiones ni duplicaciones ligadas. Los estructurales de `[structural]` y
   las variantes privadas se sortean por copia, sin ligamiento.
@@ -1793,13 +1981,11 @@ Población y verdad sin fundadores:
   la misma copia), la verdad da su combinación normalizada y el chain los
   cambios uno a uno (por ejemplo, una deleción y una inserción donde la
   verdad tiene una sola deleción en otro sitio, o nada si la copia queda
-  como la referencia). Hasta la versión 0.5.3 pasaba también sin nada
-  suministrado, con una inserción y el cambio que empieza justo detrás de
-  su ancla en la misma copia, que la verdad fundía en un registro (dos
-  bases nuevas y dos borradas en el chain donde la verdad tenía un SNP);
-  desde la 0.6.0 la verdad los escribe separados, como el chain, salvo si
-  el cambio de detrás acaba fundido con un microsatélite o si la copia
-  queda como la referencia al fundirlos (5.1).
+  como la referencia). Sin nada suministrado, una inserción y el cambio que
+  empieza justo detrás de su ancla en la misma copia van en registros
+  separados, como en el chain, salvo si el cambio de detrás acaba fundido
+  con un microsatélite o si la copia queda como la referencia al fundirlos
+  (5.1).
 - Releer como `genotypes` una verdad propia (para los mismos individuos con
   otra secuenciación no hace falta: ver la sección 3.1): los alelos
   simbólicos y el `*` se rechazan, y un estructural explícito se aplica como
@@ -1807,8 +1993,7 @@ Población y verdad sin fundadores:
   (sale sin `SVTYPE`). Un registro que la verdad ancla en una N (un *indel*
   de una tirada que empieza justo detrás de una N, en una referencia propia,
   sale como `NA>N`) se relee: la lectura de genotipos admite una N en la
-  primera base de `REF` si todos los `ALT` la conservan (decidido por el
-  responsable el 15/11/2026). Una N que algún alelo cambia, o en otra base,
+  primera base de `REF` si todos los `ALT` la conservan. Una N que algún alelo cambia, o en otra base,
   se sigue rechazando. Los haplotipos salen siempre idénticos; lo que puede
   cambiar es la forma de los registros. Un microsatélite fundido con otro
   sitio que cambia su ancla (un SNP en el ancla, o una deleción que la
@@ -1830,7 +2015,7 @@ Lecturas:
   de calidad muy baja concentran el error, y para compensarlo el centro
   sube; con `quality_read_sd = 10` y `quality_base_sd = 10` (el máximo), el
   87 % de las bases sale con calidad 41 y casi el 40 % de los errores cae
-  en el 0,05 % de calidad 2 (medido en la revisión de la versión 0.5.0). La
+  en el 0,05 % de calidad 2. La
   tasa de error de cada nivel sigue siendo la suya y el error medio de cada
   ciclo, el de la curva. Es lo decidido (el error medio manda); si no es lo
   que buscas, usa desviaciones menores. No hay tramos malos dentro de una
@@ -1896,9 +2081,7 @@ directorios padres que creó para ella (si siguen vacíos).
 | `la salida L5 existe, no está vacía y no es un lote de gps` | Otro `--output` |
 | `--after salió con exit status: 3` (escenario `failed`) | Arregla la orden y relanza: rehace solo ese |
 
-**Con fundadores.** Mensajes comprobados con gps 2.0.0-alfa (los de *indels*
-y estructurales ligados, con la alfa.4; los de microsatélites, con la
-alfa.5). Los que
+**Con fundadores.** Mensajes comprobados con la 2.0.0. Los que
 empiezan por «el ayudante de Python (msprime) salió con el código 2» llevan el
 motivo en la línea siguiente.
 
@@ -1906,6 +2089,10 @@ motivo en la línea siguiente.
 |---|---|
 | `no se encontró uv (uv), que ejecuta el ayudante de Python: instala uv 0.9.30 o posterior …`; `uv 0.4.19 es anterior a la versión mínima: …` | Instala o actualiza uv, o da la clave `python`. Si tienes un uv nuevo y otro viejo, el primero del `PATH` es el que cuenta |
 | `uv no pudo preparar el entorno de Python del ayudante (la primera vez necesita red para descargarlo):` | Sin red la primera vez. Ejecuta una vez con red |
+| `el ayudante de Python (msprime) murió por la señal 9 sin mensaje (quizá por falta de memoria)` | El sistema lo mató, casi siempre por memoria: parte el genoma en secuencias más cortas o baja los individuos (sección 6) |
+| `[output] trees = true necesita la sección [founders]: …` | La genealogía solo existe con fundadores |
+| `las poblaciones «P1» y «P2» no tienen historia común en el modelo demes: …` | Sus linajes no se unirían nunca y msprime no acabaría: da a los dos demes un ancestro común, una migración o un pulso. gps no detecta un vínculo parcial (un pulso de proporción menor que 1 entre dos raíces, o una migración solo en una ventana cerrada), que también deja a msprime sin acabar |
+| `[microsatellites] max_units no puede pasar de 4294967295 con [founders]…` | Pon un tope realista (sección 4.1: la memoria crece con su cuadrado) |
 | `[founders] selfing, la tasa de autofecundación, debe estar en [0, 1); vale 1` | `selfing` es una fracción menor que 1 |
 | `[founders] selfing (la autofecundación) solo se admite en diploides, con ploidy = 2; vale ploidy = 4` | Pon `ploidy = 2` o quita `selfing` (también `selfing = 0`) |
 | `falta el paquete msprime en el intérprete … (la versión fijada es la 1.4.5); instálalo o quita la clave python …` | El intérprete de `python` no tiene el paquete |
@@ -1928,7 +2115,7 @@ motivo en la línea siguiente.
 | `[founders.structural] hace falta 50 ≤ min_length ≤ max_length; valen 20 y 2000`; `… max_length debe ser como mucho 1000000 …`; `… insertion_fraction … debe estar en [0, 1]; vale 2` | Corrige el valor. Por debajo de 50 pb son *indels*: `indel_rate` |
 | ``[snvs] `snps` no se admite con [founders]: …`` | Quítala; el número de SNP lo da `snp_rate` y la historia |
 | ``[snvs] `indels` no se admite con [founders]: …; los indels de los fundadores salen de la genealogía, con la tasa [founders] indel_rate y la forma de insertion_fraction, length_geometric_p y max_indel_length de [snvs]`` (igual `indel_mean`, `indel_density`) | Quítala y da `[founders] indel_rate` |
-| ``la población «norte»: `inbreeding` no se admite con [founders]; …`` (igual `individual_inbreeding` y `frequencies`) | Quítala; la endogamia es `selfing` |
+| ``la población «norte»: `inbreeding` no se admite con [founders]; …`` (igual `individual_inbreeding` y `frequencies`) | Quítala; la endogamia es `selfing`, y las frecuencias salen de la historia |
 | `[roh] no se admite con [founders]: …` | Quita la sección |
 | `[founders] recombination_map m.txt, línea 1: la primera línea debe ser la cabecera, con las columnas «Chromosome Position(bp) Rate(cM/Mb)» …` | Añade la cabecera |
 | `… línea 4: la posición 100000 no es menor que la longitud de la secuencia «chr1» (100000); …` | Recorta el mapa a la ventana simulada (sección 4.1) |

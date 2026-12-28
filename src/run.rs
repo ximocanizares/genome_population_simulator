@@ -64,7 +64,9 @@ use crate::reads::{
 };
 use crate::reference::{Reference, write_fasta_record};
 use crate::rng::{RANDOM_ALGORITHM, RootSeed};
-use crate::structural::{self, Added, Divergence, DrawReport, Inserted, Plan, Small, Structural};
+use crate::structural::{
+    self, Added, Divergence, DrawReport, Inserted, Plan, Shared, Small, Structural,
+};
 use crate::stutter::TractSpan;
 use crate::supplied::{self, FixedBuilder};
 use crate::vcf::{TruthStats, TruthWriter};
@@ -264,9 +266,9 @@ struct LoadedMatrix {
     /// Los cambios suministrados por copia tal como se escribieron, en orden
     /// (los juzga [`classify`] frente a los tractos, PC-2).
     changes: Vec<Site>,
-    /// Los estructurales de los fundadores, uno por copia portadora
-    /// (V2-CON-04); vacío sin `[founders]`.
-    founder_structurals: Vec<Structural>,
+    /// Los estructurales de los fundadores, cada uno con sus copias
+    /// portadoras (V2-CON-04); vacío sin `[founders]`.
+    founder_structurals: Vec<Shared>,
     /// Los alelos que hereda cada tracto de los fundadores (V2-SSR-04);
     /// vacío sin `[founders]`.
     inherited: Vec<Inherited>,
@@ -963,7 +965,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
     let structural = if scenario.structural.is_none() && !founders_structural {
         None
     } else {
-        let (mut svs, mut report) = match &scenario.structural {
+        let (svs, mut report) = match &scenario.structural {
             None => (Vec::new(), DrawReport::default()),
             Some(config) => {
                 let individuals: Vec<String> = scenario
@@ -991,11 +993,16 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
         if founders_structural {
             report.add_inherited(&founder_structurals);
         }
+        // Cada heredado va una vez con todas sus copias (entrega 24).
+        let mut svs: Vec<Shared> = svs.into_iter().map(Shared::single).collect();
         if !founder_structurals.is_empty() {
             svs.extend(founder_structurals);
-            svs.sort_by_key(|s| (s.seq, s.anchor, s.class, s.copy, s.length));
+            svs.sort_by_key(|shared| {
+                let s = shared.structural();
+                (s.seq, s.anchor, s.class, s.copy, s.length)
+            });
         }
-        let plan = Plan::new(svs, &matrix, &repeats, &reference);
+        let plan = Plan::shared(svs, &matrix, &repeats, &reference);
         let plan = match &scenario.structural {
             Some(config) => plan.with_divergence(config, &reference),
             None => plan,

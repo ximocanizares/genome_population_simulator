@@ -396,6 +396,28 @@ fn microsatellites_with_founders_need_their_rate_and_refuse_mean_steps() {
              microsatélites de msprime no admite 0 ni 1",
         );
     }
+    // `max_units` llega hasta 2³² − 1, el tope de lo que recibe msprime;
+    // por encima es un error de configuración, no un pánico al convertir.
+    let units = |value: u64| {
+        with(
+            "microsatellite_rate = 5e-5",
+            &format!("[microsatellites]\nmax_units = {value}"),
+        )
+    };
+    assert_eq!(
+        parse(&dir, &units(u64::from(u32::MAX)))
+            .unwrap()
+            .microsatellites
+            .unwrap()
+            .criteria
+            .max_units,
+        u32::MAX as usize
+    );
+    rejected(
+        &dir,
+        &units(u64::from(u32::MAX) + 1),
+        "[microsatellites] max_units no puede pasar de 4294967295 con [founders]",
+    );
     // Fuera de [0, 1], el mensaje de siempre.
     rejected(
         &dir,
@@ -635,6 +657,10 @@ fn selfing_is_a_rate_in_zero_one_and_needs_diploids() {
         assert_eq!(founders.selfing, Some(rate), "{line}");
         assert_eq!(founders.recombination, Recombination::Uniform(1e-8));
     }
+    // `-0.0` es 0 y se guarda como 0, sin signo: si no, `scenario.json`
+    // anotaría `-0.0` (revisión de cierre de la 2.0.0).
+    let founders = read("selfing = -0.0", "").unwrap().founders.unwrap();
+    assert!(founders.selfing.unwrap().is_sign_positive());
     // F = 0,5 / 1,5 = 1/3; factor 2/3, escritos aparte.
     let founders = read("selfing = 0.5", "").unwrap().founders.unwrap();
     assert!((founders.inbreeding() - 1.0 / 3.0).abs() < 1e-15);

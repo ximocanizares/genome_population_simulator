@@ -1,0 +1,34 @@
+# Tomate de 10 Mb con todo lo de los fundadores: tres poblaciones,
+# autofecundación, indels, estructurales y microsatélites ligados.
+seed = "5eed00000000000000000000000000000000000000000000000000000000e024"
+ploidy = 2
+[reference]
+sequences = [{ id = "chr1", length = 10000000 }]
+[[populations]]
+id = "sp"
+size = 2000
+[[populations]]
+id = "slc"
+size = 1500
+[[populations]]
+id = "sl"
+size = 1500
+[founders]
+model = "../tomate-50.yaml"
+snp_rate = 6.3e-9
+indel_rate = 7e-10
+structural_rate = 1e-10
+microsatellite_rate = 5e-5
+recombination_rate = 1e-7
+selfing = 0.85
+[microsatellites]
+[[microsatellites.planted]]
+motif = "A"
+per_mb = 300
+mean_extra_copies = 2.0
+[[microsatellites.planted]]
+motif = "AC"
+per_mb = 200
+mean_extra_copies = 5.0
+[output]
+haplotypes = false

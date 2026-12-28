@@ -450,7 +450,13 @@ pub fn resolve_python(interpreter: &Interpreter) -> Result<PathBuf, String> {
             cache_dir,
         } => {
             check_uv_version(executable)?;
-            let environment = prepare_environment(cache_dir)?;
+            let environment = prepare_environment(cache_dir).map_err(|error| {
+                format!(
+                    "{error}; gps guarda ahí el entorno de Python del ayudante: da en \
+                     XDG_CACHE_HOME un directorio donde se pueda escribir, o la clave python \
+                     de [founders] con un intérprete que tenga msprime, tskit, demes y numpy"
+                )
+            })?;
             // `uv run --script` prepara el entorno del guion con su bloqueo
             // (y sus huellas) y lo ejecuta con él: el guion escribe la ruta
             // de su intérprete. `uv python find --script` no sirve: con
@@ -489,11 +495,43 @@ pub fn resolve_python(interpreter: &Interpreter) -> Result<PathBuf, String> {
     }
 }
 
+/// Las variables `UV_*` del usuario que uv sigue viendo al preparar el
+/// entorno: dónde guarda su caché y sus Python, si puede usar la red y cómo
+/// conecta. Ninguna cambia qué se instala ni dónde queda el entorno.
+const UV_KEPT: &[&str] = &[
+    "UV_CACHE_DIR",
+    "UV_PYTHON_INSTALL_DIR",
+    "UV_PYTHON_CACHE_DIR",
+    "UV_OFFLINE",
+    "UV_HTTP_TIMEOUT",
+    "UV_HTTP_CONNECT_TIMEOUT",
+    "UV_HTTP_RETRIES",
+    "UV_REQUEST_TIMEOUT",
+    "UV_CONCURRENT_DOWNLOADS",
+    "UV_CONCURRENT_BUILDS",
+    "UV_CONCURRENT_INSTALLS",
+    "UV_NATIVE_TLS",
+    "UV_SYSTEM_CERTS",
+    "UV_TLS_CA_STORE",
+    "UV_INSECURE_HOST",
+    "UV_KEYRING_PROVIDER",
+    "UV_CREDENTIALS_DIR",
+    "UV_PYTHON_INSTALL_MIRROR",
+    "UV_PYPY_INSTALL_MIRROR",
+    "UV_PYTHON_DOWNLOADS_JSON_URL",
+];
+
 /// uv con el entorno limpio de lo que cambia el arranque de Python: sin
 /// `VIRTUAL_ENV` ni ninguna variable `PYTHON*` del usuario (`PYTHONPATH`,
 /// `PYTHONSTARTUP`, `PYTHONHOME`…), que podrían ejecutar código o escribir
 /// en la salida al preparar el entorno (menor 2 de la revisión de la
 /// entrega 19). El ayudante se ejecuta después con `-I`.
+///
+/// Tampoco ve las variables `UV_*` que cambian la resolución o el sitio del
+/// entorno (`--no-config` no las quita): con `UV_EXCLUDE_NEWER` el bloqueo
+/// «necesita actualizarse», y con `UV_NO_CACHE` el entorno se borra al
+/// salir uv, antes de lanzar el ayudante (medio 1 de la revisión de cierre
+/// de la 2.0.0). Se quitan todas salvo las de [`UV_KEPT`].
 fn uv_command(executable: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(executable);
     command
@@ -501,7 +539,8 @@ fn uv_command(executable: &Path, cwd: &Path) -> Command {
         .env_remove("VIRTUAL_ENV")
         .stdin(Stdio::null());
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("PYTHON") {
+        let text = name.to_string_lossy();
+        if text.starts_with("PYTHON") || (text.starts_with("UV_") && !UV_KEPT.contains(&&*text)) {
             command.env_remove(name);
         }
     }
@@ -793,8 +832,9 @@ pub struct FounderSequence {
     /// Alelos derivados que no lleva ninguna copia (V2-MUT-04).
     pub uncarried_alleles: u64,
     pub sites: Vec<FounderSite>,
-    /// Mutaciones de microsatélites que puso msprime, silenciosas incluidas
-    /// (las que cruzarían un límite).
+    /// Mutaciones de microsatélites que puso msprime y cambian el número de
+    /// repeticiones (`changing_mutations` del ayudante): no cuenta las
+    /// silenciosas, las que cruzarían un límite y dejan el estado igual.
     pub microsatellite_mutations: u64,
     /// Un elemento por tracto de las llamadas de la petición, en su orden
     /// (llamada a llamada y, dentro, tracto a tracto).

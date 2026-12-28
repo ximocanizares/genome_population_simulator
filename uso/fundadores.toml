@@ -202,14 +202,24 @@ snp_mean = 1.0
 [reads]
 coverage = 2
 
+# Tartamudeo de los microsatélites en las lecturas, como sin fundadores (ver
+# uso/referencia.toml): se aplica a los tractos con los alelos que salen de
+# la genealogía. Lo realizado es stutter_events entre stutter_evaluated, en
+# scenario.json.
+[reads.stutter]
+step_weights = [0.05, 0.15, 0.6, 0.2]
+rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]
+
 [output]
 # Escribir trees/<secuencia>.trees, la genealogía de cada secuencia en
 # formato tskit, con las mutaciones de msprime, también las repeticiones de
-# los microsatélites. Solo con [founders]. No recoge las bases (las sortea
-# gps), ni lo que gps descarta, ni las variantes privadas o los estructurales
-# por copia. No es idéntico byte a byte entre
-# dos ejecuciones (tskit anota la fecha y un identificador único): dos
-# ejecuciones se comparan por sus tablas. Por omisión, false.
+# los microsatélites. Solo con [founders]. Lleva todos los sitios de
+# msprime, también los que gps descarta; no recoge las bases (las sortea
+# gps), qué alelos son indels o estructurales, los alelos que una deleción
+# quita, el retoque de la autofecundación, ni las variantes privadas o los
+# estructurales por copia. No es idéntico byte a byte entre dos ejecuciones
+# (tskit anota la fecha y un identificador único): dos ejecuciones se
+# comparan por sus tablas. Por omisión, false.
 trees = true
 haplotypes = false
 chain = false

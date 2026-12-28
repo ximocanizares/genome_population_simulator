@@ -1,6 +1,6 @@
 # Novedades de `gps` desde la versión 0.7.0
 
-Para quien usaba la 0.7.0 y pasa a la 2.0.0-alfa.5. Cómo se usa cada cosa,
+Para quien usaba la 0.7.0 y pasa a la 2.0.0. Cómo se usa cada cosa,
 en `GUIA.md`.
 
 ## Lo que puede romper algo
@@ -18,11 +18,34 @@ en `GUIA.md`.
   líneas de un error, unido en una y cortado a 500 caracteres (2.0.0-alfa.2).
 - **Con `[founders]` hace falta uv** 0.9.30 o posterior y red la primera vez.
   Sin `[founders]`, gps no necesita Python.
-- **El bloque `founders` de `scenario.json`** tiene claves nuevas en la
-  2.0.0-alfa.4; sin `indel_rate` ni `structural_rate`, la verdad y las
-  lecturas salen como en la alfa.3. La 2.0.0-alfa.5 añade otras con
-  `[microsatellites]`; sin esa sección, la verdad y las lecturas salen como en
-  la alfa.4.
+- **El bloque `founders` de `scenario.json`** ganó claves en las versiones de
+  prueba (alfa) de la 2.0.0. Si usabas una, mira más abajo.
+
+## 2.0.0
+
+La versión 2 frente a la 1.0.0: los individuos pueden salir de una historia
+demográfica simulada con msprime (`[founders]`, guía, sección 4.1). Sin
+`[founders]` todo funciona como antes y no hace falta Python.
+
+- **Una o varias poblaciones**, con tamaños, separaciones, cuellos de botella
+  y migración en formato demes, y ligamiento dentro de cada secuencia.
+- **Huecos en el modelo**, que `gps batch` puede rellenar fila a fila.
+- **Mapa de recombinación** en formato HapMap, o una tasa uniforme.
+- **Autofecundación** (`selfing`, solo diploides).
+- **Indels y estructurales ligados** (deleciones e inserciones), que heredan la
+  genealogía.
+- **Microsatélites ligados**, con mutaciones de un paso en cada tracto.
+- La genealogía de cada secuencia se puede escribir (`[output] trees`).
+
+Respecto a las versiones alfa, esta última entrega arregla dos cosas:
+
+- **Memoria con estructurales frecuentes de los fundadores.** Cada estructural
+  se guardaba una vez por cada copia que lo llevaba. El tomate de 10 Mb con
+  todo activado y 5000 individuos abortaba con más de 8 GB; ahora termina con
+  3,0 GB y 30 min.
+- **Velocidad de los escenarios solo con SNP.** Desde la alfa.4 eran más
+  lentos. El humano de 50 Mb con 5000 individuos tardaba 186 s y ahora tarda
+  130 s, un 30 % menos.
 
 ## 0.8.0
 
@@ -119,7 +142,7 @@ en `GUIA.md`.
 - `scenario.json` anota `founders.microsatellite_rate`,
   `founders.counts.microsatellites` y `microsatellites` por secuencia.
 
-## Lo que aún no está en la 2.0.0-alfa.5
+## Lo que aún no está en la 2.0.0
 
 Con `[founders]` no hay inversiones ni duplicaciones ligadas, ni se admiten
 `[roh]` ni la endogamia por población o individuo.

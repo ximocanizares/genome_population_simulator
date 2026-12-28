@@ -85,7 +85,7 @@ use crate::config::FoundersStructural;
 use crate::matrix::{LOCUS_ALTERNATE_LIMIT, Site};
 use crate::reference::Reference;
 use crate::rng::{LocalRng, RootSeed, bernoulli, categorical, open_unit, uniform_below};
-use crate::structural::{Class, Structural, composition, insertion_content};
+use crate::structural::{Class, Shared, Structural, composition, insertion_content};
 use crate::supplied::{FixedAllele, Origin};
 
 /// Ámbito del sorteo de la clase de cada alelo derivado (V2-CON-01,
@@ -477,8 +477,8 @@ pub struct Pending {
 pub struct Resolved {
     /// Los alelos pequeños, para el camino de la forma 2.
     pub small: Vec<FixedAllele>,
-    /// Los estructurales, uno por copia portadora (V2-CON-04).
-    pub structurals: Vec<Structural>,
+    /// Los estructurales, cada uno con sus copias portadoras (V2-CON-04).
+    pub structurals: Vec<Shared>,
     pub counts: Counts,
     /// Sitios descartados durante la resolución por quedarse con más de tres
     /// alelos de tipo SNP (V2-MUT-03).
@@ -1079,19 +1079,20 @@ pub fn resolve(
                         let (_, _, copies) = accepted.next().expect("peeked");
                         written = true;
                         resolved.counts.structurals += 1;
-                        resolved
-                            .structurals
-                            .extend(copies.into_iter().map(|copy| Structural {
+                        resolved.structurals.push(Shared::new(
+                            Structural {
                                 class: *class,
                                 seq,
                                 anchor: site.pos,
                                 length: *length,
                                 copies: 1,
                                 inserted: inserted.clone(),
-                                copy,
+                                copy: 0,
                                 inverted: false,
                                 source: None,
-                            }));
+                            },
+                            copies,
+                        ));
                     }
                 }
                 Form::Snp => unreachable!("a SNP has its base"),
@@ -1120,6 +1121,40 @@ fn union_site(seq: usize, bases: &[u8], union: &Union) -> Site {
         alternate: vec![bases[union.anchor]],
         frequencies: Vec::new(),
     }
+}
+
+/// **Los alelos de un sitio sin conversión** (sin `indel_rate` ni
+/// `structural_rate`): cada alelo derivado con alguna copia es el SNP de su
+/// número, con la base sorteada `bases[j]`, en el orden de msprime. Es lo
+/// mismo que deja [`resolve`] cuando ningún alelo se convierte (lo comprueba
+/// `without_conversion_resolve_writes_the_snps_of_each_site`), pero sin
+/// guardar la secuencia entera: los fundadores lo usan para reunir cada sitio
+/// en cuanto se lee, como en la entrega 19. Guardarla entera para nada (entrega
+/// 22) hacía que la reunión de loci y el escritor de la verdad, con el mismo
+/// trabajo, tardaran un 45 % más en el humano de 50 Mb (entrega 24).
+pub fn snp_alleles(
+    seq: usize,
+    pos: usize,
+    reference_base: u8,
+    bases: &[u8],
+    carriers: Vec<Vec<u32>>,
+) -> impl Iterator<Item = FixedAllele> + '_ {
+    carriers
+        .into_iter()
+        .enumerate()
+        .filter(|(_, carriers)| !carriers.is_empty())
+        .map(move |(j, carriers)| {
+            fixed(
+                Site {
+                    seq,
+                    pos,
+                    reference: vec![reference_base],
+                    alternate: vec![bases[j]],
+                    frequencies: Vec::new(),
+                },
+                carriers,
+            )
+        })
 }
 
 fn fixed(site: Site, carriers: Vec<u32>) -> FixedAllele {
@@ -1331,15 +1366,62 @@ mod tests {
         // La 85 no la borra nadie en la copia 2: la deleción de 82 no actúa
         // en ella porque la borró el estructural.
         assert_eq!(w[&(85, vec![b[85]], alt(&b, 85))], vec![1, 2, 3]);
-        let copies: Vec<u32> = resolved.structurals.iter().map(|s| s.copy).collect();
-        assert_eq!(copies, vec![1, 2, 3]);
-        assert!(
-            resolved.structurals.iter().all(|s| s.anchor == 24
-                && s.length == 60
-                && s.class == Class::Deletion
-                && s.seq == 0)
-        );
+        assert_eq!(resolved.structurals.len(), 1);
+        assert_eq!(resolved.structurals[0].copies(), [1, 2, 3]);
+        let s = resolved.structurals[0].structural();
+        assert!(s.anchor == 24 && s.length == 60 && s.class == Class::Deletion && s.seq == 0);
+        assert_eq!(s.copy, 1);
         assert_eq!(resolved.counts.structurals, 1);
+    }
+
+    /// **Sin conversión, [`resolve`] escribe los SNP de cada sitio** tal como
+    /// los da [`snp_alleles`], el camino de los fundadores sin `indel_rate`
+    /// ni `structural_rate` (entrega 24): mismo sitio, misma base, mismas
+    /// copias y mismo orden, sin descartes ni pérdidas. Con uno, dos y tres
+    /// alelos por sitio, alelos sin copias y sitios seguidos. Muere si los
+    /// dos caminos se separan (por ejemplo, si `snp_alleles` toma la base de
+    /// otro número o escribe un alelo sin copias).
+    #[test]
+    fn without_conversion_resolve_writes_the_snps_of_each_site() {
+        let b = bases(200);
+        let pending = vec![
+            site(&b, 3, vec![(snp(), vec![0, 5])]),
+            site(&b, 4, vec![(snp(), vec![1]), (snp(), vec![2, 7])]),
+            site(&b, 9, vec![(snp(), Vec::new()), (snp(), vec![3])]),
+            site(
+                &b,
+                30,
+                vec![(snp(), vec![4]), (snp(), vec![0, 6]), (snp(), vec![1, 2])],
+            ),
+            site(&b, 31, vec![(snp(), vec![3, 4, 5, 6, 7])]),
+        ];
+        let direct: Vec<FixedAllele> = pending
+            .iter()
+            .flat_map(|p| {
+                let carriers = p.alleles.iter().map(|(_, c)| c.clone()).collect();
+                snp_alleles(0, p.pos, p.reference_base, &p.bases, carriers).collect::<Vec<_>>()
+            })
+            .collect();
+        let resolved = resolve(0, &b, pending, &[]);
+        let key = |a: &FixedAllele| {
+            (
+                a.site.seq,
+                a.site.pos,
+                a.site.reference.clone(),
+                a.site.alternate.clone(),
+                a.carriers.clone(),
+                a.origin.source,
+                a.origin.line,
+            )
+        };
+        assert_eq!(direct.len(), 8);
+        assert_eq!(
+            resolved.small.iter().map(key).collect::<Vec<_>>(),
+            direct.iter().map(key).collect::<Vec<_>>()
+        );
+        assert!(resolved.structurals.is_empty());
+        assert_eq!((resolved.discarded_sites, resolved.deletion_lost), (0, 0));
+        assert_eq!(resolved.counts, Counts::default());
     }
 
     /// Un estructural que toca, en alguna de sus copias, a uno de la lista de
@@ -1374,8 +1456,9 @@ mod tests {
         let resolved = resolve(0, &b, pending, &[listed(3, 50), listed(0, 180)]);
         let w = written(&resolved);
         assert_eq!(w[&(100, vec![b[100]], alt(&b, 100))], vec![0, 3]);
-        assert_eq!(resolved.structurals.len(), 2);
-        assert!(resolved.structurals.iter().all(|s| s.anchor == 200));
+        assert_eq!(resolved.structurals.len(), 1);
+        assert_eq!(resolved.structurals[0].copies(), [1, 2]);
+        assert_eq!(resolved.structurals[0].structural().anchor, 200);
         assert_eq!(resolved.counts.structural_rules, 1);
         assert_eq!(resolved.counts.structurals, 1);
     }

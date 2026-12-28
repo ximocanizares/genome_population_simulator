@@ -70,6 +70,14 @@ fn the_founders_configuration_runs() {
         "{}",
         document["founders"]
     );
+    // El tartamudeo con fundadores (V2-SSR-05) se ejercita: hay tractos
+    // evaluados y alguno tartamudea (3 de 545 con esta semilla).
+    let counts = &document["counts"];
+    assert!(
+        counts["stutter_evaluated"].as_u64().unwrap() > 0
+            && counts["stutter_events"].as_u64().unwrap() > 0,
+        "{counts}"
+    );
 }
 
 /// Los campos de cada estructura `Raw…` de `src/config.rs`, que son las

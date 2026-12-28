@@ -366,7 +366,10 @@ estructurales por copia y los lotes funcionan como en la versión 1.
     un estructural, manda la que borra el sitio de la otra, sin unirlas;
   - un *indel* o un SNP de los fundadores que cae dentro de un estructural
     de los fundadores de la misma copia se anula en esa copia, como lo
-    pequeño en la versión 1 (DA-2), y se cuenta;
+    pequeño en la versión 1 (DA-2), y se cuenta (lo que cae dentro de una
+    deleción estructural lo quita antes «la deleción manda» y no se cuenta
+    por alelo: solo su sitio, si se queda sin portadoras, en
+    `deletion_lost`; aclarado en la revisión de cierre, 28/12/2026);
   - un sitio de msprime que, tras las deleciones, se queda sin portadoras
     no se escribe y se cuenta en `deletion_lost` (V2-SAL-01).
 - **V2-CON-07 (E22). Nunca abortar.** Si una conversión no cabe (un

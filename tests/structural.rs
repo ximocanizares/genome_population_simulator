@@ -1213,7 +1213,9 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     // Rehecha el 28/12/2026 con la 2.0.0-alfa.5 (entrega 23): solo cambia el
     // índice, por la versión de la cabecera; con la versión aún en alfa.4,
     // la huella de antes pasa.
-    ("cases", "truth.vcf.gz.tbi", 0xd9d614eca8f85eff),
+    // Rehecha el 28/12/2026 con la 2.0.0 (entrega 24), por la misma causa:
+    // solo cambia el índice.
+    ("cases", "truth.vcf.gz.tbi", 0x23939e225900cb26),
     ("drawn", "haplotypes/A_1.fa", 0x42cf1161203e4e9d),
     ("drawn", "haplotypes/A_2.fa", 0xc43b59115f75848d),
     ("drawn", "haplotypes/A_3.fa", 0xd4ef3a70764d5e25),
@@ -1255,7 +1257,9 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     // Rehecha el 28/12/2026 con la 2.0.0-alfa.5 (entrega 23): solo cambia el
     // índice, por la versión de la cabecera; con la versión aún en alfa.4,
     // la huella de antes pasa.
-    ("drawn", "truth.vcf.gz.tbi", 0xc987c43a79f8c1aa),
+    // Rehecha el 28/12/2026 con la 2.0.0 (entrega 24), por la misma causa:
+    // solo cambia el índice.
+    ("drawn", "truth.vcf.gz.tbi", 0x7288e952fd9dacd5),
 ];
 
 /// **Sin divergencia, sin dispersas y sin invertidas, la salida es la de la

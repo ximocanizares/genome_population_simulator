@@ -1821,7 +1821,9 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         microsatellite_rate: raw.microsatellite_rate,
         structural,
         recombination,
-        selfing: raw.selfing,
+        // `-0.0` pasa el rango y se anotaría tal cual en `scenario.json`: se
+        // guarda como 0, que es lo que significa.
+        selfing: raw.selfing.map(|s| if s == 0.0 { 0.0 } else { s }),
         python,
     })
 }
@@ -2316,6 +2318,15 @@ fn parse_microsatellites(
     let max_units = raw.max_units.unwrap_or(DEFAULT_MAX_UNITS);
     if max_units < 2 {
         return error("[microsatellites] max_units debe ser al menos 2");
+    }
+    // Con fundadores, el número máximo de repeticiones de cada tracto viaja
+    // al ayudante como un entero de 32 bits.
+    if founders && u32::try_from(max_units).is_err() {
+        return error(format!(
+            "[microsatellites] max_units no puede pasar de {} con [founders]: es el número \
+             máximo de repeticiones que recibe msprime",
+            u32::MAX
+        ));
     }
     let criteria = Criteria {
         min_copies,

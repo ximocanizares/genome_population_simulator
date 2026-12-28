@@ -1,0 +1,9 @@
+# 28/12/2026, gps 2.0.0-alfa.5 más las correcciones de memoria y velocidad de la entrega 24 (binario 9cfa7e08311c), con [founders], ulimit -v 12582912, una medida cada vez, máquina sin otro trabajo, 8 hilos.
+# Tiempo de pared con el reloj crudo (CLOCK_MONOTONIC_RAW; el reloj del núcleo iba un 3,5 % rápido), de gps entero (ayudante de msprime incluido, con uv). Memoria: máximo residente del mayor proceso, gps o su hijo de Python (/usr/bin/time).
+# Configuraciones y guion en entrega-24/ (medir.sh <gps> <directorio>). tomate10, tomate100 y humano50 son los de la entrega 19, con su semilla, para comparar; tomate10-todo y tomate1-lecturas llevan tres poblaciones (sp, slc, sl), selfing 0,85, indels, estructurales y microsatélites ligados (500 tractos plantados por Mb, microsatellite_rate 5e-5: diez veces la del ejemplo del tomate de la guía, que el responsable bajó a 5e-6 el 28/12/2026; aquí se deja como caso exigente).
+caso	sitios	segundos	memoria_MB	bytes	nota
+tomate 10 Mb en 100 de 100 kb, 5000	403474	227.6	803	292388876	entrega 19: 239,2 s y 804 MB
+humano 50 Mb, una secuencia, 5000	242562	130.1	1639	218486173	entrega 19: 139,1 s y 1668 MB; con 2.0.0-alfa.5 sin corregir, 186,4 s y 1776 MB (camino de conversión desde la entrega 22, ahora solo con indels o estructurales)
+tomate 10 Mb, una secuencia, 5000	401822	1281.1	2709	291775476	entrega 19: 1302,3 s y 2767 MB; objetivo de V2-ESC-04 (4 GB): cumple
+tomate 10 Mb con todo, una secuencia, 5000	343281	1789.2	2963	166179277	con 2.0.0-alfa.5 sin corregir abortaba a los 24 min (más de 8,4 GB: cada estructural de los fundadores se guardaba una vez por copia portadora); objetivo de 4 GB: cumple
+tomate 1 Mb con todo y lecturas a 30×, 100	18383	25.0	145	2274583508	con lecturas (10 millones de parejas)
