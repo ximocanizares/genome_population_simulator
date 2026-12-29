@@ -1,7 +1,8 @@
 # Pendientes para más adelante
 
 Asuntos decididos como aplazados por el responsable. Las decisiones vigentes
-están en `design/especificaciones-funcion-1-0.1.md`.
+están en `design/especificaciones-funcion-1-0.1.md` y, para los fundadores
+generados con msprime, en `design/especificaciones-version-2-0.1.md`.
 
 ## Después de la función 1
 
@@ -17,80 +18,22 @@ función 1 por publicable.
   estructurales; el estándar los declara obsoletos. No impide nada hoy.
   Anotado el 14 de noviembre de 2026 al comprobar `INVDUP` contra el
   estándar.
-- **Generar los individuos con msprime: poblaciones con historia, ligamiento
-  y estructura.** Decidido por el responsable el 10/12/2026 como capacidad
-  futura de gps. Hoy gps sortea cada SNP por su cuenta: sus poblaciones no
-  tienen ligamiento ni comparten ascendencia, y ningún parámetro puede
-  dárselos. Solo los tiene si recibe una población hecha fuera, por los
-  genotipos suministrados (`[snvs] genotypes`, F1-SNV-07), que transmite tal
-  cual. Eso es lo que hace hoy el estudio `simulator_evaluation`, fuera de
-  gps: genera fundadores con msprime (`simeval gps fundadores generar`), los
-  ajusta a un dato real (`simeval gps fundadores ajustar`) o importa los de
-  fuera (`simeval gps fundadores importar`), y se los da a gps. La idea es
-  que gps lo haga por sí mismo, de tres maneras:
-  1. **A partir de un VCF real.** Se miden en el VCF las propiedades de la
-     población (SNP por ventana, heterocigosis, espectro de frecuencias,
-     curva de r² según la distancia, distancia entre pares de individuos) y
-     se buscan los parámetros de la historia con los que msprime las
-     reproduce. msprime no acepta las propiedades como entrada: hay que
-     probar valores en una rejilla, simular, medir igual que el real y
-     quedarse con los más parecidos. En el estudio, cada parámetro se guía
-     por la propiedad que más mueve (autofecundación, heterocigosis; tamaño,
-     densidad de SNP; separación entre poblaciones, estructura; cuello de
-     botella, espectro; recombinación, ligamiento), en dos pasadas.
-  2. **Con los parámetros de la historia dados directamente**: tamaños,
-     autofecundación, separaciones, cuellos de botella, migración,
-     recombinación y mutación, sacados de la bibliografía o del conocimiento
-     de la especie. No necesita ajuste ni datos reales.
-  3. **A partir de unas distribuciones objetivo** dadas en un fichero en
-     lugar de un VCF: las mismas propiedades de la manera 1, ya resumidas.
-     El ajuste no usa los genotipos, solo esos resúmenes, así que funciona
-     igual. La pega: las cifras deben estar medidas exactamente como mide el
-     ajuste (ventana, profundidad mínima, datos ausentes, frecuencia mínima
-     de los comunes); una heterocigosis o una curva de ligamiento de un
-     artículo casi nunca lo están, y el ajuste reproduciría cifras que no
-     son comparables.
-
-  Lo aprendido en el estudio con el tomate (628 accesiones de Blanca y col.
-  2022, 12 cromosomas): la forma del modelo se fija antes del ajuste, y el
-  ajuste solo mueve números dentro de ella. Una familia de grupos sin
-  migración (`sp`, y un linaje con cuello de botella que se parte en `slc`
-  y `sl`) reproduce el ligamiento, pero da grupos separados donde el tomate
-  real tiene un continuo de formas intermedias; para eso hace falta flujo
-  génico entre grupos. Conviene, pues, que gps admita migración en el
-  modelo. Material de partida en el estudio: la especificación de la
-  evaluación de gps (sección 7.6), su arquitectura (7.9 a 7.14) y los
-  módulos `generator.py`, `founders.py`, `founders_fit.py` y `trees.py` de
-  `src/simeval/gps_eval/`. Lo que gps tendría que resolver además: los
-  *indels* y microsatélites que genera no tienen ligamiento con los SNP de
-  msprime, y los fundadores a escala de cromosoma no se han medido (unos 5
-  min y 10 GB extrapolados de 5 Mb).
+- **Generar los individuos con msprime.** Hecho en la 2.0.0 (28/12/2026)
+  con los parámetros de la historia dados directamente, en formato demes
+  (`[founders]`), con SNP, *indels*, estructurales y microsatélites ligados.
+  Ajustar la historia a un VCF real queda fuera de gps: lo hará el estudio
+  de evaluación u otro programa que use gps; ajustar a distribuciones
+  publicadas se descartó (responsable, 24/12/2026, V2-3). Lo que la versión
+  2 deja como ampliación posible (una autofecundación por población,
+  duplicaciones e inversiones ligadas, microsatélites con interrupciones que
+  muten en todas sus tiradas) está en la tabla «Fuera de la 2.0, con
+  destino» de la sección 1 de esa especificación.
 
 ## Deuda abierta
 
-- **Pánico con un VCF BGZF corrupto** (revisión de la entrega 19, 24/12/2026,
-  ajeno a ella): un bloque BGZF corrupto en un VCF de entrada hace que la
-  biblioteca noodles-bgzf entre en pánico (`range end index … out of range`)
-  en vez de dar un error limpio. Pasa igual en gps 1.0.0; el revisor lo
-  encontró 5 veces en 7000 ensayos de inyección de errores.
-- **Restos de las pruebas unitarias del ayudante** (revisión de la entrega
-  19, menor): dejan carpetas `gps-helper-unit-<pid>` en el directorio
-  temporal del sistema.
 - **Mensaje sin clave propia** (revisión de la entrega 19, menor): si falta
   `snp_rate` o `model` en `[founders]`, sale el `missing field` de TOML, como
   en el resto del programa, no un mensaje propio.
-- **Recombinación al límite admitido** (revisión de la entrega 20,
-  27/12/2026, fuera de su alcance): una fila del mapa de 5·10⁷ cM/Mb (0,5
-  por base, el máximo que se admite, igual que para `recombination_rate`
-  desde la entrega 19) deja a msprime sin terminar; el revisor lo cortó a
-  los 120 s. No se probó con la tasa uniforme. Valorar un techo más bajo o
-  un aviso cuando se conozcan tasas reales altas.
-- **Cifras del ejemplo mínimo de la guía sin vigilar** (revisión de la
-  entrega 21, menor): «154 registros», «2670 parejas» y «unos 142 sitios»
-  de la sección 4.1 de `uso/GUIA.md` son correctas el 27/12/2026, pero
-  ninguna prueba las comprueba; un cambio que las mueva no avisaría. Lo
-  mismo con las unas 25 cifras del ejemplo trabajado del tomate (entrega
-  24), correctas el 28/12/2026 según la revisión de cierre.
 - **Retoque y lo suministrado, sin mutación** (entrega 21): la prueba
   `selfing_does_not_retouch_the_supplied_changes` comprueba que el retoque
   de la autofecundación deja un cambio suministrado como 0|1, pero no se ha

@@ -1355,7 +1355,10 @@ mod tests {
         request: &HelperRequest,
         name: &str,
     ) -> Result<Vec<FounderSequence>, String> {
-        let dir = std::env::temp_dir().join(format!("gps-helper-unit-{}", std::process::id()));
+        // Una carpeta propia para cada nombre de fichero (ninguno se repite
+        // entre pruebas, que corren a la vez); se borra entera al acabar.
+        let dir =
+            std::env::temp_dir().join(format!("gps-helper-unit-{}-{name}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         fs::write(&path, bytes).unwrap();
@@ -1367,7 +1370,7 @@ mod tests {
             }
             Ok(found)
         })();
-        fs::remove_file(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
         result
     }
 

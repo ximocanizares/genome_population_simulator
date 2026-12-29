@@ -95,7 +95,7 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   |---|---|---|---|
   | `model` | Fichero demes, relativo al TOML | Obligatoria | 19 |
   | `snp_rate` | Tasa de mutación que da SNP, por base y generación | Obligatoria, en (0, 10⁻²] | 19 |
-  | `recombination_rate` | Tasa de recombinación uniforme, por base y generación | En [0, 0,5]; excluye `recombination_map` | 19 |
+  | `recombination_rate` | Tasa de recombinación uniforme, por base y generación | En [0, 10⁻⁴] (hasta la 2.0.0, [0, 0,5]; V2-REC-01); excluye `recombination_map` | 19 |
   | `recombination_map` | Mapa HapMap, relativo al TOML | Excluye `recombination_rate` | 20 |
   | `selfing` | Tasa de autofecundación *s* | En [0, 1); por omisión, sin autofecundación; solo con ploidía 2 | 21 |
   | `python` | Intérprete de Python que se usa en vez de uv | Opcional (V2-AYU-02) | 19 |
@@ -231,7 +231,15 @@ estructurales por copia y los lotes funcionan como en la versión 1.
 ## 6. Recombinación
 
 - **V2-REC-01 (E19). Tasa uniforme.** `recombination_rate`, por base y
-  generación, la misma en todas las secuencias.
+  generación, la misma en todas las secuencias, en [0, 10⁻⁴]; fuera de ese
+  intervalo, error de configuración que dice por qué hay techo. **Techo
+  bajado de 0,5 a 10⁻⁴ por el responsable el 29/12/2026** (versión 2.0.1):
+  con tasas mayores msprime no acaba en un tiempo razonable (la revisión de
+  la entrega 20 cortó a los 120 s una fila de 0,5 por base; con el ejemplo
+  `uso/fundadores.toml`, de dos secuencias de 20 kb y tamaño 2000, 10⁻⁵
+  tarda 0,5 s, 10⁻⁴ unos 7 s y 10⁻³ no acaba en 2 minutos), y las tasas
+  reales más altas rondan 10⁻⁵ por base. El tiempo de msprime crece con el
+  tamaño efectivo × la tasa × la longitud de cada secuencia.
 - **V2-REC-02 (E20). Mapa HapMap.** `recombination_map` nombra un fichero de
   texto con columnas separadas por espacios o tabuladores y una cabecera
   obligatoria en la primera línea: `Chromosome`, `Position(bp)`,
@@ -248,8 +256,8 @@ estructurales por copia y los lotes funcionan como en la versión 1.
     uniforme a una secuencia basta una fila en la posición 0, y el mapa de
     una ventana recortada no necesita una fila final artificial.
   - **Conversión.** Una tasa de *x* cM/Mb es *x* · 10⁻⁸ por base y
-    generación. Convertida, debe estar en [0, 0,5], como
-    `recombination_rate`.
+    generación. Convertida, debe estar en [0, 10⁻⁴] (hasta 10 000 cM/Mb),
+    como `recombination_rate` (V2-REC-01; hasta la 2.0.0, [0, 0,5]).
   - **Errores**, con el fichero y la línea, sin salida: la cabecera falta o
     trae otras columnas; una fila con otro número de columnas que la
     cabecera; una secuencia que no está en la referencia; posiciones que no

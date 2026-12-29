@@ -565,7 +565,7 @@ impl Founders {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Recombination {
     /// `recombination_rate`: la misma tasa, por base y generación, en todas
-    /// las secuencias (V2-REC-01), en [0, 0,5].
+    /// las secuencias (V2-REC-01), en [0, [`MAX_RECOMBINATION_RATE`]].
     Uniform(f64),
     /// `recombination_map`: un mapa HapMap leído por gps (V2-REC-02).
     Map(RecombinationMap),
@@ -602,7 +602,7 @@ pub struct MapSequence {
     /// el último hasta el final de la secuencia.
     pub starts: Vec<u64>,
     /// La tasa de cada tramo, por base y generación: la de su fila en
-    /// cM/Mb por 10⁻⁸, en [0, 0,5].
+    /// cM/Mb por 10⁻⁸, en [0, [`MAX_RECOMBINATION_RATE`]].
     pub rates: Vec<f64>,
     /// Las bases del principio que no tenían información y se rellenaron:
     /// la posición de la primera fila (0 si el mapa empieza en 0).
@@ -633,6 +633,16 @@ const MAP_OPTIONAL_COLUMN: &str = "Map(cM)";
 /// `recombination_rate = xe-8`, lo que `x * 1e-8` no hace en 14 036 de los
 /// enteros de 1 a 100 000 (nota 5 de la revisión de la entrega 20).
 const CM_PER_MB_DIVISOR: f64 = 1e8;
+
+/// **El techo de la tasa de recombinación**, por base y generación, de
+/// `recombination_rate` y de cada fila del mapa (10 000 cM/Mb), incluido
+/// (V2-REC-01, V2-REC-02). Hasta la 2.0.0 era 0,5; lo bajó el responsable
+/// el 29/12/2026 porque con tasas así msprime no acaba.
+pub const MAX_RECOMBINATION_RATE: f64 = 1e-4;
+
+/// Por qué hay techo, para los mensajes de error.
+const RECOMBINATION_CEILING_REASON: &str = "con tasas mayores msprime no acaba en un tiempo \
+     razonable, y las tasas reales más altas rondan 1e-5 por base";
 
 impl RecombinationMap {
     /// Comprueba el mapa contra las secuencias de la referencia, con su
@@ -758,9 +768,10 @@ fn read_recombination_map(name: &str, base: &Path) -> Result<RecombinationMap, S
         }
         // `-0` pasa la comprobación; se guarda como 0.
         let rate = (cm_per_mb / CM_PER_MB_DIVISOR).abs();
-        if rate > 0.5 {
+        if rate > MAX_RECOMBINATION_RATE {
             return error(format!(
-                "{at}: la tasa {} cM/Mb da {rate} por base y generación, fuera de [0, 0.5]",
+                "{at}: la tasa {} cM/Mb da {rate} por base y generación, fuera de [0, 1e-4] \
+                 (hasta 10000 cM/Mb): {RECOMBINATION_CEILING_REASON}",
                 fields[2]
             ));
         }
@@ -1771,9 +1782,16 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
             );
         }
         (Some(rate), None) => {
-            if !(0.0..=0.5).contains(&rate) {
+            if !(0.0..=MAX_RECOMBINATION_RATE).contains(&rate) {
+                // El porqué del techo solo cuando se pasa de él, no con un
+                // valor negativo o NaN.
+                let reason = if rate > MAX_RECOMBINATION_RATE {
+                    format!(": {RECOMBINATION_CEILING_REASON}")
+                } else {
+                    String::new()
+                };
                 return error(format!(
-                    "[founders] recombination_rate debe estar en [0, 0.5]; vale {rate}"
+                    "[founders] recombination_rate debe estar en [0, 1e-4]; vale {rate}{reason}"
                 ));
             }
             Recombination::Uniform(rate)

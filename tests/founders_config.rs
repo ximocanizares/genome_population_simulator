@@ -226,8 +226,10 @@ fn parameters_must_be_finite_numbers_or_strings() {
     }
 }
 
-/// `snp_rate` en (0, 10⁻²], obligatoria; `recombination_rate` en [0, 0,5],
-/// obligatoria en esta entrega (no hay mapa).
+/// `snp_rate` en (0, 10⁻²], obligatoria; `recombination_rate` en
+/// [0, 10⁻⁴] (hasta la 2.0.0, [0, 0,5]; el techo lo bajó el responsable el
+/// 29/12/2026), obligatoria si no hay mapa. El mensaje dice por qué hay
+/// techo. Muere con el techo de antes (0,5 y 10⁻³ se admitirían).
 #[test]
 fn the_rates_are_checked_at_their_limits() {
     let dir = with_model("founders_config_rates", MODEL);
@@ -237,7 +239,11 @@ fn the_rates_are_checked_at_their_limits() {
             PARAMETERS,
         )
     };
-    for (snp, recombination) in [("1e-2", "0"), ("5e-324", "0.5"), ("0.00999", "0.4999999")] {
+    for (snp, recombination) in [
+        ("1e-2", "0"),
+        ("5e-324", "1e-4"),
+        ("0.00999", "9.999999e-5"),
+    ] {
         let founders = parse(&dir, &with(snp, recombination))
             .unwrap_or_else(|e| panic!("{snp} {recombination}: {e}"))
             .founders
@@ -263,13 +269,29 @@ fn the_rates_are_checked_at_their_limits() {
             "[founders] snp_rate debe estar en (0, 0.01]",
         );
     }
-    for recombination in ["-5e-324", "-1e-8", "0.5000000000000001", "1", "nan", "inf"] {
+    for recombination in [
+        "-5e-324",
+        "-1e-8",
+        "0.00010000000000000002",
+        "1e-3",
+        "0.5",
+        "1",
+        "nan",
+        "inf",
+    ] {
         rejected(
             &dir,
             &with("1e-8", recombination),
-            "[founders] recombination_rate debe estar en [0, 0.5]",
+            "[founders] recombination_rate debe estar en [0, 1e-4]",
         );
     }
+    rejected(
+        &dir,
+        &with("1e-8", "1e-3"),
+        "[founders] recombination_rate debe estar en [0, 1e-4]; vale 0.001: con tasas mayores \
+         msprime no acaba en un tiempo razonable, y las tasas reales más altas rondan 1e-5 por \
+         base",
+    );
     rejected(
         &dir,
         &config("snp_rate = 1e-8", PARAMETERS),
@@ -1011,13 +1033,13 @@ fn a_recombination_map_is_read_into_segments_per_sequence() {
         scenario.input_files()
     );
     // La cabecera de tres columnas también vale, y las tasas en los límites
-    // (0 y 0,4 por base: 4·10⁷ cM/Mb).
-    let three = "Chromosome Position(bp) Rate(cM/Mb)\nchr1 0 0\nchr1 10 4e7\nchr2 0 1\n";
+    // (0 y 10⁻⁴ por base, el techo: 10 000 cM/Mb).
+    let three = "Chromosome Position(bp) Rate(cM/Mb)\nchr1 0 0\nchr1 10 1e4\nchr2 0 1\n";
     let scenario = parse(&dir, &map_config(&dir, three)).unwrap();
     let Recombination::Map(read) = scenario.founders.unwrap().recombination else {
         panic!("map");
     };
-    close(&read.sequence("chr1").unwrap().rates, &[0.0, 0.4]);
+    close(&read.sequence("chr1").unwrap().rates, &[0.0, 1e-4]);
     // Con la marca de orden de bytes de UTF-8 al principio, se lee igual
     // (menor 4 de la revisión de la entrega 20: antes, la cabecera no se
     // reconocía).
@@ -1026,7 +1048,7 @@ fn a_recombination_map_is_read_into_segments_per_sequence() {
     let Recombination::Map(read) = scenario.founders.unwrap().recombination else {
         panic!("map");
     };
-    close(&read.sequence("chr1").unwrap().rates, &[0.0, 0.4]);
+    close(&read.sequence("chr1").unwrap().rates, &[0.0, 1e-4]);
     // La conversión es una división por 10⁸: un entero x da exactamente el
     // número de `xe-8`, también donde `x * 1e-8` da otro.
     for x in [3_u32, 12, 116] {
@@ -1153,6 +1175,14 @@ fn every_map_error_names_the_file_and_the_line() {
         (
             format!("{MAP_HEADER}chr1 0 1 0\n{tail}chr1 7 6e7 0\n"),
             "línea 4: la tasa 6e7 cM/Mb da 0.6",
+        ),
+        // Por encima del techo de 10⁻⁴ (desde la 2.0.1; antes, 0,5), por
+        // poco.
+        (
+            format!("{MAP_HEADER}chr1 0 1 0\n{tail}chr1 7 10000.000000000002 0\n"),
+            "línea 4: la tasa 10000.000000000002 cM/Mb da 0.00010000000000000002 por base y \
+             generación, fuera de [0, 1e-4] (hasta 10000 cM/Mb): con tasas mayores msprime no \
+             acaba en un tiempo razonable, y las tasas reales más altas rondan 1e-5 por base",
         ),
         (
             format!("{MAP_HEADER}chr1 0 1 0\nchr1 1000 1 0\n{tail}"),

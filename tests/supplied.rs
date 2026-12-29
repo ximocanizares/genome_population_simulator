@@ -1295,3 +1295,94 @@ fn a_streamed_genotype_vcf_keeps_the_order_of_its_errors() {
         assert_eq!(stderr, format!("gps: error: {expected}\n"), "case {index}");
     }
 }
+
+/// **Un BGZF con un bloque corrupto da un error limpio, no un pánico**
+/// (versión 2.0.1). Un bloque cuyo tamaño descomprimido declarado (ISIZE,
+/// los cuatro últimos bytes del bloque) pasa del máximo de 64 KiB hacía que
+/// noodles-bgzf 0.47.0 entrase en pánico (`range end index … out of
+/// range`, salida 101) en los dos caminos de lectura: los genotipos de la
+/// forma 2, leídos en flujo, y lo que se lee entero (aquí los cambios de la
+/// forma 3, el mismo camino que el VCF de frecuencias y las listas de
+/// estructurales y de tramos). Desde noodles-bgzf 0.48.0 el bloque se
+/// rechaza. Sin corromper, los dos ficheros se leen bien: el error sale
+/// solo del bloque. Muere con noodles-bgzf 0.47.0.
+#[test]
+fn a_corrupt_bgzf_block_gives_an_error_not_a_panic() {
+    let dir = workdir("supplied_corrupt_bgzf");
+    let chr1 = random_bases(40_000, 1919);
+    write_fasta(&dir.join("ref.fa"), &[("chr1", &chr1)]);
+    // Más de 64 KiB sin comprimir, para que haya varios bloques.
+    let padding: String = (0..6000)
+        .map(|i| format!("##note=padding line {i} to fill several BGZF blocks\n"))
+        .collect();
+    let genotypes = format!(
+        "##fileformat=VCFv4.3\n{padding}#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\
+         \tA\tB\n{}",
+        snp_record("chr1", &chr1, 100, "0|1", "1|0")
+    );
+    let changes: String =
+        std::iter::once("individual\tcopy\tcontig\tposition\tref\talt\n".to_owned())
+            .chain((1..=chr1.len()).step_by(2).map(|pos| {
+                format!(
+                    "B\t1\tchr1\t{pos}\t{}\t{}\n",
+                    char::from(chr1[pos - 1]),
+                    other(chr1[pos - 1])
+                )
+            }))
+            .collect();
+    let bgzf = |bytes: &[u8]| {
+        let mut writer = noodles_bgzf::io::Writer::new(Vec::new());
+        std::io::Write::write_all(&mut writer, bytes).unwrap();
+        writer.finish().unwrap()
+    };
+    // El ISIZE del tercer bloque, a un valor imposible.
+    let corrupt = |mut bytes: Vec<u8>| {
+        let mut start = 0;
+        for _ in 0..2 {
+            start += usize::from(u16::from_le_bytes([bytes[start + 16], bytes[start + 17]])) + 1;
+        }
+        let end =
+            start + usize::from(u16::from_le_bytes([bytes[start + 16], bytes[start + 17]])) + 1;
+        assert!(
+            end < bytes.len() - 28,
+            "the third block is not the last one"
+        );
+        bytes[end - 4..end].copy_from_slice(&0xFFFF_FFF0_u32.to_le_bytes());
+        bytes
+    };
+    let cases = [
+        ("genotypes", "g.vcf.gz", bgzf(genotypes.as_bytes())),
+        ("changes", "c.tsv.gz", bgzf(changes.as_bytes())),
+    ];
+    for (key, name, compressed) in cases {
+        fs::write(
+            dir.join("config.toml"),
+            format!(
+                "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\n{key} = \"{name}\"\n\
+                 [[populations]]\nid = \"P\"\nindividual_ids = [\"A\", \"B\"]\n"
+            ),
+        )
+        .unwrap();
+        let path = dir.join(name);
+        fs::write(&path, &compressed).unwrap();
+        run_ok(&dir.join("config.toml"), &dir.join(format!("{key}_ok")), 2);
+        fs::write(&path, corrupt(compressed)).unwrap();
+        let result = gps(&[
+            "run",
+            dir.join("config.toml").to_str().unwrap(),
+            "--output",
+            dir.join(format!("{key}_bad")).to_str().unwrap(),
+        ]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{key}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "gps: error: {}: no se puede descomprimir (invalid BGZF ISIZE); debe ser texto o \
+                 BGZF (bgzip)\n",
+                path.display()
+            ),
+            "{key}"
+        );
+    }
+}

@@ -1,6 +1,6 @@
 # Novedades de `gps` desde la versión 0.7.0
 
-Para quien usaba la 0.7.0 y pasa a la 2.0.0. Cómo se usa cada cosa,
+Para quien usaba la 0.7.0 y pasa a la 2.0.1. Cómo se usa cada cosa,
 en `GUIA.md`.
 
 ## Lo que puede romper algo
@@ -20,6 +20,29 @@ en `GUIA.md`.
   Sin `[founders]`, gps no necesita Python.
 - **El bloque `founders` de `scenario.json`** ganó claves en las versiones de
   prueba (alfa) de la 2.0.0. Si usabas una, mira más abajo.
+- **La recombinación de `[founders]` no puede pasar de 1e-4 por base y
+  generación** desde la 2.0.1 (antes, 0,5): una configuración de la 2.0.0 con
+  `recombination_rate` mayor, o con una fila del mapa de más de 10 000 cM/Mb,
+  da ahora un error de configuración.
+
+## 2.0.1
+
+Correcciones. La salida no cambia, salvo la versión que anotan la verdad y
+`scenario.json` (y, por ella, a veces los bytes del índice `.tbi`).
+
+- **Techo de la recombinación de los fundadores, de 0,5 a 1e-4 por base y
+  generación**, en `recombination_rate` y en cada fila de
+  `recombination_map` (10 000 cM/Mb). Con tasas mayores msprime no acababa
+  en un tiempo razonable, sin avisar; las tasas reales más altas rondan
+  1e-5. Por encima, ahora es un error de configuración que lo explica. La
+  guía (sección 4.1) dice de qué depende el tiempo de msprime y qué hacer si
+  no acaba.
+
+- **Un fichero de entrada comprimido con un bloque BGZF corrupto** (el VCF de
+  `genotypes` o de `vcf`, la tabla de `changes`, la lista de estructurales o
+  la de tramos de homocigosis) hacía que gps se detuviera con un fallo
+  interno (`range end index … out of range`). Ahora da un error que dice qué
+  fichero no se puede descomprimir. Pasaba también en la 1.0.0.
 
 ## 2.0.0
 

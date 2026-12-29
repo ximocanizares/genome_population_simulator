@@ -3,7 +3,9 @@
 //! referencia `uso/referencia.toml`, la de los fundadores
 //! `uso/fundadores.toml` (V2-SUM-02) y el ejemplo de lote de `uso/lote/`.
 //! Como la configuración rechaza claves desconocidas, un ejemplo con una
-//! clave caducada falla al leerse.
+//! clave caducada falla al leerse. Los dos ejemplos de los fundadores que
+//! la guía escribe en su texto (el mínimo y el del tomate, sección 4.1) se
+//! sacan de la guía, se ejecutan y dan las cifras que ella cita.
 
 mod common;
 
@@ -312,4 +314,516 @@ fn the_batch_example_runs_every_row() {
     let mut expected: Vec<(&str, &str)> = ids.iter().map(|id| (*id, "complete")).collect();
     expected.sort_unstable();
     assert_eq!(rows, expected);
+}
+
+/// La parte de `uso/GUIA.md` que va desde el encabezado `start` hasta el
+/// siguiente `end`.
+fn guide_section(start: &str, end: &str) -> String {
+    let guide = fs::read_to_string(repository("uso/GUIA.md")).unwrap();
+    let from = guide
+        .find(start)
+        .unwrap_or_else(|| panic!("the guide has no «{start}»"));
+    let to = from
+        + guide[from..]
+            .find(end)
+            .unwrap_or_else(|| panic!("the guide has no «{end}» after «{start}»"));
+    guide[from..to].to_owned()
+}
+
+/// Los bloques de código de una sección, en orden: `(lenguaje, texto)`.
+fn code_blocks(section: &str) -> Vec<(String, String)> {
+    let mut blocks = Vec::new();
+    let mut rest = section;
+    while let Some(open) = rest.find("```") {
+        let after = &rest[open + 3..];
+        let newline = after.find('\n').unwrap();
+        let body = &after[newline + 1..];
+        let close = body.find("```").unwrap();
+        blocks.push((after[..newline].to_owned(), body[..close].to_owned()));
+        rest = &body[close + 3..];
+    }
+    blocks
+}
+
+/// La sección sigue diciendo `text` (con los espacios y saltos de línea
+/// reducidos a un espacio): si la guía cambia una cifra, la prueba tiene
+/// que cambiar con ella, y al revés.
+fn cites(section: &str, text: &str) {
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat(section).contains(&flat(text)),
+        "the guide no longer says «{text}»"
+    );
+}
+
+/// `value` está a menos de un 10 % de `cited`: la tolerancia de las cifras
+/// que la guía da con «unos» o «unas».
+fn about(value: f64, cited: f64, what: &str) {
+    assert!(
+        (value - cited).abs() <= 0.1 * cited,
+        "{what}: {value}, the guide says about {cited}"
+    );
+}
+
+/// Ejecuta `gps run` con dos hilos en un ejemplo de la guía y devuelve su
+/// salida estándar, que lleva la línea final.
+fn run_guide_example(config: &Path, out: &Path, extra: &[&str]) -> String {
+    let mut args = vec![
+        "run",
+        config.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--threads",
+        "2",
+    ];
+    args.extend_from_slice(extra);
+    let result = gps(&args);
+    assert!(
+        result.status.success(),
+        "gps run failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn scenario_json(out: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap()
+}
+
+/// **Las cifras del ejemplo mínimo de los fundadores** (`uso/GUIA.md`,
+/// sección 4.1, «Un ejemplo mínimo»), con la historia y la configuración
+/// sacadas de la propia guía: los registros de la verdad y las parejas de
+/// lecturas con que termina, los sitios que salen con esa semilla y los
+/// que da la fórmula del valor esperado.
+#[test]
+fn the_minimal_founders_example_of_the_guide_gives_its_figures() {
+    let section = guide_section("#### Un ejemplo mínimo", "#### Las claves");
+    let blocks = code_blocks(&section);
+    let languages: Vec<&str> = blocks.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(languages, ["yaml", "toml"]);
+    let dir = workdir("examples_guide_minimal");
+    fs::write(dir.join("historia.yaml"), &blocks[0].1).unwrap();
+    fs::write(dir.join("escenario.toml"), &blocks[1].1).unwrap();
+    let out = dir.join("salida");
+    let stdout = run_guide_example(&dir.join("escenario.toml"), &out, &[]);
+    // Guía, 4.1, tras la configuración: «termina con 154 registros en la
+    // verdad y 2670 parejas de lecturas».
+    cites(
+        &section,
+        "termina con 154 registros en la verdad y 2670 parejas de lecturas",
+    );
+    assert!(
+        stdout.contains(
+            "gps: escenario terminado: 154 registros en la verdad, 2670 parejas de lecturas\n"
+        ),
+        "{stdout}"
+    );
+    let document = scenario_json(&out);
+    // Guía, 4.1, «Cuántos SNP salen»: «salen, con esta semilla, 154».
+    cites(&section, "salen, con esta semilla, 154");
+    assert_eq!(document["founders"]["counts"]["sites"], 154);
+    // Guía, 4.1, «Cuántos SNP salen»: «aquí da unos 142 sitios», con
+    // θ × L × (1 + 1/2 + … + 1/(n − 1)) y θ = 2 × ploidy × N × snp_rate,
+    // tomando los valores de lo que la ejecución dice haber usado.
+    cites(&section, "aquí da unos 142 sitios");
+    let parameters = &document["parameters"];
+    let ploidy = parameters["ploidy"].as_f64().unwrap();
+    let size: f64 = document["founders"]["model"]["parameters"]["tamano"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rate = document["founders"]["snp_rate"].as_f64().unwrap();
+    let length: f64 = parameters["reference"]["sequences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["length"].as_f64().unwrap())
+        .sum();
+    let copies = parameters["populations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["size"].as_u64().unwrap())
+        .sum::<u64>()
+        * parameters["ploidy"].as_u64().unwrap();
+    let harmonic: f64 = (1..copies).map(|k| 1.0 / k as f64).sum();
+    let expected = 2.0 * ploidy * size * rate * length * harmonic;
+    assert_eq!(expected.round(), 142.0, "{expected}");
+}
+
+/// Un registro de la verdad: `INFO` y los alelos de cada copia, muestra a
+/// muestra.
+struct TruthRecord {
+    reference: String,
+    info: String,
+    copies: Vec<Vec<String>>,
+}
+
+impl TruthRecord {
+    fn info(&self, key: &str) -> Option<Vec<&str>> {
+        self.info
+            .split(';')
+            .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+            .map(|value| value.split(',').collect())
+    }
+
+    /// Los alelos de las copias de unas muestras.
+    fn alleles<'a>(&'a self, samples: &'a [usize]) -> impl Iterator<Item = &'a str> + 'a {
+        samples
+            .iter()
+            .flat_map(|&s| self.copies[s].iter().map(String::as_str))
+    }
+
+    fn varies_in(&self, samples: &[usize]) -> bool {
+        self.alleles(samples).collect::<BTreeSet<_>>().len() > 1
+    }
+}
+
+/// Los nombres de las muestras y los registros de `truth.vcf.gz`.
+fn truth_records(out: &Path) -> (Vec<String>, Vec<TruthRecord>) {
+    let text = common::read_gz(&out.join("truth.vcf.gz"));
+    let mut samples = Vec::new();
+    let mut records = Vec::new();
+    for line in text.lines().filter(|l| !l.starts_with("##")) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if line.starts_with('#') {
+            samples = fields[9..].iter().map(|s| (*s).to_owned()).collect();
+            continue;
+        }
+        records.push(TruthRecord {
+            reference: fields[3].to_owned(),
+            info: fields[7].to_owned(),
+            copies: fields[9..]
+                .iter()
+                .map(|gt| gt.split('|').map(str::to_owned).collect())
+                .collect(),
+        });
+    }
+    (samples, records)
+}
+
+/// Las unidades del tracto de cada copia de `samples` en un registro de
+/// microsatélite sin fundir (`RN` de 0 o 1 en cada `ALT`): las de `REF` son
+/// `(longitud de REF − 1) / RUL` (guía, 5.1); las de un `ALT`, `RB / RUL`.
+/// Las copias con `*` (el tracto borrado) no cuentan. Devuelve también las
+/// de la referencia.
+fn tract_units(record: &TruthRecord, samples: &[usize]) -> (f64, Vec<f64>) {
+    let rn = record.info("RN").unwrap();
+    assert!(
+        rn.iter().all(|n| *n == "0" || *n == "1"),
+        "a fused microsatellite record: {}",
+        record.info
+    );
+    let unit: f64 = record.info("RUL").unwrap()[0].parse().unwrap();
+    let reference = (record.reference.len() - 1) as f64 / unit;
+    let mut bases = record.info("RB").unwrap().into_iter();
+    let mut units = vec![Some(reference)];
+    for n in rn {
+        units.push((n == "1").then(|| bases.next().unwrap().parse::<f64>().unwrap() / unit));
+    }
+    let copies = record
+        .alleles(samples)
+        .filter_map(|a| units[a.parse::<usize>().unwrap()])
+        .collect();
+    (reference, copies)
+}
+
+/// Las muestras de un grupo, por su prefijo (`sp_01`…).
+fn group_of(samples: &[String], id: &str) -> Vec<usize> {
+    let prefix = format!("{id}_");
+    (0..samples.len())
+        .filter(|&s| samples[s].starts_with(&prefix))
+        .collect()
+}
+
+fn mean(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+/// Lo que se mide de los microsatélites de un grupo: alelos por tracto
+/// (media y máximo), desviación típica de las unidades por tracto (media) y
+/// longitud media en las copias entre la de la referencia.
+fn microsatellite_spread(records: &[TruthRecord], samples: &[usize]) -> (f64, usize, f64, f64) {
+    let (mut alleles, mut deviations, mut copies, mut references) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for record in records.iter().filter(|r| r.info("RN").is_some()) {
+        alleles.push(record.alleles(samples).collect::<BTreeSet<_>>().len());
+        let (reference, units) = tract_units(record, samples);
+        let centre = mean(&units);
+        deviations.push(
+            (units.iter().map(|u| (u - centre).powi(2)).sum::<f64>() / units.len() as f64).sqrt(),
+        );
+        copies.push(centre);
+        references.push(reference);
+    }
+    let counts: Vec<f64> = alleles.iter().map(|&a| a as f64).collect();
+    (
+        mean(&counts),
+        *alleles.iter().max().unwrap(),
+        mean(&deviations),
+        mean(&copies) / mean(&references),
+    )
+}
+
+/// **Las cifras del ejemplo trabajado del tomate** (`uso/GUIA.md`,
+/// sección 4.1, «Ejemplo trabajado: el tomate»), con la historia y la
+/// configuración sacadas de la propia guía: la línea final, el tamaño de la
+/// salida, la tabla de `scenario.json`, la de registros que varían por
+/// grupo y lo que se dice de los microsatélites, los estructurales y la
+/// homocigosis. Las cifras que la guía da con «unos» se comprueban con un
+/// 10 % de margen; las demás, exactas. La memoria («unos 65 MB») no se
+/// comprueba: depende de la compilación. La fila de `microsatellite_rate`
+/// compara con 5e-5, así que se ejecuta también así, sin lecturas.
+#[test]
+fn the_tomato_example_of_the_guide_gives_its_figures() {
+    let section = guide_section("#### Ejemplo trabajado: el tomate", "#### Python y uv");
+    let blocks = code_blocks(&section);
+    let languages: Vec<&str> = blocks.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(languages, ["yaml", "toml", ""]);
+    let dir = workdir("examples_guide_tomato");
+    fs::write(dir.join("tomate.yaml"), &blocks[0].1).unwrap();
+    fs::write(dir.join("tomate.toml"), &blocks[1].1).unwrap();
+    let out = dir.join("salida");
+    let stdout = run_guide_example(&dir.join("tomate.toml"), &out, &[]);
+    // Guía, tomate, el bloque tras «`gps run tomate.toml --output salida`
+    // termina con:».
+    let last =
+        "gps: escenario terminado: 3468 registros en la verdad, 160020 parejas de lecturas\n";
+    assert_eq!(blocks[2].1, last);
+    assert!(stdout.ends_with(last), "{stdout}");
+    // Guía, tomate: «La salida ocupa unos 36 MB». Una cifra redondeada: con el
+    // margen de «unos».
+    cites(&section, "La salida ocupa unos 36 MB");
+    let bytes: u64 = common::tree(&out).values().map(|b| b.len() as u64).sum();
+    about(bytes as f64 / 1e6, 36.0, "output MB");
+
+    // Guía, tomate, la tabla de lo que dice `scenario.json`.
+    let document = scenario_json(&out);
+    let rows: [(&str, &[(&str, u64)]); 10] = [
+        (
+            "| `founders.counts.msprime_sites` | 3686 |",
+            &[("/founders/counts/msprime_sites", 3686)],
+        ),
+        (
+            "| `founders.counts.selfing_lost.sites` | 298 |",
+            &[("/founders/counts/selfing_lost/sites", 298)],
+        ),
+        (
+            "| `founders.counts.deletion_lost.sites` | 64 |",
+            &[("/founders/counts/deletion_lost/sites", 64)],
+        ),
+        (
+            "| `founders.counts.sites` | 3324 |",
+            &[("/founders/counts/sites", 3324)],
+        ),
+        (
+            "| `counts.snps`, `insertions`, `deletions` | 2993, 117, 211 |",
+            &[
+                ("/counts/snps", 2993),
+                ("/counts/insertions", 117),
+                ("/counts/deletions", 211),
+            ],
+        ),
+        (
+            "| `founders.counts.converted` | 328 *indels*, 38 estructurales |",
+            &[
+                ("/founders/counts/converted/indels", 328),
+                ("/founders/counts/converted/structurals", 38),
+            ],
+        ),
+        (
+            "| `founders.counts.kept_as_snp` | 0 |",
+            &[
+                ("/founders/counts/kept_as_snp/indel_no_anchor", 0),
+                ("/founders/counts/kept_as_snp/structural_rules", 0),
+                ("/founders/counts/kept_as_snp/too_many_alternatives", 0),
+            ],
+        ),
+        (
+            "| `counts.structural` | 38 registros; 1006 alelos en las copias |",
+            &[
+                ("/counts/structural/vcf_records", 38),
+                ("/counts/structural/founders", 1006),
+            ],
+        ),
+        (
+            "| `counts.structural.small_alleles_cancelled` | 355 |",
+            &[("/counts/structural/small_alleles_cancelled", 355)],
+        ),
+        (
+            "| `counts.microsatellites` | 150 detectados, 100 plantados | 50 ya estaban en la \
+             referencia simulada |",
+            &[
+                ("/counts/microsatellites/detected", 150),
+                ("/counts/microsatellites/planted", 100),
+            ],
+        ),
+    ];
+    for (row, keys) in rows {
+        cites(&section, row);
+        for (key, expected) in keys {
+            assert_eq!(
+                document.pointer(key).and_then(serde_json::Value::as_u64),
+                Some(*expected),
+                "{row}"
+            );
+        }
+    }
+    // Las dos filas de la autofecundación, a tres decimales.
+    let selfing = &document["founders"]["selfing"];
+    for (row, key, expected) in [
+        (
+            "| `founders.selfing.inbreeding` | 0,739 |",
+            "inbreeding",
+            0.739,
+        ),
+        (
+            "| `founders.selfing.recombination_factor` | 0,261 |",
+            "recombination_factor",
+            0.261,
+        ),
+    ] {
+        cites(&section, row);
+        let value = selfing[key].as_f64().unwrap();
+        assert!((value - expected).abs() < 5e-4, "{row}: {value}");
+    }
+
+    // Guía, tomate, «Qué esperar, biológicamente»: la tabla por grupo, los
+    // microsatélites fijados en un alelo que no es el de la referencia y
+    // los estructurales que segregan.
+    let (samples, records) = truth_records(&out);
+    let group = |id: &str| group_of(&samples, id);
+    let is_repeat = |r: &TruthRecord| r.info("RN").is_some();
+    let is_structural = |r: &TruthRecord| r.info("SVTYPE").is_some();
+    for (id, varying, repeats, fixed, structural) in [
+        ("sp", 3426, 150, None, 38),
+        ("slc", 8, 7, Some(134), 0),
+        ("sl", 16, 14, Some(127), 0),
+    ] {
+        let members = group(id);
+        assert_eq!(members.len(), 20, "{id}");
+        let variable: Vec<&TruthRecord> =
+            records.iter().filter(|r| r.varies_in(&members)).collect();
+        cites(&section, &format!("| `{id}` | {varying} | {repeats} |"));
+        assert_eq!(variable.len(), varying, "{id}: records that vary");
+        assert_eq!(
+            variable.iter().filter(|r| is_repeat(r)).count(),
+            repeats,
+            "{id}: microsatellites that vary"
+        );
+        // «Los 38 estructurales segregan en `sp`; en `slc` y `sl`, ninguno».
+        assert_eq!(
+            variable.iter().filter(|r| is_structural(r)).count(),
+            structural,
+            "{id}: structural that vary"
+        );
+        if let Some(fixed) = fixed {
+            // «La mayoría de sus microsatélites (134 de 150 en `slc` y 127
+            // en `sl`) están fijados en un alelo distinto del de la
+            // referencia».
+            let found = records
+                .iter()
+                .filter(|r| is_repeat(r) && !r.varies_in(&members))
+                .filter(|r| r.alleles(&members).next() != Some("0"))
+                .count();
+            assert_eq!(
+                found, fixed,
+                "{id}: microsatellites fixed off the reference"
+            );
+        }
+    }
+    cites(&section, "(134 de 150 en `slc` y 127 en `sl`)");
+    cites(
+        &section,
+        "Los 38 estructurales segregan en `sp`; en `slc` y `sl`, ninguno.",
+    );
+    assert_eq!(records.iter().filter(|r| is_structural(r)).count(), 38);
+
+    // Guía, tomate: «Los microsatélites de `sp` tienen unos 9 alelos por
+    // tracto (hasta 16), con una desviación típica de unas 3,3
+    // repeticiones, y la misma longitud media que en la referencia»; y la
+    // fila de `microsatellite_rate`: «con 5e-6 cada tracto tiene en `sp`
+    // unos 9 alelos entre 40 copias».
+    let sp = group("sp");
+    let (alleles, most, deviation, ratio) = microsatellite_spread(&records, &sp);
+    cites(
+        &section,
+        "tienen unos 9 alelos por tracto (hasta 16), con una desviación típica de unas 3,3 repeticiones, y la misma longitud media que en la referencia",
+    );
+    cites(
+        &section,
+        "con 5e-6 cada tracto tiene en `sp` unos 9 alelos entre 40 copias",
+    );
+    about(alleles, 9.0, "alleles per tract in sp");
+    assert_eq!(most, 16, "most alleles in a tract of sp");
+    about(deviation, 3.3, "standard deviation of the units in sp");
+    assert!(
+        (ratio - 1.0).abs() < 0.02,
+        "mean length / reference: {ratio}"
+    );
+
+    // Guía, tomate: «En `sp`, los 11 individuos con las dos secuencias
+    // igualadas no tienen ningún registro heterocigoto; los 4 con una
+    // tienen unos 510 de media, y los 5 sin ninguna, unos 1040».
+    cites(
+        &section,
+        "En `sp`, los 11 individuos con las dos secuencias igualadas no tienen ningún registro heterocigoto; los 4 con una tienen unos 510 de media, y los 5 sin ninguna, unos 1040.",
+    );
+    let equalized: BTreeMap<String, usize> = selfing["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap().to_owned(),
+                i["equalized_sequences"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    let mut heterozygous: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for &s in &sp {
+        let count = records
+            .iter()
+            .filter(|r| r.copies[s].iter().collect::<BTreeSet<_>>().len() > 1)
+            .count();
+        heterozygous
+            .entry(equalized[&samples[s]])
+            .or_default()
+            .push(count as f64);
+    }
+    let both = &heterozygous[&2];
+    assert_eq!(both.len(), 11, "individuals with both sequences equalized");
+    assert!(both.iter().all(|&c| c == 0.0), "{both:?}");
+    assert_eq!(heterozygous[&1].len(), 4, "individuals with one");
+    about(
+        mean(&heterozygous[&1]),
+        510.0,
+        "heterozygous records with one",
+    );
+    assert_eq!(heterozygous[&0].len(), 5, "individuals with none");
+    about(
+        mean(&heterozygous[&0]),
+        1040.0,
+        "heterozygous records with none",
+    );
+
+    // Guía, tomate, la fila de `microsatellite_rate`: «con 5e-5 serían unos
+    // 15, con una longitud media un 50 % mayor que la de la referencia».
+    cites(
+        &section,
+        "con 5e-5 serían unos 15, con una longitud media un 50 % mayor que la de la referencia",
+    );
+    let faster = blocks[1]
+        .1
+        .replace("microsatellite_rate = 5e-6", "microsatellite_rate = 5e-5");
+    assert_ne!(faster, blocks[1].1);
+    fs::write(dir.join("tomate-5e-5.toml"), faster).unwrap();
+    let out = dir.join("salida-5e-5");
+    run_guide_example(&dir.join("tomate-5e-5.toml"), &out, &["--no-reads"]);
+    let (samples, records) = truth_records(&out);
+    assert_eq!(group_of(&samples, "sp"), sp);
+    let (alleles, _, _, ratio) = microsatellite_spread(&records, &sp);
+    about(alleles, 15.0, "alleles per tract in sp with 5e-5");
+    about(ratio, 1.5, "mean length / reference with 5e-5");
 }

@@ -1,6 +1,6 @@
 [package]
 name = "genome-population-simulator"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT"
@@ -16,9 +16,9 @@ path = "src/main.rs"
 [dependencies]
 blake3 = { version = "=1.8.6", default-features = false, features = ["pure"] }
 libm = { version = "=0.2.16", default-features = false }
-noodles-bgzf = { version = "=0.47.0", default-features = false }
-noodles-tabix = { version = "=0.62.0", default-features = false }
-noodles-vcf = { version = "=0.88.0", default-features = false }
+noodles-bgzf = { version = "=0.48.0", default-features = false }
+noodles-tabix = { version = "=0.63.0", default-features = false }
+noodles-vcf = { version = "=0.89.0", default-features = false }
 rand_chacha = { version = "=0.10.0", default-features = false }
 rayon = { version = "=1.12.0", default-features = false }
 serde = { version = "=1.0.228", default-features = false, features = ["derive", "std"] }

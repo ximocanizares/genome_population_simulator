@@ -64,7 +64,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 2.0.0`) y `gps --help` resume
+`gps --version` da la versión (`gps 2.0.1`) y `gps --help` resume
 órdenes, salida y nombre de lectura. Para ejecutarlo no hace falta nada más,
 **salvo con `[founders]`**, que necesita uv 0.9.30 o posterior y, la primera
 vez, red (sección 4.1). `bcftools` y `tabix` 1.24 solo sirven para
@@ -405,7 +405,7 @@ retoque deja sin portadoras alelos que solo llevaban segundas copias.
 | `indel_rate` | Tasa de mutación que da *indels* ligados (de 1 a 49 pb) | 0 por omisión |
 | `structural_rate` | Tasa de mutación que da estructurales ligados (50 pb o más) | 0 por omisión; `snp_rate + indel_rate + structural_rate`, como mucho 0,01 |
 | `microsatellite_rate` | Tasa de mutación de los microsatélites ligados, **por repetición** y generación | En (0, 0,01]; obligatoria con `[microsatellites]` y error sin esa sección; sin valor por omisión |
-| `recombination_rate` | Tasa de recombinación uniforme, por base y generación | En [0, 0,5] |
+| `recombination_rate` | Tasa de recombinación uniforme, por base y generación | En [0, 1e-4] (ver abajo) |
 | `recombination_map` | Mapa de recombinación en formato HapMap, relativo al TOML | |
 | `selfing` | Tasa de autofecundación *s* | En [0, 1); solo con `ploidy = 2`; por omisión, sin autofecundación |
 | `python` | Intérprete de Python que se usa en lugar de uv | Opcional |
@@ -415,6 +415,15 @@ retoque deja sin portadoras alelos que solo llevaban segundas copias.
 
 Hace falta **una y solo una** de `recombination_rate` y `recombination_map`:
 no hay recombinación por omisión.
+
+**La recombinación no puede pasar de 1e-4 por base y generación** (10 000
+cM/Mb en el mapa): con tasas mayores msprime no acaba en un tiempo razonable,
+y las tasas reales más altas rondan 1e-5. Hasta la 2.0.0 se admitía hasta
+0,5. El tiempo de msprime crece con el tamaño efectivo × la tasa de
+recombinación × la longitud de cada secuencia: con `REPO/uso/fundadores.toml`
+(dos secuencias de 20 kb, tamaño 2000), 1e-7 y 1e-5 tardan 0,5 s, 1e-4
+tarda 7 s y 1e-3 no acaba en 2 minutos. Si una ejecución no acaba, parte el
+genoma en secuencias más cortas (sección 6).
 
 `[founders.structural]` solo se admite con `structural_rate` mayor que 0.
 
@@ -545,7 +554,8 @@ chr2 0 1.0 0.0
   `p` es la base `p + 1` de gps (y del VCF). Es un entero, crece
   estrictamente dentro de cada secuencia y es **menor que su longitud**.
 - `Rate(cM/Mb)` se convierte a tasa por base y generación multiplicando por
-  10⁻⁸ (1 cM/Mb = 1e-8). Convertida, está en [0, 0,5].
+  10⁻⁸ (1 cM/Mb = 1e-8). Convertida, está en [0, 1e-4] (hasta 10 000
+  cM/Mb).
 - Cada tasa vale desde su posición hasta la fila siguiente, y **la de la
   última fila hasta el final de la secuencia**. Una sola fila en la
   posición 0 da una tasa uniforme.
@@ -928,7 +938,7 @@ coverage = 4
 gps: escenario terminado: 3468 registros en la verdad, 160020 parejas de lecturas
 ```
 
-La salida ocupa 35 MB y la ejecución gasta unos 65 MB de memoria. Lo que dice
+La salida ocupa unos 36 MB y la ejecución gasta unos 65 MB de memoria. Lo que dice
 `scenario.json` de lo realizado:
 
 | Clave | Valor | Qué significa |
@@ -962,7 +972,7 @@ La salida ocupa 35 MB y la ejecución gasta unos 65 MB de memoria. Lo que dice
   estado del antepasado, y el cuello de botella fijó uno de los muchos alelos
   que había en la población antigua.
 - **Los microsatélites de `sp`** tienen unos 9 alelos por tracto (hasta 16),
-  con una desviación típica de unas 3,5 repeticiones, y la misma longitud
+  con una desviación típica de unas 3,3 repeticiones, y la misma longitud
   media que en la referencia.
   Los 38 estructurales segregan en `sp`; en `slc` y `sl`, ninguno.
 - **Hay homocigosis por la autofecundación**, y desigual entre individuos.
@@ -1825,8 +1835,10 @@ vuelve a lo de antes: R0 ocupa 67 MB y R1 1,39 GB (0,47 MB por individuo,
 × y Mb).
 
 **Con fundadores** hay que sumar lo que tarda msprime, que **crece sobre todo
-con la longitud de cada secuencia y con la recombinación de la historia**, y
-poco con el número de individuos. Arrancar Python y msprime cuesta unos 0,3 s
+con la longitud de cada secuencia y con la recombinación de la historia**
+(con el tamaño efectivo × la tasa de recombinación × la longitud de cada
+secuencia), y poco con el número de individuos. Si una ejecución no acaba,
+parte el genoma en secuencias más cortas. Arrancar Python y msprime cuesta unos 0,3 s
 por escenario (unos 5 minutos en un lote de 1000), más la descarga de la
 primera vez (sección 4.1). msprime simula las secuencias una tras otra.
 
@@ -2081,7 +2093,8 @@ directorios padres que creó para ella (si siguen vacíos).
 | `la salida L5 existe, no está vacía y no es un lote de gps` | Otro `--output` |
 | `--after salió con exit status: 3` (escenario `failed`) | Arregla la orden y relanza: rehace solo ese |
 
-**Con fundadores.** Mensajes comprobados con la 2.0.0. Los que
+**Con fundadores.** Mensajes comprobados con la 2.0.0; los dos del techo de
+la recombinación, con la 2.0.1. Los que
 empiezan por «el ayudante de Python (msprime) salió con el código 2» llevan el
 motivo en la línea siguiente.
 
@@ -2097,6 +2110,7 @@ motivo en la línea siguiente.
 | `[founders] selfing (la autofecundación) solo se admite en diploides, con ploidy = 2; vale ploidy = 4` | Pon `ploidy = 2` o quita `selfing` (también `selfing = 0`) |
 | `falta el paquete msprime en el intérprete … (la versión fijada es la 1.4.5); instálalo o quita la clave python …` | El intérprete de `python` no tiene el paquete |
 | `[founders] necesita recombination_rate o recombination_map, …`; `[founders] recombination_rate y recombination_map se excluyen: …` | Da una de las dos |
+| `[founders] recombination_rate debe estar en [0, 1e-4]; vale 0.001: con tasas mayores msprime no acaba en un tiempo razonable, …` | Una tasa real (las más altas rondan 1e-5). Hasta la 2.0.0 se admitía hasta 0,5 |
 | `la población «este» no es un deme del modelo (sus demes: ancestral, norte, sur)` | El `id` de cada `[[populations]]` es el nombre de un deme |
 | `el deme «ancestral» no existe en el presente: termina en el tiempo 2000 …; solo se muestrea en el tiempo 0` | Muestrea un deme que llegue al presente |
 | `[founders] model dos.yaml: el hueco «{{separacion}}» no tiene valor en [founders.parameters]` | Añade el valor |
@@ -2122,6 +2136,7 @@ motivo en la línea siguiente.
 | `[founders] recombination_map m.txt: la secuencia «chr2» de la referencia no tiene filas en el mapa; …` | Añade al menos una fila de esa secuencia |
 | `… línea 5: la secuencia «chrX» no está en la referencia` | Los nombres del mapa son los de la referencia |
 | `… línea 3: las posiciones de la secuencia «chr1» deben crecer estrictamente: 1000 después de 2000 (línea 2)` | Ordena las filas |
+| `… línea 4: la tasa 20000 cM/Mb da 0.0002 por base y generación, fuera de [0, 1e-4] (hasta 10000 cM/Mb): …` | Revisa la fila: las tasas reales más altas rondan 1000 cM/Mb (1e-5 por base) |
 
 ## Para el `CLAUDE.md` de tu agente
 

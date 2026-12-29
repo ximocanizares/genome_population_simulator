@@ -1565,14 +1565,20 @@ fn a_locus_with_too_many_alternatives_keeps_its_indels_as_snps_without_aborting(
     let case = FoundersCase {
         individuals: 200,
         snp_rate: 1e-9,
-        recombination_rate: 1e-3,
+        // Hasta la 2.0.0, tamaño 1000, recombinación 1e-3 e indels 5e-5.
+        // Desde la 2.0.1 la recombinación no pasa de 1e-4: se multiplica el
+        // tamaño por 10 y se dividen por 10 las dos tasas, con lo que la
+        // diversidad (4·N·tasa) y la recombinación escalada (N·r) son las
+        // de antes.
+        population_size: 10_000.0,
+        recombination_rate: 1e-4,
         sequences: 1,
         length: 2000,
         seed: 220_503,
         ..small_case()
     };
     let dir = workdir("founders_run_too_many_alternatives");
-    let config = with_conversion(&founders_config(&case, ""), 5e-5, 0.0, "");
+    let config = with_conversion(&founders_config(&case, ""), 5e-6, 0.0, "");
     let out = run_ok(&dir, "out", &config);
     let kept = kept_as_snp(&out);
     assert!(kept["chr1"][2] > 50, "{:?}", kept["chr1"]);

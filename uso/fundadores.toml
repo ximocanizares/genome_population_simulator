@@ -78,9 +78,10 @@ structural_rate = 5e-9
 # pasa de max_units. En cada tracto y su base de anclaje no hay SNP, indels
 # ni estructurales de los fundadores.
 microsatellite_rate = 5e-5
-# Tasa de recombinación uniforme, por base y generación, en [0, 0.5], la
-# misma en todas las secuencias. Hace falta ella o recombination_map, que se
-# excluyen: no hay una recombinación por omisión.
+# Tasa de recombinación uniforme, por base y generación, en [0, 1e-4] (con
+# tasas mayores msprime no acaba en un tiempo razonable; las reales más
+# altas rondan 1e-5), la misma en todas las secuencias. Hace falta ella o
+# recombination_map, que se excluyen: no hay una recombinación por omisión.
 recombination_rate = 1e-7
 # Mapa de recombinación HapMap, relativo a este fichero, en vez de la tasa
 # uniforme. Texto con columnas separadas por espacios o tabuladores y la
@@ -90,7 +91,7 @@ recombination_rate = 1e-7
 # msprime, desde 0 (la base Position + 1 de gps), crece dentro de cada
 # secuencia y es menor que su longitud: el mapa de un cromosoma real hay que
 # recortarlo a la ventana simulada. La tasa de una fila, en cM/Mb (1 cM/Mb
-# = 1e-8 por base y generación; convertida, en [0, 0.5]), vale hasta la
+# = 1e-8 por base y generación; convertida, en [0, 1e-4]), vale hasta la
 # fila siguiente, y la de la última fila hasta el final de la secuencia: una
 # sola fila en la posición 0 da una tasa uniforme. Si la primera fila no
 # está en la posición 0, las bases anteriores se rellenan con su tasa, con
