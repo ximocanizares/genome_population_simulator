@@ -1,0 +1,4 @@
+# 29/12/2026, gps 2.0.1 (binario de release de 6906813), con [founders], ulimit -v 12582912, una medida, máquina sin otro trabajo pesado (la otra sesión de Claude avisada), 8 hilos.
+# Tiempo de pared con el reloj crudo (CLOCK_MONOTONIC_RAW; el reloj del sistema iba un 6,6 % rápido). Memoria: máximo residente (/usr/bin/time -v). Configuración: entrega-24/tomate10-todo-trees.toml, ejecutada con --config-base entrega-24 y --no-reads.
+caso	sitios	segundos	memoria_MB	bytes	nota
+tomate 10 Mb con todo y .trees, una secuencia, 5000	343281	1788.0	4845	-	sin .trees, 1789,2 s y 2963 MB (resultados-entrega-24.tsv); 15 292 439 mutaciones de microsatélite; los .trees ocupan 676 381 500 bytes; pasa del objetivo de 4 GB: excepción aceptada por el responsable el 29/12/2026 (V2-ESC-04)

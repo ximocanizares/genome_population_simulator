@@ -130,6 +130,29 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   `id` debe cumplir las reglas de los identificadores de gps y las de demes
   a la vez. En la entrega 19, el modelo puede tener varios demes, pero el
   escenario muestrea uno solo; la 20 levanta ese límite.
+  **Los linajes muestreados deben poder coalescer** (versión 2.0.2,
+  decidido por el responsable el 29/12/2026). Antes de simular, el
+  ayudante sigue con el depurador de demografías de msprime
+  (`Demography.debug()`, sus épocas) dónde pueden estar los linajes de las
+  muestras: una separación o una mezcla los lleva a sus ancestros y vacía
+  el deme; un pulso los lleva a su fuente y, si su proporción no es 1
+  (con un margen de 10⁻⁹ por el redondeo de msprime), también los deja
+  donde estaban; dentro de una época, una tasa de migración positiva los
+  lleva de un deme a otro. En la última época, la que dura hasta el
+  infinito, cada linaje acaba en un grupo de demes del que la migración ya
+  no deja salir; si hay más de uno, es un error, sin salida, que nombra
+  los grupos y pide un ancestro común o una migración que dure hasta el
+  infinito. Cubre los demes sin ningún vínculo (lo único que detectaba la
+  2.0.0) y los vínculos parciales, con los que msprime podía no acabar: un
+  pulso de proporción menor que 1 entre dos demes sin ancestro, o una
+  migración solo en una ventana cerrada. Con un solo linaje en total (un
+  individuo haploide) no hay nada que coalescer y no se comprueba. Lo que
+  msprime no admite al construir el depurador (por ejemplo, más de 100
+  demes en un suceso) es un error que repite su mensaje. No se usa
+  `possible_lineage_locations` del depurador, que decide con
+  probabilidades en coma flotante: una mezcla de tres ancestros con
+  proporciones 0,01, 0,41 y 0,58 deja en el deme mezclado un resto de
+  10⁻¹⁶ y lo daría por posible para siempre.
 
 - **V2-FUN-04 (E19). Una genealogía por secuencia.** Cada secuencia de la
   referencia se simula por separado: dentro de una secuencia hay
@@ -622,6 +645,15 @@ estructurales por copia y los lotes funcionan como en la versión 1.
     en 100 secuencias (4 minutos); el humano de 50 Mb con 5000
     individuos, 1,7 GB y 2,3 minutos
     (`benchmarks/version-2/resultados-entrega-19.tsv`).
+  - **Excepción aceptada** (responsable, 29/12/2026): con microsatélites
+    ligados **y** `[output] trees = true`, el tomate de 10 Mb en una
+    secuencia, con todo activado y `microsatellite_rate` 5e-5, gasta
+    **4,85 GB** (2,96 GB sin `.trees`; 29,8 minutos en los dos casos;
+    medido con la 2.0.1, `benchmarks/version-2/resultados-2.0.1.tsv`). El
+    ayudante junta al final las mutaciones de los
+    tractos (15,3 millones) para el `.trees`. No se corrige: solo afecta a
+    ese caso extremo, y la guía da la cifra y cómo evitarlo (`TO_DO.md`,
+    «Aceptado, no se corrige»).
 
   Como el camino es el de los genotipos suministrados de la versión 1
   (F1-SNV-07), la mejora vale también sin `[founders]`, y la salida no

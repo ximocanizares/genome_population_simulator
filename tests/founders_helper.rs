@@ -372,49 +372,305 @@ demes:
     )
 }
 
-/// **Dos poblaciones sin historia común son un error claro** (revisión de
-/// cierre de la 2.0.0): sin ancestro común, ni migración ni pulso, sus
-/// linajes no coalescen nunca y msprime no acababa (con recombinación) o
-/// fallaba con «Infinite waiting time» (sin ella). Se pide sin
-/// recombinación para que, si la comprobación faltara, la prueba muera con
-/// el mensaje de msprime en vez de quedarse colgada. Con una migración o un
-/// pulso entre los dos, el mismo modelo funciona: la comprobación no
-/// rechaza lo que sí está unido.
+/// `P1` y `P2` se separan de `A` hace 500 generaciones; `link` añade algo.
+fn split_from_a(link: &str) -> String {
+    format!(
+        "\
+time_units: generations
+demes:
+  - name: A
+    epochs:
+      - start_size: 100
+        end_time: 500
+  - name: P1
+    ancestors: [A]
+    epochs:
+      - start_size: 100
+  - name: P2
+    ancestors: [A]
+    epochs:
+      - start_size: 100
+{link}"
+    )
+}
+
+/// Tres demes hermanos, `A`, `B` y `C`, que salen de `O` hace 1000
+/// generaciones, y `link` con lo demás.
+fn three_siblings(link: &str) -> String {
+    format!(
+        "\
+time_units: generations
+demes:
+  - name: O
+    epochs:
+      - start_size: 100
+        end_time: 1000
+  - name: A
+    ancestors: [O]
+    epochs:
+      - start_size: 100
+  - name: B
+    ancestors: [O]
+    epochs:
+      - start_size: 100
+  - name: C
+    ancestors: [O]
+    epochs:
+      - start_size: 100
+{link}"
+    )
+}
+
+/// El ayudante con dos individuos de cada deme de `demes`, **sin
+/// recombinación**: si la comprobación de la historia común faltara, en
+/// los modelos de estas pruebas msprime moriría con «Infinite waiting
+/// time» (o acabaría por azar) en vez de quedarse colgado. Sin
+/// recombinación los linajes no aumentan, pero eso no basta en general: si
+/// dentro de un grupo separado hubiera migración perpetua entre demes,
+/// msprime seguiría generando migraciones sin fin. Ningún modelo de estas
+/// pruebas la tiene: en todos, cada grupo separado es un solo deme.
+fn run_demes(model: String, demes: &[&str], name: &str) -> Result<(), String> {
+    let mut request = request(2, 2, vec![sequence("chr1", 500, None)]);
+    request.model = model;
+    request.recombination_rate = Some(0.0);
+    request.samples = demes
+        .iter()
+        .map(|deme| DemeSample {
+            deme: deme.to_string(),
+            individuals: 2,
+        })
+        .collect();
+    run_helper(&request, &uv(), &workdir(name)).map(|_| ())
+}
+
+/// **Linajes que pueden quedar separados para siempre son un error claro**
+/// (versión 2.0.2): el ayudante sigue con el depurador de msprime dónde
+/// pueden estar los linajes y, en la época que dura hasta el infinito,
+/// exige que la migración los comunique. Cada caso nombra los grupos de
+/// demes separados. Sin ningún vínculo (el caso que ya cazaba la
+/// comprobación de la 2.0.0), y con los dos vínculos parciales que aquella
+/// dejaba pasar y con los que msprime no acababa: un pulso de proporción
+/// menor que 1 entre dos raíces y una migración solo en una ventana
+/// cerrada. El cuarto muestrea un solo deme, que recibe la mitad de sus
+/// linajes de una raíz sin otro vínculo: no hace falta muestrear dos. El
+/// último, tres raíces en que `A` y `B` mandan migrantes a `C` (hacia
+/// atrás, los linajes de `C` pasan a `A` o a `B` y de ahí no salen): la
+/// migración une a los tres, pero no basta con que el grafo esté unido
+/// sin mirar el sentido. El sexto muestrea solo `X`, que sale de `P1` hace
+/// 40 generaciones; entre 80 y 40 hay migración entre `P1` y `P2`, dos
+/// raíces (revisión de la 2.0.2, medio 1): un linaje de `X` puede pasar a
+/// `P2` en esa ventana o quedarse en `P1`. Es el único caso que exige
+/// propagar por migración en una época intermedia, y después de los
+/// sucesos de su principio (la separación de `X`): los demás se rechazan
+/// igual sin propagar. Sin recombinación ([`run_demes`]), si la
+/// comprobación faltara msprime moriría con su propio mensaje o acabaría
+/// por azar, y la prueba fallaría igual; ningún caso tiene migración
+/// perpetua dentro de un grupo separado, así que no puede quedarse
+/// colgada. El séptimo muestrea solo `X`, mezcla de dos raíces sin otro
+/// vínculo (0.9 de `P1` y 0.1 de `P2`): sus linajes pueden ir a cualquiera
+/// de los dos ancestros, no solo al primero (verificación de la raíz de la
+/// 2.0.2).
 #[test]
-fn sampled_demes_without_a_common_history_are_an_error() {
-    let run = |model: String, name: &str| {
-        let mut request = request(2, 2, vec![sequence("chr1", 500, None)]);
-        request.model = model;
-        request.recombination_rate = Some(0.0);
-        request.samples = vec![
-            DemeSample {
-                deme: "P1".to_string(),
-                individuals: 2,
-            },
-            DemeSample {
-                deme: "P2".to_string(),
-                individuals: 2,
-            },
-        ];
-        run_helper(&request, &uv(), &workdir(name))
-    };
-    let error = run(two_roots(""), "isolated_demes").unwrap_err();
+fn lineages_that_can_stay_apart_forever_are_an_error() {
+    let fan_out = "\
+time_units: generations
+demes:
+  - name: A
+    epochs:
+      - start_size: 100
+  - name: B
+    epochs:
+      - start_size: 100
+  - name: C
+    epochs:
+      - start_size: 100
+migrations:
+  - source: A
+    dest: C
+    rate: 1e-3
+  - source: B
+    dest: C
+    rate: 1e-3
+";
+    let p1_p2 = "{«P1»} y {«P2»}";
+    for (model, demes, groups, name) in [
+        (two_roots(""), &["P1", "P2"][..], p1_p2, "isolated_demes"),
+        (
+            two_roots(
+                "pulses:\n  - sources: [P1]\n    dest: P2\n    time: 10\n    \
+                 proportions: [0.5]\n",
+            ),
+            &["P1", "P2"][..],
+            p1_p2,
+            "partial_pulse",
+        ),
+        (
+            two_roots(
+                "migrations:\n  - demes: [P1, P2]\n    rate: 1e-3\n    start_time: 100\n    \
+                 end_time: 10\n",
+            ),
+            &["P1", "P2"][..],
+            p1_p2,
+            "closed_migration_window",
+        ),
+        (
+            two_roots(
+                "pulses:\n  - sources: [P1]\n    dest: P2\n    time: 10\n    \
+                 proportions: [0.5]\n",
+            ),
+            &["P2"][..],
+            p1_p2,
+            "partial_pulse_into_one_sampled_deme",
+        ),
+        (fan_out.to_string(), &["C"][..], "{«A»} y {«B»}", "fan_out"),
+        (
+            two_roots(
+                "  - name: X\n    ancestors: [P1]\n    start_time: 40\n    epochs:\n      - \
+                 start_size: 100\nmigrations:\n  - demes: [P1, P2]\n    rate: 0.05\n    \
+                 start_time: 80\n    end_time: 40\n",
+            ),
+            &["X"][..],
+            p1_p2,
+            "migration_window_before_a_split",
+        ),
+        (
+            two_roots(
+                "  - name: X\n    ancestors: [P1, P2]\n    proportions: [0.9, 0.1]\n    \
+                 start_time: 50\n    epochs:\n      - start_size: 100\n",
+            ),
+            &["X"][..],
+            p1_p2,
+            "admixture_of_two_roots",
+        ),
+    ] {
+        let error = run_demes(model, demes, name).unwrap_err();
+        assert!(
+            error.contains("pueden quedar separados para siempre"),
+            "{name}: {error}"
+        );
+        let separated =
+            format!("pueden acabar en {groups}, y ninguna migración de esa época los comunica");
+        assert!(error.contains(&separated), "{name}: {error}");
+        assert!(
+            error.contains(
+                "un ancestro común, o una migración entre ellos que dure hasta el infinito"
+            ),
+            "{name}: {error}"
+        );
+    }
+}
+
+/// **Lo que sí está unido funciona**: una migración continua sin ancestro
+/// común; una en un solo sentido (hacia atrás, los linajes de `P2` pasan a
+/// `P1` y allí se juntan con los demás: no hace falta ida y vuelta); una
+/// que empieza en el pasado y dura hasta el infinito; un pulso de
+/// proporción 1; una separación con un pulso parcial (el ancestro común
+/// los une); una mezcla de tres ancestros con proporciones 0.01, 0.41 y
+/// 0.58, y un pulso de tres fuentes con esas proporciones, que suman 1,
+/// hacia una raíz. Con esas proporciones, msprime deja en el deme vaciado
+/// un resto de 1e-16 por redondeo. La mezcla protege de decidir con las
+/// probabilidades del depurador (`possible_lineage_locations`), que dan
+/// ese resto por un sitio posible para siempre; el pulso, de exigir una
+/// proporción de 1 exacta para vaciar el deme. Las dos se verificaron
+/// fallando con esas variantes al escribirlas (versión 2.0.2).
+#[test]
+fn sampled_demes_with_a_common_history_run() {
+    for (model, demes, name) in [
+        (
+            two_roots("migrations:\n  - demes: [P1, P2]\n    rate: 1e-3\n"),
+            &["P1", "P2"][..],
+            "migrating_demes",
+        ),
+        (
+            two_roots("migrations:\n  - source: P1\n    dest: P2\n    rate: 1e-3\n"),
+            &["P1", "P2"][..],
+            "one_way_migration",
+        ),
+        (
+            two_roots("migrations:\n  - demes: [P1, P2]\n    rate: 1e-3\n    end_time: 100\n"),
+            &["P1", "P2"][..],
+            "migration_up_to_infinity",
+        ),
+        (
+            two_roots(
+                "pulses:\n  - sources: [P1]\n    dest: P2\n    time: 10\n    \
+                 proportions: [1.0]\n",
+            ),
+            &["P1", "P2"][..],
+            "pulsed_demes",
+        ),
+        (
+            split_from_a(
+                "pulses:\n  - sources: [P1]\n    dest: P2\n    time: 10\n    \
+                 proportions: [0.3]\n",
+            ),
+            &["P1", "P2"][..],
+            "split_with_partial_pulse",
+        ),
+        (
+            three_siblings(
+                "  - name: X\n    start_time: 50\n    ancestors: [A, B, C]\n    \
+                 proportions: [0.01, 0.41, 0.58]\n    epochs:\n      - start_size: 100\n",
+            ),
+            &["X", "A"][..],
+            "three_way_admixture",
+        ),
+        (
+            three_siblings(
+                "  - name: R\n    epochs:\n      - start_size: 100\npulses:\n  - sources: \
+                 [A, B, C]\n    dest: R\n    time: 20\n    proportions: [0.01, 0.41, 0.58]\n",
+            ),
+            &["R", "A"][..],
+            "three_source_pulse_summing_to_one",
+        ),
+    ] {
+        run_demes(model, demes, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
+/// **Un solo linaje no necesita historia común** (revisión de la 2.0.2,
+/// menor 2): con un individuo haploide no hay nada que coalescer y msprime
+/// acaba siempre, aunque el modelo deje linajes separados (un pulso de 0.5
+/// hacia `P2` desde una raíz sin otro vínculo, que con dos linajes es un
+/// error en [`lineages_that_can_stay_apart_forever_are_an_error`]).
+#[test]
+fn a_single_lineage_needs_no_common_history() {
+    let mut request = request(1, 1, vec![sequence("chr1", 500, None)]);
+    request.model = two_roots(
+        "pulses:\n  - sources: [P1]\n    dest: P2\n    time: 10\n    proportions: [0.5]\n",
+    );
+    request.samples[0].deme = "P2".to_string();
+    run_helper(&request, &uv(), &workdir("single_lineage"))
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// **Lo que msprime no admite al construir su simulador es un error
+/// limpio** (revisión de la 2.0.2, menor 1): el depurador lo construye, y
+/// un ancestro del que salen 150 demes (msprime admite como mucho 100 en un
+/// suceso) da el mensaje de msprime, no una traza de Python.
+#[test]
+fn a_model_msprime_cannot_build_is_a_clean_error() {
+    let mut model = "\
+time_units: generations
+demes:
+  - name: O
+    epochs:
+      - start_size: 100
+        end_time: 500
+"
+    .to_string();
+    for i in 0..150 {
+        model.push_str(&format!(
+            "  - name: d{i}\n    ancestors: [O]\n    epochs:\n      - start_size: 100\n"
+        ));
+    }
+    let error = run_demes(model, &["d0", "d1"], "split_150").unwrap_err();
     assert!(
-        error.contains("«P1» y «P2» no tienen historia común"),
+        error.contains("msprime no admite el modelo demes"),
         "{error}"
     );
-    run(
-        two_roots("migrations:\n  - demes: [P1, P2]\n    rate: 1e-3\n"),
-        "migrating_demes",
-    )
-    .unwrap_or_else(|error| panic!("{error}"));
-    run(
-        two_roots(
-            "pulses:\n  - sources: [P1]\n    dest: P2\n    time: 10\n    proportions: [1.0]\n",
-        ),
-        "pulsed_demes",
-    )
-    .unwrap_or_else(|error| panic!("{error}"));
+    assert!(error.contains("more than 100 populations"), "{error}");
+    assert!(!error.contains("Traceback"), "{error}");
 }
 
 /// Un binario real truncado en cualquier punto es un error del lector.

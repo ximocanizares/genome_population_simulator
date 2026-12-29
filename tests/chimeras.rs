@@ -139,7 +139,10 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     // versión mide lo mismo, cambia el tamaño comprimido del bloque de la
     // cabecera. Con noodles-bgzf 0.48, noodles-tabix 0.63 y la versión aún en
     // 2.0.0, la huella de antes pasa.
-    ("truth.vcf.gz.tbi", 0x0b4c_4a8b_3486_c75b),
+    // Rehecha el 29/12/2026 con la 2.0.2, por la misma causa: solo cambia el
+    // índice. La 2.0.2 no toca `src/`; con la 2.0.1 (una copia extraída de
+    // la etiqueta v2.0.1), la huella de antes pasa.
+    ("truth.vcf.gz.tbi", 0x5bfc_f9fe_f57d_00fa),
 ];
 
 /// Las claves que devuelven la curva fija de calidad de antes de E8b.

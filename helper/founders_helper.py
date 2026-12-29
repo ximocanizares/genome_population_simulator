@@ -319,7 +319,7 @@ def _rate_map(table, length):
     return positions, checked
 
 
-def demography_of(model_text, samples):
+def demography_of(model_text, samples, ploidy):
     """La demografía de msprime del modelo demes, o ``HelperError`` (V2-FUN-02, V2-FUN-03)."""
     import demes
     import msprime
@@ -347,52 +347,131 @@ def demography_of(model_text, samples):
                 f"{graph[name].end_time} (en las unidades del modelo); solo se muestrea en el "
                 "tiempo 0"
             )
-    check_common_history(graph, [sample["deme"] for sample in samples])
     try:
-        return msprime.Demography.from_demes(graph)
+        demography = msprime.Demography.from_demes(graph)
     except Exception as exc:  # msprime rechaza lo que no admite de demes
         raise HelperError(
             f"msprime no admite el modelo demes: {type(exc).__name__}: {exc}"
         ) from None
+    # Con un solo linaje en total (un individuo haploide) no hay nada que
+    # coalescer y msprime acaba siempre (revisión de la 2.0.2, menor 2).
+    if ploidy * sum(sample["individuals"] for sample in samples) > 1:
+        check_common_history(demography, [sample["deme"] for sample in samples])
+    return demography
 
 
-def check_common_history(graph, sampled):
-    """``HelperError`` si dos demes muestreados no tienen historia común.
+def check_common_history(demography, sampled):
+    """``HelperError`` si los linajes muestreados pueden no coalescer nunca.
 
-    Sin un ancestro común, ni migraciones ni pulsos que los unan, sus linajes
-    no coalescen nunca: msprime no acaba (con recombinación) o falla con
-    «Infinite waiting time» (sin ella). Se unen los demes por sus ancestros,
-    sus migraciones y sus pulsos, y todos los muestreados deben quedar en el
-    mismo grupo (revisión de cierre de la 2.0.0).
+    Con el depurador de demografías de msprime (``Demography.debug()``), se
+    sigue época a época **dónde pueden estar** los linajes de las muestras
+    (versión 2.0.2, decisión del responsable del 29/12/2026): una
+    separación o una mezcla (``PopulationSplit``, ``Admixture``) los lleva
+    a sus ancestros y vacía el deme; un pulso (``MassMigration``) los
+    lleva a su fuente y, si su proporción no es 1, también los deja donde
+    estaban; dentro de una época, una tasa de migración positiva los lleva
+    de un deme a otro. En la última época, la que dura hasta el infinito,
+    cada linaje acaba en algún grupo de demes del que la migración ya no
+    deja salir; si hay más de uno, dos linajes pueden quedar en grupos
+    distintos para siempre, y si quedan, msprime no acaba (con
+    recombinación, o sin ella si dentro de un grupo hay migración que dura
+    hasta el infinito) o falla con «Infinite waiting time». Cubre
+    los demes sin ningún
+    vínculo y los vínculos parciales: un pulso de proporción menor que 1
+    entre dos raíces o una migración solo en una ventana cerrada.
+
+    No se usa ``possible_lineage_locations`` del depurador, que decide con
+    probabilidades en coma flotante: una mezcla de tres ancestros con
+    proporciones 0.01, 0.41 y 0.58 deja en el deme mezclado una
+    probabilidad de 1.3e-16, y lo daría por posible para siempre. Un pulso
+    a menos de 1e-9 de la proporción 1 vacía el deme: es el redondeo de
+    msprime al convertir un pulso de varias fuentes que suman 1.
     """
-    parent = {deme.name: deme.name for deme in graph.demes}
+    import warnings
 
-    def root(name):
-        while parent[name] != name:
-            parent[name] = parent[parent[name]]
-            name = parent[name]
-        return name
+    from msprime.demography import Admixture, MassMigration, PopulationSplit
 
-    def join(a, b):
-        parent[root(a)] = root(b)
+    try:
+        with warnings.catch_warnings():
+            # Los avisos del depurador sobre el modelo ya los dio msprime al
+            # convertirlo (o los dará al simular): no se repiten.
+            warnings.simplefilter("ignore")
+            epochs = demography.debug().epochs
+    except Exception as exc:  # el depurador construye el simulador de msprime
+        # Lo que msprime no admite al construirlo (por ejemplo, más de 100
+        # demes en un mismo suceso) se dice y se para, como al simular
+        # (revisión de la 2.0.2, menor 1).
+        raise HelperError(
+            f"msprime no admite el modelo demes: {type(exc).__name__}: {exc}"
+        ) from None
+    count = demography.num_populations
 
-    for deme in graph.demes:
-        for ancestor in deme.ancestors:
-            join(deme.name, ancestor)
-    for migration in graph.migrations:
-        join(migration.source, migration.dest)
-    for pulse in graph.pulses:
-        for source in pulse.sources:
-            join(source, pulse.dest)
-    first = sampled[0] if sampled else None
-    for name in sampled[1:]:
-        if root(name) != root(first):
-            raise HelperError(
-                f"las poblaciones «{first}» y «{name}» no tienen historia común en el modelo "
-                "demes: sus demes no comparten ningún ancestro ni los une ninguna migración ni "
-                "ningún pulso, así que sus linajes no coalescerían nunca y msprime no acabaría; "
-                "da a los dos un ancestro común o una migración entre ellos"
-            )
+    def ident(population):
+        return demography[population].id
+
+    def spread(start, matrix):
+        """Los demes a los que pueden llegar desde ``start`` por migración."""
+        reached = set(start)
+        pending = list(start)
+        while pending:
+            j = pending.pop()
+            for k in range(count):
+                if matrix[j][k] > 0 and k not in reached:
+                    reached.add(k)
+                    pending.append(k)
+        return reached
+
+    possible = {ident(name) for name in sampled}
+    for epoch in epochs:
+        # Los sucesos del principio de la época, en el orden de msprime.
+        for event in epoch.events:
+            if isinstance(event, PopulationSplit):
+                for derived in map(ident, event.derived):
+                    if derived in possible:
+                        possible.discard(derived)
+                        possible.add(ident(event.ancestral))
+            elif isinstance(event, Admixture):
+                derived = ident(event.derived)
+                if derived in possible:
+                    possible.discard(derived)
+                    possible.update(
+                        ident(ancestral)
+                        for ancestral, proportion in zip(event.ancestral, event.proportions)
+                        if proportion > 0
+                    )
+            elif isinstance(event, MassMigration):
+                source = ident(event.source)
+                if source in possible and event.proportion > 0:
+                    possible.add(ident(event.dest))
+                    if event.proportion >= 1 - 1e-9:
+                        possible.discard(source)
+        # Toda época dura un tiempo positivo: cualquier tasa positiva mueve.
+        possible = spread(possible, epoch.migration_matrix)
+    # En la última época, `possible` ya está cerrado por la migración. Un
+    # deme está en un grupo del que no se sale si vuelve desde todo lo que
+    # alcanza; su grupo es entonces lo que alcanza.
+    last = epochs[-1].migration_matrix
+    reach = {j: spread({j}, last) for j in possible}
+    closed = sorted(
+        {
+            tuple(sorted(reach[j]))
+            for j in possible
+            if all(j in reach[k] for k in reach[j])
+        }
+    )
+    if len(closed) > 1:
+        names = [population.name for population in demography.populations]
+        groups = " y ".join(
+            "{" + ", ".join(f"«{names[j]}»" for j in group) + "}" for group in closed
+        )
+        raise HelperError(
+            "los linajes de las poblaciones muestreadas pueden quedar separados para siempre "
+            f"en el modelo demes: en su época más antigua, la que dura hasta el infinito, "
+            f"pueden acabar en {groups}, y ninguna migración de esa época los comunica: los "
+            "que acaben en grupos distintos no coalescerían nunca y msprime no acabaría; da a "
+            "esos demes un ancestro común, o una migración entre ellos que dure hasta el "
+            "infinito"
+        )
 
 
 def mutation_rate_of(request, sequence):
@@ -719,7 +798,7 @@ def write_tracts(out, sequence, repeats, copies):
 
 def run(request):
     versions = check_versions()
-    demography = demography_of(request["model"], request["samples"])
+    demography = demography_of(request["model"], request["samples"], request["ploidy"])
     ploidy = request["ploidy"]
     copies = ploidy * sum(sample["individuals"] for sample in request["samples"])
     sequences = request["sequences"]

@@ -632,9 +632,12 @@ fn the_selfing_block_records_the_rate_f_the_factor_and_each_individual() {
 /// alelos de msprime antes de juntarlos con lo suministrado. Los demás
 /// registros de la verdad son los mismos que sin el cambio (con la misma
 /// semilla, T y el retoque no cambian). Protege de un cambio de diseño que
-/// aplicara el retoque después de juntar lo suministrado; no se ha
-/// verificado con una mutación, porque con el código actual eso exigiría
-/// mover el retoque fuera de `founders::load`, no cambiar una línea.
+/// aplicara el retoque después de juntar lo suministrado. Verificado
+/// fallando el 29/12/2026 (versión 2.0.2), en una copia aparte: se quitó
+/// el retoque de los sitios en `founders::load` y se aplicó a todos los
+/// loci de la matriz tras `Matrix::merge` en `run.rs`; el cambio
+/// suministrado de la copia 2 se quedó sin portadoras y la prueba murió en
+/// «the supplied change is written».
 #[test]
 fn selfing_does_not_retouch_the_supplied_changes() {
     let case = FoundersCase {

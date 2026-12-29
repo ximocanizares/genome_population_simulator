@@ -64,7 +64,7 @@ cd REPO && cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 `rust-toolchain.toml` fija Rust 1.97.1 y `rustup` lo descarga solo. El
 binario queda en `REPO/target/x86_64-unknown-linux-gnu/release/gps`;
-`gps --version` da la versión (`gps 2.0.1`) y `gps --help` resume
+`gps --version` da la versión (`gps 2.0.2`) y `gps --help` resume
 órdenes, salida y nombre de lectura. Para ejecutarlo no hace falta nada más,
 **salvo con `[founders]`**, que necesita uv 0.9.30 o posterior y, la primera
 vez, red (sección 4.1). `bcftools` y `tabix` 1.24 solo sirven para
@@ -533,6 +533,25 @@ size = 20
 
 La verdad lleva 40 columnas, `norte_01` a `norte_20` y `sur_01` a `sur_20`, en
 el orden de la configuración.
+
+**Los linajes muestreados deben poder juntarse.** Mirando hacia atrás en el
+tiempo, los linajes de las muestras tienen que poder llegar a un mismo
+antepasado; si no, msprime puede no acabar nunca o fallar. Puede quedarse
+sin acabar con recombinación, y también sin ella si dentro de un grupo
+separado hay migración que dura hasta el infinito.
+Antes de simular, gps sigue con el depurador de demografías de msprime
+dónde pueden estar los linajes en cada época, y en la más antigua, la que
+dura hasta el infinito, exige que todos acaben en un mismo grupo de demes
+comunicados por migración. Si no, es un error que nombra los grupos
+separados. Sirven un ancestro común, una migración que dure hasta el
+infinito (aunque sea en un solo sentido, si lleva los linajes hacia el
+otro grupo) o un pulso de proporción 1. No sirven un pulso de proporción
+menor que 1 entre dos demes sin ancestro (parte de los linajes se queda
+donde estaba) ni una migración solo en una ventana cerrada de tiempo
+(un linaje puede no migrar en ella). Hasta la 2.0.1, gps solo detectaba
+dos demes sin ningún vínculo, y con un vínculo parcial msprime podía
+quedarse sin acabar. Con un solo linaje en total (un individuo haploide)
+no hay nada que juntar y no se comprueba.
 
 #### Mapa de recombinación
 
@@ -1716,7 +1735,11 @@ quita a sus portadoras, el retoque de la autofecundación, las variantes
 privadas ni los estructurales por copia.
 Con microsatélites, guardar sus mutaciones en el `.trees` **gasta más
 memoria**: en el tomate de 2 Mb con 5000 individuos, 1,19 GB con `.trees`
-frente a 0,64 GB sin él.
+frente a 0,64 GB sin él; en el de 10 Mb en una secuencia, con todo
+activado y `microsatellite_rate` 5e-5, 4,85 GB frente a 2,96 GB, con el
+mismo tiempo (unos 30 minutos; medido el 29/12/2026 con la 2.0.1). Si la
+memoria aprieta, parte el genoma en secuencias más cortas o deja `trees`
+sin activar.
 
 Los `.trees` **no son idénticos byte a byte** entre dos ejecuciones (tskit
 anota la fecha y un identificador único). Para compararlos, compara sus
@@ -2094,7 +2117,8 @@ directorios padres que creó para ella (si siguen vacíos).
 | `--after salió con exit status: 3` (escenario `failed`) | Arregla la orden y relanza: rehace solo ese |
 
 **Con fundadores.** Mensajes comprobados con la 2.0.0; los dos del techo de
-la recombinación, con la 2.0.1. Los que
+la recombinación, con la 2.0.1, y el de los linajes separados, con la
+2.0.2. Los que
 empiezan por «el ayudante de Python (msprime) salió con el código 2» llevan el
 motivo en la línea siguiente.
 
@@ -2104,7 +2128,7 @@ motivo en la línea siguiente.
 | `uv no pudo preparar el entorno de Python del ayudante (la primera vez necesita red para descargarlo):` | Sin red la primera vez. Ejecuta una vez con red |
 | `el ayudante de Python (msprime) murió por la señal 9 sin mensaje (quizá por falta de memoria)` | El sistema lo mató, casi siempre por memoria: parte el genoma en secuencias más cortas o baja los individuos (sección 6) |
 | `[output] trees = true necesita la sección [founders]: …` | La genealogía solo existe con fundadores |
-| `las poblaciones «P1» y «P2» no tienen historia común en el modelo demes: …` | Sus linajes no se unirían nunca y msprime no acabaría: da a los dos demes un ancestro común, una migración o un pulso. gps no detecta un vínculo parcial (un pulso de proporción menor que 1 entre dos raíces, o una migración solo en una ventana cerrada), que también deja a msprime sin acabar |
+| `los linajes de las poblaciones muestreadas pueden quedar separados para siempre en el modelo demes: en su época más antigua, la que dura hasta el infinito, pueden acabar en {«P1»} y {«P2»}, y ninguna migración de esa época los comunica: …` | Los linajes que acaben en grupos distintos no se unirían nunca y msprime no acabaría: da a esos demes un ancestro común, o una migración entre ellos que dure hasta el infinito (sección 4.1, «Varias poblaciones»). Un pulso de proporción menor que 1 o una migración solo en una ventana cerrada no bastan. Desde la 2.0.2; hasta la 2.0.1, `las poblaciones «P1» y «P2» no tienen historia común …`, solo sin ningún vínculo |
 | `[microsatellites] max_units no puede pasar de 4294967295 con [founders]…` | Pon un tope realista (sección 4.1: la memoria crece con su cuadrado) |
 | `[founders] selfing, la tasa de autofecundación, debe estar en [0, 1); vale 1` | `selfing` es una fracción menor que 1 |
 | `[founders] selfing (la autofecundación) solo se admite en diploides, con ploidy = 2; vale ploidy = 4` | Pon `ploidy = 2` o quita `selfing` (también `selfing = 0`) |

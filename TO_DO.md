@@ -31,37 +31,7 @@ función 1 por publicable.
 
 ## Deuda abierta
 
-- **Mensaje sin clave propia** (revisión de la entrega 19, menor): si falta
-  `snp_rate` o `model` en `[founders]`, sale el `missing field` de TOML, como
-  en el resto del programa, no un mensaje propio.
-- **Retoque y lo suministrado, sin mutación** (entrega 21): la prueba
-  `selfing_does_not_retouch_the_supplied_changes` comprueba que el retoque
-  de la autofecundación deja un cambio suministrado como 0|1, pero no se ha
-  verificado fallando: romperla exige mover el retoque de sitio, no cambiar
-  una línea.
-- **Inserciones simbólicas fundidas** (revisión de la entrega 22, menor):
-  `SvRecord::key` no ve el contenido de una inserción, así que una
-  inserción estructural de los fundadores y otra de `[structural]` (lista
-  o sorteada por copia) en la misma ancla y con la misma longitud se
-  escribirían en un solo `<INS>`. Dentro de un sitio de msprime ya no
-  ocurre (miden distinto); entre copias pasa igual en la versión 1. Rarísimo.
-- **Los fundadores escriben la verdad sin retención global** (entrega 22):
-  se apoyan en el suelo por registro del escritor (lo que cada registro se
-  desplaza al alinearse a la izquierda, una a tres bases en el tomate) y en
-  que sus alelos vienen normalizados. Lo sostienen una búsqueda de un millón
-  de casos y 42 escenarios densos idénticos byte a byte, no una
-  demostración; si algún día un registro pisara otro ya escrito, el
-  escritor se detiene con un defecto interno, no escribe algo falso.
-- **Historia común parcial sin detectar** (revisión de cierre, 28/12/2026):
-  gps da error si dos demes muestreados no tienen ningún vínculo, pero no
-  detecta un vínculo parcial (un pulso de proporción menor que 1 entre dos
-  raíces, o una migración solo en una ventana de tiempo cerrada), con el
-  que msprime tampoco acaba. La guía lo dice.
-- **Memoria con microsatélites y `.trees`** (entrega 23): sin `.trees`, el
-  tomate de 10 Mb con 5000 individuos y 5424 tractos se queda en 3,15 GB;
-  con `trees = true` el ayudante junta al final las mutaciones de los
-  tractos (17 millones) y, extrapolando desde 2 Mb (1,19 GB), pasaría de
-  4 GB (unos 4,8). No medido; la guía da la cifra de 2 Mb.
+Ninguna (29/12/2026, tras el repaso con el responsable para la 2.0.2).
 
 
 ## Aceptado, no se corrige
@@ -70,6 +40,45 @@ Deuda menor de la revisión de cierre, de las entregas 9 a 11 y de la
 revisión adversarial de la versión 0.5.0 que se queda como está (decidido
 por el responsable el 15/11/2026, al repasar la deuda menor). Ninguna escribe
 nada falso. Cada una lleva su motivo; si el motivo deja de valer, se reabre.
+
+### De la versión 2 (repaso del 29/12/2026)
+
+Decidido por el responsable el 29/12/2026, al repasar la deuda abierta una a
+una. Ninguna escribe nada falso.
+
+- **Mensaje sin clave propia** (revisión de la entrega 19): si falta
+  `snp_rate` o `model` en `[founders]`, sale el `missing field` del lector
+  TOML, con la sección y la línea. **Motivo:** se entiende, y pasa igual con
+  cualquier clave obligatoria del programa; traducirlo solo aquí rompería la
+  coherencia, y traducirlo en todo dependería del texto exacto de la
+  biblioteca.
+- **Inserciones simbólicas fundidas** (revisión de la entrega 22):
+  `SvRecord::key` no ve el contenido de una inserción, así que dos
+  inserciones de más de 1000 pb (simbólicas, `<INS>`) en la misma ancla y
+  con la misma longitud, de copias distintas, se escriben en un solo
+  registro. **Motivo:** lo que dice el registro es cierto para las dos
+  copias, los FASTA de haplotipos llevan el contenido real, un llamador las
+  compara por posición y longitud, y pasa igual desde la versión 1. Rarísimo:
+  no se ha visto en ningún escenario.
+- **Los fundadores escriben la verdad sin retención global** (entrega 22):
+  se apoyan en el suelo por registro del escritor (lo que cada registro se
+  desplaza al alinearse a la izquierda, una a tres bases en el tomate) y en
+  que sus alelos vienen normalizados. Lo sostienen una búsqueda de un millón
+  de casos y 42 escenarios densos idénticos byte a byte, no una
+  demostración. **Motivo:** si algún día un registro pisara otro ya escrito,
+  el escritor se detiene con un defecto interno, no escribe algo falso; la
+  retención completa costaría la memoria que se quería ahorrar.
+- **Memoria con microsatélites y `.trees`** (entrega 23; medido el
+  29/12/2026): el tomate de 10 Mb en una secuencia con 5000 individuos, todo
+  activado y `microsatellite_rate` 5e-5, gasta 4,85 GB con `trees = true`
+  (2,96 GB sin él), por encima del objetivo de 4 GB; el tiempo no cambia
+  (29,8 min). El ayudante guarda aparte las mutaciones de cada grupo de
+  tractos (15,3 millones) y las junta al final. **Motivo:** solo afecta a
+  ese caso extremo (con la tasa del ejemplo de la guía, diez veces menor, o
+  con el genoma partido, queda muy por debajo), la máquina tiene memoria de
+  sobra, y el arreglo (añadir las mutaciones de cada grupo a la tabla final
+  según salen) ganaría quizá entre 0,5 y 1 GB, porque ordenar la tabla hace
+  sus propias copias. La guía y la especificación dan la cifra medida.
 
 ### Decisiones ya tomadas o coherentes así
 

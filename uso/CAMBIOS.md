@@ -1,6 +1,6 @@
 # Novedades de `gps` desde la versión 0.7.0
 
-Para quien usaba la 0.7.0 y pasa a la 2.0.1. Cómo se usa cada cosa,
+Para quien usaba la 0.7.0 y pasa a la 2.0.2. Cómo se usa cada cosa,
 en `GUIA.md`.
 
 ## Lo que puede romper algo
@@ -24,6 +24,31 @@ en `GUIA.md`.
   generación** desde la 2.0.1 (antes, 0,5): una configuración de la 2.0.0 con
   `recombination_rate` mayor, o con una fila del mapa de más de 10 000 cM/Mb,
   da ahora un error de configuración.
+- **Un modelo demes en que los linajes muestreados pueden quedar separados
+  para siempre** es un error desde la 2.0.2. Con dos demes sin ningún
+  vínculo ya lo era; ahora también con un vínculo parcial (un pulso de
+  proporción menor que 1 entre dos demes sin ancestro, o una migración solo
+  en una ventana cerrada). Con esos modelos msprime podía quedarse sin
+  acabar, sin avisar, aunque a veces, por azar, acababa: si alguno te
+  acabó, ahora se rechaza. Dale un ancestro común o una migración que dure
+  hasta el infinito.
+
+## 2.0.2
+
+Correcciones. La salida de lo que ya funcionaba no cambia, salvo la versión
+que anotan la verdad y `scenario.json` (y, por ella, a veces los bytes del
+índice `.tbi`).
+
+- **Comprobación de que los linajes muestreados pueden juntarse**, con el
+  depurador de demografías de msprime. Mirando hacia atrás, gps sigue dónde
+  pueden estar los linajes en cada época y, en la más antigua, exige que la
+  migración comunique todos los demes donde pueden acabar. Antes solo
+  detectaba dos demes sin ningún vínculo; con un pulso de proporción menor
+  que 1 entre dos demes sin ancestro, o una migración solo en una ventana
+  cerrada, msprime podía quedarse sin acabar, sin avisar. Ahora es un error
+  que dice qué demes quedan separados y cómo arreglarlo (guía, sección 4.1,
+  «Varias poblaciones»). El mensaje cambia también en el caso que ya se
+  detectaba.
 
 ## 2.0.1
 
