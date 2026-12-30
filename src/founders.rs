@@ -932,19 +932,23 @@ fn retouched(carriers: &[u32], equalized: &[bool]) -> Vec<u32> {
 
 /// Avisa en `stderr`, por secuencia, de las bases del principio que no
 /// tenían información en el mapa y se rellenaron con la tasa de su primera
-/// fila (V2-REC-03). Nada si el mapa empieza en 0 en todas.
-fn warn_filled(map: &RecombinationMap) {
+/// fila (V2-REC-03). Nada si el mapa empieza en 0 en todas. Vale para el
+/// mapa de `[founders]` y para el de un cruce (V3-MEI-05), que se nombran
+/// por su [`RecombinationMap::label`].
+pub fn warn_filled(map: &RecombinationMap) {
     let mut message = String::new();
     for sequence in map.sequences.iter().filter(|s| s.filled > 0) {
         message.push_str(&format!(
-            "{WARNING}[founders] recombination_map {}: la secuencia «{}» empieza en la \
+            "{WARNING}{} {}: la secuencia «{}» empieza en la \
              posición {} del mapa; sus primeras {} bases no tenían tasa y se rellenaron con \
-             la de su primera fila, {} por base y generación\n",
+             la de su primera fila, {} {}\n",
+            map.label,
             map.name,
             sequence.id,
             sequence.filled,
             sequence.filled,
-            readable_rate(sequence.rates[0])
+            readable_rate(sequence.rates[0]),
+            map.rate_unit()
         ));
     }
     // Sin pánico si `stderr` está cerrado.

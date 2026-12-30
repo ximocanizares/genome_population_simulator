@@ -240,23 +240,198 @@ pub fn saturated(dir: &Path) -> String {
     )
 }
 
-/// Los dos cruces del fixture saturado: una F1 (`X`) y una F2 (`Y`) de
-/// `P1_1` × `P2_1`, con la tasa más alta.
+/// Los cruces del fixture saturado, todos de `P1_1` × `P2_1` con la tasa
+/// más alta: una F1 (`X`) y una F2 (`Y`) de la entrega 26, y de la 27 un
+/// BC1 (`Z`), un BC3 (`W`), una RIL F5 (`R`), un DH (`D`), una F2 con los
+/// parentales purificados (`I`) y un DH purificado con `P1_1` dos veces
+/// (`J`).
 pub const SATURATED_CROSSES: &str = "[[crosses]]\nid = \"X\"\ndesign = \"f1\"\nparents = \
      [\"P1_1\", \"P2_1\"]\nsize = 8\nrecombination_rate = 1e-4\n[[crosses]]\nid = \"Y\"\ndesign \
-     = \"f2\"\nparents = [\"P1_1\", \"P2_1\"]\nsize = 8\nrecombination_rate = 1e-4\n";
+     = \"f2\"\nparents = [\"P1_1\", \"P2_1\"]\nsize = 8\nrecombination_rate = 1e-4\n\
+     [[crosses]]\nid = \"Z\"\ndesign = \"backcross\"\nparents = [\"P1_1\", \"P2_1\"]\nsize = 8\n\
+     recombination_rate = 1e-4\n[[crosses]]\nid = \"W\"\ndesign = \"backcross\"\nbackcrosses = \
+     3\nparents = [\"P1_1\", \"P2_1\"]\nsize = 4\nrecombination_rate = 1e-4\n[[crosses]]\nid = \
+     \"R\"\ndesign = \"ril\"\ngeneration = 5\nparents = [\"P1_1\", \"P2_1\"]\nsize = 6\n\
+     recombination_rate = 1e-4\n[[crosses]]\nid = \"D\"\ndesign = \"dh\"\nparents = [\"P1_1\", \
+     \"P2_1\"]\nsize = 6\nrecombination_rate = 1e-4\n[[crosses]]\nid = \"I\"\ndesign = \"f2\"\n\
+     inbred_parents = true\nparents = [\"P1_1\", \"P2_1\"]\nsize = 4\nrecombination_rate = 1e-4\n\
+     [[crosses]]\nid = \"J\"\ndesign = \"dh\"\ninbred_parents = true\nparents = [\"P1_1\", \
+     \"P1_1\"]\nsize = 3\nrecombination_rate = 1e-4\n";
 
 /// Los individuos de los cruces del fixture saturado, en orden.
 pub fn saturated_members() -> Vec<String> {
-    let mut members: Vec<String> = (1..=8).map(|n| format!("X_{n}")).collect();
-    members.push("Y_F1".into());
-    members.extend((1..=8).map(|n| format!("Y_{n}")));
+    let numbered =
+        |id: &str, size: usize| (1..=size).map(|n| format!("{id}_{n}")).collect::<Vec<_>>();
+    let mut members: Vec<String> = numbered("X", 8);
+    for (id, size, purified) in [
+        ("Y", 8, false),
+        ("Z", 8, false),
+        ("W", 4, false),
+        ("R", 6, false),
+        ("D", 6, false),
+        ("I", 4, true),
+        ("J", 3, true),
+    ] {
+        if purified {
+            members.push(format!("{id}_A"));
+            members.push(format!("{id}_B"));
+        }
+        members.push(format!("{id}_F1"));
+        members.extend(numbered(id, size));
+    }
     members
 }
 
-/// Los parentales del cruce de un individuo del fixture saturado, A y B.
-pub fn saturated_parents(_: &str) -> [String; 2] {
-    ["P1_1".into(), "P2_1".into()]
+/// Los parentales del cruce de un individuo del fixture saturado, A y B: los
+/// originales, o los purificados de su cruce; y el de cada purificado, el
+/// original del que viene (V3-VER-03 y cuestión 7).
+pub fn saturated_parents(id: &str) -> [String; 2] {
+    match id {
+        "I_A" | "J_A" | "J_B" => ["P1_1".into(), "P1_1".into()],
+        "I_B" => ["P2_1".into(), "P2_1".into()],
+        _ if id.starts_with("I_") || id.starts_with("J_") => {
+            let cross = &id[..1];
+            [format!("{cross}_A"), format!("{cross}_B")]
+        }
+        _ => ["P1_1".into(), "P2_1".into()],
+    }
+}
+
+/// Los tríos escritos del fixture saturado (V3-VAL-04), hijo, padre y
+/// madre: cada F1 y cada planta F1 frente a sus parentales del cruce, cada
+/// F2 frente a su planta (autofecundación: el mismo padre y madre), cada
+/// BC1 frente a A y su planta F1, y cada purificado frente a su parental
+/// original dos veces (un doble haploide es un gameto suyo duplicado). En
+/// el BC3, la RIL y los DH no hay trío escrito: sus plantas intermedias no
+/// se publican, y un DH es un gameto de la F1 duplicado.
+pub fn saturated_trios() -> Vec<(String, String, String)> {
+    let trio =
+        |child: String, father: &str, mother: &str| (child, father.to_owned(), mother.to_owned());
+    let mut trios: Vec<(String, String, String)> = (1..=8)
+        .map(|n| trio(format!("X_{n}"), "P1_1", "P2_1"))
+        .collect();
+    trios.push(trio("Y_F1".into(), "P1_1", "P2_1"));
+    trios.extend((1..=8).map(|n| trio(format!("Y_{n}"), "Y_F1", "Y_F1")));
+    trios.push(trio("Z_F1".into(), "P1_1", "P2_1"));
+    trios.extend((1..=8).map(|n| trio(format!("Z_{n}"), "P1_1", "Z_F1")));
+    trios.push(trio("I_A".into(), "P1_1", "P1_1"));
+    trios.push(trio("I_B".into(), "P2_1", "P2_1"));
+    trios.push(trio("I_F1".into(), "I_A", "I_B"));
+    trios.extend((1..=4).map(|n| trio(format!("I_{n}"), "I_F1", "I_F1")));
+    trios.push(trio("J_A".into(), "P1_1", "P1_1"));
+    trios.push(trio("J_B".into(), "P1_1", "P1_1"));
+    trios.push(trio("J_F1".into(), "J_A", "J_B"));
+    trios
+}
+
+/// **Un fixture de marcadores**: `count` secuencias cortas de `length`
+/// bases, `s00`, `s01`…, con un SNP en la primera base de cada una en que A
+/// (`P1_1`) es homocigoto de la referencia y B (`P2_1`), del alternativo.
+/// Con una tasa baja, la copia con que empieza cada gameto lo decide todo,
+/// y cada secuencia es una muestra independiente. Escribe `ref.fa` y
+/// `genotypes.vcf` en `dir` y devuelve la configuración, con `crosses`
+/// detrás de las poblaciones.
+pub fn marker_fixture(dir: &Path, count: usize, length: usize, crosses: &str) -> String {
+    let mut sequences = Vec::new();
+    let mut records: Vec<Supplied> = Vec::new();
+    for index in 0..count {
+        let name = format!("s{index:02}");
+        let bases = lcg_bases(length, 1000 + index as u64);
+        let alternate = b"ACGT".iter().find(|b| **b != bases[0]).unwrap();
+        records.push((
+            name.clone(),
+            1,
+            (bases[0] as char).to_string(),
+            (*alternate as char).to_string(),
+            vec!["0|0".into(), "1|1".into()],
+        ));
+        sequences.push((name, bases));
+    }
+    write_reference(&dir.join("ref.fa"), &sequences);
+    let contigs: Vec<(String, usize)> = sequences
+        .iter()
+        .map(|(n, b)| (n.clone(), b.len()))
+        .collect();
+    write_genotypes(
+        &dir.join("genotypes.vcf"),
+        &contigs,
+        &["P1_1", "P2_1"],
+        &records,
+    );
+    format!(
+        "seed = \"{}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\ngenotypes = \
+         \"genotypes.vcf\"\n[[populations]]\nid = \"P1\"\nsize = 1\n[[populations]]\nid = \
+         \"P2\"\nsize = 1\n{crosses}",
+        super::SEED
+    )
+}
+
+/// Un cruce de `P1_1` × `P2_1` con el diseño `design`, `size`
+/// descendientes, la recombinación `recombination` (una línea entera, la
+/// tasa o el mapa) y las claves de `more`.
+pub fn cross(id: &str, design: &str, size: usize, recombination: &str, more: &str) -> String {
+    format!(
+        "[[crosses]]\nid = \"{id}\"\ndesign = \"{design}\"\nparents = [\"P1_1\", \"P2_1\"]\n\
+         size = {size}\n{recombination}\n{more}"
+    )
+}
+
+/// **Los bordes en que cambia `parent`** en las copias de `tracts` que
+/// elige `keep`, por copia y secuencia: las bases de comienzo de los
+/// tramos cuyo `parent` no es el del anterior. Con parentales homocigotos
+/// distintos y una planta F1 cuyas copias vienen enteras de A y de B, cada
+/// uno es un entrecruzamiento de la meiosis de la planta F1 (en una F2 o un
+/// DH); los de las meiosis de la purificación o entre las dos copias de un
+/// parental no cambian `parent`.
+pub fn parent_borders(tracts: &[Tract], keep: impl Fn(&Tract) -> bool) -> Vec<Vec<usize>> {
+    let mut copies: BTreeMap<(String, usize, String), Vec<&Tract>> = BTreeMap::new();
+    for tract in tracts.iter().filter(|t| keep(t)) {
+        copies
+            .entry((tract.individual.clone(), tract.copy, tract.sequence.clone()))
+            .or_default()
+            .push(tract);
+    }
+    copies
+        .values()
+        .map(|rows| {
+            rows.windows(2)
+                .filter(|pair| pair[0].parent != pair[1].parent)
+                .map(|pair| pair[1].start)
+                .collect()
+        })
+        .collect()
+}
+
+/// El estadístico de Kolmogorov-Smirnov de `positions` frente a la
+/// distribución acumulada `cdf`.
+pub fn kolmogorov_smirnov(positions: &mut [f64], cdf: impl Fn(f64) -> f64) -> f64 {
+    positions.sort_by(f64::total_cmp);
+    let m = positions.len() as f64;
+    positions
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let cdf = cdf(*x);
+            (cdf - i as f64 / m)
+                .abs()
+                .max(((i + 1) as f64 / m - cdf).abs())
+        })
+        .fold(0.0, f64::max)
+}
+
+/// La media, el índice de dispersión (varianza entre media) y el
+/// estadístico de Kolmogorov-Smirnov de las posiciones frente a la uniforme
+/// discreta entre 1 y `gaps`, y el número de posiciones.
+pub fn crossover_statistics(borders: &[Vec<usize>], gaps: usize) -> (f64, f64, f64, usize) {
+    let n = borders.len() as f64;
+    let counts: Vec<f64> = borders.iter().map(|b| b.len() as f64).collect();
+    let mean = counts.iter().sum::<f64>() / n;
+    let variance = counts.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / (n - 1.0);
+    // El hueco de un borde que empieza en la base `b` es `b − 1`.
+    let mut positions: Vec<f64> = borders.iter().flatten().map(|b| (b - 1) as f64).collect();
+    let count = positions.len();
+    let ks = kolmogorov_smirnov(&mut positions, |x| x / gaps as f64);
+    (mean, variance / mean, ks, count)
 }
 
 /// **Los grupos de herencia, calculados por la prueba** (V3-VAL-13): el

@@ -1,0 +1,5 @@
+Chromosome Position(bp) Rate(cM/Mb)
+chr1 0 500
+chr1 8000 10000
+chr1 12000 500
+chr2 0 2000

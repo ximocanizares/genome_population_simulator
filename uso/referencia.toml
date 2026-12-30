@@ -470,27 +470,44 @@ chain = false
 # población; no puede repetir el de una población ni el de otro cruce.
 # Obligatoria.
 #id = "F2"
-# Diseño: "f1" (cada descendiente, un gameto de A y uno de B) o "f2" (dos
-# gametos de una sola planta F1, <id>_F1, que también se escribe).
-# Obligatoria. "backcross", "ril" y "dh" llegan en la 3.0.0-alfa.2.
+# Diseño: "f1" (cada descendiente, un gameto de A y uno de B), "f2" (dos
+# gametos de la planta F1), "backcross" (un gameto de A y uno de la planta F1
+# o del retrocruce anterior), "ril" (una F2 y autofecundaciones, una línea
+# por planta F2) o "dh" (un gameto de la planta F1, duplicado; desde la
+# 3.0.0-alfa.2 los tres últimos). Salvo en "f1", todos los descendientes
+# salen de una sola planta F1, <id>_F1, que también se escribe; las plantas
+# intermedias de cada línea, no. Obligatoria.
 #design = "f2"
 # Los dos parentales, A y B: individuos de [[populations]] (no de otro
-# cruce); pueden ser el mismo. En la F1, la copia 1 viene de A. Obligatoria.
+# cruce); pueden ser el mismo. En la F1, la copia 1 viene de A; en el
+# retrocruce, la copia 1 es el gameto de A, al que se vuelve siempre.
+# Obligatoria.
 #parents = ["P1_1", "P2_1"]
 # Número de descendientes, al menos 1; se llaman <id>_1, <id>_2… (con ceros
-# a la izquierda según size). Con la F1, no más de 100 000 individuos en
-# todo el escenario. Obligatoria.
+# a la izquierda según size). Con la F1 y los purificados, no más de 100 000
+# individuos en todo el escenario. Obligatoria.
 #size = 100
 # Tasa uniforme de entrecruzamiento por base y meiosis, de 0 a 1e-4 (1e-8 es
-# 1 cM/Mb), sin el factor de la autofecundación de [founders]. Obligatoria
-# por ahora; desde la 3.0.0-alfa.2, ella o recombination_map.
+# 1 cM/Mb), sin el factor de la autofecundación de [founders]. Hace falta
+# ella o recombination_map, y se excluyen.
 #recombination_rate = 1e-8
-# Desde la 3.0.0-alfa.2: mapa HapMap en vez de la tasa, la generación de la
-# RIL, los retrocruces y la purificación de los parentales. Desde la 3.0.0,
-# la cobertura propia de la descendencia. Hasta entonces, cada una es un
-# error.
+# Desde la 3.0.0-alfa.2: un mapa HapMap en vez de la tasa, relativo a este
+# fichero, con el mismo formato, techo y relleno del principio que el de
+# [founders] (puede ser el mismo fichero). Cada secuencia de la referencia
+# necesita filas. scenario.json anota su nombre, su huella BLAKE3 y las bases
+# rellenadas de cada secuencia.
 #recombination_map = "mapa.txt"
+# Desde la 3.0.0-alfa.2, solo en "ril" y obligatoria en él: la generación
+# filial final de las líneas, de 2 a 50 (8 es la F8).
 #generation = 8
+# Desde la 3.0.0-alfa.2, solo en "backcross": el número de retrocruces, de 1
+# a 50; por omisión, 1 (el BC1).
 #backcrosses = 1
+# Desde la 3.0.0-alfa.2: purificar los parentales. Con true, cada uno se
+# sustituye en el cruce por un doble haploide suyo (un gameto suyo,
+# duplicado: homocigoto en todo), que se escribe como <id>_A y <id>_B; los
+# descendientes vienen entonces de ellos en ancestry.tsv. Por omisión, false.
 #inbred_parents = false
+# Desde la 3.0.0: la cobertura propia de los descendientes y la planta F1.
+# Hasta entonces, es un error.
 #coverage = 1.0

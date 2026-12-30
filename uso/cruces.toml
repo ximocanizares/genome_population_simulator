@@ -1,9 +1,12 @@
 # Configuración de ejemplo de `gps run` con CRUCES (versión 3, en pruebas
-# desde la 3.0.0-alfa.1): dos líneas puras se cruzan y se escriben una F1 y
-# una F2 con su verdad, sus haplotipos y sus lecturas, y la procedencia de
-# cada tramo en ancestry.tsv. Es a la vez un escenario válido y pequeño (2
-# secuencias; 4 + 3 + 1 + 10 = 18 individuos: los parentales, la F1, la
-# planta F1 y la F2; 2×) que se ejecuta en unos segundos:
+# desde la 3.0.0-alfa.1): líneas puras se cruzan y se escriben una F1, una
+# F2, unas RIL con los parentales purificados y un retrocruce con un mapa de
+# recombinación, con su verdad, sus haplotipos y sus lecturas, y la
+# procedencia de cada tramo en ancestry.tsv. Es a la vez un escenario válido
+# y pequeño (2 secuencias; 4 + 3 + 11 + 9 + 5 = 32 individuos: los
+# parentales, la F1, la F2 con su planta F1, las RIL con sus dos parentales
+# purificados y su planta F1, y el retrocruce con la suya; 2×) que se
+# ejecuta en unos segundos:
 #
 #   gps run uso/cruces.toml --output salida
 #
@@ -58,6 +61,33 @@ design = "f2"
 parents = ["P1_2", "P2_2"]
 size = 10
 recombination_rate = 1e-4
+
+# Unas RIL F6 (design = "ril", generation = 6): cada línea, una planta F2
+# distinta de la planta RIL_F1 y cuatro autofecundaciones. Con
+# inbred_parents = true, P1_1 y P2_2 se sustituyen por un doble haploide
+# suyo, RIL_A y RIL_B, homocigotos en todo, que se escriben también; en
+# ancestry.tsv las líneas vienen de ellos.
+[[crosses]]
+id = "RIL"
+design = "ril"
+generation = 6
+parents = ["P1_1", "P2_2"]
+size = 6
+inbred_parents = true
+recombination_rate = 1e-4
+
+# Un retrocruce BC2 a P1_2 (design = "backcross", backcrosses = 2): cada
+# descendiente, de su propia cadena de plantas BC1 y BC2, con la copia 1 de
+# P1_2. La recombinación sale de un mapa HapMap, relativo a este fichero
+# (uso/cruces-mapa.txt): en chr1, un punto caliente entre las posiciones
+# 8000 y 12 000.
+[[crosses]]
+id = "BC"
+design = "backcross"
+backcrosses = 2
+parents = ["P1_2", "P2_1"]
+size = 4
+recombination_map = "cruces-mapa.txt"
 
 [reads]
 coverage = 2.0

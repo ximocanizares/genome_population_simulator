@@ -1,7 +1,7 @@
 # Novedades de `gps` desde la versión 0.7.0
 
-Para quien usaba la 0.7.0 y pasa a la 2.0.2 (y, más abajo, lo de la
-versión de prueba 3.0.0-alfa.1). Cómo se usa cada cosa,
+Para quien usaba la 0.7.0 y pasa a la 2.0.2 (y, más abajo, lo de las
+versiones de prueba 3.0.0-alfa.1 y 3.0.0-alfa.2). Cómo se usa cada cosa,
 en `GUIA.md`.
 
 ## Lo que puede romper algo
@@ -33,6 +33,44 @@ en `GUIA.md`.
   acabar, sin avisar, aunque a veces, por azar, acababa: si alguno te
   acabó, ahora se rechaza. Dale un ancestro común o una migración que dure
   hasta el infinito.
+
+## 3.0.0-alfa.2
+
+Segunda versión de prueba de la versión 3, la primera con todos los diseños
+de cruce. Sigue sin ser una publicación. Sin `[[crosses]]` la salida es la de
+la 2.0.2, salvo la versión. Los cruces `f1` y `f2` de la 3.0.0-alfa.1 dan los
+mismos descendientes, tramos, verdad y lecturas; en `scenario.json` ganan
+`inbred_parents` (en `parameters.crosses`) y `purification` (en
+`crossovers`, `null` sin purificación).
+
+- **Tres diseños nuevos**: `backcross` (con `backcrosses`, de 1 a 50, por
+  omisión 1; vuelve siempre a A, y la copia 1 es el gameto de A), `ril`
+  (con `generation`, obligatoria, de 2 a 50: una F2 y autofecundaciones
+  hasta la F*g*) y `dh` (un gameto de la planta F1, duplicado). Todos salen
+  de una sola planta F1, `<id>_F1`, que se escribe; cada línea tiene sus
+  propias plantas intermedias, que no se escriben. Una clave de un diseño en
+  otro es un error.
+- **Mapa de recombinación por cruce**, `recombination_map`, en vez de
+  `recombination_rate`: el mismo formato, techo y relleno del principio que
+  el de `[founders]` (puede ser el mismo fichero), con los errores y el aviso
+  nombrando el cruce. Cada secuencia de la referencia necesita filas. El
+  hueco entre las bases *k* y *k* + 1 toma la tasa de la fila que cubre la
+  base *k* + 1, como msprime. `scenario.json` anota el nombre, la huella y
+  las bases rellenadas, y la huella de reanudación de `gps batch` cuenta el
+  fichero.
+- **Purificación de los parentales**, `inbred_parents = true`: cada parental
+  se sustituye en el cruce por un doble haploide suyo, `<id>_A` y `<id>_B`,
+  que se escriben como los demás individuos del cruce, delante de la planta
+  F1. En `ancestry.tsv`, los descendientes vienen de ellos (siempre de su
+  copia 1), y sus propias filas dicen de qué copia del parental original
+  viene cada trozo. Con el mismo parental dos veces salen dos purificados
+  distintos.
+- **`scenario.json`** cuenta los entrecruzamientos de cada generación del
+  linaje (de la 2 a la `g` en una RIL, de la 2 a la `n` + 1 en un BC*n*), y
+  aparte los de la purificación y los de la planta F1.
+- **Lo que aún no se admite con `[[crosses]]`**: `[microsatellites]` y
+  estructurales (3.0.0-alfa.3); salto de índice, contaminación y cobertura
+  propia de la descendencia (3.0.0).
 
 ## 3.0.0-alfa.1
 

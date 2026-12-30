@@ -44,7 +44,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use crate::chain;
-use crate::config::{FrequencyFile, ReadsConfig, ReferenceSource, Scenario};
+use crate::config::{FrequencyFile, ReadsConfig, Recombination, ReferenceSource, Scenario};
 use crate::cross::{self, Groups, Meiosis, Member, source_at};
 use crate::detection::{Tract, detect};
 use crate::exchange::{self, Exchange, Outbox, Received, Routed, Sent};
@@ -807,6 +807,21 @@ fn zero_pairs_warning(
 /// ayudante trabaja en él y deja allí la genealogía.
 fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, String> {
     let mut reference = load_reference(scenario, seed)?;
+    // El mapa de cada cruce, en cuanto se conocen las secuencias: con un
+    // FASTA, este es el primer momento; con la referencia simulada ya se
+    // comprobó al leer la configuración (V3-MEI-05, como V2-REC-02). Antes
+    // de la matriz y de los fundadores, para no lanzar msprime en vano.
+    for cross in &scenario.crosses {
+        if let Recombination::Map(map) = &cross.recombination {
+            map.check_reference(
+                reference
+                    .sequences
+                    .iter()
+                    .map(|sequence| (sequence.id.as_str(), sequence.bases.len() as u64)),
+            )?;
+            crate::founders::warn_filled(map);
+        }
+    }
     let length = reference
         .sequences
         .iter()
@@ -1310,19 +1325,28 @@ fn write_ancestry(
     let ploidy = usize::from(scenario.ploidy);
     let mut text = String::from(ANCESTRY_HEADER);
     for member in members {
-        for (copy, segments) in member.copies.iter().enumerate() {
+        // Con purificación, los descendientes vienen de `<id>_A` o `<id>_B`
+        // (los dos primeros individuos del cruce), siempre de su copia 1
+        // (cuestión 7); los demás, de una copia de un individuo de
+        // `[[populations]]`.
+        let purified = &scenario.crosses[member.cross].individuals;
+        let copies = member.ancestry.as_ref().unwrap_or(&member.copies);
+        for (copy, segments) in copies.iter().enumerate() {
             for (sequence, segments) in reference.sequences.iter().zip(segments) {
                 for segment in segments {
                     let source = segment.source as usize;
+                    let (parent, parent_copy) = if member.ancestry.is_some() {
+                        (&purified[source], 1)
+                    } else {
+                        (&individuals[source / ploidy].0, source % ploidy + 1)
+                    };
                     text.push_str(&format!(
-                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                        "{}\t{}\t{}\t{}\t{}\t{parent}\t{parent_copy}\n",
                         member.id,
                         copy + 1,
                         sequence.id,
                         segment.start + 1,
                         segment.end,
-                        individuals[source / ploidy].0,
-                        source % ploidy + 1,
                     ));
                 }
             }
@@ -2533,8 +2557,9 @@ fn planted_json(reference: &Reference, tract: &PlantedTract) -> Value {
 
 /// El bloque `crosses` de `scenario.json` (V3-VER-04): por cruce, la
 /// heterocigosis de cada parental (V3-PAR-03; cuestión 9) y los
-/// entrecruzamientos realizados, los de la planta F1 aparte de los de cada
-/// generación. El diseño, los parentales, el tamaño y la tasa están en
+/// entrecruzamientos realizados, los de las meiosis de la purificación y los
+/// de la planta F1 aparte de los de cada generación. El diseño, los
+/// parentales, el tamaño, lo propio del diseño y la recombinación están en
 /// `parameters.crosses`.
 fn crosses_json(scenario: &Scenario, truth: &TruthStats, reports: &[cross::Report]) -> Value {
     let columns = parent_columns(scenario);
@@ -2580,6 +2605,7 @@ fn crosses_json(scenario: &Scenario, truth: &TruthStats, reports: &[cross::Repor
                 "id": cross.id,
                 "parents_heterozygosity": cross.parents.iter().map(heterozygosity).collect::<Vec<_>>(),
                 "crossovers": {
+                    "purification": report.purification.as_ref().map(counts_json),
                     "f1_plant": report.plant.as_ref().map(counts_json),
                     "generations": report.generations.iter().map(|(generation, counts)| {
                         let mut value = counts_json(counts);

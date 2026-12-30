@@ -599,6 +599,10 @@ pub enum Recombination {
 /// [`RecombinationMap::check_reference`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecombinationMap {
+    /// Quién lo pide, al principio de cada mensaje: `[founders]
+    /// recombination_map` o `el cruce «X»: recombination_map` (V3-MEI-05:
+    /// los errores del mapa de un cruce lo nombran).
+    pub label: String,
     /// La ruta tal como la dio el usuario, para los mensajes.
     pub name: String,
     /// La ruta resuelta contra el directorio del TOML.
@@ -659,11 +663,33 @@ const CM_PER_MB_DIVISOR: f64 = 1e8;
 /// el 29/12/2026 porque con tasas así msprime no acaba.
 pub const MAX_RECOMBINATION_RATE: f64 = 1e-4;
 
+/// El principio de los mensajes del mapa de `[founders]`.
+const FOUNDERS_MAP_LABEL: &str = "[founders] recombination_map";
+
 /// Por qué hay techo, para los mensajes de error.
 const RECOMBINATION_CEILING_REASON: &str = "con tasas mayores msprime no acaba en un tiempo \
      razonable, y las tasas reales más altas rondan 1e-5 por base";
 
+/// Por qué hay techo en el mapa de un cruce, donde msprime no interviene.
+const CROSS_CEILING_REASON: &str =
+    "más de un entrecruzamiento cada 10 kb por meiosis no tiene sentido biológico";
+
 impl RecombinationMap {
+    /// Si es el mapa de `[founders]`; si no, es el de un cruce.
+    fn of_founders(&self) -> bool {
+        self.label == FOUNDERS_MAP_LABEL
+    }
+
+    /// La unidad de sus tasas en los mensajes: por generación en el de los
+    /// fundadores, que recibe msprime, y por meiosis en el de un cruce.
+    pub fn rate_unit(&self) -> &'static str {
+        if self.of_founders() {
+            "por base y generación"
+        } else {
+            "por base y meiosis"
+        }
+    }
+
     /// Comprueba el mapa contra las secuencias de la referencia, con su
     /// identificador y su longitud (V2-REC-02): cada secuencia del mapa
     /// existe, cada posición es menor que la longitud de su secuencia, y
@@ -697,10 +723,10 @@ impl RecombinationMap {
         for (id, _) in reference {
             if self.sequence(id).is_none() {
                 return error(format!(
-                    "[founders] recombination_map {}: la secuencia «{id}» de la referencia no \
-                     tiene filas en el mapa; cada secuencia necesita al menos una (una sola \
-                     fila en la posición 0 le da una tasa uniforme)",
-                    self.name
+                    "{} {}: la secuencia «{id}» de la referencia no tiene filas en el mapa; cada \
+                     secuencia necesita al menos una (una sola fila en la posición 0 le da una \
+                     tasa uniforme)",
+                    self.label, self.name
                 ));
             }
         }
@@ -714,28 +740,30 @@ impl RecombinationMap {
     }
 
     fn at(&self, line: usize) -> String {
-        format!("[founders] recombination_map {}, línea {line}", self.name)
+        format!("{} {}, línea {line}", self.label, self.name)
     }
 }
 
-/// Lee y valida el mapa `name`, relativo a `base` (V2-REC-02). Las líneas en
+/// Lee y valida el mapa `name`, relativo a `base` (V2-REC-02); `label`
+/// encabeza sus mensajes ([`RecombinationMap::label`]). Las líneas en
 /// blanco no son filas y se saltan.
-fn read_recombination_map(name: &str, base: &Path) -> Result<RecombinationMap, String> {
+fn read_recombination_map(
+    name: &str,
+    base: &Path,
+    label: &str,
+) -> Result<RecombinationMap, String> {
     let path = base.join(name);
-    let bytes = std::fs::read(&path).map_err(|e| {
-        format!(
-            "[founders] recombination_map: no se puede leer el mapa {}: {e}",
-            path.display()
-        )
-    })?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("{label}: no se puede leer el mapa {}: {e}", path.display()))?;
     let mut map = RecombinationMap {
+        label: label.to_owned(),
         name: name.to_owned(),
         path,
         blake3: blake3::hash(&bytes).to_hex().to_string(),
         sequences: Vec::new(),
     };
     let text = std::str::from_utf8(&bytes)
-        .map_err(|e| format!("[founders] recombination_map {name}: no es texto UTF-8 ({e})"))?;
+        .map_err(|e| format!("{label} {name}: no es texto UTF-8 ({e})"))?;
     // La marca de orden de bytes de UTF-8 al principio no es texto del mapa
     // (como en la tabla del lote): sin quitarla, la cabecera no se reconoce.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -789,9 +817,15 @@ fn read_recombination_map(name: &str, base: &Path) -> Result<RecombinationMap, S
         let rate = (cm_per_mb / CM_PER_MB_DIVISOR).abs();
         if rate > MAX_RECOMBINATION_RATE {
             return error(format!(
-                "{at}: la tasa {} cM/Mb da {rate} por base y generación, fuera de [0, 1e-4] \
-                 (hasta 10000 cM/Mb): {RECOMBINATION_CEILING_REASON}",
-                fields[2]
+                "{at}: la tasa {} cM/Mb da {rate} {}, fuera de [0, 1e-4] (hasta 10000 \
+                 cM/Mb): {}",
+                fields[2],
+                map.rate_unit(),
+                if map.of_founders() {
+                    RECOMBINATION_CEILING_REASON
+                } else {
+                    CROSS_CEILING_REASON
+                }
             ));
         }
         let slot = *index.entry(fields[0]).or_insert_with(|| {
@@ -827,13 +861,22 @@ fn read_recombination_map(name: &str, base: &Path) -> Result<RecombinationMap, S
     Ok(map)
 }
 
-/// El diseño de un cruce (V3-CRU-03). La entrega 26 trae `f1` y `f2`.
+/// El diseño de un cruce (V3-CRU-03): `f1` y `f2` (entrega 26),
+/// `backcross`, `ril` y `dh` (entrega 27).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Design {
     /// Un gameto de A y uno de B.
     F1,
     /// Dos gametos de la planta F1.
     F2,
+    /// El retrocruce BC*n*, `n` de 1 a [`MAX_CROSS_GENERATIONS`]: un gameto
+    /// de A y uno de la planta F1 (BC1) o del BC anterior.
+    Backcross(u32),
+    /// La RIL hasta la generación filial `g`, de 2 a
+    /// [`MAX_CROSS_GENERATIONS`]: una F2 y autofecundaciones.
+    Ril(u32),
+    /// Un gameto de la planta F1, duplicado.
+    Dh,
 }
 
 impl Design {
@@ -843,17 +886,24 @@ impl Design {
         match self {
             Self::F1 => "f1",
             Self::F2 => "f2",
+            Self::Backcross(_) => "backcross",
+            Self::Ril(_) => "ril",
+            Self::Dh => "dh",
         }
     }
 }
 
-/// La versión de gps que trae los diseños, las claves y las secciones que
-/// la entrega 26 aún rechaza con `[[crosses]]` (V3-CRU-02 y V3-CRU-05).
-const CROSSES_ALFA_2: &str = "3.0.0-alfa.2";
+/// El máximo de `generation` y de `backcrosses` (cuestión 3 de la
+/// especificación de la versión 3): más ya es desmesurado.
+pub const MAX_CROSS_GENERATIONS: u32 = 50;
+
+/// La versión de gps que trae las claves y las secciones que la entrega 27
+/// aún rechaza con `[[crosses]]` (V3-CRU-02 y V3-CRU-05).
 const CROSSES_ALFA_3: &str = "3.0.0-alfa.3";
 const CROSSES_FINAL: &str = "3.0.0";
 
-/// Un cruce validado de `[[crosses]]` (V3-CRU-01 a V3-CRU-04).
+/// Un cruce validado de `[[crosses]]` (V3-CRU-01 a V3-CRU-04, V3-PAR-04 y
+/// V3-MEI-04).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cross {
     pub id: String,
@@ -862,21 +912,33 @@ pub struct Cross {
     pub parents: [String; 2],
     /// Descendientes.
     pub size: usize,
-    /// Tasa uniforme de entrecruzamiento por base y meiosis, en
-    /// `[0, 1e-4]`.
-    pub recombination_rate: f64,
-    /// Los individuos del cruce en el orden de V3-NOM-03: `<id>_F1` (en
-    /// `f2`) y los descendientes `<id>_<n>`, con ceros a la izquierda según
-    /// `size`.
+    /// La tasa uniforme de entrecruzamiento por base y meiosis, en
+    /// `[0, 1e-4]`, o el mapa (V3-MEI-04 y V3-MEI-05).
+    pub recombination: Recombination,
+    /// Purificar los parentales: cada uno se sustituye por un doble
+    /// haploide suyo, `<id>_A` y `<id>_B` (V3-PAR-04).
+    pub inbred_parents: bool,
+    /// Los individuos del cruce en el orden de V3-NOM-03: `<id>_A` y
+    /// `<id>_B` (con purificación), `<id>_F1` (salvo en `f1`) y los
+    /// descendientes `<id>_<n>`, con ceros a la izquierda según `size`.
     pub individuals: Vec<String>,
 }
 
 impl Cross {
-    /// Si el cruce escribe la planta F1 (`<id>_F1`), que es entonces su
-    /// primer individuo (V3-NOM-01 y V3-NOM-02).
+    /// Si el cruce escribe la planta F1 (`<id>_F1`), que va entonces detrás
+    /// de los parentales purificados (V3-NOM-01 y V3-NOM-02).
     #[must_use]
     pub fn has_plant(&self) -> bool {
         self.design != Design::F1
+    }
+
+    /// La tasa uniforme, si el cruce no lleva mapa.
+    #[must_use]
+    pub fn uniform_rate(&self) -> Option<f64> {
+        match &self.recombination {
+            Recombination::Uniform(rate) => Some(*rate),
+            Recombination::Map(_) => None,
+        }
     }
 }
 
@@ -1020,6 +1082,12 @@ impl Scenario {
             Recombination::Map(map) => Some(map.path.as_path()),
             Recombination::Uniform(_) => None,
         }));
+        // El mapa de cada cruce, para la huella de reanudación de un lote
+        // (V3-LOT-01, como V2-LOT-03 con el de los fundadores).
+        files.extend(self.crosses.iter().filter_map(|c| match &c.recombination {
+            Recombination::Map(map) => Some(map.path.as_path()),
+            Recombination::Uniform(_) => None,
+        }));
         files
     }
 
@@ -1144,7 +1212,14 @@ impl Scenario {
                         .is_some_and(|r| r.index_hopping_rate.is_some()),
                     contamination: reads.as_ref().is_some_and(ReadsConfig::contaminates),
                 };
-                parse_crosses(crosses, ploidy, &excluded, &populations, &mut all_ids)?
+                let context = CrossContext {
+                    ploidy,
+                    base,
+                    reference: &reference,
+                    excluded,
+                    populations: &populations,
+                };
+                parse_crosses(crosses, &context, &mut all_ids)?
             }
         };
         Ok(Self {
@@ -1346,19 +1421,7 @@ impl Scenario {
         // Los cruces, solo con ellos: sin `[[crosses]]`, la salida es la de
         // antes byte a byte (V3-VER-04).
         if !self.crosses.is_empty() {
-            parameters["crosses"] = self
-                .crosses
-                .iter()
-                .map(|c| {
-                    json!({
-                        "id": c.id,
-                        "design": c.design.key(),
-                        "parents": c.parents,
-                        "size": c.size,
-                        "recombination_rate": c.recombination_rate,
-                    })
-                })
-                .collect();
+            parameters["crosses"] = self.crosses.iter().map(cross_json).collect();
         }
         if let Some(roh) = &self.roh {
             let draw = roh.draw.as_ref();
@@ -1904,7 +1967,9 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
             }
             Recombination::Uniform(rate)
         }
-        (None, Some(name)) => Recombination::Map(read_recombination_map(&name, base)?),
+        (None, Some(name)) => {
+            Recombination::Map(read_recombination_map(&name, base, FOUNDERS_MAP_LABEL)?)
+        }
     };
     if let Some(selfing) = raw.selfing
         && !(0.0..1.0).contains(&selfing)
@@ -2347,20 +2412,30 @@ struct Excluded {
     contamination: bool,
 }
 
-/// **`[[crosses]]`** (V3-CRU-01 a V3-CRU-05, V3-PAR-02 y V3-NOM-01 a
-/// V3-NOM-04). `all_ids` trae los individuos de `[[populations]]` y sale
-/// con los de los cruces: un nombre de cruce no puede repetir ninguno.
-/// Todos los errores de un cruce lo nombran.
+/// Lo que necesita la lectura de `[[crosses]]` del resto del escenario.
+struct CrossContext<'a> {
+    ploidy: u8,
+    /// El directorio de las rutas relativas (el del TOML).
+    base: &'a Path,
+    reference: &'a ReferenceSource,
+    excluded: Excluded,
+    populations: &'a [Population],
+}
+
+/// **`[[crosses]]`** (V3-CRU-01 a V3-CRU-05, V3-PAR-02, V3-PAR-04,
+/// V3-MEI-04, V3-MEI-05 y V3-NOM-01 a V3-NOM-04). `all_ids` trae los
+/// individuos de `[[populations]]` y sale con los de los cruces: un nombre
+/// de cruce no puede repetir ninguno. Todos los errores de un cruce lo
+/// nombran.
 fn parse_crosses(
     raw: Vec<RawCross>,
-    ploidy: u8,
-    excluded: &Excluded,
-    populations: &[Population],
+    context: &CrossContext<'_>,
     all_ids: &mut HashSet<String>,
 ) -> Result<Vec<Cross>, String> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }
+    let excluded = &context.excluded;
     let rejected = [
         (
             excluded.microsatellites,
@@ -2389,6 +2464,7 @@ fn parse_crosses(
             "{what} todavía no se admite con [[crosses]]: llega en la versión {version}"
         ));
     }
+    let ploidy = context.ploidy;
     if ploidy != 2 {
         // Nombra el primer cruce, como todos los errores de un cruce
         // (V3-NOM-04): con otra ploidía, ninguno vale.
@@ -2398,6 +2474,7 @@ fn parse_crosses(
             raw[0].id
         ));
     }
+    let populations = context.populations;
     let population_individuals: HashSet<&str> = populations
         .iter()
         .flat_map(|p| p.individuals.iter().map(String::as_str))
@@ -2413,19 +2490,51 @@ fn parse_crosses(
         if crosses.iter().any(|c| c.id == id) {
             return fail("su id es el de otro cruce".to_owned());
         }
+        // Las claves propias de un diseño solo valen en él (V3-CRU-02).
+        let design_keys = [
+            ("generation", raw.generation.is_some(), "ril"),
+            ("backcrosses", raw.backcrosses.is_some(), "backcross"),
+        ];
+        if let Some((key, _, owner)) = design_keys
+            .iter()
+            .find(|(_, present, owner)| *present && raw.design != *owner)
+        {
+            return fail(format!(
+                "la clave `{key}` solo vale en el diseño «{owner}», no en «{}»",
+                raw.design
+            ));
+        }
+        let generations = |key: &str, value: u32| {
+            if (1..=MAX_CROSS_GENERATIONS).contains(&value) && (key != "generation" || value >= 2) {
+                Ok(value)
+            } else {
+                let min = if key == "generation" { 2 } else { 1 };
+                error(format!(
+                    "el cruce «{id}»: {key} debe estar entre {min} y {MAX_CROSS_GENERATIONS}; \
+                     vale {value}"
+                ))
+            }
+        };
         let design = match raw.design.as_str() {
             "f1" => Design::F1,
             "f2" => Design::F2,
-            "backcross" | "ril" | "dh" => {
-                return fail(format!(
-                    "el diseño «{}» todavía no se admite: llega en la versión {CROSSES_ALFA_2}",
-                    raw.design
-                ));
+            "dh" => Design::Dh,
+            "backcross" => {
+                Design::Backcross(generations("backcrosses", raw.backcrosses.unwrap_or(1))?)
             }
+            "ril" => match raw.generation {
+                None => {
+                    return fail(
+                        "el diseño «ril» necesita generation, la generación filial final de \
+                         las líneas (8 es la F8)"
+                            .to_owned(),
+                    );
+                }
+                Some(generation) => Design::Ril(generations("generation", generation)?),
+            },
             other => {
                 return fail(format!(
-                    "design admite «f1» y «f2» (y, desde la versión {CROSSES_ALFA_2}, \
-                     «backcross», «ril» y «dh»), no «{other}»"
+                    "design admite «f1», «f2», «backcross», «ril» y «dh», no «{other}»"
                 ));
             }
         };
@@ -2434,24 +2543,9 @@ fn parse_crosses(
                 "recombination_rate y recombination_map se excluyen: escribe solo una".to_owned(),
             );
         }
-        let later = [
-            (
-                "recombination_map",
-                raw.recombination_map.is_some(),
-                CROSSES_ALFA_2,
-            ),
-            ("generation", raw.generation.is_some(), CROSSES_ALFA_2),
-            ("backcrosses", raw.backcrosses.is_some(), CROSSES_ALFA_2),
-            (
-                "inbred_parents",
-                raw.inbred_parents.is_some(),
-                CROSSES_ALFA_2,
-            ),
-            ("coverage", raw.coverage.is_some(), CROSSES_FINAL),
-        ];
-        if let Some((key, _, version)) = later.iter().find(|(_, present, _)| *present) {
+        if raw.coverage.is_some() {
             return fail(format!(
-                "la clave `{key}` todavía no se admite: llega en la versión {version}"
+                "la clave `coverage` todavía no se admite: llega en la versión {CROSSES_FINAL}"
             ));
         }
         let parents: [String; 2] = match <[String; 2]>::try_from(raw.parents) {
@@ -2481,32 +2575,49 @@ fn parse_crosses(
         if raw.size == 0 {
             return fail("size debe ser al menos 1".to_owned());
         }
-        let rate = match raw.recombination_rate {
-            None => {
-                return fail(
-                    "necesita recombination_rate (o, desde la versión 3.0.0-alfa.2, \
-                     recombination_map)"
-                        .to_owned(),
-                );
+        let recombination = match (raw.recombination_rate, raw.recombination_map) {
+            (None, None) => {
+                return fail("necesita recombination_rate o recombination_map".to_owned());
             }
-            Some(rate) => rate,
+            (Some(rate), _) => {
+                if !rate.is_finite() || !(0.0..=MAX_RECOMBINATION_RATE).contains(&rate) {
+                    return fail(format!(
+                        "recombination_rate debe estar en [0, {MAX_RECOMBINATION_RATE}] (por \
+                         base y meiosis; 1e-8 es 1 cM/Mb); vale {rate}"
+                    ));
+                }
+                Recombination::Uniform(rate)
+            }
+            (None, Some(name)) => {
+                let label = format!("el cruce «{id}»: recombination_map");
+                let map = read_recombination_map(&name, context.base, &label)?;
+                // Con la referencia simulada, las secuencias ya se conocen
+                // (como el mapa de `[founders]`); con un FASTA, al cargarlo.
+                if let ReferenceSource::Simulated { sequences, .. } = context.reference {
+                    map.check_reference(
+                        sequences
+                            .iter()
+                            .map(|(id, length)| (id.as_str(), *length as u64)),
+                    )?;
+                }
+                Recombination::Map(map)
+            }
         };
-        if !rate.is_finite() || !(0.0..=MAX_RECOMBINATION_RATE).contains(&rate) {
-            return fail(format!(
-                "recombination_rate debe estar en [0, {MAX_RECOMBINATION_RATE}] (por base y \
-                 meiosis; 1e-8 es 1 cM/Mb); vale {rate}"
-            ));
-        }
-        let plant = usize::from(design != Design::F1);
-        if raw.size > MAX_INDIVIDUALS || all_ids.len() + raw.size + plant > MAX_INDIVIDUALS {
+        let inbred_parents = raw.inbred_parents.unwrap_or(false);
+        let extra = usize::from(design != Design::F1) + 2 * usize::from(inbred_parents);
+        if raw.size > MAX_INDIVIDUALS || all_ids.len() + raw.size + extra > MAX_INDIVIDUALS {
             return fail(format!(
                 "el escenario no puede tener más de {MAX_INDIVIDUALS} individuos, contando los \
                  de los cruces"
             ));
         }
         let width = raw.size.to_string().len();
-        let mut individuals = Vec::with_capacity(raw.size + plant);
-        if plant == 1 {
+        let mut individuals = Vec::with_capacity(raw.size + extra);
+        if inbred_parents {
+            individuals.push(format!("{id}_A"));
+            individuals.push(format!("{id}_B"));
+        }
+        if design != Design::F1 {
             individuals.push(format!("{id}_F1"));
         }
         individuals.extend((1..=raw.size).map(|n| format!("{id}_{n:0width$}")));
@@ -2522,11 +2633,46 @@ fn parse_crosses(
             design,
             parents,
             size: raw.size,
-            recombination_rate: rate,
+            recombination,
+            inbred_parents,
             individuals,
         });
     }
     Ok(crosses)
+}
+
+/// El eco de un cruce en `parameters.crosses` (V3-VER-04): el diseño, los
+/// parentales, el tamaño, lo propio del diseño (`generation` en `ril`,
+/// `backcrosses` en `backcross`), `inbred_parents` y la recombinación. Con
+/// mapa, la tasa queda en `null` y el mapa se anota con el nombre de su
+/// fichero, su huella BLAKE3 y las bases rellenadas de cada secuencia
+/// (V2-REC-03), como en `[founders]`.
+fn cross_json(cross: &Cross) -> Value {
+    let mut value = json!({
+        "id": cross.id,
+        "design": cross.design.key(),
+        "parents": cross.parents,
+        "size": cross.size,
+        "recombination_rate": cross.uniform_rate(),
+        "inbred_parents": cross.inbred_parents,
+    });
+    match cross.design {
+        Design::Ril(generation) => value["generation"] = json!(generation),
+        Design::Backcross(backcrosses) => value["backcrosses"] = json!(backcrosses),
+        Design::F1 | Design::F2 | Design::Dh => {}
+    }
+    if let Recombination::Map(map) = &cross.recombination {
+        value["recombination_map"] = json!({
+            "file": file_name(&map.path),
+            "blake3": map.blake3,
+            "filled_bases": map
+                .sequences
+                .iter()
+                .map(|sequence| json!({"sequence": sequence.id, "bases": sequence.filled}))
+                .collect::<Vec<_>>(),
+        });
+    }
+    value
 }
 
 fn parse_spectrum(raw: RawFrequencies, population: &str) -> Result<Spectrum, String> {
@@ -4346,11 +4492,187 @@ mod tests {
         let json = scenario.effective_json();
         assert_eq!(
             json["crosses"][1],
-            json!({"id": "RIL", "design": "f2", "parents": ["P2_1", "P2_1"], "size": 10, "recombination_rate": 1e-4})
+            json!({"id": "RIL", "design": "f2", "parents": ["P2_1", "P2_1"], "size": 10, "recombination_rate": 1e-4, "inbred_parents": false})
         );
         let plain = with_crosses("", "").unwrap();
         assert!(plain.crosses.is_empty());
         assert!(plain.effective_json().get("crosses").is_none());
+    }
+
+    /// **Los diseños de la entrega 27** (V3-CRU-02, V3-CRU-03, V3-PAR-04 y
+    /// V3-NOM-01): `backcross` con `backcrosses` por omisión 1 y en sus
+    /// límites, `ril` con `generation` en los suyos, `dh`, y la purificación,
+    /// que pone `<id>_A` y `<id>_B` delante de `<id>_F1` y los numerados
+    /// (cuestión 4), también en `f1` (sin planta); el eco de cada uno lleva
+    /// lo propio de su diseño e `inbred_parents`.
+    #[test]
+    fn the_designs_of_delivery_27_are_read_with_their_keys() {
+        let scenario = with_crosses(
+            "",
+            &[
+                cross("B", "backcross", AB, "2", RATE),
+                cross(
+                    "C",
+                    "backcross",
+                    AB,
+                    "1",
+                    &format!("{RATE}\nbackcrosses = 50"),
+                ),
+                cross("R", "ril", AB, "3", &format!("{RATE}\ngeneration = 2")),
+                cross("S", "ril", AB, "1", &format!("{RATE}\ngeneration = 50")),
+                cross("D", "dh", AB, "12", RATE),
+                cross(
+                    "P",
+                    "f2",
+                    "[\"P1_1\", \"P1_1\"]",
+                    "2",
+                    &format!("{RATE}\ninbred_parents = true"),
+                ),
+                cross(
+                    "Q",
+                    "f1",
+                    AB,
+                    "1",
+                    &format!("{RATE}\ninbred_parents = true"),
+                ),
+                cross(
+                    "N",
+                    "dh",
+                    AB,
+                    "1",
+                    &format!("{RATE}\ninbred_parents = false"),
+                ),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let designs: Vec<Design> = scenario.crosses.iter().map(|c| c.design).collect();
+        assert_eq!(
+            designs,
+            [
+                Design::Backcross(1),
+                Design::Backcross(50),
+                Design::Ril(2),
+                Design::Ril(50),
+                Design::Dh,
+                Design::F2,
+                Design::F1,
+                Design::Dh,
+            ]
+        );
+        let names = |index: usize| scenario.crosses[index].individuals.clone();
+        assert_eq!(names(0), ["B_F1", "B_1", "B_2"]);
+        assert_eq!(names(2), ["R_F1", "R_1", "R_2", "R_3"]);
+        assert_eq!(names(4)[..2], ["D_F1", "D_01"]);
+        assert_eq!(names(5), ["P_A", "P_B", "P_F1", "P_1", "P_2"]);
+        assert_eq!(names(6), ["Q_A", "Q_B", "Q_1"]);
+        assert_eq!(names(7), ["N_F1", "N_1"]);
+        assert!(scenario.crosses[5].inbred_parents && !scenario.crosses[7].inbred_parents);
+        assert!(!scenario.crosses[0].inbred_parents);
+        let json = scenario.effective_json();
+        assert_eq!(
+            json["crosses"][0],
+            json!({"id": "B", "design": "backcross", "parents": ["P1_1", "P2_1"], "size": 2, "recombination_rate": 1e-8, "inbred_parents": false, "backcrosses": 1})
+        );
+        assert_eq!(json["crosses"][3]["generation"], 50);
+        assert!(json["crosses"][3].get("backcrosses").is_none());
+        assert!(json["crosses"][4].get("generation").is_none());
+        assert_eq!(json["crosses"][5]["inbred_parents"], true);
+    }
+
+    /// **El mapa de recombinación de un cruce** (V3-MEI-04, V3-MEI-05 y
+    /// V3-LOT-01): relativo al TOML, con el lector de la versión 2; el eco
+    /// lleva el nombre, la huella y las bases rellenadas de cada secuencia;
+    /// es un fichero de entrada (la huella de reanudación de un lote lo
+    /// cuenta). Sus errores nombran el cruce: el fichero que no se lee, una
+    /// línea mal formada, una tasa por encima del techo (por meiosis, con su
+    /// propio motivo: el de msprime es de los fundadores) y, con la
+    /// referencia simulada, una secuencia sin filas o una que no está.
+    #[test]
+    fn a_cross_recombination_map_is_read_checked_and_named() {
+        let base =
+            std::env::temp_dir().join(format!("gps-config-cross-map-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let header = "Chromosome Position(bp) Rate(cM/Mb)\n";
+        std::fs::write(
+            base.join("m.txt"),
+            format!("{header}chr1 100 2.5\nchr1 500 0\n"),
+        )
+        .unwrap();
+        std::fs::write(base.join("otra.txt"), format!("{header}chr9 0 1\n")).unwrap();
+        std::fs::write(base.join("sin.txt"), header).unwrap();
+        std::fs::write(base.join("mal.txt"), format!("{header}chr1 x 1\n")).unwrap();
+        std::fs::write(base.join("alta.txt"), format!("{header}chr1 0 10001\n")).unwrap();
+        let parse = |file: &str| {
+            let text = format!(
+                "[reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n[[populations]]\n\
+                 id = \"P1\"\nsize = 2\n{}",
+                cross(
+                    "X",
+                    "dh",
+                    "[\"P1_1\", \"P1_2\"]",
+                    "1",
+                    &format!("recombination_map = \"{file}\"")
+                )
+            );
+            Scenario::parse(&text, &base)
+        };
+        let scenario = parse("m.txt").unwrap();
+        let Recombination::Map(map) = &scenario.crosses[0].recombination else {
+            panic!("a map");
+        };
+        assert_eq!(map.sequences[0].starts, [0, 500]);
+        assert_eq!(map.sequences[0].rates, [2.5e-8, 0.0]);
+        assert_eq!(scenario.crosses[0].uniform_rate(), None);
+        assert!(
+            scenario
+                .input_files()
+                .contains(&base.join("m.txt").as_path())
+        );
+        let json = scenario.effective_json();
+        let echo = &json["crosses"][0];
+        assert!(echo["recombination_rate"].is_null());
+        assert_eq!(echo["recombination_map"]["file"], "m.txt");
+        assert_eq!(
+            echo["recombination_map"]["blake3"],
+            blake3::hash(&std::fs::read(base.join("m.txt")).unwrap())
+                .to_hex()
+                .as_str()
+        );
+        assert_eq!(
+            echo["recombination_map"]["filled_bases"],
+            json!([{"sequence": "chr1", "bases": 100}])
+        );
+        for (file, expected) in [
+            (
+                "nada.txt",
+                "el cruce «X»: recombination_map: no se puede leer el mapa",
+            ),
+            (
+                "mal.txt",
+                "el cruce «X»: recombination_map mal.txt, línea 2: la posición «x»",
+            ),
+            (
+                "alta.txt",
+                "el cruce «X»: recombination_map alta.txt, línea 2: la tasa 10001 cM/Mb da \
+                 0.00010001 por base y meiosis, fuera de [0, 1e-4] (hasta 10000 cM/Mb): más de \
+                 un entrecruzamiento cada 10 kb por meiosis no tiene sentido biológico",
+            ),
+            (
+                "otra.txt",
+                "el cruce «X»: recombination_map otra.txt, línea 2: la secuencia «chr9» no está \
+                 en la referencia",
+            ),
+            (
+                "sin.txt",
+                "el cruce «X»: recombination_map sin.txt: la secuencia «chr1» de la referencia no \
+                 tiene filas",
+            ),
+        ] {
+            let error = parse(file).unwrap_err();
+            assert!(error.contains(expected), "{error}\nexpected: {expected}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// **Los errores de configuración de `[[crosses]]`** (V3-NOM-04,
@@ -4358,9 +4680,11 @@ mod tests {
     /// cruce: el `id` de una población o de otro cruce, o no válido; un
     /// nombre de individuo que ya existe; `parents` sin dos elementos o con un
     /// individuo que no es de `[[populations]]` (también uno de otro cruce);
-    /// `size = 0`; sin tasa, con tasa y mapa, con tasa fuera de [0, 1e-4];
-    /// los diseños y las claves de entregas posteriores, con su versión; más
-    /// de 100 000 individuos contando los de los cruces; otra ploidía.
+    /// `size = 0`; sin tasa ni mapa, con tasa y mapa, con tasa fuera de
+    /// [0, 1e-4]; un diseño desconocido; las claves de un diseño en otro y
+    /// `generation` y `backcrosses` fuera de sus límites; `coverage`, que
+    /// llega en la 3.0.0; más de 100 000 individuos contando los de los
+    /// cruces, también los purificados; otra ploidía.
     #[test]
     fn cross_configuration_errors_name_the_cross() {
         let fails = |extra: &str, crosses: &str, expected: &str| {
@@ -4456,7 +4780,7 @@ mod tests {
         fails(
             "",
             &cross("X", "f1", AB, "1", ""),
-            "el cruce «X»: necesita recombination_rate",
+            "el cruce «X»: necesita recombination_rate o recombination_map",
         );
         fails(
             "",
@@ -4469,12 +4793,6 @@ mod tests {
             ),
             "el cruce «X»: recombination_rate y recombination_map se excluyen",
         );
-        fails(
-            "",
-            &cross("X", "f1", AB, "1", "recombination_map = \"m.txt\""),
-            "el cruce «X»: la clave `recombination_map` todavía no se admite: llega en la \
-             versión 3.0.0-alfa.2",
-        );
         for rate in ["1.0001e-4", "-1e-9", "nan", "inf"] {
             fails(
                 "",
@@ -4482,55 +4800,106 @@ mod tests {
                 "el cruce «X»: recombination_rate debe estar en [0, 0.0001]",
             );
         }
-        for design in ["backcross", "ril", "dh"] {
-            fails(
-                "",
-                &cross("X", design, AB, "1", RATE),
-                &format!(
-                    "el cruce «X»: el diseño «{design}» todavía no se admite: llega en la \
-                     versión 3.0.0-alfa.2"
-                ),
-            );
-        }
         fails(
             "",
             &cross("X", "F2", AB, "1", RATE),
-            "el cruce «X»: design admite «f1» y «f2»",
+            "el cruce «X»: design admite «f1», «f2», «backcross», «ril» y «dh», no «F2»",
         );
-        for (key, version) in [
+        // Las claves propias de un diseño, en otro (V3-CRU-02), y sus
+        // límites (cuestión 3).
+        for (design, key, expected) in [
             (
+                "f1",
                 "generation = 8",
-                "`generation` todavía no se admite: llega en la versión 3.0.0-alfa.2",
+                "la clave `generation` solo vale en el diseño «ril», no en «f1»",
             ),
             (
+                "dh",
+                "generation = 8",
+                "la clave `generation` solo vale en el diseño «ril», no en «dh»",
+            ),
+            (
+                "backcross",
+                "generation = 8",
+                "la clave `generation` solo vale en el diseño «ril»",
+            ),
+            (
+                "ril",
                 "backcrosses = 1",
-                "`backcrosses` todavía no se admite: llega en la versión 3.0.0-alfa.2",
+                "la clave `backcrosses` solo vale en el diseño «backcross», no en «ril»",
             ),
             (
-                "inbred_parents = false",
-                "`inbred_parents` todavía no se admite: llega en la versión 3.0.0-alfa.2",
+                "f2",
+                "backcrosses = 2",
+                "la clave `backcrosses` solo vale en el diseño «backcross»",
+            ),
+            ("ril", "", "el diseño «ril» necesita generation"),
+            (
+                "ril",
+                "generation = 1",
+                "generation debe estar entre 2 y 50; vale 1",
             ),
             (
+                "ril",
+                "generation = 51",
+                "generation debe estar entre 2 y 50; vale 51",
+            ),
+            (
+                "backcross",
+                "backcrosses = 0",
+                "backcrosses debe estar entre 1 y 50; vale 0",
+            ),
+            (
+                "backcross",
+                "backcrosses = 51",
+                "backcrosses debe estar entre 1 y 50; vale 51",
+            ),
+            (
+                "f2",
                 "coverage = 1.0",
-                "`coverage` todavía no se admite: llega en la versión 3.0.0;",
+                "la clave `coverage` todavía no se admite: llega en la versión 3.0.0",
             ),
         ] {
             let more = format!("{RATE}\n{key}");
-            let error = with_crosses("", &cross("X", "f1", AB, "1", &more)).unwrap_err();
-            let expected = format!("el cruce «X»: la clave {version}");
-            assert!(
-                format!("{error};").contains(&expected),
-                "{error}\nexpected: {expected}"
-            );
+            let expected = format!("el cruce «X»: {expected}");
+            let error = with_crosses("", &cross("X", design, AB, "1", &more)).unwrap_err();
+            assert!(error.contains(&expected), "{error}\nexpected: {expected}");
         }
+        fails(
+            "",
+            &cross("X", "ril", AB, "1", &format!("{RATE}\ngeneration = -1")),
+            "configuración inválida",
+        );
+        fails(
+            "",
+            &cross("X", "dh", AB, "1", &format!("{RATE}\ninbred_parents = 1")),
+            "configuración inválida",
+        );
         // El tope de individuos cuenta los de los cruces: 2 + 99 997 + la F1
-        // caben; uno más, no.
+        // caben; uno más, no. Con purificación, `<id>_A` y `<id>_B` cuentan.
         assert!(with_crosses("", &cross("X", "f2", AB, "99997", RATE)).is_ok());
         fails(
             "",
             &cross("X", "f2", AB, "99998", RATE),
             "el cruce «X»: el escenario no puede tener más de 100000 individuos, contando los \
              de los cruces",
+        );
+        let purified = format!("{RATE}\ninbred_parents = true");
+        assert!(with_crosses("", &cross("X", "f2", AB, "99995", &purified)).is_ok());
+        fails(
+            "",
+            &cross("X", "f2", AB, "99996", &purified),
+            "el cruce «X»: el escenario no puede tener más de 100000 individuos",
+        );
+        // Un parental purificado que se llama como otro individuo.
+        let error = named(
+            "\"P1_1\", \"Z_B\"",
+            &cross("Z", "dh", "[\"P1_1\", \"P1_1\"]", "1", &purified),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("el cruce «Z»: su individuo «Z_B» se llama como otro individuo"),
+            "{error}"
         );
         fails(
             "",

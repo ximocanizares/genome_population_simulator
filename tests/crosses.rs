@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::crosses::{
-    SATURATED_CROSSES, SATURATED_SEQUENCES, Supplied, Tract, alleles, check_tracts, groups_of,
-    read_ancestry, read_supplied, read_truth_columns, rebuild, reference_of, saturated,
-    saturated_members, saturated_parents, write_genotypes, write_reference,
+    SATURATED_CROSSES, SATURATED_SEQUENCES, Supplied, Tract, alleles, check_tracts,
+    crossover_statistics, groups_of, marker_fixture, parent_borders, read_ancestry, read_supplied,
+    read_truth_columns, rebuild, reference_of, saturated, saturated_members, saturated_parents,
+    saturated_trios, write_genotypes, write_reference,
 };
 use common::founders::{
     CONSTANT_MODEL, FoundersCase, founders_config, generate_with, with_selfing,
@@ -214,24 +215,22 @@ fn mendelian(out: &Path, trios: &[(String, String, String)]) -> BTreeMap<String,
 }
 
 /// **Mendel** (V3-VAL-04) con el fixture saturado: `bcftools +mendelian2`
-/// sobre los tríos escritos, cada F1 frente a (A, B), la planta F1 frente a
-/// (A, B) y cada F2 frente a (F1, F1), con la autofecundación como el mismo
-/// padre y madre. Ningún error, todos los sitios evaluables y buenos en
-/// todos los tríos, y nada saltado ni sin regla: si no, pasaría en vacío.
-/// Muere sin el desplazamiento, con grupos sacados de los `REF` en bruto y
-/// con los grupos de otra secuencia: una copia con un alelo nuevo no viene
-/// de ninguna copia parental.
+/// sobre los tríos escritos ([`saturated_trios`]): cada F1 frente a (A, B),
+/// las plantas F1 frente a (A, B), cada F2 frente a (F1, F1), con la
+/// autofecundación como el mismo padre y madre, cada BC1 frente a (A, F1)
+/// y, con purificación, cada purificado frente a su parental dos veces y la
+/// planta F1 frente a los dos purificados. Ningún error, todos los sitios
+/// evaluables y buenos en todos los tríos, y nada saltado ni sin regla: si
+/// no, pasaría en vacío. Muere sin el desplazamiento, con grupos sacados de
+/// los `REF` en bruto y con los grupos de otra secuencia: una copia con un
+/// alelo nuevo no viene de ninguna copia parental.
 #[test]
 fn every_written_trio_is_mendelian() {
     let dir = workdir("crosses_mendel");
     let head = saturated(&dir);
     let out = run(&dir, "out", &format!("{head}{SATURATED_CROSSES}"), 2);
     let records = vcf_records(&read_gz(&out.join("truth.vcf.gz"))).len() as u64;
-    let mut trios: Vec<(String, String, String)> = (1..=8)
-        .map(|n| (format!("X_{n}"), "P1_1".into(), "P2_1".into()))
-        .collect();
-    trios.push(("Y_F1".into(), "P1_1".into(), "P2_1".into()));
-    trios.extend((1..=8).map(|n| (format!("Y_{n}"), "Y_F1".into(), "Y_F1".into())));
+    let trios = saturated_trios();
     let counts = mendelian(&out, &trios);
     for key in [
         "sites_ref_only",
@@ -257,7 +256,9 @@ fn every_written_trio_is_mendelian() {
 /// dos parentales (`P1_1`: la referencia y el primer alternativo; `P2_1`, el
 /// segundo y el tercero). Así cada tramo de cada copia se distingue de los
 /// de las otras tres copias en cada sitio, y un borde desplazado una base
-/// cambia un alelo. Una F1 (`X`, A = `P1_1`) y una F2 (`Y`).
+/// cambia un alelo. Una F1 (`X`, A = `P1_1`) y una F2 (`Y`), y de la
+/// entrega 27 un BC2 (`B`), una RIL F4 (`R`), un DH (`D`) y una F2 con los
+/// parentales purificados (`I`).
 fn identity_fixture(dir: &Path) -> String {
     let lengths = [("chr1", 3000), ("chr2", 2001)];
     let mut sequences = Vec::new();
@@ -295,9 +296,22 @@ fn identity_fixture(dir: &Path) -> String {
          \"P2\"\nsize = 1\n[[crosses]]\nid = \"X\"\ndesign = \"f1\"\nparents = [\"P1_1\", \
          \"P2_1\"]\nsize = 12\nrecombination_rate = 1e-4\n[[crosses]]\nid = \"Y\"\ndesign = \
          \"f2\"\nparents = [\"P1_1\", \"P2_1\"]\nsize = 12\nrecombination_rate = 1e-4\n\
-         [output]\nhaplotypes = true\n"
+         {}[output]\nhaplotypes = true\n",
+        IDENTITY_E27_CROSSES.join("")
     )
 }
+
+/// Los cruces de la entrega 27 del fixture de la identidad.
+const IDENTITY_E27_CROSSES: [&str; 4] = [
+    "[[crosses]]\nid = \"B\"\ndesign = \"backcross\"\nbackcrosses = 2\nparents = [\"P1_1\", \
+     \"P2_1\"]\nsize = 5\nrecombination_rate = 1e-4\n",
+    "[[crosses]]\nid = \"R\"\ndesign = \"ril\"\ngeneration = 4\nparents = [\"P1_1\", \"P2_1\"]\n\
+     size = 5\nrecombination_rate = 1e-4\n",
+    "[[crosses]]\nid = \"D\"\ndesign = \"dh\"\nparents = [\"P1_1\", \"P2_1\"]\nsize = 5\n\
+     recombination_rate = 1e-4\n",
+    "[[crosses]]\nid = \"I\"\ndesign = \"f2\"\ninbred_parents = true\nparents = [\"P1_1\", \
+     \"P2_1\"]\nsize = 5\nrecombination_rate = 1e-4\n",
+];
 
 /// **Alelos y procedencia** (V3-VAL-01), **tramos bien formados**
 /// (V3-VAL-03) y **copia 1 de la F1** (V3-VAL-04b). Cada copia de cada
@@ -311,6 +325,13 @@ fn identity_fixture(dir: &Path) -> String {
 /// alelos salen de flujos distintos y si un borde se desplaza una base. En
 /// la F1, toda fila de la copia 1 viene de A (`P1_1`): la identidad no lo
 /// caza si tramos y alelos se intercambian a la vez.
+///
+/// Con los diseños de la entrega 27: en el retrocruce, toda fila de la
+/// copia 1 viene de A (muere el retrocruce a B); con purificación, los
+/// descendientes vienen de `I_A` o `I_B` con `parent_copy` 1 (muere otra
+/// copia, cuestión 7), la planta `I_F1` tiene la copia 1 entera de `I_A` y
+/// la 2 de `I_B`, y las dos copias de cada purificado tienen las mismas
+/// filas (V3-PAR-04).
 #[test]
 fn every_copy_is_its_parent_copy_tract_by_tract() {
     let dir = workdir("crosses_identity");
@@ -320,19 +341,78 @@ fn every_copy_is_its_parent_copy_tract_by_tract() {
     let mut members: Vec<String> = (1..=12).map(|n| format!("X_{n:02}")).collect();
     members.push("Y_F1".into());
     members.extend((1..=12).map(|n| format!("Y_{n:02}")));
+    for (id, purified) in [("B", false), ("R", false), ("D", false), ("I", true)] {
+        if purified {
+            members.push(format!("{id}_A"));
+            members.push(format!("{id}_B"));
+        }
+        members.push(format!("{id}_F1"));
+        members.extend((1..=5).map(|n| format!("{id}_{n}")));
+    }
+    let parents = |id: &str| match id {
+        "I_A" => ["P1_1".into(), "P1_1".into()],
+        "I_B" => ["P2_1".into(), "P2_1".into()],
+        _ if id.starts_with("I_") => ["I_A".into(), "I_B".into()],
+        _ => saturated_parents(id),
+    };
     check_tracts(
         &tracts,
         &[("chr1", 3000), ("chr2", 2001)],
         &members,
-        saturated_parents,
+        parents,
     );
-    // V3-VAL-04b: la copia 1 de toda F1 viene de A, y la 2 de B.
+    // V3-VAL-04b: la copia 1 de toda F1 viene de A, y la 2 de B; con
+    // purificación, de los purificados.
     for tract in tracts
         .iter()
-        .filter(|t| t.individual.starts_with("X_") || t.individual == "Y_F1")
+        .filter(|t| t.individual.starts_with("X_") || t.individual.ends_with("_F1"))
     {
-        let expected = if tract.copy == 1 { "P1_1" } else { "P2_1" };
+        let expected = match (tract.individual.as_str(), tract.copy) {
+            ("I_F1", 1) => "I_A",
+            ("I_F1", _) => "I_B",
+            (_, 1) => "P1_1",
+            _ => "P2_1",
+        };
         assert_eq!(tract.parent, expected, "{tract:?}");
+    }
+    // El retrocruce vuelve siempre a A: su copia 1 es un gameto de A.
+    let backcross: Vec<&Tract> = tracts
+        .iter()
+        .filter(|t| t.individual.starts_with("B_") && t.individual != "B_F1")
+        .collect();
+    assert!(
+        backcross
+            .iter()
+            .filter(|t| t.copy == 1)
+            .all(|t| t.parent == "P1_1")
+    );
+    assert!(backcross.iter().any(|t| t.copy == 2 && t.parent == "P2_1"));
+    // Con purificación, siempre la copia 1 del purificado, y los dos
+    // purificados, homocigotos en todo.
+    let purified_rows: Vec<&Tract> = tracts
+        .iter()
+        .filter(|t| t.individual.starts_with("I_") && !t.individual.ends_with(['A', 'B']))
+        .collect();
+    assert!(purified_rows.iter().all(|t| t.parent_copy == 1));
+    assert!(purified_rows.iter().any(|t| t.parent == "I_B"));
+    for id in ["I_A", "I_B"] {
+        let copy = |c: usize| -> Vec<(&str, usize, usize, &str, usize)> {
+            tracts
+                .iter()
+                .filter(|t| t.individual == id && t.copy == c)
+                .map(|t| {
+                    (
+                        t.sequence.as_str(),
+                        t.start,
+                        t.end,
+                        t.parent.as_str(),
+                        t.parent_copy,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(copy(1), copy(2), "{id}");
+        assert!(copy(1).len() >= 2, "{id}");
     }
     let (samples, records) = read_truth_columns(&out);
     let column = |id: &str| samples.iter().position(|s| s == id).unwrap();
@@ -380,42 +460,17 @@ fn every_copy_is_its_parent_copy_tract_by_tract() {
     assert!(borders >= 10, "{borders}");
 }
 
-/// Muchas secuencias cortas, `count` de `length` bases, con un SNP en la
-/// primera base de cada una en que A (`P1_1`) es homocigoto de la
-/// referencia y B (`P2_1`), del alternativo, y una F2 de `size` con la tasa
+/// Las secuencias de [`marker_fixture`] y una F2 de `size` con la tasa
 /// `rate`.
 fn segregation_fixture(dir: &Path, count: usize, length: usize, size: usize, rate: f64) -> String {
-    let mut sequences = Vec::new();
-    let mut records: Vec<Supplied> = Vec::new();
-    for index in 0..count {
-        let name = format!("s{index:02}");
-        let bases = lcg_bases(length, 1000 + index as u64);
-        let alternate = b"ACGT".iter().find(|b| **b != bases[0]).unwrap();
-        records.push((
-            name.clone(),
-            1,
-            (bases[0] as char).to_string(),
-            (*alternate as char).to_string(),
-            vec!["0|0".into(), "1|1".into()],
-        ));
-        sequences.push((name, bases));
-    }
-    write_reference(&dir.join("ref.fa"), &sequences);
-    let contigs: Vec<(String, usize)> = sequences
-        .iter()
-        .map(|(n, b)| (n.clone(), b.len()))
-        .collect();
-    write_genotypes(
-        &dir.join("genotypes.vcf"),
-        &contigs,
-        &["P1_1", "P2_1"],
-        &records,
-    );
-    format!(
-        "seed = \"{SEED}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\ngenotypes = \
-         \"genotypes.vcf\"\n[[populations]]\nid = \"P1\"\nsize = 1\n[[populations]]\nid = \
-         \"P2\"\nsize = 1\n[[crosses]]\nid = \"F\"\ndesign = \"f2\"\nparents = [\"P1_1\", \
-         \"P2_1\"]\nsize = {size}\nrecombination_rate = {rate:e}\n"
+    marker_fixture(
+        dir,
+        count,
+        length,
+        &format!(
+            "[[crosses]]\nid = \"F\"\ndesign = \"f2\"\nparents = [\"P1_1\", \"P2_1\"]\nsize = \
+             {size}\nrecombination_rate = {rate:e}\n"
+        ),
     )
 }
 
@@ -479,55 +534,6 @@ fn the_f2_segregates_one_two_one_and_sequences_are_independent() {
     assert!((fraction - 0.5).abs() < 4.0 * sd, "{fraction} over {pairs}");
 }
 
-/// Los bordes en que cambia `parent` en cada copia de los descendientes de
-/// una F2: cada uno es un entrecruzamiento de la meiosis de la planta F1,
-/// cuyas copias vienen enteras de A y de B (los de su propia meiosis, entre
-/// las dos copias de un parental, no cambian `parent`). Devuelve, por
-/// copia, las bases de comienzo de esos bordes.
-fn parent_borders(tracts: &[Tract], plant: &str) -> Vec<Vec<usize>> {
-    let mut copies: BTreeMap<(String, usize, String), Vec<&Tract>> = BTreeMap::new();
-    for tract in tracts.iter().filter(|t| t.individual != plant) {
-        copies
-            .entry((tract.individual.clone(), tract.copy, tract.sequence.clone()))
-            .or_default()
-            .push(tract);
-    }
-    copies
-        .values()
-        .map(|rows| {
-            rows.windows(2)
-                .filter(|pair| pair[0].parent != pair[1].parent)
-                .map(|pair| pair[1].start)
-                .collect()
-        })
-        .collect()
-}
-
-/// La media, el índice de dispersión (varianza entre media) y el
-/// estadístico de Kolmogorov-Smirnov de las posiciones frente a la uniforme
-/// discreta entre 1 y `gaps`.
-fn crossover_statistics(borders: &[Vec<usize>], gaps: usize) -> (f64, f64, f64, usize) {
-    let n = borders.len() as f64;
-    let counts: Vec<f64> = borders.iter().map(|b| b.len() as f64).collect();
-    let mean = counts.iter().sum::<f64>() / n;
-    let variance = counts.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / (n - 1.0);
-    // El hueco de un borde que empieza en la base `b` es `b − 1`.
-    let mut positions: Vec<f64> = borders.iter().flatten().map(|b| (b - 1) as f64).collect();
-    positions.sort_by(f64::total_cmp);
-    let m = positions.len() as f64;
-    let ks = positions
-        .iter()
-        .enumerate()
-        .map(|(i, x)| {
-            let cdf = x / gaps as f64;
-            (cdf - i as f64 / m)
-                .abs()
-                .max(((i + 1) as f64 / m - cdf).abs())
-        })
-        .fold(0.0, f64::max);
-    (mean, variance / mean, ks, positions.len())
-}
-
 /// **Número y posición de los entrecruzamientos** (V3-VAL-08 y V3-VAL-09,
 /// con la tasa uniforme): una secuencia de 100 kb sin variantes (sin grupos
 /// que desplacen nada) y una tasa de 10⁻⁵, un Morgan; una F2 de 200, cuyas
@@ -551,7 +557,7 @@ fn crossovers_are_poisson_and_uniform() {
     );
     let out = run(&dir, "out", &config, 2);
     let tracts = read_ancestry(&out);
-    let borders = parent_borders(&tracts, "F_F1");
+    let borders = parent_borders(&tracts, |t| t.individual != "F_F1");
     assert_eq!(borders.len(), 400);
     let (mean, dispersion, ks, n) = crossover_statistics(&borders, 100_000);
     assert!((mean - 1.0).abs() < 0.2, "mean {mean}");
@@ -594,7 +600,7 @@ fn crossovers_keep_their_mean_with_selfed_founder_parents() {
     let generated = generate_with(CONSTANT_MODEL, &config, &dir);
     let out = generated.scenario.parent().unwrap();
     let tracts = read_ancestry(out);
-    let borders = parent_borders(&tracts, "F_F1");
+    let borders = parent_borders(&tracts, |t| t.individual != "F_F1");
     assert_eq!(borders.len(), 400);
     let (mean, dispersion, _, _) = crossover_statistics(&borders, 100_000);
     assert!((mean - 1.0).abs() < 0.2, "mean {mean}");
@@ -997,14 +1003,15 @@ fn scenario_json_lists_the_cross_individuals() {
     assert_eq!(
         document["parameters"]["crosses"],
         serde_json::json!([
-            {"id": "F", "design": "f2", "parents": ["P1_1", "P1_2"], "size": 3, "recombination_rate": 1e-4},
-            {"id": "G", "design": "f1", "parents": ["P1_2", "P1_1"], "size": 2, "recombination_rate": 0.0},
+            {"id": "F", "design": "f2", "parents": ["P1_1", "P1_2"], "size": 3, "recombination_rate": 1e-4, "inbred_parents": false},
+            {"id": "G", "design": "f1", "parents": ["P1_2", "P1_1"], "size": 2, "recombination_rate": 0.0, "inbred_parents": false},
         ])
     );
     let crosses = &document["crosses"];
     assert!(crosses[0]["crossovers"]["f1_plant"]["drawn"].is_u64());
     assert_eq!(crosses[0]["crossovers"]["generations"][0]["generation"], 2);
     assert!(crosses[1]["crossovers"]["f1_plant"].is_null());
+    assert!(crosses[0]["crossovers"]["purification"].is_null());
     assert_eq!(crosses[1]["crossovers"]["generations"][0]["generation"], 1);
     // Con tasa 0 no hay entrecruzamientos ni bordes.
     assert_eq!(crosses[1]["crossovers"]["generations"][0]["drawn"], 0);

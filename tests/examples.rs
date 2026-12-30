@@ -85,20 +85,25 @@ fn the_founders_configuration_runs() {
 
 /// `uso/cruces.toml` (V3-GUI-02, adelantado a la entrega 26) es una
 /// configuración que `gps run` acepta y ejecuta entera, lecturas incluidas,
-/// con sus dos cruces: la procedencia, los haplotipos y las lecturas de los
-/// descendientes y de la planta F1 de la F2. Sus claves de `[[crosses]]`
+/// con sus cuatro cruces (una F1, una F2, unas RIL con los parentales
+/// purificados y un retrocruce con mapa): la procedencia, los haplotipos y
+/// las lecturas de los descendientes, de las plantas F1 y de los
+/// purificados. Sus claves de `[[crosses]]`
 /// figuran, comentadas, en `uso/referencia.toml` (prueba siguiente).
 #[test]
 fn the_crosses_configuration_runs() {
     let config = repository("uso/cruces.toml");
     let scenario = Scenario::load(&config).unwrap();
-    assert_eq!(scenario.crosses.len(), 2);
+    assert_eq!(scenario.crosses.len(), 4);
     let dir = workdir("examples_crosses");
     let out = dir.join("out");
     run_ok(&config, &out, 2);
     let ancestry = fs::read_to_string(out.join("ancestry.tsv")).unwrap();
     assert!(ancestry.starts_with("individual\tcopy\tsequence\tstart\tend\tparent\tparent_copy\n"));
-    for id in ["F1_1", "F1_3", "F2_F1", "F2_01", "F2_10"] {
+    for id in [
+        "F1_1", "F1_3", "F2_F1", "F2_01", "F2_10", "RIL_A", "RIL_B", "RIL_F1", "RIL_6", "BC_F1",
+        "BC_4",
+    ] {
         assert!(ancestry.contains(&format!("\n{id}\t")), "{id}");
         assert!(out.join(format!("haplotypes/{id}.fa")).is_file(), "{id}");
         assert!(
