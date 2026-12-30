@@ -56,6 +56,25 @@ struct RawConfig {
     roh: Option<RawRoh>,
     output: Option<RawOutput>,
     founders: Option<RawFounders>,
+    crosses: Option<Vec<RawCross>>,
+}
+
+/// `[[crosses]]`, un cruce entre dos individuos de `[[populations]]`
+/// (versión 3, V3-CRU-01 y V3-CRU-02). Las claves de entregas posteriores
+/// se leen para rechazarlas con la versión en que llegan.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCross {
+    id: String,
+    design: String,
+    parents: Vec<String>,
+    size: usize,
+    recombination_rate: Option<f64>,
+    recombination_map: Option<String>,
+    generation: Option<u32>,
+    backcrosses: Option<u32>,
+    inbred_parents: Option<bool>,
+    coverage: Option<f64>,
 }
 
 /// `[founders]`, los fundadores generados con msprime (V2-FUN-01).
@@ -808,6 +827,59 @@ fn read_recombination_map(name: &str, base: &Path) -> Result<RecombinationMap, S
     Ok(map)
 }
 
+/// El diseño de un cruce (V3-CRU-03). La entrega 26 trae `f1` y `f2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Design {
+    /// Un gameto de A y uno de B.
+    F1,
+    /// Dos gametos de la planta F1.
+    F2,
+}
+
+impl Design {
+    /// El valor de `design` en la configuración.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::F1 => "f1",
+            Self::F2 => "f2",
+        }
+    }
+}
+
+/// La versión de gps que trae los diseños, las claves y las secciones que
+/// la entrega 26 aún rechaza con `[[crosses]]` (V3-CRU-02 y V3-CRU-05).
+const CROSSES_ALFA_2: &str = "3.0.0-alfa.2";
+const CROSSES_ALFA_3: &str = "3.0.0-alfa.3";
+const CROSSES_FINAL: &str = "3.0.0";
+
+/// Un cruce validado de `[[crosses]]` (V3-CRU-01 a V3-CRU-04).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cross {
+    pub id: String,
+    pub design: Design,
+    /// A y B, individuos de `[[populations]]`; pueden ser el mismo.
+    pub parents: [String; 2],
+    /// Descendientes.
+    pub size: usize,
+    /// Tasa uniforme de entrecruzamiento por base y meiosis, en
+    /// `[0, 1e-4]`.
+    pub recombination_rate: f64,
+    /// Los individuos del cruce en el orden de V3-NOM-03: `<id>_F1` (en
+    /// `f2`) y los descendientes `<id>_<n>`, con ceros a la izquierda según
+    /// `size`.
+    pub individuals: Vec<String>,
+}
+
+impl Cross {
+    /// Si el cruce escribe la planta F1 (`<id>_F1`), que es entonces su
+    /// primer individuo (V3-NOM-01 y V3-NOM-02).
+    #[must_use]
+    pub fn has_plant(&self) -> bool {
+        self.design != Design::F1
+    }
+}
+
 /// Un escenario validado.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scenario {
@@ -830,6 +902,9 @@ pub struct Scenario {
     /// Escribir la genealogía de cada secuencia, `trees/<secuencia>.trees`
     /// (`trees` de `[output]`, V2-SAL-02); solo con `[founders]`.
     pub trees: bool,
+    /// Los cruces de `[[crosses]]`, en su orden; vacía sin ellos
+    /// (versión 3).
+    pub crosses: Vec<Cross>,
 }
 
 /// `individual_inbreeding` de la población `population` (F1-IND-06 y
@@ -1057,6 +1132,21 @@ impl Scenario {
             .roh
             .map(|raw| parse_roh(raw, ploidy, base))
             .transpose()?;
+        let crosses = match raw.crosses {
+            None => Vec::new(),
+            Some(crosses) => {
+                let excluded = Excluded {
+                    microsatellites: microsatellites.is_some(),
+                    structural: structural.is_some(),
+                    founders_structural: founders.as_ref().is_some_and(|f| f.structural_rate > 0.0),
+                    index_hopping: reads
+                        .as_ref()
+                        .is_some_and(|r| r.index_hopping_rate.is_some()),
+                    contamination: reads.as_ref().is_some_and(ReadsConfig::contaminates),
+                };
+                parse_crosses(crosses, ploidy, &excluded, &populations, &mut all_ids)?
+            }
+        };
         Ok(Self {
             seed,
             ploidy,
@@ -1076,6 +1166,7 @@ impl Scenario {
             chain: raw.output.and_then(|o| o.chain).unwrap_or(false),
             founders,
             trees,
+            crosses,
         })
     }
 
@@ -1251,6 +1342,23 @@ impl Scenario {
         }
         if let Some(private) = &self.private {
             parameters["private"] = private_json(private);
+        }
+        // Los cruces, solo con ellos: sin `[[crosses]]`, la salida es la de
+        // antes byte a byte (V3-VER-04).
+        if !self.crosses.is_empty() {
+            parameters["crosses"] = self
+                .crosses
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "design": c.design.key(),
+                        "parents": c.parents,
+                        "size": c.size,
+                        "recombination_rate": c.recombination_rate,
+                    })
+                })
+                .collect();
         }
         if let Some(roh) = &self.roh {
             let draw = roh.draw.as_ref();
@@ -2227,6 +2335,198 @@ fn parse_population(
         spectrum,
         model,
     })
+}
+
+/// Lo que con `[[crosses]]` se rechaza hasta la entrega que lo trae
+/// (V3-CRU-05): cada campo dice si el escenario lo pide.
+struct Excluded {
+    microsatellites: bool,
+    structural: bool,
+    founders_structural: bool,
+    index_hopping: bool,
+    contamination: bool,
+}
+
+/// **`[[crosses]]`** (V3-CRU-01 a V3-CRU-05, V3-PAR-02 y V3-NOM-01 a
+/// V3-NOM-04). `all_ids` trae los individuos de `[[populations]]` y sale
+/// con los de los cruces: un nombre de cruce no puede repetir ninguno.
+/// Todos los errores de un cruce lo nombran.
+fn parse_crosses(
+    raw: Vec<RawCross>,
+    ploidy: u8,
+    excluded: &Excluded,
+    populations: &[Population],
+    all_ids: &mut HashSet<String>,
+) -> Result<Vec<Cross>, String> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rejected = [
+        (
+            excluded.microsatellites,
+            "[microsatellites] (y con ella el tartamudeo)",
+            CROSSES_ALFA_3,
+        ),
+        (excluded.structural, "[structural]", CROSSES_ALFA_3),
+        (
+            excluded.founders_structural,
+            "[founders] structural_rate mayor que 0",
+            CROSSES_ALFA_3,
+        ),
+        (
+            excluded.index_hopping,
+            "[reads.index_hopping]",
+            CROSSES_FINAL,
+        ),
+        (
+            excluded.contamination,
+            "[reads.contamination]",
+            CROSSES_FINAL,
+        ),
+    ];
+    if let Some((_, what, version)) = rejected.iter().find(|(present, _, _)| *present) {
+        return error(format!(
+            "{what} todavía no se admite con [[crosses]]: llega en la versión {version}"
+        ));
+    }
+    if ploidy != 2 {
+        // Nombra el primer cruce, como todos los errores de un cruce
+        // (V3-NOM-04): con otra ploidía, ninguno vale.
+        return error(format!(
+            "el cruce «{}»: [[crosses]] solo cruza diploides y exige ploidy = 2; vale ploidy = \
+             {ploidy}",
+            raw[0].id
+        ));
+    }
+    let population_individuals: HashSet<&str> = populations
+        .iter()
+        .flat_map(|p| p.individuals.iter().map(String::as_str))
+        .collect();
+    let mut crosses: Vec<Cross> = Vec::with_capacity(raw.len());
+    for raw in raw {
+        let id = raw.id;
+        check_identifier("el identificador de cruce", &id)?;
+        let fail = |detail: String| error(format!("el cruce «{id}»: {detail}"));
+        if populations.iter().any(|p| p.id == id) {
+            return fail("su id es el de una población de [[populations]]".to_owned());
+        }
+        if crosses.iter().any(|c| c.id == id) {
+            return fail("su id es el de otro cruce".to_owned());
+        }
+        let design = match raw.design.as_str() {
+            "f1" => Design::F1,
+            "f2" => Design::F2,
+            "backcross" | "ril" | "dh" => {
+                return fail(format!(
+                    "el diseño «{}» todavía no se admite: llega en la versión {CROSSES_ALFA_2}",
+                    raw.design
+                ));
+            }
+            other => {
+                return fail(format!(
+                    "design admite «f1» y «f2» (y, desde la versión {CROSSES_ALFA_2}, \
+                     «backcross», «ril» y «dh»), no «{other}»"
+                ));
+            }
+        };
+        if raw.recombination_rate.is_some() && raw.recombination_map.is_some() {
+            return fail(
+                "recombination_rate y recombination_map se excluyen: escribe solo una".to_owned(),
+            );
+        }
+        let later = [
+            (
+                "recombination_map",
+                raw.recombination_map.is_some(),
+                CROSSES_ALFA_2,
+            ),
+            ("generation", raw.generation.is_some(), CROSSES_ALFA_2),
+            ("backcrosses", raw.backcrosses.is_some(), CROSSES_ALFA_2),
+            (
+                "inbred_parents",
+                raw.inbred_parents.is_some(),
+                CROSSES_ALFA_2,
+            ),
+            ("coverage", raw.coverage.is_some(), CROSSES_FINAL),
+        ];
+        if let Some((key, _, version)) = later.iter().find(|(_, present, _)| *present) {
+            return fail(format!(
+                "la clave `{key}` todavía no se admite: llega en la versión {version}"
+            ));
+        }
+        let parents: [String; 2] = match <[String; 2]>::try_from(raw.parents) {
+            Ok(parents) => parents,
+            Err(parents) => {
+                return fail(format!(
+                    "parents necesita dos individuos, A y B; tiene {}",
+                    parents.len()
+                ));
+            }
+        };
+        for parent in &parents {
+            if population_individuals.contains(parent.as_str()) {
+                continue;
+            }
+            if let Some(other) = crosses.iter().find(|c| c.individuals.contains(parent)) {
+                return fail(format!(
+                    "el parental «{parent}» es un individuo del cruce «{}»: los parentales son \
+                     siempre individuos de [[populations]] (los cruces no se encadenan)",
+                    other.id
+                ));
+            }
+            return fail(format!(
+                "el parental «{parent}» no es un individuo de [[populations]]"
+            ));
+        }
+        if raw.size == 0 {
+            return fail("size debe ser al menos 1".to_owned());
+        }
+        let rate = match raw.recombination_rate {
+            None => {
+                return fail(
+                    "necesita recombination_rate (o, desde la versión 3.0.0-alfa.2, \
+                     recombination_map)"
+                        .to_owned(),
+                );
+            }
+            Some(rate) => rate,
+        };
+        if !rate.is_finite() || !(0.0..=MAX_RECOMBINATION_RATE).contains(&rate) {
+            return fail(format!(
+                "recombination_rate debe estar en [0, {MAX_RECOMBINATION_RATE}] (por base y \
+                 meiosis; 1e-8 es 1 cM/Mb); vale {rate}"
+            ));
+        }
+        let plant = usize::from(design != Design::F1);
+        if raw.size > MAX_INDIVIDUALS || all_ids.len() + raw.size + plant > MAX_INDIVIDUALS {
+            return fail(format!(
+                "el escenario no puede tener más de {MAX_INDIVIDUALS} individuos, contando los \
+                 de los cruces"
+            ));
+        }
+        let width = raw.size.to_string().len();
+        let mut individuals = Vec::with_capacity(raw.size + plant);
+        if plant == 1 {
+            individuals.push(format!("{id}_F1"));
+        }
+        individuals.extend((1..=raw.size).map(|n| format!("{id}_{n:0width$}")));
+        for individual in &individuals {
+            if !all_ids.insert(individual.clone()) {
+                return fail(format!(
+                    "su individuo «{individual}» se llama como otro individuo del escenario"
+                ));
+            }
+        }
+        crosses.push(Cross {
+            id,
+            design,
+            parents,
+            size: raw.size,
+            recombination_rate: rate,
+            individuals,
+        });
+    }
+    Ok(crosses)
 }
 
 fn parse_spectrum(raw: RawFrequencies, population: &str) -> Result<Spectrum, String> {
@@ -3983,5 +4283,359 @@ mod tests {
             let error = parse(extra).unwrap_err();
             assert!(error.contains(expected), "{extra}: {error}");
         }
+    }
+
+    /// Un escenario con dos poblaciones de un individuo (`P1_1` y `P2_1`) y
+    /// los cruces de `crosses`; `extra` va delante de las poblaciones.
+    fn with_crosses(extra: &str, crosses: &str) -> Result<Scenario, String> {
+        let text = format!(
+            "seed = \"5eed00000000000000000000000000000000000000000000000000000000f001\"\n\
+             {extra}\n[reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n\
+             [[populations]]\nid = \"P1\"\nsize = 1\n[[populations]]\nid = \"P2\"\n\
+             individual_ids = [\"P2_1\"]\n{crosses}"
+        );
+        Scenario::parse(&text, Path::new("/x"))
+    }
+
+    /// Un cruce con las claves obligatorias y `more`.
+    fn cross(id: &str, design: &str, parents: &str, size: &str, more: &str) -> String {
+        format!(
+            "[[crosses]]\nid = \"{id}\"\ndesign = \"{design}\"\nparents = {parents}\n\
+             size = {size}\n{more}\n"
+        )
+    }
+
+    const RATE: &str = "recombination_rate = 1e-8";
+    const AB: &str = "[\"P1_1\", \"P2_1\"]";
+
+    /// **`[[crosses]]` válido** (V3-CRU-01 a V3-CRU-03, V3-NOM-01 y
+    /// V3-NOM-03): una F1 sin planta y una F2 con `<id>_F1` delante de los
+    /// numerados, con ceros a la izquierda según `size`; los dos parentales
+    /// pueden ser el mismo; la tasa admite 0 y 1e-4; los parámetros
+    /// efectivos los recogen, y sin cruces no hay clave.
+    #[test]
+    fn valid_crosses_name_their_individuals() {
+        let scenario = with_crosses(
+            "",
+            &format!(
+                "{}{}{}",
+                cross("A", "f1", AB, "2", "recombination_rate = 0.0"),
+                cross(
+                    "RIL",
+                    "f2",
+                    "[\"P2_1\", \"P2_1\"]",
+                    "10",
+                    "recombination_rate = 1e-4"
+                ),
+                cross("B", "f2", AB, "1", RATE),
+            ),
+        )
+        .unwrap();
+        let names: Vec<&[String]> = scenario
+            .crosses
+            .iter()
+            .map(|c| c.individuals.as_slice())
+            .collect();
+        assert_eq!(names[0], ["A_1", "A_2"]);
+        assert_eq!(names[1][..3], ["RIL_F1", "RIL_01", "RIL_02"]);
+        assert_eq!(names[1].last().unwrap(), "RIL_10");
+        assert_eq!(names[2], ["B_F1", "B_1"]);
+        assert!(!scenario.crosses[0].has_plant() && scenario.crosses[1].has_plant());
+        assert_eq!(scenario.crosses[1].parents, ["P2_1", "P2_1"]);
+        assert_eq!(scenario.individuals().len(), 2);
+        let json = scenario.effective_json();
+        assert_eq!(
+            json["crosses"][1],
+            json!({"id": "RIL", "design": "f2", "parents": ["P2_1", "P2_1"], "size": 10, "recombination_rate": 1e-4})
+        );
+        let plain = with_crosses("", "").unwrap();
+        assert!(plain.crosses.is_empty());
+        assert!(plain.effective_json().get("crosses").is_none());
+    }
+
+    /// **Los errores de configuración de `[[crosses]]`** (V3-NOM-04,
+    /// V3-CRU-02, V3-CRU-04, V3-PAR-02; V3-VAL-18), cada uno nombrando el
+    /// cruce: el `id` de una población o de otro cruce, o no válido; un
+    /// nombre de individuo que ya existe; `parents` sin dos elementos o con un
+    /// individuo que no es de `[[populations]]` (también uno de otro cruce);
+    /// `size = 0`; sin tasa, con tasa y mapa, con tasa fuera de [0, 1e-4];
+    /// los diseños y las claves de entregas posteriores, con su versión; más
+    /// de 100 000 individuos contando los de los cruces; otra ploidía.
+    #[test]
+    fn cross_configuration_errors_name_the_cross() {
+        let fails = |extra: &str, crosses: &str, expected: &str| {
+            let error = with_crosses(extra, crosses).unwrap_err();
+            assert!(error.contains(expected), "{error}\nexpected: {expected}");
+        };
+        fails(
+            "",
+            &cross("P1", "f1", AB, "1", RATE),
+            "el cruce «P1»: su id es el de una población",
+        );
+        fails(
+            "",
+            &format!(
+                "{}{}",
+                cross("X", "f1", AB, "1", RATE),
+                cross("X", "f2", AB, "1", RATE)
+            ),
+            "el cruce «X»: su id es el de otro cruce",
+        );
+        fails(
+            "",
+            &cross(".X", "f1", AB, "1", RATE),
+            "el identificador de cruce «.X» no es válido",
+        );
+        // Un nombre que ya tiene un individuo de `[[populations]]` o de otro
+        // cruce.
+        let named = |ids: &str, crosses: &str| {
+            let text = format!(
+                "[reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n\
+                 [[populations]]\nid = \"P1\"\nindividual_ids = [{ids}]\n{crosses}"
+            );
+            Scenario::parse(&text, Path::new("/x"))
+        };
+        let error = named(
+            "\"P1_1\", \"RIL_F1\"",
+            &cross("RIL", "f2", "[\"P1_1\", \"P1_1\"]", "2", RATE),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("el cruce «RIL»: su individuo «RIL_F1» se llama como otro individuo"),
+            "{error}"
+        );
+        let error = named(
+            "\"P1_1\", \"RIL_001\"",
+            &cross("RIL", "f1", "[\"P1_1\", \"P1_1\"]", "200", RATE),
+        )
+        .unwrap_err();
+        assert!(error.contains("su individuo «RIL_001»"), "{error}");
+        let error = named(
+            "\"P1_1\"",
+            &format!(
+                "{}{}",
+                cross("A", "f2", "[\"P1_1\", \"P1_1\"]", "1", RATE),
+                cross("A_F1", "f1", "[\"P1_1\", \"P1_1\"]", "1", RATE)
+                    .replace("id = \"A_F1\"", "id = \"A\"")
+            ),
+        )
+        .unwrap_err();
+        assert!(error.contains("su id es el de otro cruce"), "{error}");
+        let error = named(
+            "\"P1_1\", \"A_1\"",
+            &cross("A", "f1", "[\"P1_1\", \"P1_1\"]", "1", RATE),
+        )
+        .unwrap_err();
+        assert!(error.contains("su individuo «A_1»"), "{error}");
+        for parents in ["[\"P1_1\"]", "[\"P1_1\", \"P2_1\", \"P1_1\"]", "[]"] {
+            fails(
+                "",
+                &cross("X", "f1", parents, "1", RATE),
+                "el cruce «X»: parents necesita dos individuos",
+            );
+        }
+        fails(
+            "",
+            &cross("X", "f1", "[\"P1_1\", \"nadie\"]", "1", RATE),
+            "el cruce «X»: el parental «nadie» no es un individuo de [[populations]]",
+        );
+        fails(
+            "",
+            &format!(
+                "{}{}",
+                cross("X", "f2", AB, "1", RATE),
+                cross("Y", "f1", "[\"X_F1\", \"P2_1\"]", "1", RATE)
+            ),
+            "el cruce «Y»: el parental «X_F1» es un individuo del cruce «X»",
+        );
+        fails(
+            "",
+            &cross("X", "f1", AB, "0", RATE),
+            "el cruce «X»: size debe ser al menos 1",
+        );
+        fails(
+            "",
+            &cross("X", "f1", AB, "1", ""),
+            "el cruce «X»: necesita recombination_rate",
+        );
+        fails(
+            "",
+            &cross(
+                "X",
+                "f1",
+                AB,
+                "1",
+                "recombination_rate = 1e-8\nrecombination_map = \"m.txt\"",
+            ),
+            "el cruce «X»: recombination_rate y recombination_map se excluyen",
+        );
+        fails(
+            "",
+            &cross("X", "f1", AB, "1", "recombination_map = \"m.txt\""),
+            "el cruce «X»: la clave `recombination_map` todavía no se admite: llega en la \
+             versión 3.0.0-alfa.2",
+        );
+        for rate in ["1.0001e-4", "-1e-9", "nan", "inf"] {
+            fails(
+                "",
+                &cross("X", "f1", AB, "1", &format!("recombination_rate = {rate}")),
+                "el cruce «X»: recombination_rate debe estar en [0, 0.0001]",
+            );
+        }
+        for design in ["backcross", "ril", "dh"] {
+            fails(
+                "",
+                &cross("X", design, AB, "1", RATE),
+                &format!(
+                    "el cruce «X»: el diseño «{design}» todavía no se admite: llega en la \
+                     versión 3.0.0-alfa.2"
+                ),
+            );
+        }
+        fails(
+            "",
+            &cross("X", "F2", AB, "1", RATE),
+            "el cruce «X»: design admite «f1» y «f2»",
+        );
+        for (key, version) in [
+            (
+                "generation = 8",
+                "`generation` todavía no se admite: llega en la versión 3.0.0-alfa.2",
+            ),
+            (
+                "backcrosses = 1",
+                "`backcrosses` todavía no se admite: llega en la versión 3.0.0-alfa.2",
+            ),
+            (
+                "inbred_parents = false",
+                "`inbred_parents` todavía no se admite: llega en la versión 3.0.0-alfa.2",
+            ),
+            (
+                "coverage = 1.0",
+                "`coverage` todavía no se admite: llega en la versión 3.0.0;",
+            ),
+        ] {
+            let more = format!("{RATE}\n{key}");
+            let error = with_crosses("", &cross("X", "f1", AB, "1", &more)).unwrap_err();
+            let expected = format!("el cruce «X»: la clave {version}");
+            assert!(
+                format!("{error};").contains(&expected),
+                "{error}\nexpected: {expected}"
+            );
+        }
+        // El tope de individuos cuenta los de los cruces: 2 + 99 997 + la F1
+        // caben; uno más, no.
+        assert!(with_crosses("", &cross("X", "f2", AB, "99997", RATE)).is_ok());
+        fails(
+            "",
+            &cross("X", "f2", AB, "99998", RATE),
+            "el cruce «X»: el escenario no puede tener más de 100000 individuos, contando los \
+             de los cruces",
+        );
+        fails(
+            "",
+            &format!(
+                "{}{}",
+                cross("X", "f1", AB, "50000", RATE),
+                cross("Y", "f1", AB, "49999", RATE)
+            ),
+            "el cruce «Y»: el escenario no puede tener más de 100000",
+        );
+        fails(
+            "ploidy = 3",
+            &cross("X", "f1", AB, "1", RATE),
+            "el cruce «X»: [[crosses]] solo cruza diploides y exige ploidy = 2; vale ploidy = 3",
+        );
+        fails(
+            "ploidy = 1",
+            &cross("X", "f1", AB, "1", RATE),
+            "exige ploidy = 2; vale ploidy = 1",
+        );
+        // Una clave desconocida, como en todo el programa.
+        fails(
+            "",
+            &cross("X", "f1", AB, "1", "recombination_rate = 1e-8\nfoo = 1"),
+            "unknown field `foo`",
+        );
+    }
+
+    /// **Lo que `[[crosses]]` rechaza hasta la entrega que lo trae**
+    /// (V3-CRU-05; V3-VAL-18), con la versión en que llega:
+    /// `[microsatellites]`, `[structural]`, `structural_rate` de
+    /// `[founders]`, el salto de índice y la contaminación (al azar o con
+    /// donante indicado). Sin cruces, cada uno se admite.
+    #[test]
+    fn crosses_reject_what_arrives_later() {
+        let reads = "[reads]\ncoverage = 1.0\n";
+        let cases = [
+            (
+                "[microsatellites]\nmean_steps = 1.0\n".to_owned(),
+                "[microsatellites] (y con ella el tartamudeo) todavía no se admite con \
+                 [[crosses]]: llega en la versión 3.0.0-alfa.3",
+            ),
+            (
+                "[structural]\n[structural.deletions]\nmean = 0.3\nmin_length = 50\nmax_length = 200\n".to_owned(),
+                "[structural] todavía no se admite con [[crosses]]: llega en la versión \
+                 3.0.0-alfa.3",
+            ),
+            (
+                format!("{reads}[reads.index_hopping]\nrate = 0.01\n"),
+                "[reads.index_hopping] todavía no se admite con [[crosses]]: llega en la \
+                 versión 3.0.0",
+            ),
+            (
+                format!("{reads}[reads.contamination]\nmin = 0.0\nmax = 0.1\n"),
+                "[reads.contamination] todavía no se admite con [[crosses]]: llega en la \
+                 versión 3.0.0",
+            ),
+            (
+                format!(
+                    "{reads}[reads.contamination]\n[[reads.contamination.donors]]\nreceptor = \
+                     \"P1_1\"\ndonor = \"P2_1\"\nfraction = 0.1\n"
+                ),
+                "[reads.contamination] todavía no se admite con [[crosses]]",
+            ),
+        ];
+        for (section, expected) in cases {
+            let text = |crosses: &str| {
+                format!(
+                    "seed = \"5eed00000000000000000000000000000000000000000000000000000000f001\"\n\
+                     [reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n\
+                     [[populations]]\nid = \"P1\"\nsize = 2\n[[populations]]\nid = \"P2\"\n\
+                     size = 2\n{section}{crosses}"
+                )
+            };
+            Scenario::parse(&text(""), Path::new("/x"))
+                .unwrap_or_else(|e| panic!("{section}: {e}"));
+            let error = Scenario::parse(&text(&cross("X", "f1", AB, "1", RATE)), Path::new("/x"))
+                .unwrap_err();
+            assert!(error.contains(expected), "{error}\nexpected: {expected}");
+        }
+        let founders = |rate: &str| {
+            format!(
+                "seed = \"5eed00000000000000000000000000000000000000000000000000000000f001\"\n\
+                 [reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n[founders]\n\
+                 model = \"m.yaml\"\nsnp_rate = 1e-8\nrecombination_rate = 1e-8\n{rate}\n\
+                 [[populations]]\nid = \"P1\"\nsize = 2\n{}",
+                cross("X", "f1", "[\"P1_1\", \"P1_2\"]", "1", RATE)
+            )
+        };
+        // El modelo se lee como texto al validar: basta un fichero que exista.
+        let base = std::env::temp_dir().join(format!("gps-config-crosses-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("m.yaml"), "time_units: generations\n").unwrap();
+        let error = Scenario::parse(&founders("structural_rate = 1e-9"), &base).unwrap_err();
+        assert!(
+            error.contains(
+                "[founders] structural_rate mayor que 0 todavía no se admite con [[crosses]]: \
+                 llega en la versión 3.0.0-alfa.3"
+            ),
+            "{error}"
+        );
+        // Con tasa 0 no hay estructurales: se admite, como los fundadores con
+        // cruces (V3-VER-06).
+        let scenario = Scenario::parse(&founders("structural_rate = 0.0"), &base).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(scenario.crosses.len(), 1);
     }
 }

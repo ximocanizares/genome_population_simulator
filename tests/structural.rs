@@ -1215,7 +1215,10 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     // la huella de antes pasa.
     // Rehecha el 28/12/2026 con la 2.0.0 (entrega 24), por la misma causa:
     // solo cambia el índice.
-    ("cases", "truth.vcf.gz.tbi", 0x23939e225900cb26),
+    // Rehecha el 30/12/2026 con la 3.0.0-alfa.1 (entrega 26), por la misma
+    // causa: solo cambia el índice. Con el código de la entrega 26 y la
+    // versión aún en 2.0.2, la huella de antes pasa.
+    ("cases", "truth.vcf.gz.tbi", 0x56aaab031eea04dd),
     ("drawn", "haplotypes/A_1.fa", 0x42cf1161203e4e9d),
     ("drawn", "haplotypes/A_2.fa", 0xc43b59115f75848d),
     ("drawn", "haplotypes/A_3.fa", 0xd4ef3a70764d5e25),
@@ -1259,7 +1262,10 @@ const ENTREGA_6_DIGESTS: &[(&str, &str, u64)] = &[
     // la huella de antes pasa.
     // Rehecha el 28/12/2026 con la 2.0.0 (entrega 24), por la misma causa:
     // solo cambia el índice.
-    ("drawn", "truth.vcf.gz.tbi", 0x7288e952fd9dacd5),
+    // Rehecha el 30/12/2026 con la 3.0.0-alfa.1 (entrega 26), por la misma
+    // causa: solo cambia el índice. Con el código de la entrega 26 y la
+    // versión aún en 2.0.2, la huella de antes pasa.
+    ("drawn", "truth.vcf.gz.tbi", 0x7732c865d3b4681a),
 ];
 
 /// **Sin divergencia, sin dispersas y sin invertidas, la salida es la de la

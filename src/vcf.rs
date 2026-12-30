@@ -188,6 +188,25 @@ pub struct TruthStats {
     /// `alternate_alleles_per_copy`, que cuenta loci con alelo alternativo.
     /// Vacío hasta el primero.
     pub null_loci_per_copy: Vec<u64>,
+    /// Por individuo vigilado ([`TruthWriter::watch_heterozygosity`]), los
+    /// registros escritos en que sus copias no llevan todas el mismo alelo:
+    /// de variantes pequeñas (SNP e *indels*), con microsatélite y
+    /// estructurales, en ese orden (V3-PAR-03).
+    pub heterozygous: Vec<[u64; 3]>,
+}
+
+impl TruthStats {
+    /// Los registros escritos de variantes pequeñas (sin microsatélite ni
+    /// estructural), con microsatélite y estructurales: los grupos de
+    /// [`Self::heterozygous`].
+    #[must_use]
+    pub fn records_by_group(&self) -> [u64; 3] {
+        [
+            self.records - self.repeat_records - self.structural_records,
+            self.repeat_records,
+            self.structural_records,
+        ]
+    }
 }
 
 /// Escritor de `truth.vcf.gz`, alimentado locus a locus en orden de inicio
@@ -243,6 +262,8 @@ pub struct TruthWriter<'a, W: Write> {
     /// Por registro estructural, las copias que perdieron su posición por
     /// una deleción pequeña suya.
     sv_lost: Vec<Vec<u32>>,
+    /// Las columnas cuyos registros heterocigotos se cuentan.
+    watched: Vec<usize>,
 }
 
 impl<'a, W: Write> TruthWriter<'a, W> {
@@ -383,7 +404,28 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             sv_lost: vec![Vec::new(); sv_records.len()],
             sv_records,
             next_sv: 0,
+            watched: Vec::new(),
         })
+    }
+
+    /// **Cuenta los registros heterocigotos** de los individuos de las
+    /// columnas `columns` (los parentales de los cruces, V3-PAR-03), en
+    /// [`TruthStats::heterozygous`]. No cambia ningún byte de la verdad.
+    pub fn watch_heterozygosity(&mut self, columns: Vec<usize>) {
+        self.stats.heterozygous = vec![[0; 3]; columns.len()];
+        self.watched = columns;
+    }
+
+    /// Suma a [`TruthStats::heterozygous`] los individuos vigilados cuyas
+    /// copias no llevan todas el mismo alelo en el registro cuyos genotipos
+    /// acaban de ponerse en `self.genotypes`; `group` es su grupo.
+    fn count_heterozygous(&mut self, group: usize) {
+        for (counts, column) in self.stats.heterozygous.iter_mut().zip(&self.watched) {
+            let alleles = &self.genotypes[column * self.ploidy..(column + 1) * self.ploidy];
+            if alleles.iter().any(|allele| *allele != alleles[0]) {
+                counts[group] += 1;
+            }
+        }
     }
 
     /// **Retiene la escritura con lo suministrado por copia** (F1-SNV-07,
@@ -1137,6 +1179,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
         for copy in &built.stars {
             self.genotypes[*copy as usize] = star;
         }
+        self.count_heterozygous(usize::from(!built.group.repeats.is_empty()));
         for (copy, allele) in self.genotypes.iter().enumerate() {
             self.line
                 .push(if copy % self.ploidy == 0 { b'\t' } else { b'|' });
@@ -1307,6 +1350,7 @@ impl<'a, W: Write> TruthWriter<'a, W> {
             self.stats.multiallelic_records += 1;
             self.stats.star_records += 1;
         }
+        self.count_heterozygous(2);
         Ok(())
     }
 }

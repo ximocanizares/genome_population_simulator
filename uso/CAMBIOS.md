@@ -1,6 +1,7 @@
 # Novedades de `gps` desde la versión 0.7.0
 
-Para quien usaba la 0.7.0 y pasa a la 2.0.2. Cómo se usa cada cosa,
+Para quien usaba la 0.7.0 y pasa a la 2.0.2 (y, más abajo, lo de la
+versión de prueba 3.0.0-alfa.1). Cómo se usa cada cosa,
 en `GUIA.md`.
 
 ## Lo que puede romper algo
@@ -32,6 +33,38 @@ en `GUIA.md`.
   acabar, sin avisar, aunque a veces, por azar, acababa: si alguno te
   acabó, ahora se rechaza. Dale un ancestro común o una migración que dure
   hasta el infinito.
+
+## 3.0.0-alfa.1
+
+Versión de prueba de la versión 3 (poblaciones segregantes): gps cruza
+individuos del escenario. No es una publicación: sus claves y salidas pueden
+cambiar hasta la 3.0.0. Sin `[[crosses]]` la salida es la de la 2.0.2, salvo
+la versión que anotan la verdad y `scenario.json` (y, por ella, a veces los
+bytes del índice `.tbi`).
+
+- **La sección `[[crosses]]`**, con los diseños `f1` y `f2`: cada cruce
+  nombra dos individuos de `[[populations]]` (pueden ser el mismo), el
+  número de descendientes y una tasa uniforme de entrecruzamiento por base
+  y meiosis (de 0 a 1e-4). La F2 sale de una sola planta F1, `<id>_F1`, que
+  también se escribe. Ejemplo que se ejecuta: `uso/cruces.toml`; las claves,
+  comentadas, en `uso/referencia.toml`.
+- **La meiosis** no tiene interferencia y cada secuencia es un cromosoma. Un
+  entrecruzamiento que caería entre loci que podrían compartir registro de
+  la verdad se desplaza al final de ese grupo, para que ningún registro de
+  un descendiente mezcle dos copias.
+- **Los descendientes son individuos más**: columnas del VCF detrás de las
+  de `[[populations]]`, haplotipos, cadenas y lecturas como los demás. Lo de
+  los individuos de `[[populations]]` sale igual que sin cruces.
+- **`ancestry.tsv`**: de qué copia de qué parental viene cada tramo de cada
+  copia de cada individuo de un cruce (base 1, cerrado).
+- **`scenario.json`** anota los cruces en `parameters.crosses` y, en el
+  bloque `crosses`, la heterocigosis de cada parental y los
+  entrecruzamientos sorteados, desplazados y descartados.
+- **Lo que aún no se admite con `[[crosses]]`**, con un error que dice en qué
+  versión llega: retrocruce, RIL, dobles haploides, mapa de recombinación y
+  purificación (3.0.0-alfa.2); `[microsatellites]` y estructurales
+  (3.0.0-alfa.3); salto de índice, contaminación y cobertura propia de la
+  descendencia (3.0.0). La guía tendrá su sección de cruces en la 3.0.0.
 
 ## 2.0.2
 

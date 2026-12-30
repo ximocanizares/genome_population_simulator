@@ -453,3 +453,44 @@ haplotypes = false
 # referencia, para liftOver o CrossMap). Con haplotypes o sin él, y también
 # con --no-reads. Por omisión, false.
 chain = false
+
+# ---------------------------------------------------------------------------
+# Cruces (versión 3, en pruebas desde la 3.0.0-alfa.1; opcional y
+# repetible): cada tabla [[crosses]] cruza dos individuos de [[populations]]
+# y escribe su descendencia como individuos más, con su columna del VCF, sus
+# haplotipos y sus lecturas, detrás de los de [[populations]]; además,
+# ancestry.tsv dice de qué copia de qué parental viene cada tramo de cada
+# copia. Este ejemplo no la activa: el ejemplo que se ejecuta es
+# uso/cruces.toml. Con [[crosses]] todavía no se admiten [microsatellites] ni
+# los estructurales ([structural] y structural_rate de [founders]), que
+# llegan en la 3.0.0-alfa.3, ni el salto de índice ni la contaminación, que
+# llegan en la 3.0.0; exige ploidy = 2.
+#[[crosses]]
+# Nombre de la población que crea, con las reglas de los identificadores de
+# población; no puede repetir el de una población ni el de otro cruce.
+# Obligatoria.
+#id = "F2"
+# Diseño: "f1" (cada descendiente, un gameto de A y uno de B) o "f2" (dos
+# gametos de una sola planta F1, <id>_F1, que también se escribe).
+# Obligatoria. "backcross", "ril" y "dh" llegan en la 3.0.0-alfa.2.
+#design = "f2"
+# Los dos parentales, A y B: individuos de [[populations]] (no de otro
+# cruce); pueden ser el mismo. En la F1, la copia 1 viene de A. Obligatoria.
+#parents = ["P1_1", "P2_1"]
+# Número de descendientes, al menos 1; se llaman <id>_1, <id>_2… (con ceros
+# a la izquierda según size). Con la F1, no más de 100 000 individuos en
+# todo el escenario. Obligatoria.
+#size = 100
+# Tasa uniforme de entrecruzamiento por base y meiosis, de 0 a 1e-4 (1e-8 es
+# 1 cM/Mb), sin el factor de la autofecundación de [founders]. Obligatoria
+# por ahora; desde la 3.0.0-alfa.2, ella o recombination_map.
+#recombination_rate = 1e-8
+# Desde la 3.0.0-alfa.2: mapa HapMap en vez de la tasa, la generación de la
+# RIL, los retrocruces y la purificación de los parentales. Desde la 3.0.0,
+# la cobertura propia de la descendencia. Hasta entonces, cada una es un
+# error.
+#recombination_map = "mapa.txt"
+#generation = 8
+#backcrosses = 1
+#inbred_parents = false
+#coverage = 1.0

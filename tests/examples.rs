@@ -1,7 +1,8 @@
 //! Los ejemplos de uso no se desfasan: las configuraciones del banco de
 //! medidas (que son los ejemplos R0, R1 y R2), la configuración de
 //! referencia `uso/referencia.toml`, la de los fundadores
-//! `uso/fundadores.toml` (V2-SUM-02) y el ejemplo de lote de `uso/lote/`.
+//! `uso/fundadores.toml` (V2-SUM-02), la de los cruces `uso/cruces.toml`
+//! (versión 3) y el ejemplo de lote de `uso/lote/`.
 //! Como la configuración rechaza claves desconocidas, un ejemplo con una
 //! clave caducada falla al leerse. Los dos ejemplos de los fundadores que
 //! la guía escribe en su texto (el mínimo y el del tomate, sección 4.1) se
@@ -80,6 +81,31 @@ fn the_founders_configuration_runs() {
             && counts["stutter_events"].as_u64().unwrap() > 0,
         "{counts}"
     );
+}
+
+/// `uso/cruces.toml` (V3-GUI-02, adelantado a la entrega 26) es una
+/// configuración que `gps run` acepta y ejecuta entera, lecturas incluidas,
+/// con sus dos cruces: la procedencia, los haplotipos y las lecturas de los
+/// descendientes y de la planta F1 de la F2. Sus claves de `[[crosses]]`
+/// figuran, comentadas, en `uso/referencia.toml` (prueba siguiente).
+#[test]
+fn the_crosses_configuration_runs() {
+    let config = repository("uso/cruces.toml");
+    let scenario = Scenario::load(&config).unwrap();
+    assert_eq!(scenario.crosses.len(), 2);
+    let dir = workdir("examples_crosses");
+    let out = dir.join("out");
+    run_ok(&config, &out, 2);
+    let ancestry = fs::read_to_string(out.join("ancestry.tsv")).unwrap();
+    assert!(ancestry.starts_with("individual\tcopy\tsequence\tstart\tend\tparent\tparent_copy\n"));
+    for id in ["F1_1", "F1_3", "F2_F1", "F2_01", "F2_10"] {
+        assert!(ancestry.contains(&format!("\n{id}\t")), "{id}");
+        assert!(out.join(format!("haplotypes/{id}.fa")).is_file(), "{id}");
+        assert!(
+            out.join(format!("reads/{id}_R1.fastq.gz")).is_file(),
+            "{id}"
+        );
+    }
 }
 
 /// Los campos de cada estructura `Raw…` de `src/config.rs`, que son las

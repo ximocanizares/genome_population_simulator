@@ -7,6 +7,7 @@
 pub mod batch;
 pub mod chain;
 pub mod config;
+pub mod cross;
 pub mod detection;
 pub mod exchange;
 pub mod founders;

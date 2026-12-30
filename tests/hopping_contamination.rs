@@ -140,7 +140,10 @@ const ENTREGA_7B_DIGESTS: &[(&str, u64)] = &[
     // la huella de antes pasa.
     // Rehecha el 28/12/2026 con la 2.0.0 (entrega 24), por la misma causa:
     // solo cambia el índice.
-    ("truth.vcf.gz.tbi", 0xbf9b_151c_3bcb_d8b0),
+    // Rehecha el 30/12/2026 con la 3.0.0-alfa.1 (entrega 26), por la misma
+    // causa: solo cambia el índice. Con el código de la entrega 26 y la
+    // versión aún en 2.0.2, la huella de antes pasa.
+    ("truth.vcf.gz.tbi", 0x2051_1da0_43d6_d16d),
 ];
 
 /// Una pareja tal como sale en los ficheros: los cuatro renglones de R1 y

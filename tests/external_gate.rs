@@ -707,6 +707,34 @@ fn gate_with(out: &Path, ploidy: usize, opaque: bool) -> GateCounts {
     }
 }
 
+/// **La puerta externa con descendientes** (V3-VAL-17, entrega 26): con el
+/// fixture saturado de los cruces (registros fundidos que se anulan,
+/// *indels* sin normalizar y una cola de SNP seguidos), `bcftools norm
+/// --check-ref e` no cambia ningún registro y `bcftools consensus` de cada
+/// copia de los parentales, de la planta F1 y de los descendientes de una F1
+/// y una F2 reproduce su FASTA de haplotipo.
+#[test]
+fn crosses_pass_the_external_gate() {
+    check_versions();
+    let dir = workdir("gate_crosses");
+    let head = common::crosses::saturated(&dir);
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "{head}{}[output]\nhaplotypes = true\n",
+            common::crosses::SATURATED_CROSSES
+        ),
+    )
+    .unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let counts = gate(&out, 2);
+    // Los 2 parentales y los 17 individuos de los cruces, dos copias y dos
+    // secuencias cada uno.
+    assert_eq!(counts.compared, 19 * 2 * 2);
+    assert!(counts.records > 2000, "{}", counts.records);
+}
+
 /// Referencia suministrada con N sueltas y en tramos, minúsculas y dos
 /// secuencias, y una matriz densa de SNP e *indels* en dos poblaciones (una
 /// con endogamia): muchos loci compuestos y registros fundidos.

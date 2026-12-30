@@ -1,0 +1,66 @@
+# Configuración de ejemplo de `gps run` con CRUCES (versión 3, en pruebas
+# desde la 3.0.0-alfa.1): dos líneas puras se cruzan y se escriben una F1 y
+# una F2 con su verdad, sus haplotipos y sus lecturas, y la procedencia de
+# cada tramo en ancestry.tsv. Es a la vez un escenario válido y pequeño (2
+# secuencias; 4 + 3 + 1 + 10 = 18 individuos: los parentales, la F1, la
+# planta F1 y la F2; 2×) que se ejecuta en unos segundos:
+#
+#   gps run uso/cruces.toml --output salida
+#
+# Las convenciones son las de uso/referencia.toml, que describe todas las
+# claves de [[crosses]].
+
+seed = "5eed00000000000000000000000000000000000000000000000000000000f001"
+# Los cruces solo admiten diploides.
+ploidy = 2
+
+[reference]
+composition = { A = 0.3, C = 0.2, G = 0.2, T = 0.3 }
+# Cada secuencia es un cromosoma: dos secuencias segregan de forma
+# independiente. En secuencias cortas casi no hay recombinantes; aquí la
+# tasa de los cruces es la más alta que se admite.
+sequences = [{ id = "chr1", length = 20000 }, { id = "chr2", length = 10000 }]
+
+[snvs]
+snps = 300
+indels = 30
+
+# Los parentales: individuos de [[populations]], de la matriz, de
+# [founders] o de genotipos suministrados. Con inbreeding = 1, las dos copias
+# de cada individuo son iguales en lo que se sortea: líneas puras.
+[[populations]]
+id = "P1"
+size = 2
+inbreeding = 1.0
+frequencies = { model = "uniform", min = 0.3, max = 0.7 }
+
+[[populations]]
+id = "P2"
+size = 2
+inbreeding = 1.0
+frequencies = { model = "uniform", min = 0.3, max = 0.7 }
+
+# Una F1: cada descendiente, un gameto de P1_1 (su copia 1) y uno de P2_1.
+[[crosses]]
+id = "F1"
+design = "f1"
+parents = ["P1_1", "P2_1"]
+size = 3
+# 1e-4 por base y meiosis, el máximo: unos dos entrecruzamientos por gameto
+# en chr1.
+recombination_rate = 1e-4
+
+# Una F2: una planta F1, F2_F1, que se escribe, y diez descendientes, cada
+# uno con dos gametos suyos.
+[[crosses]]
+id = "F2"
+design = "f2"
+parents = ["P1_2", "P2_2"]
+size = 10
+recombination_rate = 1e-4
+
+[reads]
+coverage = 2.0
+
+[output]
+haplotypes = true

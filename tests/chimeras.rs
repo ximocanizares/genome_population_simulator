@@ -142,7 +142,10 @@ const ENTREGA_7_DIGESTS: &[(&str, u64)] = &[
     // Rehecha el 29/12/2026 con la 2.0.2, por la misma causa: solo cambia el
     // índice. La 2.0.2 no toca `src/`; con la 2.0.1 (una copia extraída de
     // la etiqueta v2.0.1), la huella de antes pasa.
-    ("truth.vcf.gz.tbi", 0x5bfc_f9fe_f57d_00fa),
+    // Rehecha el 30/12/2026 con la 3.0.0-alfa.1 (entrega 26), por la misma
+    // causa: solo cambia el índice. Con el código de la entrega 26 y la
+    // versión aún en 2.0.2, la huella de antes pasa.
+    ("truth.vcf.gz.tbi", 0x07fe_c773_6929_c95a),
 ];
 
 /// Las claves que devuelven la curva fija de calidad de antes de E8b.

@@ -33,6 +33,7 @@
 //! 5. `scenario.json`, y el directorio temporal pasa a ser el de salida: un
 //!    escenario a medias nunca queda con el nombre de uno terminado.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,7 @@ use serde_json::{Value, json};
 
 use crate::chain;
 use crate::config::{FrequencyFile, ReadsConfig, ReferenceSource, Scenario};
+use crate::cross::{self, Groups, Meiosis, Member, source_at};
 use crate::detection::{Tract, detect};
 use crate::exchange::{self, Exchange, Outbox, Received, Routed, Sent};
 use crate::inbreeding::{self, Runs, individual_inbreeding};
@@ -349,6 +351,7 @@ fn load_matrix(
             supplied::read_text(path).and_then(|text| {
                 let mut read =
                     supplied::parse_changes(&text, reference, &individuals, ploidy, source)
+                        .map_err(|e| explain_cross_member(scenario, "[snvs] changes", e))
                         .map_err(in_file(path))?;
                 read.sort_by_key(|allele| allele.site.seq);
                 Ok(read)
@@ -398,6 +401,20 @@ fn load_matrix(
                     .expect("an ungrouped builder never restarts")
                 }
             };
+            // Las muestras de más se ignoran, salvo las que se llaman como un
+            // individuo de un cruce (V3-NOM-04).
+            if let Some((sample, cross)) = report
+                .ignored_samples
+                .iter()
+                .find_map(|sample| cross_of(scenario, sample).map(|cross| (sample, cross)))
+            {
+                return Err(format!(
+                    "{}: la muestra «{sample}» es un individuo del cruce «{cross}», y [snvs] \
+                     genotypes no puede traerlo: los individuos de los cruces solo heredan de \
+                     sus parentales",
+                    path.display()
+                ));
+            }
             supplied.insert("genotype_records".to_owned(), json!(report.records));
             supplied.insert("genotype_alleles".to_owned(), json!(report.alleles));
             supplied.insert(
@@ -641,6 +658,10 @@ struct Prepared {
     /// `[roh]`), en el orden de las columnas.
     inbreeding: Vec<f64>,
     runs: Vec<Runs>,
+    /// Los individuos de los cruces, en el orden de sus columnas
+    /// (V3-NOM-03), y lo realizado en cada cruce; vacíos sin `[[crosses]]`.
+    members: Vec<Member>,
+    cross_reports: Vec<cross::Report>,
 }
 
 /// Por encima de esta longitud total de la referencia (10 Mb), `gps run`
@@ -791,7 +812,13 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
         .iter()
         .map(|sequence| sequence.bases.len() as u64)
         .sum();
-    let individuals = scenario.individuals().len();
+    // Los avisos cuentan también a los individuos de los cruces (V3-ESC-01).
+    let individuals = scenario.individuals().len()
+        + scenario
+            .crosses
+            .iter()
+            .map(|cross| cross.individuals.len())
+            .sum::<usize>();
     let coverage = scenario.reads.as_ref().map(|reads| reads.coverage);
     // El plantado escribe sobre bases de la referencia sin cambiar su
     // longitud: estas son las de la referencia final.
@@ -937,6 +964,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
                     let ids: Vec<String> = individuals.iter().map(|(id, _)| id.clone()).collect();
                     let text = supplied::read_text(path)?;
                     inbreeding::parse_list(&text, &reference, &ids)
+                        .map_err(|e| explain_cross_member(scenario, "[roh] list", e))
                         .map_err(|e| format!("{}: {e}", path.display()))?
                 }
             };
@@ -1009,6 +1037,7 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
         };
         Some((plan, report))
     };
+    let (members, cross_reports) = build_crosses(scenario, &reference, &matrix, seed)?;
     Ok(Prepared {
         reference,
         planted,
@@ -1025,7 +1054,107 @@ fn prepare(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<Prepared, 
         private,
         inbreeding,
         runs,
+        members,
+        cross_reports,
     })
+}
+
+/// **Los individuos de los cruces** (V3-MEI-01 a V3-MEI-06, V3-HER-01 a
+/// V3-HER-03): sus tramos, con los grupos de herencia de todos los loci del
+/// escenario, y lo realizado en cada cruce. Sin `[[crosses]]`, nada, sin
+/// gastar azar.
+fn build_crosses(
+    scenario: &Scenario,
+    reference: &Reference,
+    matrix: &Matrix,
+    seed: RootSeed,
+) -> Result<(Vec<Member>, Vec<cross::Report>), String> {
+    if scenario.crosses.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let groups = Groups::from_spans(
+        &structural::locus_spans(matrix, reference),
+        reference.sequences.len(),
+    );
+    let sequences: Vec<(String, usize)> = reference
+        .sequences
+        .iter()
+        .map(|sequence| (sequence.id.clone(), sequence.bases.len()))
+        .collect();
+    let meiosis = Meiosis {
+        seed,
+        sequences: &sequences,
+        groups: &groups,
+        ploidy: usize::from(scenario.ploidy),
+    };
+    let individuals = scenario.individuals();
+    let column = |id: &str| {
+        individuals
+            .iter()
+            .position(|(other, _)| other == id)
+            .expect("checked when validating")
+    };
+    let mut members = Vec::new();
+    let mut reports = Vec::with_capacity(scenario.crosses.len());
+    for (index, cross) in scenario.crosses.iter().enumerate() {
+        let parents = [column(&cross.parents[0]), column(&cross.parents[1])];
+        let (built, report) = meiosis.cross(index, cross, parents)?;
+        members.extend(built);
+        reports.push(report);
+    }
+    Ok((members, reports))
+}
+
+/// El cruce del individuo `id`, si es de uno.
+fn cross_of<'a>(scenario: &'a Scenario, id: &str) -> Option<&'a str> {
+    scenario
+        .crosses
+        .iter()
+        .find(|cross| cross.individuals.iter().any(|other| other == id))
+        .map(|cross| cross.id.as_str())
+}
+
+/// Si `error` dice que un individuo no está en la configuración y ese
+/// individuo es de un cruce, lo explica: una lista por individuo (`list`)
+/// no puede nombrar a los de los cruces, que solo heredan (V3-NOM-04).
+fn explain_cross_member(scenario: &Scenario, list: &str, error: String) -> String {
+    for cross in &scenario.crosses {
+        for id in &cross.individuals {
+            if error.contains(&format!("el individuo «{id}» no está en la configuración")) {
+                return format!(
+                    "{error}: «{id}» es un individuo del cruce «{}», y {list} no puede \
+                     nombrarlo: los individuos de los cruces solo heredan de sus parentales",
+                    cross.id
+                );
+            }
+        }
+    }
+    error
+}
+
+/// De dónde salen los alelos de un individuo: de su población, sorteados
+/// con el índice de la población, o de un cruce, con el índice del
+/// individuo entre los de los cruces ([`Prepared::members`]).
+#[derive(Clone, Copy, Debug)]
+enum Origin {
+    Population(usize),
+    Cross(usize),
+}
+
+/// Todos los individuos en el orden de las columnas del VCF: los de
+/// `[[populations]]` y detrás los de los cruces (V3-NOM-03).
+fn all_individuals(scenario: &Scenario, members: &[Member]) -> Vec<(String, Origin)> {
+    scenario
+        .individuals()
+        .into_iter()
+        .map(|(id, population)| (id, Origin::Population(population)))
+        .chain(
+            members
+                .iter()
+                .enumerate()
+                .map(|(index, member)| (member.id.clone(), Origin::Cross(index))),
+        )
+        .collect()
 }
 
 fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary, String> {
@@ -1049,10 +1178,10 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         write_tract_list(dir, reference, &prepared.fates)?;
     }
 
-    let individuals = scenario.individuals();
+    let individuals = all_individuals(scenario, &prepared.members);
     let ploidy = usize::from(scenario.ploidy);
     let samples: Vec<String> = individuals.iter().map(|(id, _)| id.clone()).collect();
-    let truth_input = TruthInput {
+    let mut truth_input = TruthInput {
         scenario,
         seed,
         matrix: &prepared.matrix,
@@ -1062,7 +1191,12 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         held: &prepared.held,
         inbreeding: &prepared.inbreeding,
         runs: &prepared.runs,
+        members: &prepared.members,
+        parent_alleles: BTreeMap::new(),
     };
+    if !prepared.members.is_empty() {
+        write_ancestry(dir, scenario, reference, &prepared.members)?;
+    }
 
     let (truth, alternate_sites, structural_counts) = write_truth(&truth_input, &samples, dir)?;
     let mut counts: Vec<IndividualCounts> = alternate_sites
@@ -1075,6 +1209,8 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
 
     let mut zero_coverage = Vec::new();
     if scenario.reads.is_some() || scenario.haplotypes || scenario.chain {
+        truth_input.parent_alleles = parent_alleles(&truth_input);
+        let truth_input = &truth_input;
         if scenario.reads.is_some() {
             fs::create_dir(dir.join("reads")).map_err(io_error("no se puede crear", dir))?;
         }
@@ -1082,13 +1218,15 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
             fs::create_dir(dir.join("haplotypes")).map_err(io_error("no se puede crear", dir))?;
         }
         let designated = scenario.designated_donors();
+        // Con `[[crosses]]` no hay salto de índice ni contaminación
+        // (V3-CRU-05): son solo los individuos de `[[populations]]`.
         let exchange = scenario.reads.as_ref().and_then(|reads| {
             Exchange::new(
                 seed,
                 reads.index_hopping_rate,
                 reads.contamination,
                 &designated,
-                &individuals,
+                &scenario.individuals(),
             )
         });
         let exchange_dir = dir.join(EXCHANGE_DIR);
@@ -1098,15 +1236,8 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         let outputs: Vec<(ReadStats, Option<(Outbox, Sent)>)> = individuals
             .par_iter()
             .enumerate()
-            .map(|(column, (id, population))| {
-                individual_outputs(
-                    &truth_input,
-                    dir,
-                    id,
-                    column,
-                    *population,
-                    exchange.as_ref(),
-                )
+            .map(|(column, (id, origin))| {
+                individual_outputs(truth_input, dir, id, column, *origin, exchange.as_ref())
             })
             .collect::<Result<_, _>>()?;
         if scenario.reads.is_some() {
@@ -1155,6 +1286,52 @@ fn produce(scenario: &Scenario, seed: RootSeed, dir: &Path) -> Result<RunSummary
         records,
         read_pairs,
     })
+}
+
+/// La cabecera de `ancestry.tsv` (V3-VER-03).
+const ANCESTRY_HEADER: &str = "individual\tcopy\tsequence\tstart\tend\tparent\tparent_copy\n";
+
+/// **La procedencia** (V3-VER-03): `ancestry.tsv`, una fila por tramo de
+/// cada copia de cada individuo de un cruce, por individuo (en el orden de
+/// sus columnas), copia, secuencia (en el de la referencia) e inicio, con
+/// sus bases en la referencia en base 1 y cerradas y la copia del parental
+/// del cruce de la que viene. Dos tramos seguidos nunca tienen el mismo
+/// origen ([`cross::gamete`] los funde).
+fn write_ancestry(
+    dir: &Path,
+    scenario: &Scenario,
+    reference: &Reference,
+    members: &[Member],
+) -> Result<(), String> {
+    let path = dir.join("ancestry.tsv");
+    let mut out =
+        BufWriter::new(File::create(&path).map_err(io_error("no se puede crear", &path))?);
+    let individuals = scenario.individuals();
+    let ploidy = usize::from(scenario.ploidy);
+    let mut text = String::from(ANCESTRY_HEADER);
+    for member in members {
+        for (copy, segments) in member.copies.iter().enumerate() {
+            for (sequence, segments) in reference.sequences.iter().zip(segments) {
+                for segment in segments {
+                    let source = segment.source as usize;
+                    text.push_str(&format!(
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                        member.id,
+                        copy + 1,
+                        sequence.id,
+                        segment.start + 1,
+                        segment.end,
+                        individuals[source / ploidy].0,
+                        source % ploidy + 1,
+                    ));
+                }
+            }
+        }
+        out.write_all(text.as_bytes())
+            .map_err(io_error("no se puede escribir", &path))?;
+        text.clear();
+    }
+    out.flush().map_err(io_error("no se puede escribir", &path))
 }
 
 /// La cabecera de la lista de microsatélites (F1-VER-10).
@@ -1242,6 +1419,12 @@ struct TruthInput<'a> {
     inbreeding: &'a [f64],
     /// Los tramos de homocigosis de cada individuo; vacío sin `[roh]`.
     runs: &'a [Runs],
+    /// Los individuos de los cruces, detrás de los de `[[populations]]`.
+    members: &'a [Member],
+    /// Los alelos de la matriz de cada parental de un cruce, por su columna,
+    /// para las salidas por individuo ([`parent_alleles`]); vacío sin
+    /// cruces o mientras se escribe la verdad.
+    parent_alleles: BTreeMap<usize, Vec<u8>>,
 }
 
 impl TruthInput<'_> {
@@ -1323,6 +1506,9 @@ fn write_truth(
     )
     .map_err(io_error("no se puede escribir", &path))?;
     truth.hold_unnormalized(input.held);
+    if !scenario.crosses.is_empty() {
+        truth.watch_heterozygosity(parent_columns(scenario));
+    }
     let individuals = scenario.individuals();
     let mut samplers: Vec<TruthSampler<'_>> = individuals
         .iter()
@@ -1404,6 +1590,38 @@ fn write_truth(
                 let chunk = &alleles[*offset * ploidy..(*offset + 1) * ploidy];
                 column[individual * ploidy..(individual + 1) * ploidy].copy_from_slice(chunk);
             }
+            // Cada copia de un individuo de un cruce toma el alelo de la copia
+            // parental del tramo que contiene el locus (V3-HER-03): los
+            // parentales son de `[[populations]]` y ya tienen sus alelos del
+            // lote. Con `[[crosses]]` no hay microsatélites (V3-CRU-05).
+            if !input.members.is_empty() {
+                let (seq, pos) = match item {
+                    Item::Locus(index) => {
+                        let site = &input.matrix.sites[input.matrix.loci[*index].first];
+                        (site.seq, site.pos)
+                    }
+                    Item::Repeat(index) => {
+                        let tract = &input.repeats[*index].tract;
+                        (tract.seq, tract.start)
+                    }
+                };
+                let first = samplers.len() * ploidy;
+                for (copy, slot) in input
+                    .members
+                    .iter()
+                    .flat_map(|member| &member.copies)
+                    .zip(&mut column[first..])
+                {
+                    let source = source_at(copy, seq, pos) as usize;
+                    let state = &samplers[source / ploidy];
+                    let alleles = if is_repeat {
+                        &state.repeat_alleles
+                    } else {
+                        &state.matrix_alleles
+                    };
+                    *slot = alleles[*offset * ploidy + source % ploidy];
+                }
+            }
             *offset += 1;
             if let Some(plan) = input.structural {
                 let small = match item {
@@ -1457,31 +1675,110 @@ struct SmallVariants {
     repeat_alleles: Vec<Option<u8>>,
 }
 
-/// Vuelve a sortear las variantes pequeñas de un individuo.
-fn sample_individual(
+/// Los alelos de la matriz de un individuo de `[[populations]]` (un byte
+/// por locus y copia), vueltos a sortear desde el principio, con sus tramos
+/// de homocigosis y sin anular nada.
+fn population_alleles(
     input: &TruthInput<'_>,
     id: &str,
     column: usize,
     population: usize,
-) -> SmallVariants {
+) -> Vec<u8> {
     let scenario = input.scenario;
     let matrix = input.matrix;
     let ploidy = usize::from(scenario.ploidy);
-    let inbreeding = input.inbreeding[column];
-    let runs = input.runs_of(column);
     let mut alleles = Vec::with_capacity(matrix.loci.len() * ploidy);
     GenotypeSampler::new(
         input.seed,
         id,
         column,
         population,
-        inbreeding,
+        input.inbreeding[column],
         scenario.ploidy,
     )
     .sample_next(matrix, matrix.loci.len(), &mut alleles);
-    if let Some(runs) = runs {
+    if let Some(runs) = input.runs_of(column) {
         runs.copy_matrix(matrix, 0, &mut alleles);
     }
+    alleles
+}
+
+/// Las columnas de los parentales de los cruces, sin repetir y en orden.
+fn parent_columns(scenario: &Scenario) -> Vec<usize> {
+    let individuals = scenario.individuals();
+    let mut columns: Vec<usize> = scenario
+        .crosses
+        .iter()
+        .flat_map(|cross| &cross.parents)
+        .map(|parent| {
+            individuals
+                .iter()
+                .position(|(id, _)| id == parent)
+                .expect("checked when validating")
+        })
+        .collect();
+    columns.sort_unstable();
+    columns.dedup();
+    columns
+}
+
+/// Los alelos de la matriz de cada parental de un cruce, por su columna:
+/// los que copian sus descendientes en las salidas por individuo. Sin
+/// cruces, ninguno.
+fn parent_alleles(input: &TruthInput<'_>) -> BTreeMap<usize, Vec<u8>> {
+    let individuals = input.scenario.individuals();
+    parent_columns(input.scenario)
+        .into_par_iter()
+        .map(|column| {
+            let (id, population) = &individuals[column];
+            (column, population_alleles(input, id, column, *population))
+        })
+        .collect()
+}
+
+/// Los alelos de la matriz del individuo `member` de un cruce: en cada
+/// locus, cada copia lleva el alelo de la copia parental del tramo que
+/// contiene el locus (V3-HER-03).
+fn member_alleles(input: &TruthInput<'_>, member: &Member) -> Vec<u8> {
+    let matrix = input.matrix;
+    let ploidy = usize::from(input.scenario.ploidy);
+    let mut alleles = Vec::with_capacity(matrix.loci.len() * ploidy);
+    for (index, locus) in matrix.loci.iter().enumerate() {
+        let site = &matrix.sites[locus.first];
+        for copy in &member.copies {
+            let source = source_at(copy, site.seq, site.pos) as usize;
+            let parent = &input.parent_alleles[&(source / ploidy)];
+            alleles.push(parent[index * ploidy + source % ploidy]);
+        }
+    }
+    alleles
+}
+
+/// Vuelve a sortear las variantes pequeñas de un individuo; las de uno de
+/// un cruce, de las de sus parentales. Con `[[crosses]]` no hay
+/// microsatélites ni estructurales (V3-CRU-05).
+fn sample_individual(
+    input: &TruthInput<'_>,
+    id: &str,
+    column: usize,
+    origin: Origin,
+) -> SmallVariants {
+    let scenario = input.scenario;
+    let matrix = input.matrix;
+    let ploidy = usize::from(scenario.ploidy);
+    let population = match origin {
+        Origin::Population(population) => population,
+        Origin::Cross(index) => {
+            let alleles = member_alleles(input, &input.members[index]);
+            return SmallVariants {
+                sites: sites_per_copy(matrix, &alleles, ploidy),
+                repeat_alleles: vec![None; input.repeats.len() * ploidy],
+            };
+        }
+    };
+    let mut alleles = population_alleles(input, id, column, population);
+    let inbreeding = input.inbreeding[column];
+    let runs = input.runs_of(column);
     let threshold = inbreeding_threshold(inbreeding, scenario.ploidy);
     let mut drawn = Vec::with_capacity(input.repeats.len() * ploidy);
     for repeat in input.repeats {
@@ -1759,7 +2056,7 @@ fn added_sequences(
         .par_iter()
         .map(|&column| {
             let (id, population) = &individuals[column];
-            let variants = sample_individual(input, id, column, *population);
+            let variants = sample_individual(input, id, column, Origin::Population(*population));
             let mut out = Vec::new();
             for (index, structural) in plan.svs().iter().enumerate() {
                 if !structural.class.is_duplication() || structural.copy as usize / ploidy != column
@@ -1797,12 +2094,12 @@ fn build_copies(
     input: &TruthInput<'_>,
     id: &str,
     column: usize,
-    population: usize,
+    origin: Origin,
     with_chains: bool,
 ) -> Result<Copies, String> {
     let reference = input.reference;
     let ploidy = usize::from(input.scenario.ploidy);
-    let variants = sample_individual(input, id, column, population);
+    let variants = sample_individual(input, id, column, origin);
     let mut haplotypes: Vec<Vec<Vec<u8>>> = Vec::with_capacity(ploidy);
     let mut placed_repeats: Vec<Vec<Vec<PlacedRepeat>>> = Vec::with_capacity(ploidy);
     let mut chains: Vec<Vec<chain::HaplotypeChains>> = Vec::new();
@@ -1970,12 +2267,12 @@ fn individual_outputs(
     dir: &Path,
     id: &str,
     column: usize,
-    population: usize,
+    origin: Origin,
     exchange: Option<&Exchange>,
 ) -> Result<(ReadStats, Option<(Outbox, Sent)>), String> {
     let scenario = input.scenario;
     let reference = input.reference;
-    let (haplotypes, placed, chains) = build_copies(input, id, column, population, scenario.chain)?;
+    let (haplotypes, placed, chains) = build_copies(input, id, column, origin, scenario.chain)?;
     if let Some(chains) = chains {
         // El fichero chain (F1-VER-09): haplotipo → referencia, por copia y
         // secuencia.
@@ -2234,12 +2531,73 @@ fn planted_json(reference: &Reference, tract: &PlantedTract) -> Value {
     })
 }
 
+/// El bloque `crosses` de `scenario.json` (V3-VER-04): por cruce, la
+/// heterocigosis de cada parental (V3-PAR-03; cuestión 9) y los
+/// entrecruzamientos realizados, los de la planta F1 aparte de los de cada
+/// generación. El diseño, los parentales, el tamaño y la tasa están en
+/// `parameters.crosses`.
+fn crosses_json(scenario: &Scenario, truth: &TruthStats, reports: &[cross::Report]) -> Value {
+    let columns = parent_columns(scenario);
+    let individuals = scenario.individuals();
+    let records = truth.records_by_group();
+    let counts_json = |counts: &cross::Counts| {
+        json!({
+            "drawn": counts.drawn,
+            "shifted": counts.shifted,
+            "discarded": counts.discarded,
+        })
+    };
+    let heterozygosity = |parent: &String| {
+        let column = individuals
+            .iter()
+            .position(|(id, _)| id == parent)
+            .expect("checked when validating");
+        let watched = columns.binary_search(&column).expect("a watched parent");
+        let heterozygous = truth.heterozygous[watched];
+        let group = |index: usize| {
+            json!({
+                "records": heterozygous[index],
+                "fraction": if records[index] > 0 {
+                    heterozygous[index] as f64 / records[index] as f64
+                } else {
+                    0.0
+                },
+            })
+        };
+        json!({
+            "individual": parent,
+            "snps_and_indels": group(0),
+            "microsatellites": group(1),
+            "structural": group(2),
+        })
+    };
+    scenario
+        .crosses
+        .iter()
+        .zip(reports)
+        .map(|(cross, report)| {
+            json!({
+                "id": cross.id,
+                "parents_heterozygosity": cross.parents.iter().map(heterozygosity).collect::<Vec<_>>(),
+                "crossovers": {
+                    "f1_plant": report.plant.as_ref().map(counts_json),
+                    "generations": report.generations.iter().map(|(generation, counts)| {
+                        let mut value = counts_json(counts);
+                        value["generation"] = json!(generation);
+                        value
+                    }).collect::<Vec<_>>(),
+                },
+            })
+        })
+        .collect()
+}
+
 fn scenario_document(
     input: &TruthInput<'_>,
     prepared: &Prepared,
     truth: TruthStats,
     structural_counts: StructuralCounts,
-    individuals: &[(String, usize)],
+    individuals: &[(String, Origin)],
     counts: &[IndividualCounts],
     zero_coverage: &[String],
 ) -> Value {
@@ -2373,9 +2731,13 @@ fn scenario_document(
             "stutter_events": counts.iter().map(|c| c.reads.stutter.applied).sum::<u64>(),
             "zero_coverage_sequences": zero_coverage,
         },
-        "individuals": individuals.iter().zip(counts).map(|((id, population), c)| json!({
+        "individuals": individuals.iter().zip(counts).map(|((id, origin), c)| json!({
             "id": id,
-            "population": scenario.populations[*population].id,
+            // Los de un cruce, con el id del cruce como población (V3-VER-04).
+            "population": match origin {
+                Origin::Population(population) => &scenario.populations[*population].id,
+                Origin::Cross(index) => &scenario.crosses[input.members[*index].cross].id,
+            },
             "alternate_alleles_per_copy": c.alternate_sites,
             "read_pairs": c.reads.pairs,
             "sequencing_errors": c.reads.errors,
@@ -2398,6 +2760,10 @@ fn scenario_document(
     // documento es el de antes byte a byte.
     if !prepared.founders.is_null() {
         document["founders"] = prepared.founders.clone();
+    }
+    // Los cruces (V3-VER-04), solo con `[[crosses]]`.
+    if !scenario.crosses.is_empty() {
+        document["crosses"] = crosses_json(scenario, &truth, &prepared.cross_reports);
     }
     // Lo de la entrega 7, solo si se pide: sin ello, el documento es el de
     // antes byte a byte.
@@ -2467,7 +2833,12 @@ fn scenario_document(
     let contamination = reads.and_then(|r| r.contamination);
     let contaminates = reads.is_some_and(ReadsConfig::contaminates);
     let designated = scenario.designated_donors();
-    let fractions = exchange::fractions(input.seed, individuals, contamination, &designated);
+    let fractions = exchange::fractions(
+        input.seed,
+        &scenario.individuals(),
+        contamination,
+        &designated,
+    );
     let is_designated = |column: usize| designated.get(column).copied().flatten();
     let exchanged: Vec<(Sent, Received)> = counts.iter().filter_map(|c| c.exchange).collect();
     let in_file =
@@ -2561,6 +2932,11 @@ fn scenario_document(
                     "chimeric_pairs": chimera.pairs,
                     "not_formed": chimera.not_formed,
                 });
+            }
+            // La F, las privadas y los tramos de homocigosis son solo de los
+            // individuos de `[[populations]]` (V3-HER-07).
+            if column >= prepared.inbreeding.len() {
+                continue;
             }
             if individual_f {
                 entry["inbreeding"] = json!(prepared.inbreeding[column]);

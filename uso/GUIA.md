@@ -48,9 +48,15 @@ ligamiento.
 
 No hace: BAM ni CRAM (solo FASTQ), lecturas largas o de un solo extremo,
 varias bibliotecas por escenario, genomas grandes, selección natural,
-conversión génica, cruces, pedigríes, translocaciones, estimación previa de
+conversión génica, pedigríes, translocaciones, estimación previa de
 recursos ni interfaz gráfica. Con fundadores no hay duplicaciones ni
 inversiones ligadas (sección 7). Tampoco se puede releer una verdad con estructurales como entrada.
+
+Los **cruces** (`[[crosses]]`, versión 3) están en pruebas desde la
+3.0.0-alfa.1, con la F1 y la F2; esta guía tendrá su sección en la 3.0.0.
+Mientras tanto, el ejemplo que se ejecuta es `uso/cruces.toml`, las claves
+están comentadas en `uso/referencia.toml` y las novedades, en
+`uso/CAMBIOS.md`.
 
 ## 2. Instalación
 
