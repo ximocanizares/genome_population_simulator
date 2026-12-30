@@ -259,6 +259,8 @@ demográfica) está cerrada en la 2.0.0 desde el 28/12/2026. `#![forbid(unsafe_c
 
 | Qué | Dónde |
 |---|---|
+| Planteamiento de la versión 3 (poblaciones segregantes) y sus decisiones | `design/planteamiento-version-3-segregantes-0.1.md` |
+| Requisitos de la versión 3 | `design/especificaciones-version-3-0.1.md` |
 | Planteamiento de la versión 2 (msprime) y sus decisiones | `design/planteamiento-version-2-msprime-0.1.md` |
 | Requisitos de la versión 2 | `design/especificaciones-version-2-0.1.md` |
 | Requisitos de la función 1 | `design/especificaciones-funcion-1-0.1.md` |

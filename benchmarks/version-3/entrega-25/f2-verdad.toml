@@ -1,0 +1,23 @@
+# Entrega 25 (versión 3): aproximación del coste de una F2 de 500 sobre un
+# cromosoma de 100 Mb, sin cruces todavía. 502 individuos diploides (500
+# descendientes y los 2 parentales), unos 110 000 sitios compartidos
+# (parentales que difieren en ~1 sitio por kb), sin lecturas. Con cruces, el
+# coste de construir y escribir los individuos es el mismo: cada copia es un
+# mosaico de los alelos de sus parentales en los mismos sitios; la meiosis y
+# los tramos no se miden aquí (planteamiento, V3-8: no cuestan tiempo
+# apreciable).
+seed = "5eed00000000000000000000000000000000000000000000000000000000e025"
+ploidy = 2
+
+[reference]
+composition = { A = 0.32, C = 0.18, G = 0.18, T = 0.32 }
+sequences = [{ id = "chr1", length = 100000000 }]
+
+[snvs]
+snps = 100000
+indels = 10000
+
+[[populations]]
+id = "F2"
+size = 502
+frequencies = { model = "uniform", min = 0.25, max = 0.75 }
