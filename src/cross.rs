@@ -17,13 +17,33 @@
 //! cada una con probabilidad ½. Sin interferencia; cada secuencia es un
 //! cromosoma.
 //!
-//! **Los grupos de herencia** (V3-HER-01 a V3-HER-03, para los loci): los
-//! tramos de registro de todos los loci del escenario
-//! ([`crate::structural::locus_spans`]) unidos cuando se pisan o se tocan.
-//! Un entrecruzamiento que cae dentro de un grupo se desplaza a su final; si
-//! ese final es el de la secuencia, desaparece y se cuenta como descartado.
-//! Dos entrecruzamientos en el mismo hueco se anulan. Así ningún grupo queda
-//! partido y ningún registro de un descendiente mezcla dos copias.
+//! **Los grupos de herencia** (V3-HER-01 a V3-HER-03) unen, cuando se pisan
+//! o se tocan, y de forma transitiva:
+//!
+//! - lo que es igual en todas las meiosis ([`Groups`]): los tramos de
+//!   registro de todos los loci del escenario
+//!   ([`crate::structural::locus_spans`]) y el ancla y el tracto de cada
+//!   microsatélite;
+//! - lo que depende de las dos copias que se emparejan
+//!   ([`Lineages::zones`]): las zonas de sus estructurales, la huella y, en
+//!   una duplicación dispersa, el origen. Desde la F1, una copia es un
+//!   mosaico de tramos de los parentales; como una huella nunca queda
+//!   partida, un mosaico lleva los estructurales de cada copia parental cuya
+//!   ancla cae en un tramo que viene de ella ([`Carried::of_copy`]).
+//!
+//! Un entrecruzamiento que cae dentro de un grupo con la huella de un
+//! estructural en que las dos copias difieren **se descarta**: ahí no hay
+//! secuencia homóloga con que recombinar. En cualquier otro grupo se
+//! desplaza a su final; si ese final es el de la secuencia, desaparece y
+//! también se cuenta como descartado. Dos entrecruzamientos en el mismo
+//! hueco se anulan. Así ningún grupo queda partido y ningún registro de un
+//! descendiente mezcla dos copias.
+//!
+//! **Lo heredado no se recalcula** (V3-HER-04 a V3-HER-06): el descendiente
+//! toma los alelos de la copia parental ya anulados por los estructurales de
+//! esta, los microsatélites con sus repeticiones y lo que inserta cada
+//! duplicación tal como estaba en ella. Lo hace `src/run.rs`; aquí solo se
+//! dice de qué copia viene cada tramo.
 //!
 //! **El mapa** (V3-MEI-05): con `recombination_map`, la longitud en Morgan
 //! es la suma de la tasa en los `L − 1` huecos, y cada posición se sortea
@@ -63,6 +83,8 @@
 //! Ningún número, generación y posición se repite en un cruce, así que
 //! cada gameto tiene su flujo. Los de la entrega 26 (F1 y F2) no cambian.
 
+use std::collections::BTreeMap;
+
 use crate::config::{Cross, Design, MapSequence, Recombination};
 use crate::rng::{RootSeed, WordSource, open_unit, poisson, uniform_below};
 
@@ -87,12 +109,15 @@ pub fn source_at(segments: &Segments, seq: usize, pos: usize) -> u32 {
     tracts[index].source
 }
 
-/// Los grupos de herencia de cada secuencia, `[inicio, fin)` en base 0, en
-/// orden y separados (ni se pisan ni se tocan). Solo se guardan los de dos
-/// bases o más: dentro de uno de una base no cabe ningún hueco.
+/// Los grupos de herencia de cada secuencia que no dependen de las copias
+/// que se emparejan, `[inicio, fin)` en base 0, en orden y separados (ni se
+/// pisan ni se tocan). Los de una base van aparte: dentro de uno no cabe
+/// ningún hueco, pero pueden tocar la zona de un estructural.
 #[derive(Clone, Debug, Default)]
 pub struct Groups {
     by_sequence: Vec<Vec<(usize, usize)>>,
+    /// Las bases de los grupos de una sola, en orden.
+    single: Vec<Vec<usize>>,
 }
 
 impl Groups {
@@ -102,11 +127,16 @@ impl Groups {
     pub fn from_spans(spans: &[(usize, usize, usize)], sequences: usize) -> Self {
         let mut sorted = spans.to_vec();
         sorted.sort_unstable();
-        let mut by_sequence: Vec<Vec<(usize, usize)>> = vec![Vec::new(); sequences];
+        let mut groups = Self {
+            by_sequence: vec![Vec::new(); sequences],
+            single: vec![Vec::new(); sequences],
+        };
         let mut open: Option<(usize, usize, usize)> = None;
-        let close = |group: (usize, usize, usize), out: &mut Vec<Vec<(usize, usize)>>| {
-            if group.2 - group.1 >= 2 {
-                out[group.0].push((group.1, group.2));
+        let close = |(seq, start, end): (usize, usize, usize), out: &mut Self| {
+            if end - start >= 2 {
+                out.by_sequence[seq].push((start, end));
+            } else {
+                out.single[seq].push(start);
             }
         };
         for (seq, start, end) in sorted {
@@ -115,30 +145,162 @@ impl Groups {
                     Some((seq, open_start, open_end.max(end)))
                 }
                 Some(group) => {
-                    close(group, &mut by_sequence);
+                    close(group, &mut groups);
                     Some((seq, start, end))
                 }
                 None => Some((seq, start, end)),
             };
         }
         if let Some(group) = open {
-            close(group, &mut by_sequence);
+            close(group, &mut groups);
         }
-        Self { by_sequence }
+        groups
     }
 
-    /// Los grupos de la secuencia `seq`.
+    /// Los grupos de dos bases o más de la secuencia `seq`.
     #[must_use]
     pub fn of(&self, seq: usize) -> &[(usize, usize)] {
         self.by_sequence.get(seq).map_or(&[], Vec::as_slice)
+    }
+
+    /// **Los grupos con estructurales** de la secuencia `seq` en una
+    /// meiosis: las zonas `zones` de las dos copias que se emparejan y los
+    /// grupos de siempre que las pisan o las tocan, unidos de forma
+    /// transitiva; en orden y separados. Los grupos de siempre no se tocan
+    /// entre sí, así que basta con añadir los que asoman por cada borde de
+    /// cada zona: los que caen dentro no la alargan. Los que no tocan ninguna
+    /// zona siguen como estaban, en [`Groups::of`].
+    fn around(&self, seq: usize, zones: &[Zone]) -> Vec<Zone> {
+        let groups = self.of(seq);
+        let single = self.single.get(seq).map_or(&[][..], Vec::as_slice);
+        let mut items: Vec<Zone> = Vec::new();
+        for zone in zones.iter().filter(|zone| zone.seq == seq) {
+            items.push(*zone);
+            let mut add = |start: usize, end: usize| {
+                items.push(Zone {
+                    seq,
+                    start,
+                    end,
+                    differs: false,
+                });
+            };
+            let before = groups.partition_point(|group| group.0 < zone.start);
+            if let Some(&(start, end)) = before.checked_sub(1).map(|i| &groups[i])
+                && end >= zone.start
+            {
+                add(start, end);
+            }
+            let after = groups.partition_point(|group| group.0 <= zone.end);
+            if let Some(&(start, end)) = after.checked_sub(1).map(|i| &groups[i])
+                && end > zone.end
+            {
+                add(start, end);
+            }
+            for base in zone.start.checked_sub(1).into_iter().chain([zone.end]) {
+                if single.binary_search(&base).is_ok() {
+                    add(base, base + 1);
+                }
+            }
+        }
+        items.sort_unstable_by_key(|item| (item.start, item.end));
+        let mut out: Vec<Zone> = Vec::with_capacity(items.len());
+        for item in items {
+            match out.last_mut() {
+                Some(last) if item.start <= last.end => {
+                    last.end = last.end.max(item.end);
+                    last.differs |= item.differs;
+                }
+                _ => out.push(item),
+            }
+        }
+        out
+    }
+}
+
+/// Una zona `[start, end)` (base 0) de la secuencia `seq` que ocupa un
+/// estructural de alguna de las dos copias que se emparejan, o el grupo de
+/// herencia que forma con lo que toca. `differs`: si es, o contiene, la
+/// huella de un estructural en que las dos copias difieren.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zone {
+    pub seq: usize,
+    pub start: usize,
+    pub end: usize,
+    pub differs: bool,
+}
+
+/// Lo que la meiosis necesita saber de un estructural: su huella,
+/// `[start, end)` de `seq` desde su base de anclaje; el origen de una
+/// duplicación dispersa, `(secuencia, inicio, fin)`; y su **registro**: dos
+/// estructurales son el mismo (V3-HER-02) si y solo si llevan el mismo
+/// número.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Footprint {
+    pub seq: usize,
+    pub start: usize,
+    pub end: usize,
+    pub origin: Option<(usize, usize, usize)>,
+    pub record: u32,
+}
+
+/// **Los estructurales que lleva cada origen** de los tramos de una copia:
+/// por origen ([`Segment::source`]), sus índices en `footprints`, en orden de
+/// secuencia y ancla.
+#[derive(Clone, Debug, Default)]
+pub struct Carried<'a> {
+    footprints: &'a [Footprint],
+    by_source: BTreeMap<u32, Vec<u32>>,
+}
+
+impl<'a> Carried<'a> {
+    /// `by_source` da los índices de cada origen, en cualquier orden; un
+    /// origen que no está no lleva ninguno.
+    #[must_use]
+    pub fn new(footprints: &'a [Footprint], mut by_source: BTreeMap<u32, Vec<u32>>) -> Self {
+        for list in by_source.values_mut() {
+            list.sort_unstable_by_key(|&index| {
+                let footprint = &footprints[index as usize];
+                (footprint.seq, footprint.start, index)
+            });
+        }
+        Self {
+            footprints,
+            by_source,
+        }
+    }
+
+    /// Los estructurales que lleva una copia hecha de tramos: los de cada
+    /// origen con el ancla en uno de sus tramos (V3-HER-03). Van en orden de
+    /// secuencia y ancla.
+    #[must_use]
+    pub fn of_copy(&self, copy: &Segments) -> Vec<u32> {
+        let mut out = Vec::new();
+        if self.by_source.is_empty() {
+            return out;
+        }
+        let key = |index: &u32| {
+            let footprint = &self.footprints[*index as usize];
+            (footprint.seq, footprint.start)
+        };
+        for (seq, segments) in copy.iter().enumerate() {
+            for segment in segments {
+                if let Some(list) = self.by_source.get(&segment.source) {
+                    let from = list.partition_point(|index| key(index) < (seq, segment.start));
+                    let to = list.partition_point(|index| key(index) < (seq, segment.end));
+                    out.extend_from_slice(&list[from..to]);
+                }
+            }
+        }
+        out
     }
 }
 
 /// Recuentos de entrecruzamientos de un conjunto de meiosis
 /// (V3-HER-02 y V3-VER-04): los sorteados, los desplazados al final de un
-/// grupo que siguen dentro de la secuencia y los que, desplazados, pasan de
-/// su última base y desaparecen. Dos que se anulan en el mismo hueco cuentan
-/// como sorteados y nada más.
+/// grupo que siguen dentro de la secuencia y los descartados: los que caen en
+/// un grupo con la huella de un estructural en que las dos copias difieren y
+/// los que, desplazados, pasan de la última base de la secuencia. Dos que se
+/// anulan en el mismo hueco cuentan como sorteados y nada más.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub drawn: u64,
@@ -242,14 +404,18 @@ pub fn sequence_rates(
 /// `length − 1`, uniforme o según el mapa (el hueco `g` va entre las bases
 /// `g − 1` y `g`, base 0: la base `g` ya es de la otra copia); y la copia
 /// con que empieza el gameto, 0 o 1. Cada posición que cae dentro de un
-/// grupo de `groups` (`inicio < g < fin`) se desplaza a su final, y si ese
-/// final es el de la secuencia, se descarta. Devuelve la copia inicial y los
-/// huecos que quedan, en orden, sin los que se anulan por parejas.
+/// grupo (`inicio < g < fin`), de los que llevan estructurales
+/// (`structural`, [`Groups::around`]) o de los demás (`groups`), se desplaza
+/// a su final, y si ese final es el de la secuencia, se descarta; en un
+/// grupo de `structural` con `differs`, se descarta siempre. Devuelve la
+/// copia inicial y los huecos que quedan, en orden, sin los que se anulan
+/// por parejas.
 pub fn crossovers(
     rng: &mut impl WordSource,
     length: usize,
     rates: &SequenceRates,
     groups: &[(usize, usize)],
+    structural: &[Zone],
     counts: &mut Counts,
 ) -> Result<(usize, Vec<usize>), String> {
     let gaps = length.saturating_sub(1);
@@ -275,17 +441,28 @@ pub fn crossovers(
     counts.drawn += drawn;
     let mut kept = Vec::with_capacity(cuts.len());
     for cut in cuts {
-        let index = groups.partition_point(|(start, _)| *start < cut);
-        match index.checked_sub(1).map(|i| groups[i]) {
-            Some((_, end)) if cut < end => {
-                if end >= length {
-                    counts.discarded += 1;
-                } else {
-                    counts.shifted += 1;
-                    kept.push(end);
-                }
+        // El fin del grupo que contiene el corte y si es de descartar. Un
+        // grupo de `groups` que toca una zona está dentro de uno de
+        // `structural`, así que estos van primero.
+        let zone = structural.partition_point(|zone| zone.start < cut);
+        let group = groups.partition_point(|(start, _)| *start < cut);
+        let inside = zone
+            .checked_sub(1)
+            .map(|i| (structural[i].end, structural[i].differs))
+            .filter(|(end, _)| cut < *end)
+            .or_else(|| {
+                group
+                    .checked_sub(1)
+                    .map(|i| (groups[i].1, false))
+                    .filter(|(end, _)| cut < *end)
+            });
+        match inside {
+            Some((end, differs)) if differs || end >= length => counts.discarded += 1,
+            Some((end, _)) => {
+                counts.shifted += 1;
+                kept.push(end);
             }
-            _ => kept.push(cut),
+            None => kept.push(cut),
         }
     }
     kept.sort_unstable();
@@ -388,6 +565,8 @@ pub struct Meiosis<'a> {
     /// Identificador y longitud de cada secuencia de la referencia.
     pub sequences: &'a [(String, usize)],
     pub groups: &'a Groups,
+    /// Los estructurales de las copias globales de los parentales.
+    pub carried: &'a Carried<'a>,
     pub ploidy: usize,
 }
 
@@ -446,9 +625,51 @@ struct Lineages<'a> {
     meiosis: &'a Meiosis<'a>,
     cross: &'a Cross,
     rates: Vec<SequenceRates>,
+    /// Con purificación, los estructurales de los dos purificados, que son
+    /// los orígenes 0 y 1 de los tramos de sus descendientes.
+    purified: Option<Carried<'a>>,
 }
 
 impl Lineages<'_> {
+    /// **Las zonas de los estructurales de las dos copias que se emparejan**
+    /// (V3-HER-01): la huella y, en una duplicación dispersa, el origen de
+    /// cada estructural que lleva `parent` en alguna. La huella lleva
+    /// `differs` si la otra copia no tiene el mismo (V3-HER-02); el origen,
+    /// nunca.
+    fn zones(&self, parent: &[Segments; 2]) -> Vec<Zone> {
+        let carried = self.purified.as_ref().unwrap_or(self.meiosis.carried);
+        let copies = [carried.of_copy(&parent[0]), carried.of_copy(&parent[1])];
+        let records = copies.each_ref().map(|copy| {
+            let mut records: Vec<u32> = copy
+                .iter()
+                .map(|index| carried.footprints[*index as usize].record)
+                .collect();
+            records.sort_unstable();
+            records
+        });
+        let mut zones = Vec::new();
+        for (copy, other) in copies.iter().zip([&records[1], &records[0]]) {
+            for index in copy {
+                let footprint = &carried.footprints[*index as usize];
+                zones.push(Zone {
+                    seq: footprint.seq,
+                    start: footprint.start,
+                    end: footprint.end,
+                    differs: other.binary_search(&footprint.record).is_err(),
+                });
+                if let Some((seq, start, end)) = footprint.origin {
+                    zones.push(Zone {
+                        seq,
+                        start,
+                        end,
+                        differs: false,
+                    });
+                }
+            }
+        }
+        zones
+    }
+
     /// El gameto de posición `position` (1 o 2) del individuo número
     /// `number` de la generación `generation` del cruce, formado por el
     /// individuo `parent` (V3-SEM-01).
@@ -462,6 +683,7 @@ impl Lineages<'_> {
     ) -> Result<Segments, String> {
         let generation = generation.to_string();
         let meiosis = self.meiosis;
+        let zones = self.zones(parent);
         let mut out = Vec::with_capacity(meiosis.sequences.len());
         for (seq, (id, length)) in meiosis.sequences.iter().enumerate() {
             let mut rng = meiosis.seed.stream(
@@ -473,6 +695,7 @@ impl Lineages<'_> {
                 *length,
                 &self.rates[seq],
                 meiosis.groups.of(seq),
+                &meiosis.groups.around(seq, &zones),
                 counts,
             )?;
             out.push(gamete(
@@ -538,10 +761,11 @@ impl Meiosis<'_> {
         cross: &Cross,
         parents: [usize; 2],
     ) -> Result<(Vec<Member>, Report), String> {
-        let lineages = Lineages {
+        let mut lineages = Lineages {
             meiosis: self,
             cross,
             rates: sequence_rates(&cross.recombination, self.sequences),
+            purified: None,
         };
         let mut members = Vec::with_capacity(cross.individuals.len());
         let mut report = Report::default();
@@ -558,6 +782,13 @@ impl Meiosis<'_> {
                 lineages.gamete("B", 0, "1", &originals[1], &mut counts)?,
             ];
             report.purification = Some(counts);
+            lineages.purified = Some(Carried::new(
+                self.carried.footprints,
+                (0..)
+                    .zip(&purified)
+                    .map(|(label, copy)| (label, self.carried.of_copy(copy)))
+                    .collect(),
+            ));
             let label =
                 |source: u32| [whole(self.sequences, source), whole(self.sequences, source)];
             (label(0), label(1), Some(purified))
@@ -735,6 +966,7 @@ mod tests {
                 10,
                 &SequenceRates::Uniform(1.0),
                 &groups,
+                &[],
                 &mut counts,
             )
             .unwrap();
@@ -750,6 +982,217 @@ mod tests {
                 "{gap}"
             );
         }
+    }
+
+    fn zone(start: usize, end: usize, differs: bool) -> Zone {
+        Zone {
+            seq: 0,
+            start,
+            end,
+            differs,
+        }
+    }
+
+    /// **Los grupos de los estructurales de una meiosis** (V3-HER-01): cada
+    /// zona se une con los grupos de siempre que la pisan o la tocan por
+    /// cualquiera de sus bordes, también con los de una sola base, y con las
+    /// otras zonas a que llega por ellos; `differs` pasa al grupo entero. Un
+    /// grupo que deja una base entre medias no se une.
+    ///
+    /// Cada fila discrimina un borde: muere si «se tocan» se cambia por «se
+    /// pisan» en alguno, si se olvidan los de una base, si solo se mira un
+    /// lado o si la unión no arrastra `differs`.
+    #[test]
+    fn structural_zones_join_the_groups_they_overlap_or_touch() {
+        let spans = [
+            (0, 10, 20),
+            (0, 30, 40),
+            (0, 50, 51),
+            (0, 60, 61),
+            (0, 70, 80),
+            (1, 24, 28),
+        ];
+        let groups = Groups::from_spans(&spans, 2);
+        let cases: [(&[Zone], &[Zone]); 11] = [
+            (&[], &[]),
+            // Suelta: a una base de los grupos de los dos lados.
+            (&[zone(21, 29, true)], &[zone(21, 29, true)]),
+            // Toca el de la izquierda, el de la derecha y los dos.
+            (&[zone(20, 29, true)], &[zone(10, 29, true)]),
+            (&[zone(21, 30, true)], &[zone(21, 40, true)]),
+            (&[zone(20, 30, false)], &[zone(10, 40, false)]),
+            // Pisa el borde de uno, y cae dentro de otro.
+            (&[zone(15, 25, true)], &[zone(10, 25, true)]),
+            (&[zone(32, 35, true)], &[zone(30, 40, true)]),
+            // Los de una base, por la izquierda y por la derecha.
+            (&[zone(51, 60, true)], &[zone(50, 61, true)]),
+            (&[zone(52, 59, true)], &[zone(52, 59, true)]),
+            // Contiene grupos: no la alargan.
+            (&[zone(45, 65, true)], &[zone(45, 65, true)]),
+            // Dos zonas unidas por el grupo `[10, 20)`: el origen que no
+            // difiere y la huella que sí son un solo grupo que descarta. La
+            // tercera, aparte.
+            (
+                &[zone(90, 95, false), zone(20, 25, true), zone(5, 10, false)],
+                &[zone(5, 25, true), zone(90, 95, false)],
+            ),
+        ];
+        for (zones, expected) in cases {
+            assert_eq!(groups.around(0, zones), expected, "{zones:?}");
+        }
+        // Los de otra secuencia no cuentan.
+        assert!(groups.around(1, &[zone(20, 30, true)]).is_empty());
+    }
+
+    /// **Descartar o desplazar** (V3-HER-02): en una secuencia de 10 bases
+    /// con el grupo de siempre `[1, 3)`, un grupo con estructurales en que
+    /// las copias difieren (`[4, 6)`) y otro en que no (`[7, 9)`): el 5 se
+    /// descarta, el 8 se desplaza al 9, el 2, al 3, y los bordes se quedan.
+    /// Muere si el que difiere se desplaza o no se descarta, si se descartan los
+    /// demás, y si los grupos de siempre se miran antes que los de los
+    /// estructurales.
+    #[test]
+    fn crossovers_are_discarded_where_the_copies_differ_and_moved_elsewhere() {
+        // El de siempre `[4, 6)` está dentro del que difiere: mirado antes,
+        // desplazaría.
+        let groups = [(1, 3), (4, 6), (7, 9)];
+        let structural = [zone(4, 6, true), zone(7, 9, false)];
+        let cases = [
+            (1, Some(1), 0, 0),
+            (2, Some(3), 1, 0),
+            (4, Some(4), 0, 0),
+            (5, None, 0, 1),
+            (6, Some(6), 0, 0),
+            (8, Some(9), 1, 0),
+            (9, Some(9), 0, 0),
+        ];
+        for (gap, expected, shifted, discarded) in cases {
+            let words = vec![u64::MAX, 0, gap_word(gap), 0];
+            let mut counts = Counts::default();
+            let (_, cuts) = crossovers(
+                &mut Words(words, 0),
+                10,
+                &SequenceRates::Uniform(1.0),
+                &groups,
+                &structural,
+                &mut counts,
+            )
+            .unwrap();
+            assert_eq!(cuts, expected.into_iter().collect::<Vec<_>>(), "{gap}");
+            assert_eq!((counts.shifted, counts.discarded), (shifted, discarded));
+        }
+    }
+
+    fn footprint(start: usize, end: usize, record: u32) -> Footprint {
+        Footprint {
+            seq: 0,
+            start,
+            end,
+            origin: None,
+            record,
+        }
+    }
+
+    /// **Los estructurales de un mosaico** (V3-HER-03): una copia lleva los
+    /// de cada origen cuya ancla cae en un tramo que viene de él, y ninguno
+    /// más; también los del mismo origen en dos tramos separados, y con la
+    /// ancla en la primera y en la última base de un tramo. **Y en qué
+    /// difieren dos copias** (V3-HER-01 y 02): un mismo registro en las dos
+    /// no difiere aunque sean dos estructurales del plan (los de cada
+    /// parental); uno que solo lleva una, sí; y el origen de una dispersa
+    /// entra siempre como zona que no difiere, también en otra secuencia.
+    /// Muere si se da a un mosaico lo de todos sus orígenes, si se comparan
+    /// los índices y no los registros, y si el origen falta o difiere.
+    #[test]
+    fn a_mosaic_carries_the_structurals_anchored_in_its_tracts() {
+        let mut footprints = vec![
+            footprint(10, 20, 0), // copia 0
+            footprint(60, 70, 1), // copia 0, dispersa
+            footprint(10, 20, 0), // copia 1, el mismo registro
+            footprint(40, 50, 2), // copia 1
+            footprint(80, 90, 3), // copia 1
+        ];
+        footprints[1].origin = Some((1, 5, 9));
+        let carried = Carried::new(
+            &footprints,
+            BTreeMap::from([(0, vec![1, 0]), (1, vec![4, 2, 3])]),
+        );
+        let copy = |tracts: Vec<Segment>| vec![tracts, vec![segment(0, 100, 0)]];
+        let whole = |source| copy(vec![segment(0, 100, source)]);
+        assert_eq!(carried.of_copy(&whole(0)), [0, 1]);
+        assert_eq!(carried.of_copy(&whole(1)), [2, 3, 4]);
+        assert!(carried.of_copy(&whole(7)).is_empty());
+        let mosaic = copy(vec![
+            segment(0, 30, 1),
+            segment(30, 60, 0),
+            segment(60, 80, 0),
+            segment(80, 100, 1),
+        ]);
+        assert_eq!(carried.of_copy(&mosaic), [2, 1, 4]);
+        // La ancla en la última base de un tramo (el 10, base 0) es suya; en
+        // la primera del siguiente, del otro.
+        let edges = copy(vec![segment(0, 11, 0), segment(11, 100, 7)]);
+        assert_eq!(carried.of_copy(&edges), [0]);
+
+        let sequences = [("s1".to_owned(), 100), ("s2".to_owned(), 100)];
+        let groups = Groups::default();
+        let meiosis = Meiosis {
+            seed: RootSeed::parse(
+                "5eed00000000000000000000000000000000000000000000000000000000f001",
+            )
+            .unwrap(),
+            sequences: &sequences,
+            groups: &groups,
+            carried: &carried,
+            ploidy: 2,
+        };
+        let cross = Cross {
+            id: "X".to_owned(),
+            design: Design::F1,
+            parents: ["A".to_owned(), "B".to_owned()],
+            size: 1,
+            recombination: Recombination::Uniform(0.0),
+            inbred_parents: false,
+            individuals: Vec::new(),
+        };
+        let mut lineages = Lineages {
+            meiosis: &meiosis,
+            cross: &cross,
+            rates: Vec::new(),
+            purified: None,
+        };
+        let origin = Zone {
+            seq: 1,
+            start: 5,
+            end: 9,
+            differs: false,
+        };
+        assert_eq!(
+            lineages.zones(&[whole(0), whole(1)]),
+            [
+                zone(10, 20, false),
+                zone(60, 70, true),
+                origin,
+                zone(10, 20, false),
+                zone(40, 50, true),
+                zone(80, 90, true),
+            ]
+        );
+        assert_eq!(
+            lineages.zones(&[whole(0), whole(0)]),
+            [
+                zone(10, 20, false),
+                zone(60, 70, false),
+                origin,
+                zone(10, 20, false),
+                zone(60, 70, false),
+                origin,
+            ]
+        );
+        // Con purificación, los orígenes 0 y 1 son los purificados, no las
+        // copias globales.
+        lineages.purified = Some(Carried::new(&footprints, BTreeMap::from([(1, vec![3])])));
+        assert_eq!(lineages.zones(&[whole(0), whole(1)]), [zone(40, 50, true)]);
     }
 
     /// Dos entrecruzamientos en el mismo hueco, o desplazados al mismo
@@ -769,6 +1212,7 @@ mod tests {
                 10,
                 &SequenceRates::Uniform(0.5),
                 &groups,
+                &[],
                 &mut counts,
             )
             .unwrap();
@@ -849,8 +1293,8 @@ mod tests {
     fn a_map_without_recombination_draws_no_crossover() {
         let rates = SequenceRates::Map(MapRates::new(&[0], &[0.0], 10));
         let mut counts = Counts::default();
-        let (first, cuts) =
-            crossovers(&mut Words(vec![u64::MAX], 0), 10, &rates, &[], &mut counts).unwrap();
+        let mut words = Words(vec![u64::MAX], 0);
+        let (first, cuts) = crossovers(&mut words, 10, &rates, &[], &[], &mut counts).unwrap();
         assert_eq!((first, cuts.len(), counts.drawn), (1, 0, 0));
     }
 
@@ -889,6 +1333,7 @@ mod tests {
             .unwrap(),
             sequences: &sequences,
             groups: &groups,
+            carried: &Carried::default(),
             ploidy: 2,
         };
         let size = 6;

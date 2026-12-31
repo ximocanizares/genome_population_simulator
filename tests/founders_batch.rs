@@ -17,7 +17,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 use common::founders::locked_python;
 use common::{SEED, gps, read_gz, vcf_records, workdir};
@@ -359,6 +359,45 @@ fn the_filled_bases_warning_of_each_scenario_reaches_the_batch() {
             "{id}: {message}"
         );
     }
+}
+
+/// **Un solo hilo de cálculo numérico** (entrega 28): los dos sitios que
+/// importan numpy, la pregunta por las versiones de la clave `python`
+/// (`-I -c …`) y el ayudante, reciben `OPENBLAS_NUM_THREADS=1` y
+/// `OMP_NUM_THREADS=1`, aunque quien lanza gps las tenga a otro valor. El
+/// intérprete es un envoltorio que las anota. Muere si falta alguna en
+/// alguno de los dos. El guion con que uv prepara el entorno también es
+/// Python, pero solo importa `sys` y no las necesita.
+#[test]
+fn python_runs_with_a_single_numeric_thread() {
+    let dir = workdir("founders_batch_python_threads");
+    let log = dir.join("threads.log");
+    script(
+        &dir.join("python-threads.sh"),
+        &format!(
+            "#!/bin/sh\necho \"$2 $OPENBLAS_NUM_THREADS $OMP_NUM_THREADS\" >> '{}'\nexec '{}' \
+             \"$@\"\n",
+            log.display(),
+            locked_python().display()
+        ),
+    );
+    let (template, table) = inputs(&dir, Some("./python-threads.sh"), false, &[("a", "100")]);
+    let output = Command::new(env!("CARGO_BIN_EXE_gps"))
+        .arg("batch")
+        .args([&template, &table])
+        .arg("--output")
+        .arg(dir.join("out"))
+        .args(["--seed", SEED, "--no-reads"])
+        .env("OPENBLAS_NUM_THREADS", "7")
+        .env("OMP_NUM_THREADS", "7")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = fs::read_to_string(&log).unwrap();
+    let mut launches: Vec<&str> = log.lines().collect();
+    launches.sort_unstable();
+    launches.dedup();
+    assert_eq!(launches, ["-c 1 1", "founders_helper.py 1 1"]);
 }
 
 /// Un intérprete envoltorio del entorno fijado que, al ejecutar el ayudante,

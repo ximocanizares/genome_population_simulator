@@ -29,20 +29,6 @@ función 1 por publicable.
   muten en todas sus tiradas) está en la tabla «Fuera de la 2.0, con
   destino» de la sección 1 de esa especificación.
 
-## Para la versión 3
-
-- **Python de los fundadores con un solo hilo de cálculo numérico.** gps
-  debe lanzar el ayudante de msprime (`[founders]`) con
-  `OPENBLAS_NUM_THREADS=1` y `OMP_NUM_THREADS=1`. Sin ellas, arrancar
-  Python gasta 1,7 s de CPU en 0,3 s (unos seis núcleos) aun con
-  `--threads 1`, que es lo que usa `gps batch` por omisión; con ellas, 0,2 s
-  de CPU, y la salida de 1 Mb es la misma byte a byte. En un lote con muchos
-  escenarios a la vez, los hilos de OpenBLAS se pelean por los núcleos.
-  Medido por el estudio de evaluación
-  (`design/comprobaciones/gps-v2-rendimiento-informe.md` de su proyecto,
-  sección 4, 30/12/2026), que mientras tanto define las variables al lanzar
-  gps. Decidido por el responsable el 30/12/2026: entra en la versión 3.
-
 ## Deuda abierta
 
 De la entrega 26 de la versión 3 (revisión adversarial del 30/12/2026),
@@ -58,6 +44,14 @@ menores sin efecto en la salida:
 - Que el `.trees` de los fundadores no recoja el cruce (V3-VER-05) no tiene
   prueba propia.
 
+De la entrega 28 de la versión 3 (revisión adversarial del 31/12/2026),
+menor sin efecto en la salida:
+
+- `Groups::around` (`src/cross.rs`) recorre, en cada gameto y por cada
+  secuencia, los estructurales de todas las secuencias. Con 2000 secuencias
+  de 1 kb y unos 600 estructurales por copia, una RIL F10 de 200 líneas pasa
+  de 6,3 a 10,7 s; con decenas de miles de secuencias serían minutos. Se
+  arregla repartiendo las zonas por secuencia una vez por gameto.
 
 ## Aceptado, no se corrige
 

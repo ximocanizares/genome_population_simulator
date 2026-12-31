@@ -738,6 +738,52 @@ fn crosses_pass_the_external_gate() {
     assert!(counts.records > 2000, "{}", counts.records);
 }
 
+/// **La puerta externa con estructurales y microsatélites heredados**
+/// (V3-VAL-17, entrega 28): con el fixture escrito a mano, explícito (todo lo
+/// expresa la verdad: `bcftools consensus` de cada copia de los parentales y
+/// de los descendientes de todos los diseños reproduce su FASTA) y con
+/// simbólicos y divergencia (la comprobación propia, con lo que inserta cada
+/// uno como hueco), y con un escenario sorteado denso. `bcftools norm
+/// --check-ref e` no cambia ningún registro.
+#[test]
+fn inherited_structurals_pass_the_external_gate() {
+    use common::crosses::{cross, dense_inherited, inherited_crosses, inherited_fixture};
+    check_versions();
+    let rate = "recombination_rate = 1e-4";
+    for (name, opaque, members) in [
+        ("explicit", false, 4 + 13 + 6 + 7 + 7 + 8 + 6),
+        ("symbolic", true, 4 + 13 + 6 + 7 + 7 + 8 + 6),
+        ("dense", false, 6 + 9),
+    ] {
+        let dir = workdir(&format!("gate_crosses_structural_{name}"));
+        let (head, crosses, parents) = if name == "dense" {
+            let crosses = [cross("X", "f1", 6, rate, ""), cross("F", "f2", 8, rate, "")];
+            (dense_inherited('6'), crosses.concat(), 4)
+        } else {
+            (inherited_fixture(&dir, opaque), inherited_crosses(), 2)
+        };
+        let config = format!("{head}{crosses}[output]\nhaplotypes = true\n");
+        fs::write(dir.join("config.toml"), config).unwrap();
+        let out = dir.join("out");
+        run_ok(&dir.join("config.toml"), &out, 2);
+        let counts = gate_with(&out, 2, opaque);
+        assert_eq!(counts.compared, (parents + members) * 2 * 2, "{name}");
+        assert!(counts.repeats > 0, "{name}");
+        let records = vcf_records(&read_gz(&out.join("truth.vcf.gz")));
+        let of_structurals = records
+            .iter()
+            .filter(|record| record.contains("\tSVTYPE="))
+            .count();
+        assert!(of_structurals >= 8, "{name}: {of_structurals}");
+        // Con un solo registro simbólico, `gate_with` no pasa `bcftools
+        // consensus`: solo puede haberlos en el caso simbólico.
+        let symbolic = records
+            .iter()
+            .any(|record| record.split('\t').nth(4).unwrap().contains('<'));
+        assert_eq!(symbolic, opaque, "{name}");
+    }
+}
+
 /// Referencia suministrada con N sueltas y en tramos, minúsculas y dos
 /// secuencias, y una matriz densa de SNP e *indels* en dos poblaciones (una
 /// con endogamia): muchos loci compuestos y registros fundidos.

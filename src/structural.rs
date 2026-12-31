@@ -79,8 +79,10 @@
 //! un estructural); si conserva esa base y solo pierde la cola, lleva 0. La
 //! inversión y la duplicación no borran bases: la copia lleva 0.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::cross::Footprint;
 use crate::individual::PlacedRepeat;
 use crate::matrix::{Draw, Locus, Matrix, Site, SiteKind};
 use crate::microsatellite::Microsatellite;
@@ -1344,13 +1346,23 @@ impl SvRecord {
 /// lo que anula y sus zonas son del estructural, y se aplican a cada copia
 /// al usarlos. El campo `copy` de un estructural de varias copias es el de
 /// la primera; quien recorre los de una copia ([`Plan::of_copy`]) no debe
-/// leerlo. Las duplicaciones son siempre de una copia (los fundadores solo
-/// heredan deleciones e inserciones, V2-CON-05).
+/// leerlo. Las duplicaciones son de una sola copia de `[[populations]]` (los
+/// fundadores solo heredan deleciones e inserciones, V2-CON-05).
+///
+/// **Las copias de los cruces** se añaden después ([`Plan::inherit`]) a las
+/// de cada estructural que heredan: cuatro bytes por copia portadora y otros
+/// ocho en `by_copy_svs`, lleve lo que lleve el estructural. Lo que inserta
+/// una duplicación sigue siendo lo de su primera copia, la del parental
+/// (V3-HER-05), y los alelos de esas copias llegan ya anulados: nada de lo
+/// que anula el plan se les aplica (V3-HER-04).
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     svs: Vec<Structural>,
     /// Las copias de cada estructural de `svs`, en orden.
     copies: Vec<Vec<u32>>,
+    /// La primera copia de los cruces, que van detrás de todas las de
+    /// `[[populations]]`; `None` si no se ha heredado nada.
+    first_inherited: Option<u32>,
     /// `(copia, índice en svs)`, en orden de copia, secuencia y posición.
     by_copy_svs: Vec<(u32, u32)>,
     /// Lo que anula cada estructural, en orden de variante pequeña.
@@ -1849,6 +1861,7 @@ impl Plan {
         Self {
             svs,
             copies,
+            first_inherited: None,
             by_copy_svs,
             by_small,
             by_sv,
@@ -1858,6 +1871,73 @@ impl Plan {
             zones,
             max_zone,
         }
+    }
+
+    /// Añade las copias de los individuos de los cruces, que empiezan en la
+    /// copia global `first`: `carried` da, por copia y en orden, los índices
+    /// en [`Plan::svs`] de los que hereda, en orden de secuencia y ancla. Se
+    /// llama una vez.
+    pub fn inherit(&mut self, first: u32, carried: impl Iterator<Item = (u32, Vec<u32>)>) {
+        debug_assert!(self.first_inherited.is_none());
+        self.first_inherited = Some(first);
+        for (copy, indices) in carried {
+            debug_assert!(self.by_copy_svs.last().is_none_or(|last| last.0 < copy));
+            for index in indices {
+                self.copies[index as usize].push(copy);
+                self.by_copy_svs.push((copy, index));
+            }
+        }
+    }
+
+    /// **Cada estructural como lo ve la meiosis** ([`Footprint`]), en el
+    /// orden de [`Plan::svs`]. Dos son **el mismo** (V3-HER-02) si dan el
+    /// mismo registro de la verdad: la misma clase, ancla, longitud y
+    /// contenido insertado, con el origen, las repeticiones y la orientación
+    /// en una duplicación. `added` da, por índice, lo que inserta cada
+    /// duplicación de una copia parental, con los cambios de esa copia y su
+    /// divergencia: dos simbólicas que comparten registro pero insertan
+    /// bases distintas no son la misma. Las que no están en `added` no las
+    /// lleva ningún parental.
+    #[must_use]
+    pub fn footprints(&self, added: &BTreeMap<usize, Vec<u8>>) -> Vec<Footprint> {
+        let mut numbers = BTreeMap::new();
+        self.svs
+            .iter()
+            .enumerate()
+            .map(|(index, s)| {
+                let next = numbers.len() as u32;
+                let record = *numbers
+                    .entry((
+                        (s.class, s.seq, s.anchor, s.length),
+                        (s.copies, s.inverted, s.source),
+                        &s.inserted,
+                        added.get(&index),
+                    ))
+                    .or_insert(next);
+                Footprint {
+                    seq: s.seq,
+                    start: s.anchor,
+                    end: s.last() + 1,
+                    origin: s.source.map(|_| s.body()),
+                    record,
+                }
+            })
+            .collect()
+    }
+
+    /// Cuántas de las copias del estructural `index` son de individuos de
+    /// `[[populations]]`: las primeras.
+    fn own_count(&self, index: usize) -> usize {
+        let copies = &self.copies[index];
+        self.first_inherited.map_or(copies.len(), |first| {
+            copies.partition_point(|copy| *copy < first)
+        })
+    }
+
+    /// Si algún individuo de un cruce ha heredado el estructural `index`.
+    #[must_use]
+    pub fn is_inherited(&self, index: usize) -> bool {
+        self.own_count(index) < self.copies[index].len()
     }
 
     /// **Los estructurales cuya huella pisa un registro pequeño** de la
@@ -1870,6 +1950,11 @@ impl Plan {
     /// cada copia lo que su envoltorio deja en la huella, así que en un
     /// estado correcto ninguna copia lleva alelo en un registro que devuelva
     /// esta función, y si lo llevara la verdad no describiría la copia.
+    ///
+    /// El **origen** de una dispersa no cuenta para las copias de los cruces
+    /// que la heredan: puede haberles llegado de otra copia parental, con sus
+    /// alelos, y lo insertado ya no sale de él (V3-HER-05). La huella sí: va
+    /// en un solo grupo de herencia con todo lo que la toca.
     pub fn touching(
         &self,
         seq: usize,
@@ -1894,7 +1979,12 @@ impl Plan {
             .flat_map(move |(z, _, index)| {
                 let snp_allowed = z.anchor == Some(start) && end == start + 1;
                 let structural = &self.svs[*index];
-                self.copies[*index]
+                // Solo la zona de un origen no tiene ancla.
+                let copies = match z.anchor {
+                    Some(_) => &self.copies[*index][..],
+                    None => &self.copies[*index][..self.own_count(*index)],
+                };
+                copies
                     .iter()
                     .map(move |copy| (*copy, structural, snp_allowed))
             })
@@ -1952,11 +2042,17 @@ impl Plan {
     /// posición. El campo `copy` de uno de varias copias es el de la primera
     /// ([`Plan`]).
     pub fn of_copy(&self, copy: u32) -> impl Iterator<Item = &Structural> {
+        self.indices_of_copy(copy)
+            .map(|index| &self.svs[index as usize])
+    }
+
+    /// Los índices en [`Plan::svs`] de [`Plan::of_copy`].
+    pub fn indices_of_copy(&self, copy: u32) -> impl Iterator<Item = u32> + '_ {
         let first = self.by_copy_svs.partition_point(|&(c, _)| c < copy);
         self.by_copy_svs[first..]
             .iter()
             .take_while(move |&&(c, _)| c == copy)
-            .map(|&(_, index)| &self.svs[index as usize])
+            .map(|&(_, index)| index)
     }
 
     /// Si la copia conserva su alelo `allele` del locus `locus`.
@@ -1973,8 +2069,9 @@ impl Plan {
 
     /// Anula en `column` (el alelo de cada copia de la variante `small`, en el
     /// orden de las copias) lo que anula un estructural de cada copia: su
-    /// alelo pasa a 0. Devuelve cuántos alelos distintos de la referencia
-    /// anuló.
+    /// alelo pasa a 0. Las copias de los cruces no se tocan: toman los suyos
+    /// de esta columna, ya anulada (V3-HER-04). Devuelve cuántos alelos
+    /// distintos de la referencia anuló.
     pub fn cancel_column(&self, small: Small, matrix: &Matrix, column: &mut [u8]) -> u64 {
         // Una copia puede recibir la misma anulación de dos estructurales:
         // anular es idempotente y conservar el SNP del ancla solo depende del
@@ -1985,7 +2082,8 @@ impl Plan {
             .iter()
             .take_while(|c| c.small == small)
         {
-            for &copy in &self.copies[cancel.sv as usize] {
+            let sv = cancel.sv as usize;
+            for &copy in &self.copies[sv][..self.own_count(sv)] {
                 let allele = &mut column[copy as usize];
                 if let Small::Locus(locus) = small
                     && Self::keeps(matrix, locus, *allele, cancel.keep_snp_at)
@@ -2000,9 +2098,10 @@ impl Plan {
     }
 
     /// Lo mismo para las copias `first_copy..first_copy + ploidy` de un
-    /// individuo: `matrix_alleles` lleva un byte por locus y copia (locus a
-    /// locus) y `repeat_alleles`, uno por microsatélite y copia, que pasa a
-    /// `None` si su copia lo anula (entonces no se aplica ni se coloca).
+    /// individuo de `[[populations]]`: `matrix_alleles` lleva un byte por
+    /// locus y copia (locus a locus) y `repeat_alleles`, uno por
+    /// microsatélite y copia, que pasa a `None` si su copia lo anula
+    /// (entonces no se aplica ni se coloca).
     pub fn cancel_individual(
         &self,
         matrix: &Matrix,
@@ -3349,6 +3448,172 @@ mod tests {
                 [0, 1], // 179: cruza el ancla del destino de la copia 0
             ]
         );
+    }
+
+    /// **Lo que ve la meiosis de cada estructural** (V3-HER-01 y 02): la
+    /// huella con su ancla, el origen de una dispersa, y el mismo número solo
+    /// en los que dan el mismo registro: iguales en clase, ancla, longitud,
+    /// repeticiones, orientación, origen y bases insertadas, también las de
+    /// una duplicación, que salen de `added`. Cada fila cambia una sola
+    /// cosa. Muere si alguna deja de compararse.
+    #[test]
+    fn two_structurals_are_the_same_only_with_the_same_record_and_insert() {
+        let bases = bases_200();
+        let reference = reference_of(&bases);
+        let matrix = build(Vec::new(), &reference, false).unwrap();
+        let tandem = duplication(Class::TandemDuplication, 20, 30, 2);
+        let dispersed = Structural {
+            source: Some((0, 99)),
+            ..duplication(Class::DispersedDuplication, 150, 30, 1)
+        };
+        let mut other_insertion = sv(Class::Insertion, 60, 50, 0);
+        other_insertion.inserted[7] = b'T';
+        let same = Some(&b"CCGG"[..]);
+        let changed = Some(&b"CCGT"[..]);
+        let cases = [
+            (sv(Class::Deletion, 20, 30, 0), None, None),
+            (sv(Class::Inversion, 20, 30, 0), None, None),
+            (sv(Class::Deletion, 21, 30, 0), None, None),
+            (sv(Class::Deletion, 20, 31, 0), None, None),
+            (sv(Class::Insertion, 60, 50, 0), None, None),
+            (other_insertion, None, None),
+            (tandem.clone(), same, None),
+            (tandem.clone(), changed, None),
+            (
+                Structural {
+                    copies: 3,
+                    ..tandem.clone()
+                },
+                same,
+                None,
+            ),
+            (
+                Structural {
+                    inverted: true,
+                    ..tandem
+                },
+                same,
+                None,
+            ),
+            (dispersed.clone(), same, Some((0, 99, 129))),
+            (
+                Structural {
+                    source: Some((0, 98)),
+                    ..dispersed
+                },
+                same,
+                Some((0, 98, 128)),
+            ),
+        ];
+        // Cada una dos veces, en las copias 0 y 1.
+        let mut svs = Vec::new();
+        let mut expected = Vec::new();
+        for copy in 0..2 {
+            for (index, (structural, added, origin)) in cases.iter().enumerate() {
+                svs.push(Structural {
+                    copy,
+                    ..structural.clone()
+                });
+                expected.push((index, *added, *origin));
+            }
+        }
+        // El plan los guarda ordenados: se busca cada uno por su contenido.
+        let plan = Plan::new(svs.clone(), &matrix, &[], &reference);
+        assert_eq!(plan.svs().len(), svs.len());
+        let mut left: Vec<(Structural, _)> = svs.into_iter().zip(expected).collect();
+        let order: Vec<_> = plan
+            .svs()
+            .iter()
+            .map(|stored| {
+                let at = left.iter().position(|(s, _)| s == stored).unwrap();
+                left.remove(at).1
+            })
+            .collect();
+        let added: BTreeMap<usize, Vec<u8>> = order
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, added, _))| added.map(|bases| (index, bases.to_vec())))
+            .collect();
+        let footprints = plan.footprints(&added);
+        for ((case, _, origin), (footprint, structural)) in
+            order.iter().zip(footprints.iter().zip(plan.svs()))
+        {
+            assert_eq!(footprint.start, structural.anchor);
+            assert_eq!(footprint.end, structural.last() + 1);
+            assert_eq!(footprint.origin, *origin);
+            for ((other, _, _), found) in order.iter().zip(&footprints) {
+                assert_eq!(
+                    found.record == footprint.record,
+                    other == case,
+                    "{case} {other}"
+                );
+            }
+        }
+    }
+
+    /// **Las copias de los cruces en el plan** (V3-HER-04): heredan el
+    /// estructural, así que cuentan en sus copias, en las que pierden una
+    /// base y en lo que pisa su huella; pero no se les anula nada, porque
+    /// sus alelos llegan anulados, y el origen de una dispersa no les
+    /// prohíbe el suyo. La copia 0 lleva una deleción (ancla 11, cuerpo
+    /// 12..=61) y la 1, una dispersa con el origen en 100..=129 y un cambio
+    /// que lo cruza (99); la 2 hereda la deleción y la 3, la dispersa, con
+    /// los alelos de otra copia en el origen. Muere si `cancel_column` anula
+    /// a los herederos, si `touching` les aplica el origen, y si dejan de
+    /// contar en la huella o en `deleted_at`.
+    #[test]
+    fn crosses_inherit_structurals_without_cancelling_again() {
+        let bases = bases_200();
+        let reference = reference_of(&bases);
+        let inside = site(
+            30,
+            std::str::from_utf8(&bases[29..33]).unwrap(),
+            std::str::from_utf8(&bases[29..30]).unwrap(),
+            0.1,
+        );
+        let crossing = site(
+            99,
+            std::str::from_utf8(&bases[98..101]).unwrap(),
+            std::str::from_utf8(&bases[98..99]).unwrap(),
+            0.1,
+        );
+        let matrix = build(vec![inside, crossing], &reference, false).unwrap();
+        let dispersed = Structural {
+            source: Some((0, 99)),
+            copy: 1,
+            ..duplication(Class::DispersedDuplication, 150, 30, 1)
+        };
+        let svs = vec![sv(Class::Deletion, 10, 50, 0), dispersed];
+        let mut plan = Plan::new(svs, &matrix, &[], &reference);
+        let index = |class: Class| plan.svs().iter().position(|s| s.class == class).unwrap();
+        let (deletion, dispersed) = (
+            index(Class::Deletion) as u32,
+            index(Class::DispersedDuplication) as u32,
+        );
+        assert!(!plan.is_inherited(deletion as usize));
+        plan.inherit(2, [(2, vec![deletion]), (3, vec![dispersed])].into_iter());
+        assert!(plan.is_inherited(deletion as usize) && plan.is_inherited(dispersed as usize));
+        assert_eq!(plan.indices_of_copy(2).collect::<Vec<_>>(), [deletion]);
+        assert_eq!(plan.indices_of_copy(3).collect::<Vec<_>>(), [dispersed]);
+        // El 30, dentro de la deleción, solo se anula en la copia 0; el 99,
+        // solo en la 1.
+        let mut column = vec![1; 4];
+        assert_eq!(plan.cancel_column(Small::Locus(0), &matrix, &mut column), 1);
+        assert_eq!(column, [0, 1, 1, 1]);
+        let mut column = vec![1; 4];
+        assert_eq!(plan.cancel_column(Small::Locus(1), &matrix, &mut column), 1);
+        assert_eq!(column, [1, 0, 1, 1]);
+        let mut deleted: Vec<u32> = plan.deleted_at(0, 30).collect();
+        deleted.sort_unstable();
+        assert_eq!(deleted, [0, 2]);
+        let touching = |start: usize, end: usize| {
+            let mut copies: Vec<u32> = plan.touching(0, start, end).map(|t| t.0).collect();
+            copies.sort_unstable();
+            copies
+        };
+        assert_eq!(touching(29, 33), [0, 2]);
+        assert_eq!(touching(98, 101), [1]);
+        assert_eq!(touching(149, 152), [1, 3]);
     }
 
     /// **Lo que cabe de una duplicación dispersa o invertida** (F1-EST-07):

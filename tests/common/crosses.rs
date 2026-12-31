@@ -577,3 +577,398 @@ pub fn rebuild(
     }
     bases
 }
+
+/// Las secuencias de [`inherited_fixture`].
+pub const INHERITED_SEQUENCES: [(&str, usize); 2] = [("chr1", 7000), ("chr2", 5000)];
+
+/// **Estructurales y microsatélites heredados, escritos a mano** (entrega
+/// 28), en `dir`: `ref.fa`, los cambios por copia (`changes.tsv`) y la
+/// lista de estructurales (`sv.tsv`) de dos parentales, `P1_1` y `P2_1`.
+/// Las cuatro copias parentales llevan SNP propios cada 40 bases, para que
+/// se distingan. Además (posiciones en base 1):
+///
+/// - **deleciones** que se solapan entre copias (`P1_1` copia 1 borra
+///   501..800; `P2_1` copia 1, 701..850; `P2_1` en las dos, 4501..4900, cuya
+///   ancla cae dentro de un microsatélite), un SNP que la primera anula en
+///   su copia y otras conservan (600), uno en su ancla (500), y deleciones
+///   pequeñas que cruzan su borde (798) o se llevan el ancla de otro
+///   estructural (2999), para el alelo `*`;
+/// - una **inversión** en las dos copias de `P1_1` (1301..1500) con un
+///   microsatélite dentro;
+/// - una **duplicación en tándem distinta en cada copia** de `P1_1`
+///   (2001..2080, tres copias, con un SNP dentro solo en la copia 1), con un
+///   microsatélite en el cuerpo;
+/// - **la misma duplicación** en tres copias (2501..2600);
+/// - una **inserción** en una sola copia (tras la 3000);
+/// - una **dispersa** de `chr1:3501-3700` a `chr2`, tras la 500, en las dos
+///   copias de `P1_1`. Las cuatro copias parentales llevan una deleción
+///   pequeña que cruza el principio del origen (3499) y un SNP en su última
+///   base (3700): `P1_1` los tiene anulados, `P2_1` no. Como el origen y el
+///   destino están en secuencias distintas, muchos descendientes llevan la
+///   dispersa con el origen de `P2_1`, o el origen de `P1_1` sin la
+///   dispersa;
+/// - una dispersa **invertida** de `chr2:1001-1100` a `chr2`, tras la 3000.
+///
+/// Con `symbolic`, además, estructurales de más de 1000 pb (deleción,
+/// inversión, dispersa y duplicación en tándem) y divergencia en las
+/// dispersas. Devuelve el principio de la configuración, con
+/// `[microsatellites]` (con deslizamiento) y `[structural]`.
+pub fn inherited_fixture(dir: &Path, symbolic: bool) -> String {
+    let mut chr1 = lcg_bases(INHERITED_SEQUENCES[0].1, 281);
+    let mut chr2 = lcg_bases(INHERITED_SEQUENCES[1].1, 282);
+    let put = |bases: &mut [u8], at: usize, text: &[u8]| {
+        bases[at - 1..at - 1 + text.len()].copy_from_slice(text);
+    };
+    // Los microsatélites, con flancos que no los alargan.
+    let mut protected: Vec<(usize, usize)> = Vec::new();
+    for (at, unit, copies) in [
+        (1001, &b"CA"[..], 12),
+        (1401, b"AC", 10),
+        (2051, b"CAG", 8),
+        (4491, b"AG", 10),
+    ] {
+        let tract = unit.repeat(copies);
+        let end = at + tract.len();
+        put(&mut chr1, at - 3, b"TTT");
+        put(&mut chr1, at, &tract);
+        put(&mut chr1, end, b"TTT");
+        protected.push((at - 3, end + 2));
+    }
+    // El ancla de cada estructural y la última base de su cuerpo (o la que
+    // da la última insertada) difieren: están normalizados.
+    for (anchor, last) in [(500, 800), (700, 850), (2000, 2080), (2500, 2600)] {
+        put(&mut chr1, anchor, b"A");
+        put(&mut chr1, last, b"C");
+    }
+    put(&mut chr1, 4900, b"C");
+    put(&mut chr1, 1301, b"A");
+    put(&mut chr1, 1500, b"C");
+    put(&mut chr1, 3000, b"T");
+    put(&mut chr1, 6200, b"A");
+    put(&mut chr1, 6800, b"C");
+    put(&mut chr2, 500, b"A");
+    put(&mut chr1, 3700, b"G");
+    put(&mut chr2, 3000, b"C");
+    put(&mut chr2, 1001, b"A");
+    put(&mut chr2, 1500, b"A");
+    put(&mut chr2, 2700, b"C");
+    put(&mut chr2, 3500, b"A");
+    put(&mut chr1, 6100, b"G");
+    put(&mut chr2, 3701, b"A");
+    put(&mut chr2, 4800, b"C");
+    // Las deleciones pequeñas, también normalizadas: `(ancla, borradas)`.
+    let small_deletions = [(798, 4), (2999, 3), (3499, 3)];
+    for (anchor, deleted) in small_deletions {
+        put(&mut chr1, anchor, b"A");
+        put(&mut chr1, anchor + deleted, b"T");
+    }
+    write_reference(
+        &dir.join("ref.fa"),
+        &[("chr1".into(), chr1.clone()), ("chr2".into(), chr2.clone())],
+    );
+    let copies = [("P1_1", 1), ("P1_1", 2), ("P2_1", 1), ("P2_1", 2)];
+    let mut changes = String::from("individual\tcopy\tcontig\tposition\tref\talt\n");
+    let mut change = |copy: usize, contig: &str, at: usize, reference: &[u8], alternate: &[u8]| {
+        let (individual, copy) = copies[copy];
+        changes.push_str(&format!(
+            "{individual}\t{copy}\t{contig}\t{at}\t{}\t{}\n",
+            String::from_utf8_lossy(reference),
+            String::from_utf8_lossy(alternate)
+        ));
+    };
+    let hand_written = [
+        (500, &[0][..]),
+        (600, &[0, 1, 2]),
+        (1450, &[0, 2]),
+        (2040, &[0]),
+        (3600, &[0]),
+        (3620, &[2, 3]),
+        (3700, &[0, 1, 2]),
+    ];
+    for (at, carriers) in hand_written {
+        for copy in carriers {
+            let base = [super::snp_base(&chr1, at)];
+            change(*copy, "chr1", at, &chr1[at - 1..at], &base);
+        }
+    }
+    for ((anchor, deleted), carriers) in
+        small_deletions
+            .into_iter()
+            .zip([&[3][..], &[0], &[0, 1, 2, 3]])
+    {
+        let reference = &chr1[anchor - 1..anchor + deleted];
+        for copy in carriers {
+            change(*copy, "chr1", anchor, reference, &reference[..1]);
+        }
+    }
+    // Lo que el fondo de SNP no toca: los tractos, las duplicaciones en
+    // tándem (la de 2501 es la misma en tres copias) y lo de arriba.
+    protected.extend([(1998, 2082), (2498, 2602), (2997, 3004), (3497, 3504)]);
+    protected.extend([(796, 804), (498, 502)]);
+    protected.extend(hand_written.map(|(at, _)| (at - 1, at + 1)));
+    for (contig, bases) in [("chr1", &chr1), ("chr2", &chr2)] {
+        for (index, at) in (20..bases.len()).step_by(40).enumerate() {
+            if contig == "chr1" && protected.iter().any(|(a, b)| (*a..=*b).contains(&at)) {
+                continue;
+            }
+            let base = [super::snp_base(bases, at)];
+            change(index % 4, contig, at, &bases[at - 1..at], &base);
+        }
+    }
+    fs::write(dir.join("changes.tsv"), changes).unwrap();
+    let mut list = String::from(
+        "individual\tcopy\tcontig\tposition\tclass\tlength\tcopies\tsource_contig\t\
+         source_position\torientation\n\
+         P1_1\t1\tchr1\t500\tDEL\t300\t.\t.\t.\t.\n\
+         P2_1\t1\tchr1\t700\tDEL\t150\t.\t.\t.\t.\n\
+         P1_1\t1\tchr1\t1300\tINV\t200\t.\t.\t.\t.\n\
+         P1_1\t2\tchr1\t1300\tINV\t200\t.\t.\t.\t.\n\
+         P1_1\t1\tchr1\t2000\tDUP\t80\t3\t.\t.\t.\n\
+         P1_1\t2\tchr1\t2000\tDUP\t80\t3\t.\t.\t.\n\
+         P1_1\t1\tchr1\t2500\tDUP\t100\t.\t.\t.\t.\n\
+         P1_1\t2\tchr1\t2500\tDUP\t100\t.\t.\t.\t.\n\
+         P2_1\t1\tchr1\t2500\tDUP\t100\t.\t.\t.\t.\n\
+         P2_1\t2\tchr1\t3000\tINS\t70\t.\t.\t.\t.\n\
+         P2_1\t1\tchr1\t4500\tDEL\t400\t.\t.\t.\t.\n\
+         P2_1\t2\tchr1\t4500\tDEL\t400\t.\t.\t.\t.\n\
+         P1_1\t1\tchr2\t500\tDISP\t200\t.\tchr1\t3501\t+\n\
+         P1_1\t2\tchr2\t500\tDISP\t200\t.\tchr1\t3501\t+\n\
+         P2_1\t1\tchr2\t3000\tDISP\t100\t.\tchr2\t1001\t-\n",
+    );
+    let mut classes = String::new();
+    if symbolic {
+        list.push_str(
+            "P2_1\t1\tchr2\t1500\tDEL\t1200\t.\t.\t.\t.\n\
+             P2_1\t2\tchr2\t1500\tDEL\t1200\t.\t.\t.\t.\n\
+             P1_1\t2\tchr2\t3500\tDISP\t1100\t.\tchr1\t5001\t.\n\
+             P2_1\t2\tchr2\t3700\tINV\t1100\t.\t.\t.\t.\n\
+             P1_1\t1\tchr1\t6200\tDUP\t600\t3\t.\t.\t.\n",
+        );
+        classes.push_str(
+            "[structural.dispersed_duplications]\nmean = 0.0\ndivergence = 0.05\n\
+             divergence_indel_fraction = 0.3\n",
+        );
+    }
+    fs::write(dir.join("sv.tsv"), list).unwrap();
+    format!(
+        "seed = \"{}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\nchanges = \"changes.tsv\"\n\
+         [[populations]]\nid = \"P1\"\nsize = 1\n[[populations]]\nid = \"P2\"\nsize = 1\n\
+         [microsatellites]\nmean_steps = 1.5\n[structural]\nlist = \"sv.tsv\"\n{classes}",
+        super::SEED
+    )
+}
+
+/// Los cruces de [`inherited_fixture`]: los cinco diseños, a un Morgan por
+/// cada 10 kb, una F2 con los parentales purificados (`I`) y una F1 sin
+/// recombinación (`Z`), cuyas copias son copias parentales enteras.
+pub fn inherited_crosses() -> String {
+    let rate = "recombination_rate = 1e-4";
+    [
+        cross("X", "f1", 4, rate, ""),
+        cross("F", "f2", 12, rate, ""),
+        cross("B", "backcross", 5, rate, "backcrosses = 2\n"),
+        cross("R", "ril", 6, rate, "generation = 4\n"),
+        cross("D", "dh", 6, rate, ""),
+        cross("I", "f2", 5, rate, "inbred_parents = true\n"),
+        cross("Z", "f1", 6, "recombination_rate = 0.0", ""),
+    ]
+    .concat()
+}
+
+/// **La identidad de los descendientes con estructurales y microsatélites**
+/// (V3-VAL-01), sin mirar nada que calcule gps para ellos: cada copia de
+/// cada individuo de un cruce, en su FASTA de haplotipos, es la unión de
+/// los trozos de los haplotipos parentales que da `ancestry.tsv`, y en cada
+/// registro de la verdad lleva el alelo de la copia parental del tramo que
+/// contiene su `POS`, también `*`. Dónde cae un borde en el haplotipo de un
+/// parental sale de los registros de ese parental que empiezan antes: cada
+/// uno alarga o acorta la copia en la diferencia entre `ALT` y `REF`, o en
+/// lo que dicen `SVLEN` y `CN` en los simbólicos. Devuelve cuántos bordes de
+/// tramo vio.
+pub fn check_inherited_copies(out: &Path) -> usize {
+    let (samples, records) = read_truth_columns(out);
+    let column = |id: &str| 9 + samples.iter().position(|s| s == id).unwrap();
+    let reference = reference_of(out);
+    let mut haplotypes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for sample in &samples {
+        let text = fs::read_to_string(out.join(format!("haplotypes/{sample}.fa"))).unwrap();
+        for (name, lines) in fasta_records(&text) {
+            haplotypes.insert(name, lines.concat().into_bytes());
+        }
+    }
+    // Cuánto alarga un registro la copia que lleva el alelo `allele`.
+    let growth = |record: &[String], allele: usize| -> isize {
+        if allele == 0 {
+            return 0;
+        }
+        let alternate = record[4].split(',').nth(allele - 1).unwrap();
+        let info = |key: &str| -> isize {
+            let field = record[7].split(';').find_map(|f| f.strip_prefix(key));
+            field.unwrap().split(',').next().unwrap().parse().unwrap()
+        };
+        match alternate {
+            "*" | "<INV>" => 0,
+            "<DEL>" => -info("SVLEN="),
+            "<INS>" => info("SVLEN="),
+            "<DUP:TANDEM>" => info("SVLEN=") * (info("CN=") - 1),
+            bases => bases.len() as isize - record[3].len() as isize,
+        }
+    };
+    // La posición en el haplotipo de una copia parental de la base
+    // `at` (base 0) de la referencia, un borde de tramo.
+    let position = |parent: &str, copy: usize, sequence: &str, at: usize| -> usize {
+        let column = column(parent);
+        let shift: isize = records
+            .iter()
+            .filter(|r| r[0] == sequence && r[1].parse::<usize>().unwrap() <= at)
+            .map(|r| growth(r, alleles(&r[column])[copy - 1]))
+            .sum();
+        at.checked_add_signed(shift).unwrap()
+    };
+    let mut copies: BTreeMap<(String, usize, String), Vec<Tract>> = BTreeMap::new();
+    for tract in read_ancestry(out) {
+        copies
+            .entry((tract.individual.clone(), tract.copy, tract.sequence.clone()))
+            .or_default()
+            .push(tract);
+    }
+    let mut borders = 0;
+    for ((individual, copy, sequence), tracts) in &copies {
+        let mut expected: Vec<u8> = Vec::new();
+        for tract in tracts {
+            let (parent, parent_copy) = (tract.parent.as_str(), tract.parent_copy);
+            let whole = &haplotypes[&format!("{parent}#{parent_copy}#{sequence}")];
+            let end = position(parent, parent_copy, sequence, tract.end);
+            if tract.end == reference[sequence].len() {
+                assert_eq!(end, whole.len(), "{parent} copy {parent_copy} {sequence}");
+            }
+            let start = position(parent, parent_copy, sequence, tract.start - 1);
+            expected.extend_from_slice(&whole[start..end]);
+        }
+        borders += tracts.len() - 1;
+        let written = &haplotypes[&format!("{individual}#{copy}#{sequence}")];
+        let difference = written.iter().zip(&expected).position(|(a, b)| a != b);
+        assert!(
+            written == &expected,
+            "{individual} copy {copy} {sequence}: {} bases, expected {}, first difference at \
+             {difference:?}",
+            written.len(),
+            expected.len()
+        );
+        for record in records.iter().filter(|r| r[0] == *sequence) {
+            let at: usize = record[1].parse().unwrap();
+            let tract = tracts
+                .iter()
+                .find(|t| t.start <= at && at <= t.end)
+                .unwrap();
+            assert_eq!(
+                alleles(&record[column(individual)])[copy - 1],
+                alleles(&record[column(&tract.parent)])[tract.parent_copy - 1],
+                "{individual} copy {copy} {}",
+                record[..8].join("\t")
+            );
+        }
+    }
+    borders
+}
+
+/// **Un escenario sorteado denso** (entrega 28) con todo lo que se hereda:
+/// matriz de SNP e *indels* con lo que se funde, variantes privadas, tramos
+/// de homocigosis, microsatélites plantados que deslizan y estructurales al
+/// azar de las cinco clases, explícitos, con divergencia e invertidas. Dos
+/// poblaciones de dos individuos (`P1_1`, `P1_2`, `P2_1`, `P2_2`) y la
+/// semilla `seed` (una cifra hexadecimal). Devuelve el principio de la
+/// configuración.
+pub fn dense_inherited(seed: char) -> String {
+    let population = |id: &str| {
+        format!(
+            "[[populations]]\nid = \"{id}\"\nsize = 2\nfrequencies = {{ model = \"uniform\", min = \
+             0.2, max = 0.8 }}\n"
+        )
+    };
+    let duplication = "divergence = 0.02\ndivergence_indel_fraction = 0.3\ninverted_fraction = \
+                       0.4\n";
+    format!(
+        "seed = \"{}\"\n[reference]\nsequences = [{{ id = \"chr1\", length = 8000 }}, {{ id = \
+         \"chr2\", length = 6000 }}]\n[snvs]\nsnps = 250\nindels = 60\n{}{}\
+         [private]\nsnp_mean = 10.0\nindel_mean = 4.0\n[roh]\nmean = 1.0\nmin_length = 500\n\
+         max_length = 1500\n[microsatellites]\nmean_steps = 1.5\n[[microsatellites.planted]]\n\
+         motif = \"CA\"\nper_mb = 800\nmean_extra_copies = 3.0\n[structural]\n\
+         [structural.deletions]\nmean = 1.5\nmin_length = 50\nmax_length = 300\n\
+         [structural.insertions]\nmean = 1.0\nmin_length = 50\nmax_length = 200\n\
+         [structural.inversions]\nmean = 1.0\nmin_length = 50\nmax_length = 300\n\
+         [structural.tandem_duplications]\nmean = 1.5\nmin_length = 50\nmax_length = 200\n\
+         copies = 3\n{duplication}\
+         [structural.dispersed_duplications]\nmean = 2.0\nmin_length = 50\nmax_length = 300\n\
+         {duplication}",
+        String::from(seed).repeat(64),
+        population("P1"),
+        population("P2"),
+    )
+}
+
+/// Las secuencias y el número de bloques de [`block_fixture`]: cada bloque
+/// ocupa 447 bases, su ancla y 446 de cuerpo, y los separan 50.
+pub const BLOCKS_LENGTH: usize = 10_000;
+pub const BLOCKS: usize = 20;
+const BLOCK_BODY: usize = 446;
+
+/// La huella del bloque `index`, `(ancla, última base)` en base 1.
+pub fn block(index: usize) -> (usize, usize) {
+    let anchor = 50 + index * (BLOCK_BODY + 51);
+    (anchor, anchor + BLOCK_BODY)
+}
+
+/// **El fixture saturado de V3-VAL-14**: `chr1`, de 10 kb, con 20
+/// estructurales pegados (deleciones, inversiones y duplicaciones en tándem
+/// por turno, [`block`]) que cubren 8920 de sus 9999 huecos, y `chr2`, de
+/// 10 kb, sin nada. Los lleva cada copia de `carriers`, los mismos; `rows`
+/// añade filas a la lista, y `changes`, cambios por copia. Sin más
+/// variantes. Escribe los ficheros en `dir` y devuelve el principio de la
+/// configuración, con las poblaciones de `P1_1` y `P2_1`.
+pub fn block_fixture(
+    dir: &Path,
+    carriers: &[(&str, usize)],
+    rows: &str,
+    changes: impl Fn(&[u8]) -> String,
+) -> String {
+    let mut chr1 = lcg_bases(BLOCKS_LENGTH, 314);
+    let mut chr2 = lcg_bases(BLOCKS_LENGTH, 315);
+    let mut list = format!("{}\n", genome_population_simulator::structural::LIST_HEADER);
+    for index in 0..BLOCKS {
+        let (anchor, last) = block(index);
+        // Normalizados: ni el ancla repite la última base del cuerpo ni los
+        // extremos de la inversión son complementarios.
+        chr1[anchor - 1] = b'A';
+        chr1[anchor] = b'C';
+        chr1[last - 1] = b'C';
+        for (individual, copy) in carriers {
+            let class = ["DEL", "INV", "DUP"][index % 3];
+            list.push_str(&format!(
+                "{individual}\t{copy}\tchr1\t{anchor}\t{class}\t{BLOCK_BODY}\t.\t.\t.\t.\n"
+            ));
+        }
+    }
+    chr2[99] = b'A';
+    chr2[8999] = b'C';
+    list.push_str(rows);
+    fs::write(dir.join("sv.tsv"), list).unwrap();
+    fs::write(
+        dir.join("changes.tsv"),
+        format!(
+            "individual\tcopy\tcontig\tposition\tref\talt\n{}",
+            changes(&chr1)
+        ),
+    )
+    .unwrap();
+    write_reference(
+        &dir.join("ref.fa"),
+        &[("chr1".into(), chr1), ("chr2".into(), chr2)],
+    );
+    format!(
+        "seed = \"{}\"\n[reference]\nfasta = \"ref.fa\"\n[snvs]\nchanges = \"changes.tsv\"\n\
+         [[populations]]\nid = \"P1\"\nsize = 1\n[[populations]]\nid = \"P2\"\nsize = 1\n\
+         [structural]\nlist = \"sv.tsv\"\n",
+        super::SEED
+    )
+}

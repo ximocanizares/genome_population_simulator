@@ -356,11 +356,26 @@ fn request_json(request: &HelperRequest) -> Result<String, String> {
     serde_json::to_string(&json).map_err(|error| format!("petición del ayudante: {error}"))
 }
 
+/// El intérprete `python` con `-I` y **un solo hilo de cálculo numérico**:
+/// sin estas variables, al importar numpy, OpenBLAS arranca un hilo por
+/// núcleo que el ayudante no usa, y en un lote con muchos escenarios a la
+/// vez se pelean por ellos. Mandan sobre las del usuario. No cambian la
+/// salida.
+fn python_command(python: &Path) -> Command {
+    let mut command = Command::new(python);
+    command
+        .arg("-I")
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .env("OMP_NUM_THREADS", "1")
+        .stdin(Stdio::null());
+    command
+}
+
 /// Ejecuta el ayudante en `work_dir`, que debe existir y ser propio del
 /// escenario (V2-AYU-03): escribe allí el guion y la petición, lo lanza con
-/// `python -I` desde ese directorio y devuelve la ruta del binario. Si el
-/// ayudante sale con error, el mensaje lleva su `stderr`; si muere sin
-/// mensaje, lo dice (V2-AYU-05).
+/// `python -I` ([`python_command`]) desde ese directorio y devuelve la ruta
+/// del binario. Si el ayudante sale con error, el mensaje lleva su `stderr`;
+/// si muere sin mensaje, lo dice (V2-AYU-05).
 pub fn run_helper(
     request: &HelperRequest,
     interpreter: &Interpreter,
@@ -375,12 +390,10 @@ pub fn run_helper(
     write_file(&work_dir.join(HELPER_FILE), HELPER_SOURCE)?;
     write_file(&work_dir.join(REQUEST_FILE), &request_json(request)?)?;
     let python = resolve_python(interpreter)?;
-    let output = Command::new(&python)
-        .arg("-I")
+    let output = python_command(&python)
         .arg(HELPER_FILE)
         .arg(REQUEST_FILE)
         .current_dir(work_dir)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
@@ -681,18 +694,16 @@ print(json.dumps(found, sort_keys=True, separators=(',', ':')))
 
 /// Las versiones del entorno del intérprete `python`, la clave `python` de
 /// `[founders]` (V2-LOT-03): Python, msprime, tskit, demes y numpy. Se
-/// pregunta como se lanza el ayudante, con `-I` (sin el directorio actual ni
-/// las variables `PYTHON*` del usuario) y la misma resolución de la ruta
-/// ([`resolve_python`]). Si el intérprete no arranca, sale con error o le
-/// falta un paquete, el error nombra el intérprete.
+/// pregunta como se lanza el ayudante, con [`python_command`] (sin el
+/// directorio actual ni las variables `PYTHON*` del usuario) y la misma
+/// resolución de la ruta ([`resolve_python`]). Si el intérprete no arranca,
+/// sale con error o le falta un paquete, el error nombra el intérprete.
 pub fn interpreter_versions(python: &Path) -> Result<EnvironmentVersions, String> {
     let resolved = resolve_python(&Interpreter::Python(python.to_path_buf()))?;
     let name = resolved.display();
-    let output = Command::new(&resolved)
-        .arg("-I")
+    let output = python_command(&resolved)
         .arg("-c")
         .arg(VERSIONS_SCRIPT)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()

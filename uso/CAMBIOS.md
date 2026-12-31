@@ -1,8 +1,8 @@
 # Novedades de `gps` desde la versión 0.7.0
 
 Para quien usaba la 0.7.0 y pasa a la 2.0.2 (y, más abajo, lo de las
-versiones de prueba 3.0.0-alfa.1 y 3.0.0-alfa.2). Cómo se usa cada cosa,
-en `GUIA.md`.
+versiones de prueba 3.0.0-alfa.1, 3.0.0-alfa.2 y 3.0.0-alfa.3). Cómo se usa
+cada cosa, en `GUIA.md`.
 
 ## Lo que puede romper algo
 
@@ -33,6 +33,39 @@ en `GUIA.md`.
   acabar, sin avisar, aunque a veces, por azar, acababa: si alguno te
   acabó, ahora se rechaza. Dale un ancestro común o una migración que dure
   hasta el infinito.
+
+## 3.0.0-alfa.3
+
+Tercera versión de prueba de la versión 3: los descendientes de los cruces
+heredan también los estructurales y los microsatélites. Sigue sin ser una
+publicación. Sin `[[crosses]]` la salida es la de la 2.0.2, salvo la versión;
+los cruces de la 3.0.0-alfa.2 dan los mismos descendientes, tramos, verdad y
+lecturas.
+
+- **`[[crosses]]` con `[microsatellites]`, `[structural]` y
+  `structural_rate` de `[founders]`**, en todos los diseños y con
+  `inbred_parents`. Lo que hereda un descendiente es lo que llevaba su
+  parental: los alelos que anulaba un estructural siguen anulados, una
+  duplicación inserta lo mismo que en el parental aunque el tramo de origen
+  le haya llegado del otro, y los microsatélites no mutan en la meiosis. El
+  tartamudeo de las lecturas y las cadenas (`chain`) valen también para los
+  descendientes.
+- **Los entrecruzamientos y los estructurales**: los que caen en un
+  estructural que solo lleva una de las dos copias, o que es distinto en
+  cada una, se descartan, porque ahí no hay secuencia con que recombinar;
+  si las dos llevan el mismo, se desplazan a su final, como en los demás
+  grupos de loci. Con estructurales, la longitud genética realizada es
+  menor que la pedida; `scenario.json` cuenta los descartados.
+- **Los estructurales al azar y `[structural] list`** son solo de los
+  individuos de `[[populations]]`: nombrar en la lista a un descendiente es
+  un error. En `scenario.json`, `counts.structural` cuenta los de
+  `[[populations]]`, no los heredados.
+- **Los fundadores usan un solo hilo de cálculo numérico**: gps lanza el
+  ayudante de msprime con `OPENBLAS_NUM_THREADS=1` y `OMP_NUM_THREADS=1`. Sin
+  ellas, solo arrancar Python ocupaba varios núcleos un instante, y en un
+  lote se peleaban por ellos. La salida no cambia.
+- **Lo que aún no se admite con `[[crosses]]`**: salto de índice,
+  contaminación y cobertura propia de la descendencia (3.0.0).
 
 ## 3.0.0-alfa.2
 

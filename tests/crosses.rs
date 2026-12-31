@@ -1075,10 +1075,9 @@ fn run_fails(dir: &Path, config: &str) -> String {
 }
 
 /// **Las listas por individuo no pueden nombrar a un individuo de un
-/// cruce** (V3-NOM-04): `[roh] list`, `[snvs] changes` y `[snvs] genotypes`
-/// (en este, una excepción: las demás muestras de más se ignoran). Cada
-/// error nombra el cruce y no deja salida. (`[structural] list` no puede
-/// llegar a leerse: con `[[crosses]]`, `[structural]` se rechaza, V3-CRU-05.)
+/// cruce** (V3-NOM-04): `[roh] list`, `[structural] list`, `[snvs] changes` y
+/// `[snvs] genotypes` (en este, una excepción: las demás muestras de más se
+/// ignoran). Cada error nombra el cruce y no deja salida.
 #[test]
 fn per_individual_lists_cannot_name_a_cross_individual() {
     let dir = workdir("crosses_lists");
@@ -1119,6 +1118,30 @@ fn per_individual_lists_cannot_name_a_cross_individual() {
         error.contains("«X_1» es un individuo del cruce «X», y [snvs] changes no puede nombrarlo"),
         "{error}"
     );
+    // Cuerpo de `C` a `C` tras una `A`: normalizada; en un parental vale.
+    for (individual, valid) in [("P1_1", true), ("X_1", false), ("X_3", false)] {
+        fs::write(
+            dir.join("sv.tsv"),
+            format!(
+                "{}\n{individual}\t1\tchr1\t101\tDEL\t61\t.\t.\t.\t.\n",
+                genome_population_simulator::structural::LIST_HEADER
+            ),
+        )
+        .unwrap();
+        let config =
+            format!("{supplied_head}{populations}{cross}[structural]\nlist = \"sv.tsv\"\n");
+        if valid {
+            let path = dir.join("structural.toml");
+            fs::write(&path, config).unwrap();
+            run_ok(&path, &dir.join("structural"), 1);
+            continue;
+        }
+        let error = run_fails(&dir, &config);
+        let expected = format!(
+            "«{individual}» es un individuo del cruce «X», y [structural] list no puede nombrarlo"
+        );
+        assert!(error.contains(&expected), "{error}");
+    }
     write_genotypes(
         &dir.join("fases.vcf"),
         &[("chr1".into(), 2000)],

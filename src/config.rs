@@ -897,9 +897,8 @@ impl Design {
 /// especificación de la versión 3): más ya es desmesurado.
 pub const MAX_CROSS_GENERATIONS: u32 = 50;
 
-/// La versión de gps que trae las claves y las secciones que la entrega 27
+/// La versión de gps que trae las claves y las secciones que la entrega 28
 /// aún rechaza con `[[crosses]]` (V3-CRU-02 y V3-CRU-05).
-const CROSSES_ALFA_3: &str = "3.0.0-alfa.3";
 const CROSSES_FINAL: &str = "3.0.0";
 
 /// Un cruce validado de `[[crosses]]` (V3-CRU-01 a V3-CRU-04, V3-PAR-04 y
@@ -1204,9 +1203,6 @@ impl Scenario {
             None => Vec::new(),
             Some(crosses) => {
                 let excluded = Excluded {
-                    microsatellites: microsatellites.is_some(),
-                    structural: structural.is_some(),
-                    founders_structural: founders.as_ref().is_some_and(|f| f.structural_rate > 0.0),
                     index_hopping: reads
                         .as_ref()
                         .is_some_and(|r| r.index_hopping_rate.is_some()),
@@ -2405,9 +2401,6 @@ fn parse_population(
 /// Lo que con `[[crosses]]` se rechaza hasta la entrega que lo trae
 /// (V3-CRU-05): cada campo dice si el escenario lo pide.
 struct Excluded {
-    microsatellites: bool,
-    structural: bool,
-    founders_structural: bool,
     index_hopping: bool,
     contamination: bool,
 }
@@ -2437,31 +2430,12 @@ fn parse_crosses(
     }
     let excluded = &context.excluded;
     let rejected = [
-        (
-            excluded.microsatellites,
-            "[microsatellites] (y con ella el tartamudeo)",
-            CROSSES_ALFA_3,
-        ),
-        (excluded.structural, "[structural]", CROSSES_ALFA_3),
-        (
-            excluded.founders_structural,
-            "[founders] structural_rate mayor que 0",
-            CROSSES_ALFA_3,
-        ),
-        (
-            excluded.index_hopping,
-            "[reads.index_hopping]",
-            CROSSES_FINAL,
-        ),
-        (
-            excluded.contamination,
-            "[reads.contamination]",
-            CROSSES_FINAL,
-        ),
+        (excluded.index_hopping, "[reads.index_hopping]"),
+        (excluded.contamination, "[reads.contamination]"),
     ];
-    if let Some((_, what, version)) = rejected.iter().find(|(present, _, _)| *present) {
+    if let Some((_, what)) = rejected.iter().find(|(present, _)| *present) {
         return error(format!(
-            "{what} todavía no se admite con [[crosses]]: llega en la versión {version}"
+            "{what} todavía no se admite con [[crosses]]: llega en la versión {CROSSES_FINAL}"
         ));
     }
     let ploidy = context.ploidy;
@@ -4929,24 +4903,24 @@ mod tests {
     }
 
     /// **Lo que `[[crosses]]` rechaza hasta la entrega que lo trae**
-    /// (V3-CRU-05; V3-VAL-18), con la versión en que llega:
-    /// `[microsatellites]`, `[structural]`, `structural_rate` de
-    /// `[founders]`, el salto de índice y la contaminación (al azar o con
-    /// donante indicado). Sin cruces, cada uno se admite.
+    /// (V3-CRU-05; V3-VAL-18), con la versión en que llega: el salto de
+    /// índice y la contaminación (al azar o con donante indicado). Sin
+    /// cruces, cada uno se admite. Desde la entrega 28 se admiten también con
+    /// ellos `[microsatellites]`, el tartamudeo, `[structural]` y
+    /// `structural_rate` de `[founders]`: muere si alguno se vuelve a
+    /// rechazar.
     #[test]
     fn crosses_reject_what_arrives_later() {
         let reads = "[reads]\ncoverage = 1.0\n";
+        let text = |section: &str, crosses: &str| {
+            format!(
+                "seed = \"5eed00000000000000000000000000000000000000000000000000000000f001\"\n\
+                 [reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n\
+                 [[populations]]\nid = \"P1\"\nsize = 2\n[[populations]]\nid = \"P2\"\n\
+                 size = 2\n{section}{crosses}"
+            )
+        };
         let cases = [
-            (
-                "[microsatellites]\nmean_steps = 1.0\n".to_owned(),
-                "[microsatellites] (y con ella el tartamudeo) todavía no se admite con \
-                 [[crosses]]: llega en la versión 3.0.0-alfa.3",
-            ),
-            (
-                "[structural]\n[structural.deletions]\nmean = 0.3\nmin_length = 50\nmax_length = 200\n".to_owned(),
-                "[structural] todavía no se admite con [[crosses]]: llega en la versión \
-                 3.0.0-alfa.3",
-            ),
             (
                 format!("{reads}[reads.index_hopping]\nrate = 0.01\n"),
                 "[reads.index_hopping] todavía no se admite con [[crosses]]: llega en la \
@@ -4966,20 +4940,22 @@ mod tests {
             ),
         ];
         for (section, expected) in cases {
-            let text = |crosses: &str| {
-                format!(
-                    "seed = \"5eed00000000000000000000000000000000000000000000000000000000f001\"\n\
-                     [reference]\nsequences = [{{ id = \"chr1\", length = 1000 }}]\n\
-                     [[populations]]\nid = \"P1\"\nsize = 2\n[[populations]]\nid = \"P2\"\n\
-                     size = 2\n{section}{crosses}"
-                )
-            };
-            Scenario::parse(&text(""), Path::new("/x"))
+            Scenario::parse(&text(&section, ""), Path::new("/x"))
                 .unwrap_or_else(|e| panic!("{section}: {e}"));
-            let error = Scenario::parse(&text(&cross("X", "f1", AB, "1", RATE)), Path::new("/x"))
-                .unwrap_err();
+            let crossed = text(&section, &cross("X", "f1", AB, "1", RATE));
+            let error = Scenario::parse(&crossed, Path::new("/x")).unwrap_err();
             assert!(error.contains(expected), "{error}\nexpected: {expected}");
         }
+        let admitted = format!(
+            "[microsatellites]\nmean_steps = 1.0\n[structural]\n[structural.deletions]\nmean = \
+             0.3\nmin_length = 50\nmax_length = 200\n{reads}[reads.stutter]\nstep_weights = [0.05, \
+             0.15, 0.6, 0.2]\n"
+        );
+        let crossed = text(&admitted, &cross("X", "f1", AB, "1", RATE));
+        let scenario = Scenario::parse(&crossed, Path::new("/x")).unwrap();
+        assert!(scenario.microsatellites.is_some() && scenario.structural.is_some());
+        assert!(scenario.reads.is_some_and(|reads| reads.stutter.is_some()));
+        assert_eq!(scenario.crosses.len(), 1);
         let founders = |rate: &str| {
             format!(
                 "seed = \"5eed00000000000000000000000000000000000000000000000000000000f001\"\n\
@@ -4993,18 +4969,9 @@ mod tests {
         let base = std::env::temp_dir().join(format!("gps-config-crosses-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("m.yaml"), "time_units: generations\n").unwrap();
-        let error = Scenario::parse(&founders("structural_rate = 1e-9"), &base).unwrap_err();
-        assert!(
-            error.contains(
-                "[founders] structural_rate mayor que 0 todavía no se admite con [[crosses]]: \
-                 llega en la versión 3.0.0-alfa.3"
-            ),
-            "{error}"
-        );
-        // Con tasa 0 no hay estructurales: se admite, como los fundadores con
-        // cruces (V3-VER-06).
-        let scenario = Scenario::parse(&founders("structural_rate = 0.0"), &base).unwrap();
+        let scenario = Scenario::parse(&founders("structural_rate = 1e-9"), &base).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
         assert_eq!(scenario.crosses.len(), 1);
+        assert!(scenario.founders.is_some_and(|f| f.structural_rate > 0.0));
     }
 }

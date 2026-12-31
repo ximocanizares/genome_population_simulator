@@ -461,10 +461,11 @@ chain = false
 # haplotipos y sus lecturas, detrás de los de [[populations]]; además,
 # ancestry.tsv dice de qué copia de qué parental viene cada tramo de cada
 # copia. Este ejemplo no la activa: el ejemplo que se ejecuta es
-# uso/cruces.toml. Con [[crosses]] todavía no se admiten [microsatellites] ni
-# los estructurales ([structural] y structural_rate de [founders]), que
-# llegan en la 3.0.0-alfa.3, ni el salto de índice ni la contaminación, que
-# llegan en la 3.0.0; exige ploidy = 2.
+# uso/cruces.toml. Desde la 3.0.0-alfa.3, los descendientes heredan también
+# los microsatélites y los estructurales de sus parentales, tal como están en
+# ellos; un entrecruzamiento que cae en un estructural en que las dos copias
+# difieren se descarta. Con [[crosses]] todavía no se admiten el salto de
+# índice ni la contaminación, que llegan en la 3.0.0; exige ploidy = 2.
 #[[crosses]]
 # Nombre de la población que crea, con las reglas de los identificadores de
 # población; no puede repetir el de una población ni el de otro cruce.
