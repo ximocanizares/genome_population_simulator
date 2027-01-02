@@ -92,7 +92,7 @@ Salida de un escenario:
   trees/<secuencia>.trees      con [founders] y [output] trees = true; la
                                genealogía de cada secuencia (tskit), con las
                                mutaciones de msprime; no recoge las bases, la
-                               conversión ni el retoque de la autofecundación
+                               conversión ni la autofecundación
   haplotypes/<individuo>.fa    con [output] haplotypes = true; un registro por
                                copia y secuencia, «individuo#copia#secuencia»
   haplotypes/<individuo>.chain con [output] chain = true; formato chain de

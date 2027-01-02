@@ -1,6 +1,6 @@
 [package]
 name = "genome-population-simulator"
-version = "3.0.0-alfa.3"
+version = "3.0.0-alfa.4"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT"

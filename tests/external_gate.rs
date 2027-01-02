@@ -4342,15 +4342,17 @@ fn founders_pass_the_external_gate() {
     );
 }
 
-/// **Con fundadores autofecundados** (entrega 21, V2-AUT-02, V2-VAL-03): la
-/// puerta externa pasa cuando el retoque iguala la segunda copia a la
-/// primera en secuencias enteras, con variantes privadas y deleciones por
-/// copia encima: `bcftools consensus` de cada copia da su haplotipo. Exige
-/// que el retoque se aplique a alguien; que deje la segunda copia igual a la
-/// primera lo comprueba el juez de identidad (`founders_identity.rs`).
+/// **Con fundadores autofecundados** (V3-AUT-03, V2-VAL-03): la puerta
+/// externa pasa cuando la autofecundación deja homocigotas secuencias cortas
+/// en Morgan, con variantes privadas y deleciones por copia encima: `bcftools
+/// consensus` de cada copia da su haplotipo. Exige que alguien tenga un tramo
+/// homocigoto; que los tramos sean los de la verdad lo comprueba el juez de
+/// identidad (`founders_identity.rs`).
 #[test]
 fn founders_with_selfing_pass_the_external_gate() {
-    use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config, with_selfing};
+    use common::founders::{
+        CONSTANT_MODEL, FoundersCase, founders_config, selfed_individuals, with_selfing,
+    };
     check_versions();
     let dir = workdir("gate_founders_selfing");
     fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
@@ -4383,13 +4385,97 @@ fn founders_with_selfing_pass_the_external_gate() {
     assert_eq!(compared, 6 * 2 * 2);
     let scenario: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
-    let equalized: usize = scenario["founders"]["selfing"]["individuals"]
-        .as_array()
-        .unwrap()
+    let individuals = selfed_individuals(&scenario, &case.lengths());
+    assert!(
+        individuals.iter().any(|i| !i.runs.is_empty()),
+        "{individuals:?}"
+    );
+}
+
+/// **Con tramos a medias** (V3-VAL-24, V3-AUT-03): la puerta externa pasa con
+/// *indels*, estructurales y microsatélites ligados, variantes privadas y
+/// deleciones por copia, en secuencias largas en Morgan (2 cada una, 10⁻⁴ por
+/// base), donde las copias cambian de una a otra del antepasado dentro de las
+/// secuencias y los cortes caen también en lo que borra una deleción. Cada
+/// copia es un mosaico, y la conversión la resuelve **después** de la
+/// autofecundación (V2-CON-06). La prueba exige que haya decenas de
+/// secuencias a medias y de *indels*, estructurales, `*` y microsatélites.
+///
+/// Muere si la conversión va antes de la autofecundación: una copia que toma
+/// de una del antepasado una deleción y de la otra, tras el corte, un alelo
+/// de dentro de lo borrado llevaría los dos, y gps se detiene o el haplotipo
+/// no es el del VCF.
+#[test]
+fn founders_with_partial_runs_pass_the_external_gate() {
+    use common::founders::{
+        CONSTANT_MODEL, FoundersCase, founders_config, selfed_individuals, with_conversion,
+        with_microsatellites, with_selfing,
+    };
+    check_versions();
+    let dir = workdir("gate_founders_partial_runs");
+    fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
+    let case = FoundersCase {
+        ploidy: 2,
+        individuals: 12,
+        population_size: 1000.0,
+        snp_rate: 6e-6,
+        recombination_rate: 1e-4,
+        sequences: 3,
+        length: 20_000,
+        seed: 280_501,
+    };
+    let config = with_microsatellites(
+        &with_selfing(
+            &with_conversion(
+                &founders_config(
+                    &case,
+                    "haplotypes = true\n\
+                     [private]\nsnp_mean = 2.0\nindel_mean = 1.0\n\
+                     [structural.deletions]\nmean = 0.5\nmin_length = 50\nmax_length = 300\n",
+                ),
+                3e-6,
+                1e-6,
+                "insertion_fraction = 0.2\nmin_length = 50\nmax_length = 600",
+            ),
+            0.7,
+        ),
+        5e-5,
+        "expansion_bias = 0.6\n\
+         [[microsatellites.planted]]\nmotif = \"A\"\nper_mb = 1500\nmean_extra_copies = 3.0\n\
+         [[microsatellites.planted]]\nmotif = \"CA\"\nper_mb = 1000\nmean_extra_copies = 4.0",
+    );
+    fs::write(dir.join("config.toml"), config).unwrap();
+    let out = dir.join("out");
+    run_ok(&dir.join("config.toml"), &out, 2);
+    let GateCounts {
+        records,
+        compared,
+        repeats,
+        ..
+    } = gate(&out, 2);
+    assert!(records > 1000, "{records}");
+    assert_eq!(compared, 12 * 2 * 3);
+    assert!(repeats > 60, "{repeats}");
+    let scenario: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("scenario.json")).unwrap()).unwrap();
+    let partial: usize = selfed_individuals(&scenario, &case.lengths())
         .iter()
-        .map(|i| i["equalized_sequences"].as_array().unwrap().len())
+        .map(|individual| individual.partial_sequences(&case.lengths()))
         .sum();
-    assert!(equalized > 0, "{}", scenario["founders"]["selfing"]);
+    assert!(partial > 10, "{partial} secuencias a medias");
+    let counts = &scenario["founders"]["counts"];
+    assert!(
+        counts["converted"]["indels"].as_u64().unwrap() > 50,
+        "{counts}"
+    );
+    assert!(
+        counts["converted"]["structurals"].as_u64().unwrap() > 20,
+        "{counts}"
+    );
+    assert!(
+        counts["deletion_lost"]["sites"].as_u64().unwrap() > 20,
+        "{counts}"
+    );
 }
 
 /// **Con *indels* y estructurales de los fundadores** (entrega 22,

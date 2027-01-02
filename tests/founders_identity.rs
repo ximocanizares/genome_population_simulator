@@ -21,11 +21,11 @@
 //! porque las dos numeran las copias en el orden de los individuos de
 //! msprime.
 //!
-//! Con autofecundación (entrega 21, V2-AUT-02), el `.trees` no recoge el
-//! retoque (V2-SAL-02): el juez comprueba que la copia 1 de cada individuo
-//! es siempre su nodo, y la copia 2 es su nodo o, en la secuencia entera, la
-//! copia 1, y que las secuencias igualadas son las que anota
-//! `scenario.json`.
+//! Con autofecundación (V3-AUT-01 a V3-AUT-06, V3-VAL-20, entrega 28b), el
+//! `.trees` no la recoge: sus nodos son las dos copias del antepasado de
+//! cada individuo. El juez ([`judge_selfing`]) comprueba, sitio a sitio, que
+//! fuera de los tramos homocigotos de `scenario.json` las dos copias son, sin
+//! orden, los dos nodos, y que dentro las dos son iguales y uno de ellos.
 //!
 //! Los fundadores los genera `gps run` con `[founders]` y `[output] trees =
 //! true` (`generate_founders` y `generate_with`, en
@@ -38,9 +38,10 @@ use std::path::Path;
 
 use common::founders::{
     CONSTANT_MODEL, FoundersCase, Generated, founders_config, generate_founders, generate_with,
-    populations_config, python, read_truth, with_selfing,
+    populations_config, python, read_truth, selfed_copies_of, selfed_individuals, with_selfing,
 };
 use common::{read_gz, workdir};
+use genome_population_simulator::cross::{Segments, source_at};
 
 /// Las copias portadoras de cada alelo derivado de un sitio.
 type Partition = BTreeSet<Vec<u32>>;
@@ -448,7 +449,8 @@ type TreesAlleles = BTreeMap<(String, usize), Vec<u8>>;
 /// El alelo de cada copia en cada sitio del `.trees` (0, el ancestral; `k`,
 /// el `k`-ésimo alelo derivado llevado, en el orden de msprime), por
 /// secuencia y base (base 1), sin los sitios con más de tres alelos
-/// derivados llevados, que gps descarta antes del retoque (V2-MUT-03).
+/// derivados llevados, que gps descarta antes de la autofecundación
+/// (V2-MUT-03).
 /// Con ellos, los recuentos del `.trees`: (sitios de msprime, sitios con
 /// algún alelo llevado, sitios con más de tres).
 fn trees_alleles(dir: &Path, copies: usize) -> (TreesAlleles, [usize; 3]) {
@@ -479,38 +481,80 @@ fn trees_alleles(dir: &Path, copies: usize) -> (TreesAlleles, [usize; 3]) {
     (sites, counts)
 }
 
-/// La partición de las copias por alelo derivado (sin los alelos que no
-/// lleva nadie) de un sitio dado por el alelo de cada copia.
-fn partition(alleles: &[u8]) -> Partition {
-    let mut sets: BTreeMap<u8, Vec<u32>> = BTreeMap::new();
-    for (copy, &allele) in (0u32..).zip(alleles) {
-        if allele > 0 {
-            sets.entry(allele).or_default().push(copy);
-        }
-    }
-    sets.into_values().collect()
+/// Lo que ha ejercitado [`judge_selfing`].
+#[derive(Debug, Default)]
+struct SelfingJudged {
+    /// Individuos con T = 0.
+    zero: usize,
+    /// Tramos homocigotos de `scenario.json`, y sus bordes que no son los de
+    /// la secuencia.
+    runs: usize,
+    borders: usize,
+    /// Parejas (secuencia, individuo) con tramos que no la cubren entera, y
+    /// las cubiertas enteras.
+    partial: BTreeSet<(String, usize)>,
+    whole: BTreeSet<(String, usize)>,
+    /// Veces que un individuo es heterocigoto en el `.trees` en un sitio de
+    /// dentro de un tramo (donde la verdad lo iguala) y de fuera (donde la
+    /// verdad lo conserva).
+    fixed: usize,
+    kept: usize,
+    /// Cambios de la copia del antepasado de la que viene una copia, vistos
+    /// en los sitios de fuera y de dentro que la delatan, y los que se
+    /// esperan, como mucho: los entrecruzamientos de las T meiosis de cada
+    /// copia.
+    switches: usize,
+    crossovers: f64,
 }
 
-/// El juez de la autofecundación (V2-VAL-01, entrega 21), para el caso de
-/// `case` generado en `generated` con `selfing = rate` y el deme de cada
-/// individuo `demes` ([`expected_demes`]). Devuelve las parejas (secuencia,
-/// individuo) igualadas según `scenario.json` y cuántos individuos tienen
-/// T = 0. Lo que exige, en [`with_selfing_the_first_copy_is_its_node_and_the_second_its_node_or_the_first`].
+/// La asignación de los alelos de la verdad de un sitio (1 a `k`, los del
+/// registro) a los derivados del `.trees` (1 a `m`), todas las inyectivas:
+/// `gps` no numera los alelos como msprime. Sin alelos en la verdad, la vacía.
+fn assignments(k: usize, m: usize) -> Vec<Vec<u8>> {
+    let mut out = vec![Vec::new()];
+    for _ in 0..k {
+        out = out
+            .into_iter()
+            .flat_map(|partial: Vec<u8>| {
+                (1..=u8::try_from(m).unwrap())
+                    .filter(|allele| !partial.contains(allele))
+                    .map(|allele| [partial.clone(), vec![allele]].concat())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+    out
+}
+
+/// **El juez de la autofecundación** (V3-VAL-20), para el caso de `case`
+/// generado en `generated` con `selfing = rate` y el deme de cada individuo
+/// `demes` ([`expected_demes`]). En cada sitio del `.trees`, con `a` y `b` los
+/// alelos de los dos nodos de un individuo, las dos copias de la verdad son:
+///
+/// - con T = 0, `a` y `b`, en ese orden;
+/// - dentro de un tramo homocigoto de `scenario.json`, `a` las dos o `b` las
+///   dos;
+/// - fuera, `a` y `b`, en cualquier orden.
+///
+/// Un sitio del `.trees` que no está en la verdad se juzga igual, con todas
+/// las copias en la referencia: es uno que la autofecundación dejó sin
+/// portadoras, y `selfing_lost` los cuenta. Además, los cambios de origen de
+/// cada copia que se ven en los sitios no pasan de los entrecruzamientos que
+/// caben en sus meiosis: las copias son tramos, no un sorteo por sitio.
 fn judge_selfing(
     case: &FoundersCase,
     generated: &Generated,
     rate: f64,
     demes: &[String],
-) -> (BTreeSet<(String, usize)>, usize) {
+) -> SelfingJudged {
     for sequence in &trees_side(&generated.trees).sequences {
         let wrong = deme_mismatches(sequence, demes);
         assert!(wrong.is_empty(), "{}: {wrong:?}", sequence.name);
     }
     let scenario: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
-    let selfing = &scenario["founders"]["selfing"];
-    assert_eq!(selfing["rate"], rate, "{selfing}");
-    let individuals = selfing["individuals"].as_array().unwrap();
+    assert_eq!(scenario["founders"]["selfing"]["rate"], rate);
+    let individuals = selfed_individuals(&scenario, &case.lengths());
     // En el orden de los individuos: el de las columnas de la verdad.
     let truth_text = read_gz(&generated.truth);
     let columns: Vec<&str> = truth_text
@@ -521,104 +565,144 @@ fn judge_selfing(
         .skip(9)
         .collect();
     assert_eq!(columns.len(), case.individuals);
-    assert_eq!(individuals.len(), case.individuals);
-    let mut equalized: BTreeSet<(String, usize)> = BTreeSet::new();
-    let mut zero = 0;
+    assert_eq!(
+        individuals
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect::<Vec<_>>(),
+        columns
+    );
+    let mut judged = SelfingJudged::default();
+    let morgans = case.recombination_rate * (case.length - 1) as f64 * case.sequences as f64;
     for (i, individual) in individuals.iter().enumerate() {
-        assert_eq!(individual["id"], columns[i], "{individual}");
-        let sequences = individual["equalized_sequences"].as_array().unwrap();
-        if individual["generations"] == 0 {
-            zero += 1;
-            assert!(sequences.is_empty(), "{individual}");
+        judged.zero += usize::from(individual.generations == 0);
+        judged.crossovers += 2.0 * individual.generations as f64 * morgans;
+        judged.runs += individual.runs.len();
+        for (_, start, end) in &individual.runs {
+            judged.borders += usize::from(*start > 1) + usize::from(*end < case.length);
         }
-        for sequence in sequences {
-            equalized.insert((sequence.as_str().unwrap().to_owned(), i));
+        for name in case.sequence_ids() {
+            match individual.bases_in(&name) {
+                0 => {}
+                bases if bases == case.length => {
+                    judged.whole.insert((name, i));
+                }
+                _ => {
+                    judged.partial.insert((name, i));
+                }
+            }
         }
     }
     let copies = case.copies();
     let (trees, [msprime_sites, carried_sites, more_than_three]) =
         trees_alleles(&generated.trees, copies);
-    let truth = read_truth(&generated.truth, case.ploidy);
-    let mut truth_sites: BTreeMap<(String, usize), Partition> = BTreeMap::new();
-    for sequence in &truth {
-        for site in &sequence.sites {
-            truth_sites.insert(
-                (sequence.name.clone(), site.position),
-                partition(&site.alleles),
-            );
+    let mut truth: BTreeMap<(String, usize), Vec<u8>> = BTreeMap::new();
+    for sequence in read_truth(&generated.truth, case.ploidy) {
+        for site in sequence.sites {
+            truth.insert((sequence.name.clone(), site.position), site.alleles);
         }
     }
-    let (mut retouched, mut untouched) = (BTreeMap::new(), BTreeMap::new());
-    let mut differing_equalized = BTreeSet::new();
-    for ((name, position), alleles) in &trees {
-        let mut copy = alleles.clone();
+    let only_truth: Vec<_> = truth.keys().filter(|k| !trees.contains_key(*k)).collect();
+    assert!(only_truth.is_empty(), "solo en la verdad: {only_truth:?}");
+    let reference = vec![0_u8; copies];
+    let (mut lost_sites, mut lost_alleles) = (0, 0);
+    let mut wrong = Vec::new();
+    // El último origen visto de cada copia, por secuencia.
+    let mut origins: Vec<Option<bool>> = vec![None; copies];
+    let mut current = String::new();
+    for ((name, position), nodes) in &trees {
+        if *name != current {
+            current.clone_from(name);
+            origins.fill(None);
+        }
+        let written = truth.get(&(name.clone(), *position));
+        let row = written.unwrap_or(&reference);
+        let in_truth = usize::from(*row.iter().max().unwrap());
+        let in_trees = usize::from(*nodes.iter().max().unwrap());
+        assert!(in_truth <= in_trees, "{name}:{position}");
+        lost_sites += usize::from(written.is_none());
+        lost_alleles += in_trees - in_truth;
+        let misfits = |assignment: &[u8]| -> Vec<usize> {
+            let allele = |copy: usize| match row[copy] {
+                0 => 0,
+                k => assignment[usize::from(k) - 1],
+            };
+            (0..case.individuals)
+                .filter(|&i| {
+                    let (a, b) = (nodes[2 * i], nodes[2 * i + 1]);
+                    let own = (allele(2 * i), allele(2 * i + 1));
+                    let fits = if individuals[i].generations == 0 {
+                        own == (a, b)
+                    } else if individuals[i].homozygous_at(name, *position) {
+                        own == (a, a) || own == (b, b)
+                    } else {
+                        own == (a, b) || own == (b, a)
+                    };
+                    !fits
+                })
+                .collect()
+        };
+        let (assignment, misfit) = assignments(in_truth, in_trees)
+            .into_iter()
+            .map(|assignment| {
+                let misfit = misfits(&assignment);
+                (assignment, misfit)
+            })
+            .min_by_key(|(_, misfit)| misfit.len())
+            .unwrap();
+        if !misfit.is_empty() {
+            wrong.push((name.clone(), *position, misfit));
+            continue;
+        }
         for i in 0..case.individuals {
-            if equalized.contains(&(name.clone(), i)) {
-                if alleles[2 * i] != alleles[2 * i + 1] {
-                    differing_equalized.insert((name.clone(), i));
+            let (a, b) = (nodes[2 * i], nodes[2 * i + 1]);
+            if a == b {
+                continue;
+            }
+            if individuals[i].homozygous_at(name, *position) {
+                judged.fixed += 1;
+            } else {
+                judged.kept += 1;
+            }
+            for copy in [2 * i, 2 * i + 1] {
+                let allele = match row[copy] {
+                    0 => 0,
+                    k => assignment[usize::from(k) - 1],
+                };
+                let second = allele == b;
+                if origins[copy].is_some_and(|before| before != second) {
+                    judged.switches += 1;
                 }
-                copy[2 * i + 1] = copy[2 * i];
+                origins[copy] = Some(second);
             }
         }
-        let expected = partition(&copy);
-        // Un sitio que el retoque deja sin ningún alelo no se escribe.
-        if !expected.is_empty() {
-            retouched.insert((name.clone(), *position), expected);
-        }
-        untouched.insert((name.clone(), *position), partition(alleles));
     }
-    let only_trees: Vec<_> = retouched
-        .keys()
-        .filter(|k| !truth_sites.contains_key(*k))
-        .take(5)
-        .collect();
-    let only_truth: Vec<_> = truth_sites
-        .keys()
-        .filter(|k| !retouched.contains_key(*k))
-        .take(5)
-        .collect();
-    let different: Vec<_> = truth_sites
-        .iter()
-        .filter(|(k, p)| retouched.get(*k).is_some_and(|q| q != *p))
-        .map(|(k, _)| k)
-        .take(5)
-        .collect();
     assert!(
-        only_trees.is_empty() && only_truth.is_empty() && different.is_empty(),
-        "la verdad no es el .trees con el retoque de scenario.json: solo en el .trees \
-         {only_trees:?}; solo en la verdad {only_truth:?}; con otras copias {different:?}"
+        wrong.is_empty(),
+        "{} sitios en que las copias no son las de los tramos (secuencia, base, individuos); los \
+         primeros: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(5)]
     );
-    assert!(truth_sites.len() > 200, "solo {} sitios", truth_sites.len());
-    // El juez no pasa por construcción: sin el retoque, la verdad no es el
-    // `.trees`, y casi todos los igualados tenían sus dos nodos distintos.
-    assert_ne!(untouched, truth_sites);
     assert!(
-        differing_equalized.len() * 10 >= equalized.len() * 9 && equalized.len() > 20,
-        "{} de {} igualados con nodos distintos",
-        differing_equalized.len(),
-        equalized.len()
+        judged.switches as f64 <= 1.3 * judged.crossovers + 10.0,
+        "{judged:?}"
     );
-    // Lo que el retoque deja sin copias se cuenta (V2-SAL-01): los alelos
-    // que perdieron todas sus copias y los sitios que se quedaron sin
-    // ninguno.
-    let lost_sites = untouched.len() - retouched.len();
+    // Lo que la autofecundación deja sin copias se cuenta (V3-AUT-04): los
+    // alelos que no hereda nadie y los sitios que se quedan sin ninguno.
     let counts = &scenario["founders"]["counts"];
     assert_eq!(counts["selfing_lost"]["sites"], lost_sites, "{counts}");
-    assert!(lost_sites > 0, "ningún sitio perdido por el retoque");
-    let lost_alleles: usize = trees
-        .keys()
-        .map(|key| untouched[key].len() - retouched.get(key).map_or(0, BTreeSet::len))
-        .sum::<usize>();
     assert_eq!(counts["selfing_lost"]["alleles"], lost_alleles, "{counts}");
+    assert!(lost_sites > 0, "ningún sitio perdido");
     // La contabilidad de los sitios (V2-SAL-01), contra lo contado en el
     // `.trees` y en la verdad, no en gps: los sitios escritos son los de la
     // verdad, y cada sitio con algún alelo llevado acaba escrito, descartado
-    // por un motivo o perdido por el retoque. Muere si `sites` cuenta los
-    // perdidos o si un sitio se cuenta en dos sitios.
+    // por un motivo o perdido por la autofecundación. Muere si `sites` cuenta
+    // los perdidos o si un sitio se cuenta en dos sitios.
     let number = |value: &serde_json::Value| value.as_u64().unwrap() as usize;
     let discarded = &counts["discarded_sites"];
     assert_eq!(number(&counts["msprime_sites"]), msprime_sites, "{counts}");
-    assert_eq!(number(&counts["sites"]), truth_sites.len(), "{counts}");
+    assert_eq!(number(&counts["sites"]), truth.len(), "{counts}");
     assert_eq!(
         number(&discarded["more_than_three_alleles"]),
         more_than_three,
@@ -634,80 +718,86 @@ fn judge_selfing(
         "{counts}"
     );
     eprintln!(
-        "igualados {} (con nodos distintos {}); sitios {}; perdidos {lost_sites} sitios y \
-         {lost_alleles} alelos",
-        equalized.len(),
-        differing_equalized.len(),
-        truth_sites.len()
+        "T = 0 {}; tramos {}, bordes {}; secuencias a medias {}, enteras {}; heterocigotos \
+         igualados {} y conservados {}; cambios de origen {} (entrecruzamientos {:.0}); sitios \
+         {}; perdidos {lost_sites} sitios y {lost_alleles} alelos",
+        judged.zero,
+        judged.runs,
+        judged.borders,
+        judged.partial.len(),
+        judged.whole.len(),
+        judged.fixed,
+        judged.kept,
+        judged.switches,
+        judged.crossovers,
+        truth.len()
     );
-    (equalized, zero)
+    judged
 }
 
-/// **Identidad con autofecundación** (V2-VAL-01, entrega 21). Diploide, 30
-/// individuos, cuatro secuencias de 10 kb, `selfing = 0.6` (F = 0,43): hay
-/// individuos con T = 0, que no igualan nada, individuos que igualan unas
-/// secuencias y no otras, e individuos que igualan todas.
+/// Que el juez ha tenido qué juzgar: más de 150 bordes de tramo en
+/// secuencias en que cada individuo tiene sus dos nodos distintos en más de
+/// una base de cada diez (un borde corrido una base se ve si la base de al
+/// lado es una de ellas), individuos sin autofecundar, y secuencias a medias
+/// y enteras.
+fn assert_dense(case: &FoundersCase, judged: &SelfingJudged) {
+    assert!(judged.zero > 0, "{judged:?}");
+    assert!(judged.borders > 150, "{judged:?}");
+    assert!(judged.partial.len() > 60, "{judged:?}");
+    assert!(!judged.whole.is_empty(), "{judged:?}");
+    assert!(judged.switches > 100, "{judged:?}");
+    // La densidad de sitios en que un individuo es heterocigoto en el
+    // `.trees`: más de uno cada diez bases.
+    let bases = case.individuals * case.sequences * case.length;
+    assert!((judged.fixed + judged.kept) * 10 > bases, "{judged:?}");
+    assert!(judged.fixed * 20 > bases, "{judged:?}");
+}
+
+/// **Identidad con autofecundación** (V3-VAL-20, sustituye a la de
+/// V2-VAL-01). Diploide, 30 individuos, ocho secuencias de 10 kb de un
+/// Morgan (10⁻⁴ por base), `selfing = 0.6` y sitios muy densos (cada individuo
+/// es heterocigoto en el `.trees` más de una base de cada diez), sin
+/// conversión. El juez ([`judge_selfing`]) compara la verdad con los nodos
+/// del `.trees` y los tramos de `scenario.json`; [`assert_dense`] exige que
+/// haya qué juzgar.
 ///
-/// - El `.trees` no recoge el retoque. Al aplicarle las secuencias
-///   igualadas que anota `scenario.json` (la copia 2 de cada individuo
-///   igualado toma el alelo de su copia 1), sus particiones son
-///   exactamente las de la verdad, también con los alelos que el retoque
-///   deja sin copias, que no se escriben. Como la comparación es por
-///   copias, eso es lo que pide V2-VAL-01: la copia 1 es siempre su nodo, y
-///   la copia 2 es su nodo o, en la secuencia entera, la copia 1.
-/// - Sin el retoque, la verdad no es el `.trees` (comprueba que el juez no
-///   pasa por construcción): hay igualados con sus dos nodos distintos en
-///   algún sitio.
-/// - Cada individuo anota su T, y uno con T = 0 no iguala nada.
-///
-/// Muere si el retoque no se aplica, si iguala la copia 1 a la 2 (al revés),
-/// si el retoque aplicado no es el que anota `scenario.json` o si toca el
-/// `.trees`.
+/// Muere si un borde publicado se desplaza una base (con una densidad mayor
+/// que 0,1 y más de 150 bordes, la probabilidad de que ninguno lo delate es
+/// del orden de 10⁻⁷), si los tramos de un individuo se publican en otro, si las
+/// copias salen de un flujo y los tramos de otro, si la segunda copia se
+/// iguala en la secuencia entera o si no se aplica nada.
 #[test]
-fn with_selfing_the_first_copy_is_its_node_and_the_second_its_node_or_the_first() {
+fn with_selfing_the_copies_are_the_two_nodes_outside_the_runs_and_one_of_them_inside() {
     const SELFING: f64 = 0.6;
     let case = FoundersCase {
         ploidy: 2,
         individuals: 30,
         population_size: 1000.0,
-        snp_rate: 5e-7,
-        recombination_rate: 1e-6,
-        sequences: 4,
+        snp_rate: 5e-5,
+        recombination_rate: 1e-4,
+        sequences: 8,
         length: 10_000,
         seed: 210_101,
     };
     let dir = workdir("founders_identity_selfing");
     let config = with_selfing(&founders_config(&case, ""), SELFING);
     let generated = generate_with(CONSTANT_MODEL, &config, &dir);
-    let (equalized, zero) = judge_selfing(
+    let judged = judge_selfing(
         &case,
         &generated,
         SELFING,
         &expected_demes(&[("P", case.individuals)]),
     );
-    let per_individual: BTreeMap<usize, usize> =
-        equalized.iter().fold(BTreeMap::new(), |mut acc, (_, i)| {
-            *acc.entry(*i).or_default() += 1;
-            acc
-        });
-    assert!(zero > 0, "ningún individuo con T = 0");
-    assert!(
-        per_individual.values().any(|&n| n < case.sequences),
-        "ningún individuo que iguale unas secuencias y no otras: {per_individual:?}"
-    );
-    assert!(
-        per_individual.values().any(|&n| n == case.sequences),
-        "ningún individuo que iguale todas: {per_individual:?}"
-    );
+    assert_dense(&case, &judged);
 }
 
-/// **Identidad con autofecundación y varias poblaciones** (V2-VAL-01,
-/// V2-FUN-03, entrega 21): el mismo juez que
-/// [`with_selfing_the_first_copy_is_its_node_and_the_second_its_node_or_the_first`]
+/// **Identidad con autofecundación y varias poblaciones** (V3-VAL-20,
+/// V2-FUN-03): el mismo juez que
+/// [`with_selfing_the_copies_are_the_two_nodes_outside_the_runs_and_one_of_them_inside`]
 /// con tres `[[populations]]` (10, 8 y 12 individuos) que nombran tres demes
 /// en otro orden que el del modelo. El individuo `i` del `.trees` es del deme
-/// de la columna `i`, y el retoque se aplica a la columna que anota
-/// `scenario.json`, en todas las poblaciones. Muere si el retoque o su
+/// de la columna `i`, y los tramos son los de la columna que anota
+/// `scenario.json`, en todas las poblaciones. Muere si los tramos o su
 /// anotación se desalinean con las poblaciones.
 #[test]
 fn with_selfing_the_identity_holds_with_several_populations() {
@@ -716,9 +806,9 @@ fn with_selfing_the_identity_holds_with_several_populations() {
         ploidy: 2,
         individuals: 30,
         population_size: f64::NAN,
-        snp_rate: 5e-7,
-        recombination_rate: 1e-6,
-        sequences: 4,
+        snp_rate: 5e-5,
+        recombination_rate: 1e-4,
+        sequences: 8,
         length: 10_000,
         seed: 210_102,
     };
@@ -726,12 +816,13 @@ fn with_selfing_the_identity_holds_with_several_populations() {
     let config = with_selfing(&populations_config(&case, &populations, "", ""), 0.6);
     let generated = generate_with(THREE_DEMES, &config, &dir);
     let demes = expected_demes(&populations);
-    let (equalized, _) = judge_selfing(&case, &generated, 0.6, &demes);
-    // Hay igualados en cada población.
+    let judged = judge_selfing(&case, &generated, 0.6, &demes);
+    assert_dense(&case, &judged);
+    // Hay secuencias a medias en cada población.
     for (deme, _) in populations {
         assert!(
-            equalized.iter().any(|(_, i)| demes[*i] == deme),
-            "ningún igualado en {deme}"
+            judged.partial.iter().any(|(_, i)| demes[*i] == deme),
+            "ninguna secuencia a medias en {deme}"
         );
     }
 }
@@ -1102,7 +1193,7 @@ struct ConversionJudged {
     /// Deleciones que borran otro sitio de su copia cuya forma no se pudo
     /// comprobar porque ninguna copia expresa el alelo por separado.
     unverified: usize,
-    /// Sitios de más de tres alelos llevados (antes del retoque) que la
+    /// Sitios de más de tres alelos llevados (antes de la autofecundación) que la
     /// verdad expresa.
     written_more_than_three: usize,
     /// Registros compuestos con las bases iniciales recortadas.
@@ -1115,9 +1206,10 @@ struct ConversionJudged {
 }
 
 /// **El juez de identidad con conversión** (V2-VAL-01 tras la entrega 22).
-/// Lee el `.trees` con el guion propio (con el retoque de la
-/// autofecundación de `scenario.json`, si lo hay) y la verdad, registro a
-/// registro y en orden, y exige:
+/// Lee el `.trees` con el guion propio (con autofecundación, cada copia con
+/// los alelos de la del antepasado de la que viene cada base,
+/// [`selfed_copies_of`]) y la verdad, registro a registro y en orden, y
+/// exige:
 ///
 /// - **cada copia de cada registro se explica con sus alelos de la
 ///   genealogía** ([`explain`]): sus alelos de los sitios que cubre el
@@ -1147,22 +1239,20 @@ fn judge_conversion(case: &FoundersCase, generated: &Generated) -> ConversionJud
     let copies = case.copies();
     let scenario: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
-    let mut equalized: BTreeSet<(String, usize)> = BTreeSet::new();
-    if let Some(individuals) = scenario["founders"]["selfing"]["individuals"].as_array() {
-        for (i, individual) in individuals.iter().enumerate() {
-            for sequence in individual["equalized_sequences"].as_array().unwrap() {
-                equalized.insert((sequence.as_str().unwrap().to_owned(), i));
-            }
-        }
-    }
     let raw = trees_alleles_all(&generated.trees, copies);
     let carried_before =
         |key: &(String, usize)| raw.get(key).map_or(0, |row| *row.iter().max().unwrap());
     let mut alleles = raw.clone();
-    for ((name, _), row) in &mut alleles {
-        for i in 0..case.individuals {
-            if equalized.contains(&(name.clone(), i)) {
-                row[2 * i + 1] = row[2 * i];
+    if !scenario["founders"]["selfing"].is_null() {
+        let selfed = selfed_copies_of(case, &scenario);
+        let ids = case.sequence_ids();
+        for ((name, position), row) in &mut alleles {
+            let seq = ids.iter().position(|id| id == name).unwrap();
+            for (copies, pair) in selfed.iter().zip(row.chunks_mut(2)) {
+                let nodes = [pair[0], pair[1]];
+                for (allele, copy) in pair.iter_mut().zip(copies) {
+                    *allele = nodes[source_at(copy, seq, position - 1) as usize];
+                }
             }
         }
     }
@@ -1822,7 +1912,7 @@ fn judge_conversion(case: &FoundersCase, generated: &Generated) -> ConversionJud
         "{counts}"
     );
     // Ningún sitio sin contar (V2-SAL-01): cada sitio de msprime se escribe,
-    // se descarta, lo deja sin copias el retoque o lo dejan sin copias las
+    // se descarta, lo deja sin copias la autofecundación o lo dejan sin copias las
     // deleciones; por secuencia y en total.
     let founders = &scenario["founders"];
     for block in founders["sequences"]
@@ -1967,11 +2057,12 @@ fn the_identity_holds_with_converted_indels_and_structurals() {
     assert!(judged.trimmed > 0, "{judged:?}");
 }
 
-/// **Identidad con conversión y autofecundación** (V2-VAL-01, entregas 21 y
-/// 22): diploide, `selfing = 0.6`, con *indels* y estructurales. El juez de
-/// la conversión aplica antes el retoque que anota `scenario.json`: las
-/// deleciones de la verdad son las de las copias ya retocadas. Muere si la
-/// conversión ve las portadoras de antes del retoque.
+/// **Identidad con conversión y autofecundación** (V2-VAL-01, V3-AUT-03):
+/// diploide, `selfing = 0.6`, con *indels* y estructurales y secuencias de
+/// 0,6 Morgan, para que haya tramos a medias. El juez de la conversión aplica
+/// antes la autofecundación ([`selfed_copies_of`]): las deleciones de la
+/// verdad son las de las copias ya autofecundadas. Muere si la conversión ve
+/// las portadoras de antes.
 #[test]
 fn the_identity_holds_with_conversion_and_selfing() {
     use common::founders::with_conversion;
@@ -1980,7 +2071,7 @@ fn the_identity_holds_with_conversion_and_selfing() {
         individuals: 20,
         population_size: 1000.0,
         snp_rate: 4e-6,
-        recombination_rate: 1e-6,
+        recombination_rate: 1e-4,
         sequences: 3,
         length: 6000,
         seed: 220_102,
@@ -1996,6 +2087,13 @@ fn the_identity_holds_with_conversion_and_selfing() {
         0.6,
     );
     let generated = generate_with(CONSTANT_MODEL, &config, &dir);
+    let scenario: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
+    let partial: usize = selfed_individuals(&scenario, &case.lengths())
+        .iter()
+        .map(|individual| individual.partial_sequences(&case.lengths()))
+        .sum();
+    assert!(partial > 10, "{partial} secuencias a medias");
     let judged = judge_conversion(&case, &generated);
     assert!(judged.positions > 200, "{judged:?}");
     assert!(judged.indels > 50, "{judged:?}");
@@ -2029,9 +2127,17 @@ struct RepeatsJudged {
     varying: usize,
     /// Registros de microsatélite de la verdad.
     records: usize,
-    /// Pares (secuencia, individuo) igualados por la autofecundación cuyas
-    /// dos copias tienen repeticiones distintas en algún tracto del `.trees`.
-    differing_equalized: BTreeSet<(String, usize)>,
+    /// Veces que un individuo con repeticiones distintas en sus dos nodos del
+    /// `.trees` las tiene iguales tras la autofecundación, y veces que las
+    /// conserva cambiadas de copia.
+    fixed: usize,
+    swapped: usize,
+    /// Tractos partidos por un cambio de origen de alguna copia (el corte cae
+    /// dentro del tracto) con repeticiones distintas en los dos nodos.
+    split: usize,
+    /// Lo mismo, con el corte entre la base de anclaje y la primera del
+    /// tracto.
+    anchored: usize,
     /// Tractos interrumpidos (el tracto no es una sola tirada pura) de la
     /// genealogía.
     interrupted: usize,
@@ -2143,8 +2249,9 @@ fn listed_tracts(generated: &Generated) -> BTreeMap<(String, usize), (Vec<u8>, V
 /// - que cada copia de cada tracto de la genealogía tenga en la verdad un
 ///   alelo cuyas repeticiones (las del antepasado más lo que el alelo gana
 ///   o pierde, en motivos) sean su estado en el `.trees`; con
-///   autofecundación, la segunda copia de un individuo igualado en la
-///   secuencia (`equalized`), el estado de su primera copia. Un tracto sin
+///   autofecundación (`selfed`, de [`selfed_copies_of`], y los nombres de
+///   las secuencias), el estado de la copia del antepasado de la que viene
+///   la primera base del tracto (V3-AUT-03). Un tracto sin
 ///   registro en la verdad debe estar en el antepasado en todas las copias;
 /// - que todo registro de microsatélite de la verdad sea un tracto de la
 ///   genealogía (en estas pruebas nada suministrado toca un tracto);
@@ -2167,7 +2274,7 @@ fn judge_repeats(
     ploidy: u8,
     rate: f64,
     max_units: usize,
-    equalized: &BTreeSet<(String, usize)>,
+    selfed: Option<(&[String], &[[Segments; 2]])>,
 ) -> RepeatsJudged {
     use common::founders::{read_repeat_records, repeats_side};
     let side = repeats_side(&generated.trees);
@@ -2187,23 +2294,34 @@ fn judge_repeats(
     };
     let mut groups: BTreeSet<(String, u32, u32)> = BTreeSet::new();
     let mut matched = BTreeSet::new();
-    let ploidy = usize::from(ploidy);
     for tract in &side.tracts {
         judged.tracts += 1;
         groups.insert((tract.name.clone(), tract.ancestral, tract.maximum));
         let distinct: BTreeSet<u32> = tract.values.iter().copied().collect();
         judged.varying += usize::from(distinct.len() > 1);
-        // El valor que debe tener cada copia: el del `.trees`, con el
-        // retoque de la autofecundación.
+        // El valor que debe tener cada copia: el del `.trees` o, con
+        // autofecundación, el de la copia del antepasado de la que viene la
+        // primera base del tracto (la `position`, en base 0).
         let mut expected = tract.values.clone();
-        for individual in 0..expected.len() / ploidy {
-            if equalized.contains(&(tract.name.clone(), individual)) {
-                if tract.values[2 * individual] != tract.values[2 * individual + 1] {
-                    judged
-                        .differing_equalized
-                        .insert((tract.name.clone(), individual));
+        if let Some((names, selfed)) = selfed {
+            let seq = names.iter().position(|name| *name == tract.name).unwrap();
+            let length = listed[&(tract.name.clone(), tract.position)].0.len();
+            for (individual, copies) in selfed.iter().enumerate() {
+                let nodes = [
+                    tract.values[2 * individual],
+                    tract.values[2 * individual + 1],
+                ];
+                let at = |base: usize| copies.each_ref().map(|copy| source_at(copy, seq, base));
+                let sources = at(tract.position);
+                for (copy, source) in sources.into_iter().enumerate() {
+                    expected[2 * individual + copy] = nodes[source as usize];
                 }
-                expected[2 * individual + 1] = expected[2 * individual];
+                if nodes[0] != nodes[1] {
+                    judged.fixed += usize::from(sources[0] == sources[1]);
+                    judged.swapped += usize::from(sources == [1, 0]);
+                    judged.split += usize::from(sources != at(tract.position + length - 1));
+                    judged.anchored += usize::from(sources != at(tract.position - 1));
+                }
             }
         }
         // La primera base del tracto es la `position + 1` (base 1); su
@@ -2342,7 +2460,7 @@ fn the_repeats_of_each_copy_are_the_states_of_the_trees() {
         &format!("expansion_bias = 0.6\nwrite_tracts = true\n{PLANTED}"),
     );
     let generated = generate_with(CONSTANT_MODEL, &config, &dir);
-    let judged = judge_repeats(&generated, case.ploidy, 1.5e-5, 200, &BTreeSet::new());
+    let judged = judge_repeats(&generated, case.ploidy, 1.5e-5, 200, None);
     eprintln!("{judged:?}");
     // Se ejercitan los tres casos: tractos que varían, tractos sin
     // registro (todas las copias en el antepasado) y, como hay más
@@ -2354,23 +2472,27 @@ fn the_repeats_of_each_copy_are_the_states_of_the_trees() {
     assert!(judged.records > judged.varying, "{judged:?}");
 }
 
-/// **Microsatélites con autofecundación** (V2-AUT-02, V2-SSR-04, entrega
-/// 23): diploide, 30 individuos, `selfing = 0.6`. La segunda copia de un
-/// individuo igualado en una secuencia lleva en cada tracto las repeticiones
-/// de su primera copia, aunque en el `.trees` sus dos nodos difieran (el
-/// juez exige que haya decenas de esos casos, para que el retoque se
-/// ejercite). Muere si el retoque no se aplica a los microsatélites o si se
-/// aplica al revés.
+/// **Microsatélites con autofecundación** (V3-AUT-03, V2-SSR-04): diploide,
+/// 40 individuos, `selfing = 0.6`, secuencias de un Morgan. Cada copia lleva
+/// en cada tracto las repeticiones de la copia del antepasado de la que viene
+/// la primera base del tracto. El juez exige que haya cientos de individuos
+/// igualados con repeticiones distintas en el `.trees`, otros con las dos
+/// cambiadas de copia, tractos **partidos** por un corte, que son los que
+/// distinguen la primera base de la última, y alguno con el corte entre la
+/// base de anclaje y la primera (con esta semilla, muy pocos). Muere si la
+/// autofecundación no se aplica a los microsatélites, si la segunda copia se
+/// iguala siempre a la primera o si manda la base de anclaje o la última del
+/// tracto.
 #[test]
-fn with_selfing_the_equalized_second_copy_carries_the_repeats_of_the_first() {
+fn with_selfing_each_copy_carries_the_repeats_of_the_first_base_of_the_tract() {
     use common::founders::with_microsatellites;
     let case = FoundersCase {
         ploidy: 2,
-        individuals: 30,
+        individuals: 40,
         population_size: 1000.0,
         snp_rate: 5e-7,
-        recombination_rate: 1e-6,
-        sequences: 3,
+        recombination_rate: 1e-4,
+        sequences: 8,
         length: 10_000,
         seed: 230_102,
     };
@@ -2386,25 +2508,14 @@ fn with_selfing_the_equalized_second_copy_carries_the_repeats_of_the_first() {
     let generated = generate_with(CONSTANT_MODEL, &config, &dir);
     let scenario: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&generated.scenario).unwrap()).unwrap();
-    let mut equalized = BTreeSet::new();
-    for (i, individual) in scenario["founders"]["selfing"]["individuals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .enumerate()
-    {
-        for sequence in individual["equalized_sequences"].as_array().unwrap() {
-            equalized.insert((sequence.as_str().unwrap().to_owned(), i));
-        }
-    }
-    let judged = judge_repeats(&generated, case.ploidy, 1e-4, 200, &equalized);
+    let selfed = selfed_copies_of(&case, &scenario);
+    let names = case.sequence_ids();
+    let judged = judge_repeats(&generated, case.ploidy, 1e-4, 200, Some((&names, &selfed)));
     eprintln!("{judged:?}");
-    assert!(equalized.len() > 20, "{} igualados", equalized.len());
-    assert!(
-        judged.differing_equalized.len() > 10,
-        "{} igualados con repeticiones distintas en el .trees",
-        judged.differing_equalized.len()
-    );
+    assert!(judged.fixed > 500, "{judged:?}");
+    assert!(judged.swapped > 50, "{judged:?}");
+    assert!(judged.split > 10, "{judged:?}");
+    assert!(judged.anchored > 0, "{judged:?}");
 }
 
 /// Una referencia FASTA de una secuencia `chr1` con `blocks` microsatélites
@@ -2465,7 +2576,7 @@ fn interrupted_tracts_change_their_longest_pure_run() {
          [output]\ntrees = true\n\
          [microsatellites]\nmax_units = 22\nexpansion_bias = 0.4\nwrite_tracts = true\n";
     let generated = generate_with_files(CONSTANT_MODEL, config, &[("ref.fa", &reference)], &dir);
-    let judged = judge_repeats(&generated, 2, 2e-3, 22, &BTreeSet::new());
+    let judged = judge_repeats(&generated, 2, 2e-3, 22, None);
     eprintln!("{judged:?}");
     // De los 80 bloques, la detección da 67 tractos (60 interrumpidos);
     // todos varían a esta diversidad.

@@ -30,9 +30,14 @@
 //! la heterocigosis de un individuo entre secuencias y ligamiento de las
 //! primeras copias) se calibraron el 27/12/2026 con réplicas simuladas
 //! directamente con msprime (sin gps), con la recombinación ya multiplicada
-//! por 1 − F y el retoque reproducido en numpy (T geométrica por individuo
-//! e igualación con probabilidad 1 − (½)ᵀ), y las variantes defectuosas
-//! simuladas igual; las cifras, junto a cada prueba.
+//! por 1 − F y la autofecundación de la versión 2 reproducida en numpy (T
+//! geométrica por individuo e igualación de la secuencia entera con
+//! probabilidad 1 − (½)ᵀ), y las variantes defectuosas simuladas igual; las
+//! cifras, junto a cada prueba. Valen con la de la entrega 28b, por tramos:
+//! en estos escenarios una secuencia mide de 0,5 a 3 cM y casi ninguna
+//! queda a medias (como mucho, un 1 % por cM). Con `gps run` se midieron de
+//! nuevo el 02/01/2027, en cinco semillas. Los tramos y su distribución los
+//! comprueba `tests/founders_selfing.rs`.
 
 mod common;
 
@@ -733,7 +738,7 @@ fn linkage_falls_faster_across_a_hotspot_of_the_map() {
 const SELFING: f64 = 0.25;
 /// F = s / (2 − s) = 1/7 con s = 0,25, **escrita aparte** y no calculada de
 /// [`SELFING`], para que la prueba muera si cambia la tasa que llega al
-/// retoque.
+/// sorteo de T.
 const EXPECTED_SELFING_F: f64 = 0.142_857;
 
 /// El escenario de la autofecundación: diploide, 200 individuos, N = 1000,
@@ -790,30 +795,30 @@ fn realized_inbreeding(case: &FoundersCase, truth: &[Sequence]) -> f64 {
     1.0 - observed / expected
 }
 
-/// **F realizada con autofecundación** (V2-AUT-02, V2-VAL-02, entrega 21):
+/// **F realizada con autofecundación** (V3-AUT-01, V2-VAL-02, entrega 21):
 /// F = 1 − Hₒ / Hₑ ([`realized_inbreeding`]) en la verdad de gps debe ser
 /// s / (2 − s) = 1/7 ([`EXPECTED_SELFING_F`]) con `selfing = 0.25`. Los
-/// tamaños son efectivos, así que la autofecundación no cambia Hₑ: solo el
-/// retoque baja Hₒ.
+/// tamaños son efectivos, así que la autofecundación no cambia Hₑ: solo
+/// bajan Hₒ las T generaciones de cada individuo.
 ///
 /// Calibración (27/12/2026), réplicas del escenario simuladas directamente
-/// con msprime (sin gps), recombinación × (1 − F) y el retoque reproducido
-/// en numpy (media ± desviación típica, mínimo y máximo):
+/// con msprime (sin gps), recombinación × (1 − F) y la igualación de la
+/// secuencia entera reproducida en numpy (media ± desviación típica, mínimo y máximo):
 ///
 /// | Variante | F realizada |
 /// |---|---|
 /// | s = 0,25, la de la prueba (200 réplicas) | 0,143 ± 0,019 (0,095 a 0,202) |
 /// | F × 2, s = 4/9 (100) | 0,284 ± 0,027 (0,233 a 0,351) |
 /// | T geométrica con parámetro 1 − s (50) | 0,599 ± 0,028 |
-/// | retoque con probabilidad (½)ᵀ (50) | 0,858 ± 0,017 |
-/// | sin retoque (50) | 0,000 ± 0,005 |
+/// | igualación con probabilidad (½)ᵀ (50) | 0,858 ± 0,017 |
+/// | sin igualación (50) | 0,000 ± 0,005 |
 ///
 /// Tolerancia: |F − 1/7| ≤ 0,07, 3,6 desviaciones (falsa alarma del orden
 /// de 3·10⁻⁴ con la aproximación normal; ninguna de las 200 réplicas fuera).
 /// Con F × 2 la réplica más baja da 0,233, por encima del límite de 0,213:
 /// la prueba muere, y también con las otras variantes. Con `gps run`, en
-/// cinco semillas (esta y las cuatro siguientes): 0,172, 0,108, 0,153,
-/// 0,125 y 0,096.
+/// cinco semillas (esta y las cuatro siguientes, 02/01/2027): 0,164, 0,106,
+/// 0,143, 0,132 y 0,097.
 #[test]
 fn realized_inbreeding_with_selfing_is_s_over_two_minus_s() {
     let (case, truth) = selfing_truth();
@@ -826,9 +831,9 @@ fn realized_inbreeding_with_selfing_is_s_over_two_minus_s() {
 }
 
 /// **Correlación de la heterocigosis de un individuo entre secuencias**
-/// (V2-AUT-02, V2-VAL-02, entrega 21). T es del individuo, no de la
-/// secuencia: uno con T grande iguala casi todas sus secuencias, y uno con
-/// T = 0, ninguna. Por individuo, los sitios heterocigotos de las
+/// (V3-AUT-01, V2-VAL-02, entrega 21). T es del individuo, no de la
+/// secuencia: uno con T grande tiene homocigotas casi todas sus secuencias, y
+/// uno con T = 0, ninguna. Por individuo, los sitios heterocigotos de las
 /// secuencias impares y los de las pares; su correlación de Pearson entre
 /// los 200 individuos debe ser positiva y grande. Si T se sorteara por
 /// secuencia, las secuencias de un individuo serían independientes y la
@@ -841,7 +846,7 @@ fn realized_inbreeding_with_selfing_is_s_over_two_minus_s() {
 /// 0,006 ± 0,063 (máximo 0,170 en 100). Límite: mayor que 0,4, a 12,7
 /// desviaciones de la media correcta (falsa alarma despreciable) y a 5,5
 /// de la de T por secuencia. Con `gps run`, en las cinco semillas de la
-/// prueba anterior: 0,805, 0,751, 0,777, 0,733 y 0,757.
+/// prueba anterior: 0,808, 0,736, 0,763, 0,750 y 0,746.
 #[test]
 fn heterozygosity_of_an_individual_is_correlated_across_sequences() {
     let (case, truth) = selfing_truth();
@@ -878,7 +883,8 @@ const CONFIGURED_RATE: f64 = 3e-6;
 const EFFECTIVE_RATE: f64 = 1e-6;
 
 /// σ²_d (Σ D² / Σ p(1 − p) q(1 − q)) de las **primeras copias** de cada
-/// individuo, las que el retoque no toca, a 500–2000 bases
+/// individuo, una copia por individuo para que la homocigosis no cuente dos
+/// veces el mismo haplotipo, a 500–2000 bases
 /// ([`DECAY_DISTANCES`]).
 fn first_copies_decay(truth: &[Sequence]) -> f64 {
     let (mut numerator, mut denominator) = (0.0, 0.0);
@@ -925,9 +931,9 @@ fn cuts_by_half(trees: &std::path::Path, length: usize) -> [f64; 2] {
 ///   dos filas, «0 300» y «5000 300» (cM/Mb, es decir, 3·10⁻⁶ en dos
 ///   tramos): cada tramo debe llegar multiplicado.
 /// - **σ²_d de las primeras copias** en la verdad de gps
-///   ([`first_copies_decay`]), las que el retoque no toca: su cociente con
-///   el de la referencia debe ser mayor que 0,7. Sin la reducción, el
-///   ligamiento cae tres veces más deprisa.
+///   ([`first_copies_decay`]): su cociente con el de la referencia debe ser
+///   mayor que 0,7. Sin la reducción, el ligamiento cae tres veces más
+///   deprisa.
 ///
 /// Calibración (27/12/2026), con réplicas de las dos ejecuciones simuladas
 /// directamente con msprime (sin gps) (media ± desviación típica, mínimo y
@@ -946,7 +952,12 @@ fn cuts_by_half(trees: &std::path::Path, length: usize) -> [f64; 2] {
 /// cinco semillas (esta y 210 311, 210 321, 210 331 y 210 341, cada una con
 /// su referencia en la semilla siguiente), cocientes de cortes por mitad
 /// entre 0,95 y 1,11, iguales con la tasa uniforme y con el mapa (son la
-/// misma tasa); σ²_d, 0,961, 0,963, 1,066, 1,002 y 0,999.
+/// misma tasa); σ²_d (02/01/2027), 0,924, 0,982, 1,106, 1,007 y 0,970.
+///
+/// La primera copia de un individuo es un mosaico de los dos nodos de su
+/// antepasado, así que lleva además la recombinación de sus T meiosis, con la
+/// tasa configurada (V3-AUT-02). Aquí apenas cuenta: entre dos sitios a 2000
+/// bases hay 0,6 cM.
 #[test]
 fn selfing_reduces_the_recombination_of_the_first_copies_by_one_minus_f() {
     let case = FoundersCase {

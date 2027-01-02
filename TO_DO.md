@@ -53,6 +53,25 @@ menor sin efecto en la salida:
   de 6,3 a 10,7 s; con decenas de miles de secuencias serían minutos. Se
   arregla repartiendo las zonas por secuencia una vez por gameto.
 
+De la entrega 28b de la versión 3 (revisión adversarial del 02/01/2027):
+
+- **El juez de la conversión falla con densidades altas, sin causa
+  conocida.** Con `snp_rate`, `indel_rate` y `structural_rate` a 8e-6, 6e-6 y
+  2e-6 (unas dos o tres veces las de la prueba), «la verdad no se explica con
+  los alelos del .trees» en 11 de 12 semillas, **también sin autofecundación**,
+  así que viene de la versión 2. Falta saber si es un límite del juez
+  (`tests/founders_identity.rs`) o un defecto del programa. La puerta externa
+  del VCF no ha fallado.
+- El mismo juez, con las densidades de la prueba y `selfing = 0.6`, falla con la
+  semilla 282010 al comparar lo anulado: cuenta como anulado un sitio que gps
+  cuenta como borrado por una deleción homocigota. Es del juez.
+- El caso que distingue la primera base de un tracto de microsatélite de su
+  ancla, en un borde de tramo homocigoto, sale solo dos veces en su prueba.
+  Convendría un fixture saturado.
+- `scenario.json` no dice de qué copia del antepasado viene cada trozo de una
+  copia, solo los tramos homocigotos. Publicarlo sería una tabla como
+  `ancestry.tsv`; nadie lo ha pedido.
+
 ## Aceptado, no se corrige
 
 Deuda menor de la revisión de cierre, de las entregas 9 a 11 y de la

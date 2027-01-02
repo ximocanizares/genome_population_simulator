@@ -248,15 +248,16 @@ fn with_founders_every_output_but_the_trees_is_identical_across_threads() {
     );
 }
 
-/// **Con autofecundación** (entrega 21, V2-LOT-01, V2-LOT-02), lo mismo: la
-/// T de cada individuo y el retoque de cada secuencia salen de sus propios
-/// ámbitos de la semilla raíz, así que con 1 y 8 hilos todas las salidas
-/// salvo los `.trees` son idénticas byte a byte, incluido el bloque
-/// `selfing` de `scenario.json`, y el retoque se aplicó a alguien (si no,
-/// la prueba no diría nada de él).
+/// **Con autofecundación** (V3-VAL-23, V2-LOT-01, V3-AUT-07), lo mismo: la T
+/// y cada meiosis de cada individuo salen de sus propios flujos de la semilla
+/// raíz, así que con 1 y 8 hilos todas las salidas salvo los `.trees` son
+/// idénticas byte a byte, incluido el bloque `selfing` de `scenario.json`, y
+/// hay secuencias a medias (si no, la prueba no diría nada de los tramos).
 #[test]
 fn with_selfing_every_output_but_the_trees_is_identical_across_threads() {
-    use common::founders::{CONSTANT_MODEL, FoundersCase, founders_config, with_selfing};
+    use common::founders::{
+        CONSTANT_MODEL, FoundersCase, founders_config, selfed_individuals, with_selfing,
+    };
     let dir = workdir("reproducibility_selfing");
     fs::write(dir.join("model.yaml"), CONSTANT_MODEL).unwrap();
     let case = FoundersCase {
@@ -264,7 +265,7 @@ fn with_selfing_every_output_but_the_trees_is_identical_across_threads() {
         individuals: 8,
         population_size: 1000.0,
         snp_rate: 1e-6,
-        recombination_rate: 1e-6,
+        recombination_rate: 1e-4,
         sequences: 3,
         length: 5000,
         seed: 210_401,
@@ -297,13 +298,11 @@ fn with_selfing_every_output_but_the_trees_is_identical_across_threads() {
     assert!(compared > 10, "{compared}");
     let scenario: serde_json::Value =
         serde_json::from_slice(&one[Path::new("scenario.json")]).unwrap();
-    let equalized: usize = scenario["founders"]["selfing"]["individuals"]
-        .as_array()
-        .unwrap()
+    let partial: usize = selfed_individuals(&scenario, &case.lengths())
         .iter()
-        .map(|i| i["equalized_sequences"].as_array().unwrap().len())
+        .map(|individual| individual.partial_sequences(&case.lengths()))
         .sum();
-    assert!(equalized > 0, "{}", scenario["founders"]["selfing"]);
+    assert!(partial > 0, "{}", scenario["founders"]["selfing"]);
 }
 
 /// Las salidas de dos directorios, salvo los `.trees` (tskit anota fecha e

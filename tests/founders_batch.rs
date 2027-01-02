@@ -322,6 +322,27 @@ fn changing_the_recombination_map_redoes_the_scenarios() {
     }
 }
 
+/// **`selfing_recombination_rate` puede ser un hueco de la tabla**
+/// (V3-AUT-09), como las demás tasas: cada escenario anota la de su fila.
+#[test]
+fn the_selfing_recombination_rate_can_be_a_placeholder_of_the_table() {
+    let dir = workdir("founders_batch_selfing_recombination");
+    let (template, table) = inputs(&dir, None, false, &[("a", "1e-5"), ("b", "0")]);
+    let text = fs::read_to_string(&template).unwrap();
+    let text = text.replace("N = {{size}}", "N = 100").replace(
+        "recombination_rate = 1e-6",
+        "recombination_rate = 1e-6\nselfing = 0.5\nselfing_recombination_rate = {{size}}",
+    );
+    fs::write(&template, text).unwrap();
+    let out = dir.join("out");
+    batch_ok(&template, &table, &out);
+    for (id, rate) in [("a", 1e-5), ("b", 0.0)] {
+        assert_eq!(row(&out, id)[2], "complete");
+        let founders = &scenario(&out.join(id))["founders"];
+        assert_eq!(founders["selfing"]["recombination_rate"], rate, "{id}");
+    }
+}
+
 /// **Los avisos de los fundadores llegan al `stderr` del lote** (F1-LOT-03,
 /// V2-REC-03; medio 1 de la revisión de la entrega 20): con un mapa que
 /// empieza en la posición 500, cada escenario avisa de sus 500 bases

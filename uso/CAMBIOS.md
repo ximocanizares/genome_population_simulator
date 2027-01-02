@@ -1,8 +1,8 @@
 # Novedades de `gps` desde la versión 0.7.0
 
 Para quien usaba la 0.7.0 y pasa a la 2.0.2 (y, más abajo, lo de las
-versiones de prueba 3.0.0-alfa.1, 3.0.0-alfa.2 y 3.0.0-alfa.3). Cómo se usa
-cada cosa, en `GUIA.md`.
+versiones de prueba 3.0.0-alfa.1 a 3.0.0-alfa.4). Cómo se usa cada cosa, en
+`GUIA.md`.
 
 ## Lo que puede romper algo
 
@@ -33,6 +33,36 @@ cada cosa, en `GUIA.md`.
   acabar, sin avisar, aunque a veces, por azar, acababa: si alguno te
   acabó, ahora se rechaza. Dale un ancestro común o una migración que dure
   hasta el infinito.
+
+## 3.0.0-alfa.4
+
+Cuarta versión de prueba de la versión 3: cambia la autofecundación de
+`[founders]`. Sigue sin ser una publicación. Sin `selfing`, o con
+`selfing = 0`, la salida es la de la 3.0.0-alfa.3, salvo la versión y, con
+`selfing = 0`, la forma del bloque `founders.selfing` de `scenario.json`.
+
+- **`[founders] selfing` da tramos homocigotos**, no secuencias enteras
+  igualadas. Cada individuo se autofecunda las generaciones que le tocan
+  desde su último cruce, con las meiosis de los cruces y la recombinación
+  configurada: una secuencia puede quedar homocigota entera, a medias o nada.
+  La clave, sus valores y la homocigosis media esperada son los de antes.
+- **Clave nueva `[founders] selfing_recombination_rate`**, opcional: una tasa
+  uniforme, en [0, 1e-4], solo para las generaciones de autofecundación, en
+  lugar de la tasa o del mapa de `[founders]`. Sirve para ver bordes de
+  tramos homocigotos en secuencias cortas sin cambiar la historia; a cambio,
+  los tramos salen más cortos que los naturales. Sin `selfing` es un error.
+  `scenario.json` la anota en `founders.selfing.recombination_rate` (`null`
+  sin la clave).
+- **Con `selfing` mayor que 0, la misma semilla da otros genotipos** que las
+  versiones anteriores, también que la 2.0.2. No cambian las genealogías de
+  msprime ni los ficheros `.trees`, las generaciones de cada individuo, los
+  sitios ni sus bases; sí qué sitios se quedan sin portadoras y no se
+  escriben.
+- **`scenario.json`: desaparece `equalized_sequences`** de
+  `founders.selfing.individuals`. En su lugar, cada individuo lleva `runs`
+  (sus tramos homocigotos: `sequence`, `start` y `end`, desde 1 y con el fin
+  incluido), `bases` y `genome_fraction`, como los de `individuals[].roh`. Un
+  programa que lea `equalized_sequences` hay que cambiarlo.
 
 ## 3.0.0-alfa.3
 

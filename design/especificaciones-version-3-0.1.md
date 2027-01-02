@@ -18,7 +18,9 @@
   planteamiento que lo trae con su prueba. Las entregas son: 26, meiosis, F1
   y F2 (versión 3.0.0-alfa.1); 27, retrocruce, RIL, doble haploide, mapa y
   purificación (3.0.0-alfa.2, primera versión operativa); 28, estructurales y
-  microsatélites heredados (3.0.0-alfa.3); 29, cierre (3.0.0).
+  microsatélites heredados (3.0.0-alfa.3); 28b, autofecundación por tramos en
+  los fundadores (3.0.0-alfa.4; añadida el 02/01/2027, sección 18); 29, cierre
+  (3.0.0).
 
 ## 1. Objetivo y alcance
 
@@ -64,7 +66,8 @@ se comprueba que los tramos salen bien.
 **Lo que no cambia.**
 
 - Sin `[[crosses]]`, gps 3 da los mismos bytes que gps 2.0.2, salvo donde
-  aparece la versión.
+  aparece la versión y **salvo con `[founders]` y `selfing` mayor que 0**
+  (sección 18, entrega 28b).
 - Con `[[crosses]]`, lo de los individuos de `[[populations]]` sale idéntico a
   como saldría sin ella, **siempre que no haya salto de índice ni
   contaminación** (sección 10).
@@ -536,8 +539,8 @@ Todo en la entrega 29 (decisión V3-14). Hasta entonces, se rechazan
 **V3-GUI-01 (E29).** La guía tiene una sección de cruces y dice:
 
 - **Ninguna fuente da por sí sola un parental homocigoto en todo.** Las
-  variantes privadas y los estructurales van por copia, y en los fundadores el
-  retoque de la autofecundación no iguala todas las secuencias. Los tramos de
+  variantes privadas y los estructurales van por copia, y en los fundadores la
+  autofecundación deja tramos heterocigotos (sección 18). Los tramos de
   homocigosis tampoco igualan privadas ni estructurales.
 - **La purificación (`inbred_parents = true`) genera parentales puros cuando
   hay estructurales.** Sin ella, un estructural de una sola copia llega a la
@@ -547,6 +550,11 @@ Todo en la entrega 29 (decisión V3-14). Hasta entonces, se rechazan
 - Cada secuencia es un cromosoma. Con secuencias cortas casi no hay
   recombinantes (en 1 Mb a 1 cM/Mb, un entrecruzamiento cada cien gametos); una
   población de mapeo pide cromosomas enteros.
+- Cómo autofecundar una planta una generación con su propia recombinación
+  (`design = "f1"` con el mismo individuo dos veces en `parents`), con un
+  ejemplo, y cómo se sacan de `ancestry.tsv` los tramos homocigotos por
+  descendencia: donde las dos copias tienen el mismo `parent` y `parent_copy`
+  (petición del estudio de evaluación, 02/01/2027).
 - En una nota breve: el modelo es de Haldane, así que las herramientas de mapas
   se configuran con Haldane.
 - Todos los descendientes de F2, retrocruce, RIL y DH salen de una sola planta
@@ -630,7 +638,7 @@ Con semillas fijas y tasa de falsa alarma declarada.
 ### 14.3. Invariantes
 
 - **V3-VAL-15 (E26).** Sin `[[crosses]]`, los mismos bytes que gps 2.0.2
-  (huella congelada).
+  (huella congelada), salvo con `selfing` mayor que 0 (V3-AUT-05).
 - **V3-VAL-16 (E26).** Las garantías de V3-SEM-02.
 - **V3-VAL-17 (E26, E28).** La puerta externa del VCF (`bcftools norm
   --check-ref e` y `bcftools consensus` de cada copia) pasa con descendientes,
@@ -778,3 +786,115 @@ La revisión comprobó, ejecutando:
 La garantía de que los parentales no cambian se sostiene por análisis, con
 las dos condiciones que recogen V3-HER-01 y V3-NOM-03. No se puede ejecutar
 hasta que haya cruces.
+
+## 18. Autofecundación por tramos en los fundadores (entrega 28b)
+
+Decidida por el responsable el 02/01/2027, a partir de una petición del
+estudio de evaluación. No depende de `[[crosses]]`: cambia `[founders]` con
+`selfing`, y **sustituye al retoque de V2-AUT-02** de la especificación de la
+versión 2.
+
+**El problema.** La versión 2 iguala la segunda copia a la primera en la
+secuencia entera o no la toca. Ninguna planta tiene una secuencia con una
+parte homocigota y otra heterocigota. En una autógama real, la fracción de
+secuencias así es, como mucho, 8*s*(1 − *s*)/(2 − *s*)² por Morgan (0,77 % por
+cM con *s* = 0,85; nunca más del 1 % por cM). Con secuencias de decenas de cM
+es mucho: un 22 % con 50 cM y *s* = 0,85.
+
+- **V3-AUT-01 (E28b). Meiosis reales.** Cada individuo de los fundadores
+  sortea T, sus generaciones de autofecundación desde el último cruce, como en
+  V2-AUT-02 (misma distribución, mismo ámbito de semilla, mismos valores). Las
+  dos copias que da msprime son las de su antepasado nacido de ese cruce. Ese
+  antepasado se autofecunda T veces: en cada generación, la copia 1 y la copia
+  2 son dos gametos independientes de la planta anterior, con la meiosis de
+  V3-MEI-01 a V3-MEI-03 y V3-MEI-05. Con T = 0, las copias son las de msprime,
+  en su orden. La F esperada sigue siendo *s* / (2 − *s*).
+- **V3-AUT-02 (E28b). Recombinación.** La meiosis usa la tasa o el mapa de
+  `[founders]` **tal como se configuran**, sin el factor 1 − F. msprime sigue
+  recibiendo la recombinación por 1 − F (V2-AUT-01), que es la de la historia
+  anterior.
+- **V3-AUT-09 (E28b). Una tasa propia para la autofecundación** (responsable,
+  02/01/2027). `[founders] selfing_recombination_rate`, opcional: una tasa
+  uniforme por base y meiosis, en [0, 10⁻⁴], que sustituye a la tasa o al mapa
+  de V3-AUT-02 **solo** en las meiosis de la autofecundación. Sin la clave, lo
+  de V3-AUT-02. Lo que recibe msprime no cambia: la recombinación configurada
+  por 1 − F, con o sin la clave. Tampoco cambian T ni la F esperada.
+  - Sin la clave `selfing` es un error; con `selfing = 0` se admite y no actúa.
+    Puede ser hueco de la tabla de `gps batch`, como las demás tasas.
+  - `scenario.json` anota la tasa configurada en
+    `founders.selfing.recombination_rate`, y `null` si no se da.
+  - **Para qué:** ver bordes de tramos homocigotos en secuencias cortas sin
+    cambiar la historia. El número medio de bordes por planta y secuencia es
+    8*s*(1 − *s*)/(2 − *s*)² por Morgan; con *s* = 0,85 y 100 kb, 0,0008 a 10⁻⁸
+    y 0,77 a 10⁻⁵. La guía da la cuenta y dice el precio: los tramos salen más
+    cortos que los naturales de la especie y baja algo el ligamiento.
+- **V3-AUT-03 (E28b). Sin grupos de herencia.** Cada sitio de msprime toma el
+  alelo de la copia de la que viene su base, y cada microsatélite, el de la
+  copia de la que viene la primera base del tracto. Se hace antes de la
+  conversión en *indels* y estructurales y antes de juntar nada con lo
+  suministrado, como el retoque al que sustituye. Un corte puede caer en
+  cualquier hueco: es lo que hace msprime con su propia recombinación, que
+  tampoco sabe de *indels* ni de estructurales; las reglas de conversión
+  resuelven después cada copia (V2-CON-06).
+- **V3-AUT-04 (E28b). Los tramos en `scenario.json`.** En
+  `founders.selfing.individuals[]`, `equalized_sequences` desaparece, y cada
+  individuo lleva `id`, `generations`, `runs`, `bases` y `genome_fraction`, los
+  tres últimos con la forma de `individuals[].roh` (F1-IND-06). `runs` son los tramos homocigotos por
+  autofecundación: `{sequence, start, end}`, en coordenadas de la referencia,
+  base 1 y fin **incluido**, en orden, separados por alguna base no homocigota.
+  Un tramo homocigoto es aquel en que las dos copias vienen de la **misma** copia
+  del antepasado; si en él cambian las dos a la vez a la otra copia, sigue
+  siendo un solo tramo. `bases` son las que suman, y
+  `genome_fraction`, la parte de la referencia que cubren.
+
+  Lo que un tramo no promete, y dice la guía: dentro pueden diferir las
+  variantes suministradas, las privadas y los estructurales de `[structural]`,
+  que van por copia, y lo que borre una deleción de una sola copia que empieza
+  antes del tramo; un microsatélite partido por el borde va entero con su
+  primera base; y fuera de los tramos las dos copias también pueden ser
+  iguales, por azar o por parentesco antiguo.
+
+  `selfing_lost` sigue: los alelos y sitios que se quedan sin portadoras.
+- **V3-AUT-05 (E28b). Qué cambia con la misma semilla.** Con `selfing` mayor
+  que 0 cambian los genotipos de los individuos con T mayor que 0. No cambian
+  las genealogías de msprime, ni T, ni los sitios y sus bases. Sin `selfing`, o
+  con `selfing = 0`, los mismos genotipos que en la 2.0.2. La guía y las
+  novedades lo dicen.
+- **V3-AUT-06 (E28b). `.trees`.** Sigue sin recoger la autofecundación
+  (V2-SAL-02): sus nodos son las dos copias del antepasado de cada individuo.
+- **V3-AUT-07 (E28b). Semillas.** Un flujo por gameto y secuencia, en un ámbito
+  propio, con el individuo, la generación, la posición del gameto (1 o 2) y la
+  secuencia. Añadir una secuencia, un individuo o una población no cambia los
+  tramos de los demás, **mientras no cambien sus nombres**: el identificador
+  lleva tantas cifras como pida el tamaño de la población, así que pasar de 9 a
+  10 individuos (`P_1` a `P_01`) cambia T y los tramos de todos. T ya se
+  comportaba así en la versión 2, y V3-AUT-01 conserva sus valores. El ámbito del retoque de la versión 2 desaparece.
+- **V3-AUT-08 (E28b). Escala.** Con `selfing` cercana a 1, T puede ser enorme: en
+  una secuencia en que las dos copias ya son iguales de punta a punta no se
+  sortea más, porque nada puede cambiar. El coste por sitio sigue siendo
+  proporcional a las copias portadoras, no a todas las copias. La memoria y
+  `scenario.json` crecen con los individuos por la longitud en Morgan; solo se
+  nota en el extremo, que dice la guía (200 individuos con 10 000 Morgan: 2 GB
+  y 128 MB, medido en la revisión del 02/01/2027).
+
+**Alternativas descartadas.** Dar a msprime la genealogía de cada planta
+(`fixed_pedigree`) y continuar con el coalescente: da casi lo mismo, pero no
+se puede combinar con otro modelo en una llamada, y con una T distinta por
+planta hay que resolver cuándo entran sus linajes y los sucesos demográficos
+recientes. Sirve de juez (V3-VAL-22). Dejar el retoque y publicar solo la
+cota: no permite medir dónde empieza y acaba un tramo.
+
+**Pruebas.**
+
+| Requisito | Prueba | Variante que debe fallar |
+|---|---|---|
+| **V3-VAL-20** | **Identidad con el `.trees`**, sin conversión, con sitios muy densos. Fuera de los tramos, las dos copias son, sin orden, los dos nodos del individuo; dentro, las dos son iguales y son uno de ellos; con T = 0, cada copia es su nodo. Lo compara un guion propio | Un borde desplazado una base; los tramos de un individuo en otro; copias tomadas de otro flujo que los tramos publicados |
+| **V3-VAL-21** | **Dos loci a distancia *d***, contados en `runs`: la probabilidad de que ninguno sea homocigoto es (1 − *s*) / (1 − *s*(1 − 2*r* + 2*r*²)/2), con *r* = ½(1 − e^(−2*d*)). A varias distancias, desde menos de 1 cM hasta más de 50 | Secuencia entera igualada; tasa × 2; factor 1 − F en la meiosis; T ± 1 |
+| **V3-VAL-22** | **Juez: msprime con `fixed_pedigree`**, con las T de `scenario.json`, tasa uniforme y mapa: distribución del número y la longitud de los tramos, de dos muestras. Entorno de Python del ayudante | El mapa ignorado o desplazado; los dos gametos del mismo flujo |
+| **V3-VAL-23** | **Invariantes** de V3-AUT-05 y V3-AUT-07, y mismos bytes con distinto número de hilos | Un flujo sin el individuo o sin la secuencia |
+| **V3-VAL-24** | **Puerta externa** del VCF con *indels*, estructurales y microsatélites ligados, secuencias largas en Morgan y tramos a medias (la prueba exige que los haya) | La conversión antes de la autofecundación |
+| **V3-VAL-25** | **La tasa propia** (V3-AUT-09): con la clave, la petición al ayudante y las T son las mismas que sin ella; las copias de los individuos con T = 0 no cambian; con la clave igual a la tasa uniforme de `[founders]`, la salida es la de sin ella, salvo su anotación; los `runs` siguen la fórmula de V3-VAL-21 con la tasa nueva, también cuando `[founders]` lleva un mapa; errores de configuración | La clave ignorada; la clave aplicada también a msprime; multiplicada por 1 − F; ignorada si hay mapa |
+
+Las pruebas de la versión 2 que describen el retoque por secuencias enteras
+(V2-VAL-01, y las de V2-VAL-02 sobre la F, la correlación entre secuencias y
+el ligamiento) se adaptan sin aflojar lo que discriminan.

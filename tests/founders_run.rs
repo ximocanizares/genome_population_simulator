@@ -9,9 +9,9 @@
 //! uniforme, hay variantes y recombinación antes de la primera fila y
 //! después de la última, el aviso y la anotación de las bases rellenadas, y
 //! la comprobación contra un FASTA al cargarlo. De la autofecundación
-//! (entrega 21, V2-AUT-02, V2-SAL-01, V2-LOT-02): el bloque `selfing` de
+//! (V3-AUT-04, V2-SAL-01, V3-AUT-07): el bloque `selfing` de
 //! `scenario.json`, que `selfing = 0` da los mismos fundadores que sin la
-//! clave, y que añadir una secuencia no cambia la T de nadie ni el retoque
+//! clave, y que añadir una secuencia no cambia la T de nadie ni los tramos
 //! de las demás.
 //!
 //! Necesitan uv (0.9.30 o posterior) y, la primera vez, red: si falta,
@@ -24,12 +24,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::founders::{
-    CONSTANT_MODEL, FoundersCase, breakpoints, founders_config, locked_python, populations_config,
-    python, read_truth, with_conversion, with_map, with_selfing,
+    CONSTANT_MODEL, FoundersCase, SelfedIndividual, breakpoints, founders_config, generate_with,
+    locked_python, populations_config, python, read_truth, selfed_copies_of, selfed_individuals,
+    with_conversion, with_map, with_selfing, with_selfing_recombination,
 };
 use common::{gps, read_gz, vcf_records, workdir};
 use genome_population_simulator::config::{Recombination, Scenario};
-use genome_population_simulator::founders::{equalized_individuals, selfing_generations};
+use genome_population_simulator::founders::selfing_generations;
 use genome_population_simulator::helper::msprime_seeds;
 use genome_population_simulator::rng::RootSeed;
 use serde_json::Value;
@@ -474,9 +475,9 @@ fn output_files(out: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// **`selfing = 0` es no autofecundar** (V2-FUN-01, entrega 21): con la
 /// misma semilla, todas las salidas salvo `scenario.json` (y los `.trees`,
 /// que no son idénticos byte a byte) son las mismas que sin la clave: F = 0,
-/// factor 1, T = 0 para todos y ningún retoque. `scenario.json` solo cambia
-/// en el bloque `selfing`: `null` sin la clave y, con ella, s = 0, F = 0,
-/// factor 1 y cada individuo con T = 0 y ninguna secuencia igualada.
+/// factor 1 y T = 0 para todos. `scenario.json` solo cambia en el bloque
+/// `selfing`: `null` sin la clave y, con ella, s = 0, F = 0, factor 1 y cada
+/// individuo con T = 0 y ningún tramo homocigoto.
 #[test]
 fn selfing_zero_gives_the_same_founders_as_no_selfing() {
     let case = small_case();
@@ -512,15 +513,11 @@ fn selfing_zero_gives_the_same_founders_as_no_selfing() {
     assert_eq!(selfing["rate"], 0.0);
     assert_eq!(selfing["inbreeding"], 0.0);
     assert_eq!(selfing["recombination_factor"], 1.0);
-    let individuals = selfing["individuals"].as_array().unwrap();
+    let individuals = selfed_individuals(&zero, &case.lengths());
     assert_eq!(individuals.len(), case.individuals);
     for individual in individuals {
-        assert_eq!(individual["generations"], 0, "{individual}");
-        assert_eq!(
-            individual["equalized_sequences"],
-            serde_json::json!([]),
-            "{individual}"
-        );
+        assert_eq!(individual.generations, 0, "{individual:?}");
+        assert!(individual.runs.is_empty(), "{individual:?}");
     }
     // Lo demás de `scenario.json`, igual salvo la configuración leída.
     let mut zero = zero;
@@ -538,18 +535,21 @@ fn selfing_zero_gives_the_same_founders_as_no_selfing() {
 
 /// **El bloque `selfing` de `scenario.json`** (V2-SAL-01, entrega 21): s,
 /// F = s / (2 − s), el factor 1 − F, y por individuo, en su orden, su T y
-/// las secuencias en las que su segunda copia se igualó a la primera. Las
-/// tasas anotadas son las configuradas, sin el factor. Lo que el retoque
-/// deja sin copias se cuenta por secuencia y en total.
+/// sus tramos homocigotos (V3-AUT-04), con la forma que comprueba
+/// [`selfed_individuals`]. Las tasas anotadas son las configuradas, sin el
+/// factor. Lo que la autofecundación deja sin copias se cuenta por secuencia
+/// y en total.
 #[test]
 fn the_selfing_block_records_the_rate_f_the_factor_and_each_individual() {
     let case = FoundersCase {
         individuals: 12,
+        recombination_rate: 1e-4,
         ..small_case()
     };
     let dir = workdir("founders_run_selfing_block");
     let out = run_ok(&dir, "out", &with_selfing(&founders_config(&case, ""), 0.5));
-    let founders = &scenario(&out)["founders"];
+    let document = scenario(&out);
+    let founders = &document["founders"];
     assert_eq!(founders["recombination_rate"], case.recombination_rate);
     let selfing = &founders["selfing"];
     assert_eq!(selfing["rate"], 0.5);
@@ -562,57 +562,32 @@ fn the_selfing_block_records_the_rate_f_the_factor_and_each_individual() {
         .unwrap()
         .to_owned();
     let columns: Vec<&str> = header.split('\t').skip(9).collect();
-    let individuals = selfing["individuals"].as_array().unwrap();
-    let ids: Vec<&str> = individuals
-        .iter()
-        .map(|i| i["id"].as_str().unwrap())
-        .collect();
+    let individuals = selfed_individuals(&document, &case.lengths());
+    let ids: Vec<&str> = individuals.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, columns);
-    let mut equalized = 0;
-    for individual in individuals {
-        let sequences = individual["equalized_sequences"].as_array().unwrap();
-        assert!(individual["generations"].is_u64(), "{individual}");
-        assert!(
-            sequences.iter().all(|s| s == "chr1" || s == "chr2"),
-            "{individual}"
-        );
-        if individual["generations"] == 0 {
-            assert!(sequences.is_empty(), "{individual}");
-        }
-        equalized += sequences.len();
-    }
-    // Lo anotado es lo sorteado, con los ámbitos de V2-LOT-02: T sale del
-    // **id** de cada individuo (no de su posición) y el retoque, de la
-    // secuencia. Las dos funciones son las de gps y tienen sus propias
-    // pruebas de distribución (en `src/founders.rs`); aquí se comprueba con
-    // qué se las llama. Muere si T sale de la posición del individuo, de la
-    // secuencia o de otra semilla, o si el retoque usa otra componente.
+    // Lo anotado es lo sorteado, con los ámbitos de V2-LOT-02 y V3-AUT-07: T
+    // sale del **id** de cada individuo (no de su posición), y los tramos,
+    // del id, la T y la secuencia, con la recombinación **configurada**, sin
+    // el factor (V3-AUT-02). Las funciones son las de gps y tienen sus propias
+    // pruebas; aquí se comprueba con qué se las llama (los tramos, en
+    // `selfed_copies_of`). Muere si T sale de la posición del individuo, de
+    // la secuencia o de otra semilla, o si la meiosis usa otra componente u
+    // otra tasa.
     let seed = RootSeed::parse(&format!("{:064x}", case.seed)).unwrap();
-    let generations: Vec<u64> = individuals
+    for individual in &individuals {
+        assert_eq!(
+            individual.generations,
+            selfing_generations(seed, 0.5, &individual.id),
+            "{individual:?}"
+        );
+    }
+    assert_eq!(selfed_copies_of(&case, &document).len(), case.individuals);
+    // No es un caso degenerado: hay secuencias a medias.
+    let partial: usize = individuals
         .iter()
-        .map(|i| i["generations"].as_u64().unwrap())
-        .collect();
-    for (individual, t) in individuals.iter().zip(&generations) {
-        let id = individual["id"].as_str().unwrap();
-        assert_eq!(*t, selfing_generations(seed, 0.5, id), "{individual}");
-    }
-    for sequence in ["chr1", "chr2"] {
-        let drawn = equalized_individuals(seed, sequence, &generations);
-        let recorded: Vec<bool> = individuals
-            .iter()
-            .map(|i| {
-                i["equalized_sequences"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s == sequence)
-            })
-            .collect();
-        assert_eq!(drawn, recorded, "{sequence}");
-    }
-    // No es un caso degenerado: hay T distintas de cero.
-    assert!(generations.iter().any(|&t| t > 0), "{generations:?}");
-    assert!(equalized > 0, "{selfing}");
+        .map(|i| i.partial_sequences(&case.lengths()))
+        .sum();
+    assert!(partial > 2, "{selfing}");
     let lost = &founders["counts"]["selfing_lost"];
     for key in ["alleles", "sites"] {
         let per_sequence: u64 = founders["sequences"]
@@ -625,21 +600,16 @@ fn the_selfing_block_records_the_rate_f_the_factor_and_each_individual() {
     }
 }
 
-/// **El retoque no toca lo suministrado** (V2-AUT-02, V2-MUT-05, entrega
-/// 21): un cambio suministrado (`changes`) en la **copia 2** de un individuo
-/// que iguala su segunda copia en esa secuencia, en una base sin sitios de
-/// los fundadores al lado, queda como 0|1: el retoque se aplica a los
-/// alelos de msprime antes de juntarlos con lo suministrado. Los demás
-/// registros de la verdad son los mismos que sin el cambio (con la misma
-/// semilla, T y el retoque no cambian). Protege de un cambio de diseño que
-/// aplicara el retoque después de juntar lo suministrado. Verificado
-/// fallando el 29/12/2026 (versión 2.0.2), en una copia aparte: se quitó
-/// el retoque de los sitios en `founders::load` y se aplicó a todos los
-/// loci de la matriz tras `Matrix::merge` en `run.rs`; el cambio
-/// suministrado de la copia 2 se quedó sin portadoras y la prueba murió en
-/// «the supplied change is written».
+/// **La autofecundación no toca lo suministrado** (V3-AUT-03, V2-MUT-05): un
+/// cambio suministrado (`changes`) en la **copia 2** de un individuo, en una
+/// base de un tramo homocigoto suyo sin sitios de los fundadores al lado,
+/// queda como 0|1: la autofecundación se aplica a los alelos de msprime antes
+/// de juntarlos con lo suministrado. Los demás registros de la verdad son los
+/// mismos que sin el cambio (con la misma semilla, T y los tramos no
+/// cambian). Protege de un cambio de diseño que la aplicara después de juntar
+/// lo suministrado.
 #[test]
-fn selfing_does_not_retouch_the_supplied_changes() {
+fn selfing_does_not_touch_the_supplied_changes() {
     let case = FoundersCase {
         individuals: 12,
         ..small_case()
@@ -648,21 +618,17 @@ fn selfing_does_not_retouch_the_supplied_changes() {
     let config = with_selfing(&founders_config(&case, ""), 0.9);
     let alone_out = run_ok(&dir, "alone", &config);
     let alone = records(&alone_out);
-    let individuals = scenario(&alone_out)["founders"]["selfing"]["individuals"].clone();
-    let (column, individual) = individuals
-        .as_array()
-        .unwrap()
+    let individuals = selfed_individuals(&scenario(&alone_out), &case.lengths());
+    let (column, id, start, end) = individuals
         .iter()
         .enumerate()
-        .find(|(_, i)| {
-            i["equalized_sequences"]
-                .as_array()
-                .unwrap()
+        .find_map(|(column, i)| {
+            i.runs
                 .iter()
-                .any(|s| s == "chr1")
+                .find(|(name, start, end)| name == "chr1" && end - start > 500)
+                .map(|(_, start, end)| (column, i.id.as_str(), *start, *end))
         })
-        .expect("someone equalizes chr1");
-    let id = individual["id"].as_str().unwrap();
+        .expect("someone has a homozygous run in chr1");
     let reference = fs::read_to_string(alone_out.join("reference.fa")).unwrap();
     let chr1: Vec<u8> = reference
         .lines()
@@ -670,7 +636,7 @@ fn selfing_does_not_retouch_the_supplied_changes() {
         .take_while(|line| !line.starts_with('>'))
         .flat_map(|line| line.bytes())
         .collect();
-    let free = (100..chr1.len())
+    let free = (start + 100..end)
         .find(|pos| {
             alone
                 .iter()
@@ -707,16 +673,19 @@ fn selfing_does_not_retouch_the_supplied_changes() {
 }
 
 /// **Añadir una secuencia no cambia la autofecundación de las demás**
-/// (V2-LOT-02, entrega 21): T lleva la identidad del individuo y el retoque
-/// la de la secuencia como componente, no su orden ni el número de
-/// secuencias. Con una referencia suministrada y una secuencia nueva
-/// **delante**, cada individuo tiene la misma T, iguala las mismas de las
-/// otras dos secuencias, y sus registros son los mismos. Muere si el retoque
-/// sale de un flujo común a todas las secuencias o si T depende de ellas.
+/// (V3-AUT-07, V3-VAL-23): T lleva la identidad del individuo, y cada meiosis,
+/// además, la de la secuencia, no su orden ni el número de secuencias. Con
+/// una referencia suministrada y una secuencia nueva **delante**, cada
+/// individuo tiene la misma T y los mismos tramos en las otras dos, y sus
+/// registros son los mismos. Las secuencias miden lo mismo, y los tramos de
+/// un individuo en una no son los de la otra. Muere si los tramos salen de un
+/// flujo común a todas las secuencias, sin la secuencia como componente (las
+/// dos tendrían los mismos) o si T depende de ellas.
 #[test]
 fn adding_a_sequence_does_not_change_the_selfing_of_the_others() {
     let case = FoundersCase {
         individuals: 30,
+        recombination_rate: 1e-4,
         ..small_case()
     };
     let dir = workdir("founders_run_selfing_add_sequence");
@@ -747,28 +716,308 @@ fn adding_a_sequence_does_not_change_the_selfing_of_the_others() {
     let three = records(&three_out);
     let others: Vec<&String> = three.iter().filter(|r| !r.starts_with("chr0\t")).collect();
     assert_eq!(others, two.iter().collect::<Vec<_>>());
-    let individuals = |out: &Path| scenario(out)["founders"]["selfing"]["individuals"].clone();
-    let (two, mut three) = (individuals(&two_out), individuals(&three_out));
+    let lengths = |ids: &[&str]| -> Vec<(String, usize)> {
+        ids.iter()
+            .map(|id| ((*id).to_owned(), case.length))
+            .collect()
+    };
+    let two = selfed_individuals(&scenario(&two_out), &lengths(&["chr1", "chr2"]));
+    let mut three = selfed_individuals(&scenario(&three_out), &lengths(&["chr0", "chr1", "chr2"]));
     let mut with_chr0 = 0;
-    for individual in three.as_array_mut().unwrap() {
-        let sequences = individual["equalized_sequences"].as_array_mut().unwrap();
-        let before = sequences.len();
-        sequences.retain(|s| s != "chr0");
-        with_chr0 += before - sequences.len();
+    for individual in &mut three {
+        let before = individual.runs.len();
+        individual.runs.retain(|(name, ..)| name != "chr0");
+        with_chr0 += before - individual.runs.len();
     }
     assert_eq!(two, three);
-    assert!(with_chr0 > 0, "nadie iguala chr0");
-    let equalized: usize = two
-        .as_array()
-        .unwrap()
+    assert!(with_chr0 > 0, "nobody has a run in chr0");
+    // Los tramos a medias de un individuo no se repiten en la otra secuencia.
+    let runs_in = |individual: &SelfedIndividual, id: &str| -> Vec<(usize, usize)> {
+        individual
+            .runs
+            .iter()
+            .filter(|(name, ..)| name == id)
+            .map(|(_, start, end)| (*start, *end))
+            .collect()
+    };
+    let partial: Vec<&SelfedIndividual> = two
         .iter()
-        .map(|i| i["equalized_sequences"].as_array().unwrap().len())
-        .sum();
-    // Hay de todo: igualadas y no igualadas.
-    assert!(
-        equalized > 0 && equalized < 2 * case.individuals,
-        "{equalized}"
+        .filter(|i| i.partial_sequences(&lengths(&["chr1"])) > 0)
+        .collect();
+    assert!(partial.len() > 3, "{two:?}");
+    for individual in partial {
+        assert_ne!(
+            runs_in(individual, "chr1"),
+            runs_in(individual, "chr2"),
+            "{individual:?}"
+        );
+    }
+}
+
+/// **Añadir un individuo o una población no cambia los tramos de los demás**
+/// (V3-AUT-07, V3-VAL-23): T y cada meiosis llevan el identificador del
+/// individuo, no su columna ni su población. Con tres individuos más en `P` y
+/// una población `Q` **delante**, los de siempre tienen la misma T y los
+/// mismos tramos (mientras no cambie el ancho de los nombres: de 9 a 10
+/// individuos, `P_1` pasa a `P_01` y cambia todo); y dos individuos con la misma T no tienen los mismos.
+/// Muere si el flujo lleva la columna en vez del identificador o si no lleva
+/// el individuo (los de la misma T tendrían los mismos tramos).
+#[test]
+fn adding_an_individual_or_a_population_does_not_change_the_runs_of_the_others() {
+    let dir = workdir("founders_run_selfing_add_individual");
+    let model = "time_units: generations\ndemes:\n  - name: A\n    epochs:\n      - {end_time: \
+                 100, start_size: 100}\n  - {name: P, ancestors: [A], epochs: [{start_size: \
+                 100}]}\n  - {name: Q, ancestors: [A], epochs: [{start_size: 100}]}\n";
+    let run = |name: &str, populations: &[(&str, usize)]| {
+        let case = FoundersCase {
+            individuals: populations.iter().map(|(_, n)| n).sum(),
+            recombination_rate: 1e-4,
+            ..small_case()
+        };
+        let generated = generate_with(
+            model,
+            &with_selfing(&populations_config(&case, populations, "", ""), 0.7),
+            &dir.join(name),
+        );
+        let document =
+            serde_json::from_str(&fs::read_to_string(&generated.scenario).unwrap()).unwrap();
+        selfed_individuals(&document, &case.lengths())
+    };
+    let base = run("base", &[("P", 20)]);
+    let more = run("more", &[("Q", 15), ("P", 23)]);
+    assert_eq!(more.len(), 38);
+    for individual in &base {
+        let same = more.iter().find(|other| other.id == individual.id).unwrap();
+        assert_eq!(individual, same);
+    }
+    let lengths = small_case().lengths();
+    let partial: Vec<&SelfedIndividual> = more
+        .iter()
+        .filter(|i| i.partial_sequences(&lengths) > 0)
+        .collect();
+    let mut pairs = 0;
+    for (i, a) in partial.iter().enumerate() {
+        for b in &partial[i + 1..] {
+            if a.generations == b.generations {
+                pairs += 1;
+                assert_ne!(a.runs, b.runs, "{} {}", a.id, b.id);
+            }
+        }
+    }
+    assert!(pairs > 5, "{pairs}");
+}
+
+/// La base de cada copia en cada sitio de la verdad `truth`, por secuencia y
+/// posición.
+fn copy_bases(truth: &Path) -> BTreeMap<(String, usize), Vec<String>> {
+    read_gz(truth)
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let alleles: Vec<&str> = std::iter::once(fields[3])
+                .chain(fields[4].split(','))
+                .collect();
+            let copies = fields[9..]
+                .iter()
+                .flat_map(|genotype| genotype.split('|'))
+                .map(|allele| alleles[allele.parse::<usize>().unwrap()].to_owned())
+                .collect();
+            ((fields[0].to_owned(), fields[1].parse().unwrap()), copies)
+        })
+        .collect()
+}
+
+/// **Lo que no cambia con la autofecundación** (V3-AUT-05, V3-VAL-23). Sin
+/// recombinación, msprime recibe lo mismo con `selfing = 0.7` que con
+/// `selfing = 0` (el factor 1 − F multiplica un cero), así que las
+/// genealogías son las mismas; gps las autofecunda y deben quedar:
+///
+/// - los mismos sitios con las mismas bases, salvo lo que se queda sin
+///   portadoras, que es lo que cuenta `selfing_lost`;
+/// - los mismos genotipos, copia a copia, en los individuos con T = 0;
+/// - otros en alguno de los demás.
+///
+/// Muere si las bases se sortean después de la autofecundación, mirando qué
+/// alelos quedan, o si esta toca a un individuo con T = 0.
+#[test]
+fn selfing_keeps_the_sites_their_bases_and_the_individuals_with_no_generations() {
+    let case = FoundersCase {
+        individuals: 20,
+        recombination_rate: 0.0,
+        sequences: 6,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_selfing_invariants");
+    let run = |name: &str, rate: f64| {
+        generate_with(
+            CONSTANT_MODEL,
+            &with_selfing(&founders_config(&case, ""), rate),
+            &dir.join(name),
+        )
+    };
+    let (zero, selfed) = (run("zero", 0.0), run("selfed", 0.7));
+    let side = |trees: &Path| python("partitions.py", &[trees.display().to_string()]);
+    assert_eq!(side(&zero.trees), side(&selfed.trees));
+    let (before, after) = (copy_bases(&zero.truth), copy_bases(&selfed.truth));
+    let document: Value =
+        serde_json::from_str(&fs::read_to_string(&selfed.scenario).unwrap()).unwrap();
+    let individuals = selfed_individuals(&document, &case.lengths());
+    assert!(individuals.iter().any(|i| i.generations == 0));
+    assert!(after.keys().all(|key| before.contains_key(key)));
+    assert_eq!(
+        document["founders"]["counts"]["selfing_lost"]["sites"],
+        before.len() - after.len()
     );
+    let mut changed = 0;
+    for (key, copies) in &after {
+        let original = &before[key];
+        for (i, individual) in individuals.iter().enumerate() {
+            let (own, nodes) = (&copies[2 * i..2 * i + 2], &original[2 * i..2 * i + 2]);
+            if individual.generations == 0 {
+                assert_eq!(own, nodes, "{key:?} {}", individual.id);
+            }
+            // Sin recombinación, cada copia es un nodo entero: su base es una
+            // de las del individuo en el sitio.
+            assert!(own.iter().all(|base| nodes.contains(base)), "{key:?}");
+            changed += usize::from(own != nodes);
+        }
+    }
+    assert!(changed > 100, "{changed}");
+}
+
+/// **La tasa propia de la autofecundación solo cambia las meiosis**
+/// (V3-VAL-25, V3-AUT-09), con la tasa uniforme y con un mapa. Con
+/// `selfing_recombination_rate` y sin ella:
+///
+/// - la petición al ayudante es la misma (la copia un envoltorio del
+///   intérprete), salvo la ruta del `.trees`, que lleva el directorio de
+///   salida, y las genealogías, también;
+/// - cada individuo tiene la misma T, y los de T = 0, las mismas bases en
+///   cada copia (en los sitios que están en las dos verdades: los demás
+///   perdieron sus portadoras en una);
+/// - los tramos cambian, y son los de la meiosis con la tasa de la clave, sin
+///   el factor 1 − F.
+///
+/// `scenario.json` anota la tasa, o `null`. Muere si la clave se ignora,
+/// siempre o solo con mapa, si llega también a msprime o si se multiplica por
+/// 1 − F.
+#[test]
+fn the_selfing_recombination_rate_changes_only_the_meioses() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = FoundersCase {
+        individuals: 20,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_selfing_own_rate");
+    let wrapper = dir.join("python-wrapper.sh");
+    let asked = dir.join("request.json");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n[ -f request.json ] && cp request.json '{}'\nexec '{}' \"$@\"\n",
+            asked.display(),
+            locked_python().display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let uniform = with_selfing(&founders_config(&case, ""), 0.7).replace(
+        "[founders.parameters]",
+        &format!("python = \"{}\"\n[founders.parameters]", wrapper.display()),
+    );
+    fs::write(
+        dir.join("mapa.txt"),
+        "Chromosome Position(bp) Rate(cM/Mb)\nchr1 0 100\nchr1 2000 50\nchr2 0 100\n",
+    )
+    .unwrap();
+    for (name, config) in [("uniform", uniform.clone()), ("map", with_map(&uniform))] {
+        let run = |suffix: &str, config: &str| {
+            let out = run_ok(&dir, &format!("{name}-{suffix}"), config);
+            let text = fs::read_to_string(&asked).expect("the wrapper saw no request");
+            fs::remove_file(&asked).unwrap();
+            let mut request: Value = serde_json::from_str(&text).unwrap();
+            for sequence in request["sequences"].as_array_mut().unwrap() {
+                assert!(sequence["trees"].take().is_string(), "{text}");
+            }
+            (out, request)
+        };
+        let (without, plain) = run("without", &config);
+        let (with, own) = run("with", &with_selfing_recombination(&config, 1e-4));
+        assert_eq!(plain, own, "{name}: the request to the helper");
+        let side = |out: &Path| {
+            let trees = out.join("trees").display().to_string();
+            python("partitions.py", &[trees])
+        };
+        assert_eq!(side(&without), side(&with), "{name}");
+        let documents = [scenario(&without), scenario(&with)];
+        let noted = |i: usize| &documents[i]["founders"]["selfing"]["recombination_rate"];
+        assert!(noted(0).is_null(), "{name}: {}", noted(0));
+        assert_eq!(*noted(1), 1e-4, "{name}");
+        // Los tramos publicados, con la tasa de la clave.
+        let meioses = FoundersCase {
+            recombination_rate: 1e-4,
+            ..case
+        };
+        assert_eq!(
+            selfed_copies_of(&meioses, &documents[1]).len(),
+            case.individuals
+        );
+        let [before, after] = documents
+            .each_ref()
+            .map(|document| selfed_individuals(document, &case.lengths()));
+        assert_ne!(before, after, "{name}: the runs did not change");
+        let (old, new) = (
+            copy_bases(&without.join("truth.vcf.gz")),
+            copy_bases(&with.join("truth.vcf.gz")),
+        );
+        let (mut compared, mut outbred) = (0, 0);
+        for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+            assert_eq!((&a.id, a.generations), (&b.id, b.generations), "{name}");
+            if a.generations > 0 {
+                continue;
+            }
+            outbred += 1;
+            for (key, copies) in &new {
+                if let Some(original) = old.get(key) {
+                    assert_eq!(copies[2 * i..2 * i + 2], original[2 * i..2 * i + 2]);
+                    compared += 1;
+                }
+            }
+        }
+        assert!(outbred > 1 && compared > 100, "{outbred} {compared}");
+    }
+}
+
+/// **La tasa propia igual a la de `[founders]` no cambia nada** (V3-VAL-25):
+/// todas las salidas, idénticas salvo la anotación de `scenario.json` (y los
+/// `.trees`, que no lo son byte a byte); y con `selfing = 0`, ninguna tasa
+/// actúa.
+#[test]
+fn a_selfing_recombination_rate_that_cannot_act_gives_the_same_output() {
+    let case = FoundersCase {
+        recombination_rate: 1e-4,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_selfing_same_rate");
+    for (name, selfing, own) in [("same", 0.7, 1e-4), ("zero", 0.0, 1e-5)] {
+        let config = with_selfing(&founders_config(&case, "haplotypes = true\n"), selfing);
+        let without = run_ok(&dir, &format!("{name}-without"), &config);
+        let with = run_ok(
+            &dir,
+            &format!("{name}-with"),
+            &with_selfing_recombination(&config, own),
+        );
+        let (mut a, mut b) = (output_files(&without), output_files(&with));
+        a.remove(Path::new("scenario.json"));
+        b.remove(Path::new("scenario.json"));
+        assert!(a.contains_key(Path::new("truth.vcf.gz")));
+        assert_eq!(a, b, "{name}");
+        let (without, mut with) = (scenario(&without), scenario(&with));
+        let noted = with["founders"]["selfing"]["recombination_rate"].take();
+        assert_eq!(noted, own, "{name}");
+        assert_eq!(without["founders"], with["founders"], "{name}");
+    }
 }
 
 /// La fracción de transiciones (A↔G, C↔T) entre los alelos de un nucleótido
@@ -1975,4 +2224,33 @@ fn with_conversion_a_site_with_more_than_three_alleles_is_written() {
         "{written} de {}",
         many.len()
     );
+}
+
+/// **Una tasa propia de 0 actúa** (V3-AUT-09): las generaciones de
+/// autofecundación no recombinan, y cada secuencia queda homocigota entera o
+/// nada, aunque `[founders]` lleve una tasa con la que quedan a medias. Muere
+/// si el 0 se toma por «sin la clave».
+#[test]
+fn a_zero_selfing_recombination_rate_leaves_no_partial_sequences() {
+    let case = FoundersCase {
+        individuals: 20,
+        recombination_rate: 1e-4,
+        ..small_case()
+    };
+    let dir = workdir("founders_run_selfing_zero_rate");
+    let config = with_selfing(&founders_config(&case, ""), 0.7);
+    let lengths = case.lengths();
+    let individuals = |name: &str, config: &str| {
+        selfed_individuals(&scenario(&run_ok(&dir, name, config)), &lengths)
+    };
+    let partial = |individuals: &[SelfedIndividual]| -> usize {
+        individuals
+            .iter()
+            .map(|i| i.partial_sequences(&lengths))
+            .sum()
+    };
+    assert!(partial(&individuals("without", &config)) > 0);
+    let zero = individuals("zero", &with_selfing_recombination(&config, 0.0));
+    assert_eq!(partial(&zero), 0);
+    assert!(zero.iter().any(|i| !i.runs.is_empty()));
 }

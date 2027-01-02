@@ -318,6 +318,7 @@ fn every_key_is_available_and_unknown_keys_are_refused() {
             "[founders.structural]\ninsertion_fraction = 0.5",
         ),
         ("microsatellite_rate = 1e-5", "[microsatellites]"),
+        ("selfing = 0.5\nselfing_recombination_rate = 1e-5", ""),
     ] {
         let text = config(
             &format!("{RATES}\n{line}"),
@@ -712,6 +713,62 @@ fn selfing_is_a_rate_in_zero_one_and_needs_diploids() {
         assert!(read("", &format!("ploidy = {ploidy}\n")).is_ok());
     }
     assert!(read("selfing = 0.5", "ploidy = 2\n").is_ok());
+}
+
+/// `selfing_recombination_rate` (V3-AUT-09, entrega 28b): por omisión,
+/// `None`; en [0, 10⁻⁴], con los dos extremos, y sin tocar la recombinación de
+/// `[founders]`, sea una tasa o un mapa. Con `selfing = 0` se admite; sin
+/// `selfing`, o fuera de los límites, es un error que lo dice. `-0.0` se
+/// guarda como 0, sin signo.
+#[test]
+fn the_selfing_recombination_rate_is_bounded_and_needs_selfing() {
+    let dir = with_model("founders_config_selfing_recombination", MODEL);
+    let read = |lines: &str| parse(&dir, &config(&format!("{RATES}\n{lines}"), PARAMETERS));
+    let founders = read("selfing = 0.5").unwrap().founders.unwrap();
+    assert_eq!(founders.selfing_recombination_rate, None);
+    for (value, rate) in [("0", 0.0), ("1e-5", 1e-5), ("1e-4", 1e-4)] {
+        for selfing in ["0.5", "0"] {
+            let founders = read(&format!(
+                "selfing = {selfing}\nselfing_recombination_rate = {value}"
+            ))
+            .unwrap()
+            .founders
+            .unwrap();
+            assert_eq!(founders.selfing_recombination_rate, Some(rate), "{value}");
+            assert_eq!(founders.recombination, Recombination::Uniform(1e-8));
+        }
+    }
+    let founders = read("selfing = 0.5\nselfing_recombination_rate = -0.0")
+        .unwrap()
+        .founders
+        .unwrap();
+    assert!(
+        founders
+            .selfing_recombination_rate
+            .unwrap()
+            .is_sign_positive()
+    );
+    for value in ["-1e-9", "1.1e-4", "nan", "inf"] {
+        let error = read(&format!(
+            "selfing = 0.5\nselfing_recombination_rate = {value}"
+        ))
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "[founders] selfing_recombination_rate, la tasa de recombinación de las \
+                 generaciones de autofecundación, debe estar en [0, 1e-4]; vale"
+            ),
+            "{value}: {error}"
+        );
+    }
+    let error = read("selfing_recombination_rate = 1e-5").unwrap_err();
+    assert!(
+        error.contains(
+            "[founders] selfing_recombination_rate, la tasa de recombinación de las \
+             generaciones de autofecundación, necesita [founders] selfing"
+        ),
+        "{error}"
+    );
 }
 
 /// `python`: un nombre suelto se queda tal cual (se busca en `PATH`), una

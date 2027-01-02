@@ -46,8 +46,9 @@
 //!      [`Reason::IndelNoAnchor`]; un estructural sin longitud posible, es
 //!      [`Reason::StructuralRules`].
 //! 2. **Resolución** de cada secuencia ([`resolve`]), sobre los alelos que
-//!    pasaron los descartes de V2-MUT-03 y con las copias ya retocadas por la
-//!    autofecundación, en un bucle que se repite mientras algo cambie:
+//!    pasaron los descartes de V2-MUT-03 y con las copias portadoras de
+//!    después de la autofecundación, en un bucle que se repite mientras algo
+//!    cambie:
 //!    1. un sitio con más alelos de tipo SNP que bases (tres) se descarta
 //!       (V2-MUT-03), contando los que se volvieron SNP;
 //!    2. **la deleción manda** (V2-CON-06): las copias que llevan una
@@ -463,7 +464,7 @@ fn is_acgt(base: u8) -> bool {
 /// Un sitio de los fundadores que pasó los descartes de V2-MUT-03, listo
 /// para resolver: su posición (base 0), su base de referencia, las bases
 /// sorteadas para sus alelos de tipo SNP y sus alelos en el orden de msprime,
-/// con sus copias portadoras ya retocadas (pueden quedar vacías).
+/// con sus copias portadoras tras la autofecundación (pueden quedar vacías).
 #[derive(Clone, Debug)]
 pub struct Pending {
     pub pos: usize,

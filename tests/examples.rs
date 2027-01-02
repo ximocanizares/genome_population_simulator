@@ -620,7 +620,7 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
     // Guía, tomate, el bloque tras «`gps run tomate.toml --output salida`
     // termina con:».
     let last =
-        "gps: escenario terminado: 3468 registros en la verdad, 160020 parejas de lecturas\n";
+        "gps: escenario terminado: 3394 registros en la verdad, 160020 parejas de lecturas\n";
     assert_eq!(blocks[2].1, last);
     assert!(stdout.ends_with(last), "{stdout}");
     // Guía, tomate: «La salida ocupa unos 36 MB». Una cifra redondeada: con el
@@ -637,30 +637,30 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
             &[("/founders/counts/msprime_sites", 3686)],
         ),
         (
-            "| `founders.counts.selfing_lost.sites` | 298 |",
-            &[("/founders/counts/selfing_lost/sites", 298)],
+            "| `founders.counts.selfing_lost.sites` | 370 |",
+            &[("/founders/counts/selfing_lost/sites", 370)],
         ),
         (
-            "| `founders.counts.deletion_lost.sites` | 64 |",
-            &[("/founders/counts/deletion_lost/sites", 64)],
+            "| `founders.counts.deletion_lost.sites` | 66 |",
+            &[("/founders/counts/deletion_lost/sites", 66)],
         ),
         (
-            "| `founders.counts.sites` | 3324 |",
-            &[("/founders/counts/sites", 3324)],
+            "| `founders.counts.sites` | 3250 |",
+            &[("/founders/counts/sites", 3250)],
         ),
         (
-            "| `counts.snps`, `insertions`, `deletions` | 2993, 117, 211 |",
+            "| `counts.snps`, `insertions`, `deletions` | 2925, 112, 207 |",
             &[
-                ("/counts/snps", 2993),
-                ("/counts/insertions", 117),
-                ("/counts/deletions", 211),
+                ("/counts/snps", 2925),
+                ("/counts/insertions", 112),
+                ("/counts/deletions", 207),
             ],
         ),
         (
-            "| `founders.counts.converted` | 328 *indels*, 38 estructurales |",
+            "| `founders.counts.converted` | 319 *indels*, 39 estructurales |",
             &[
-                ("/founders/counts/converted/indels", 328),
-                ("/founders/counts/converted/structurals", 38),
+                ("/founders/counts/converted/indels", 319),
+                ("/founders/counts/converted/structurals", 39),
             ],
         ),
         (
@@ -672,15 +672,15 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
             ],
         ),
         (
-            "| `counts.structural` | 38 registros; 1006 alelos en las copias |",
+            "| `counts.structural` | 39 registros; 1022 alelos en las copias |",
             &[
-                ("/counts/structural/vcf_records", 38),
-                ("/counts/structural/founders", 1006),
+                ("/counts/structural/vcf_records", 39),
+                ("/counts/structural/founders", 1022),
             ],
         ),
         (
-            "| `counts.structural.small_alleles_cancelled` | 355 |",
-            &[("/counts/structural/small_alleles_cancelled", 355)],
+            "| `counts.structural.small_alleles_cancelled` | 367 |",
+            &[("/counts/structural/small_alleles_cancelled", 367)],
         ),
         (
             "| `counts.microsatellites` | 150 detectados, 100 plantados | 50 ya estaban en la \
@@ -728,7 +728,7 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
     let is_repeat = |r: &TruthRecord| r.info("RN").is_some();
     let is_structural = |r: &TruthRecord| r.info("SVTYPE").is_some();
     for (id, varying, repeats, fixed, structural) in [
-        ("sp", 3426, 150, None, 38),
+        ("sp", 3350, 150, None, 39),
         ("slc", 8, 7, Some(134), 0),
         ("sl", 16, 14, Some(127), 0),
     ] {
@@ -743,7 +743,7 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
             repeats,
             "{id}: microsatellites that vary"
         );
-        // «Los 38 estructurales segregan en `sp`; en `slc` y `sl`, ninguno».
+        // «Los 39 estructurales segregan en `sp`; en `slc` y `sl`, ninguno».
         assert_eq!(
             variable.iter().filter(|r| is_structural(r)).count(),
             structural,
@@ -767,12 +767,12 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
     cites(&section, "(134 de 150 en `slc` y 127 en `sl`)");
     cites(
         &section,
-        "Los 38 estructurales segregan en `sp`; en `slc` y `sl`, ninguno.",
+        "Los 39 estructurales segregan en `sp`; en `slc` y `sl`, ninguno.",
     );
-    assert_eq!(records.iter().filter(|r| is_structural(r)).count(), 38);
+    assert_eq!(records.iter().filter(|r| is_structural(r)).count(), 39);
 
     // Guía, tomate: «Los microsatélites de `sp` tienen unos 9 alelos por
-    // tracto (hasta 16), con una desviación típica de unas 3,3
+    // tracto (hasta 14), con una desviación típica de unas 3,3
     // repeticiones, y la misma longitud media que en la referencia»; y la
     // fila de `microsatellite_rate`: «con 5e-6 cada tracto tiene en `sp`
     // unos 9 alelos entre 40 copias».
@@ -780,36 +780,46 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
     let (alleles, most, deviation, ratio) = microsatellite_spread(&records, &sp);
     cites(
         &section,
-        "tienen unos 9 alelos por tracto (hasta 16), con una desviación típica de unas 3,3 repeticiones, y la misma longitud media que en la referencia",
+        "tienen unos 9 alelos por tracto (hasta 14), con una desviación típica de unas 3,3 repeticiones, y la misma longitud media que en la referencia",
     );
     cites(
         &section,
         "con 5e-6 cada tracto tiene en `sp` unos 9 alelos entre 40 copias",
     );
     about(alleles, 9.0, "alleles per tract in sp");
-    assert_eq!(most, 16, "most alleles in a tract of sp");
+    assert_eq!(most, 14, "most alleles in a tract of sp");
     about(deviation, 3.3, "standard deviation of the units in sp");
     assert!(
         (ratio - 1.0).abs() < 0.02,
         "mean length / reference: {ratio}"
     );
 
-    // Guía, tomate: «En `sp`, los 11 individuos con las dos secuencias
-    // igualadas no tienen ningún registro heterocigoto; los 4 con una
-    // tienen unos 510 de media, y los 5 sin ninguna, unos 1040».
+    // Guía, tomate: «En `sp`, 15 individuos tienen las dos secuencias
+    // homocigotas enteras y ningún registro heterocigoto; 3 tienen una, con
+    // unos 490 de media; y 2 ninguna, con unos 1060», y «Aquí ninguna
+    // secuencia de `sp` queda a medias».
     cites(
         &section,
-        "En `sp`, los 11 individuos con las dos secuencias igualadas no tienen ningún registro heterocigoto; los 4 con una tienen unos 510 de media, y los 5 sin ninguna, unos 1040.",
+        "En `sp`, 15 individuos tienen las dos secuencias homocigotas enteras y ningún registro heterocigoto; 3 tienen una, con unos 490 de media; y 2 ninguna, con unos 1060.",
     );
-    let equalized: BTreeMap<String, usize> = selfing["individuals"]
+    cites(&section, "Aquí ninguna secuencia de `sp` queda a medias");
+    let fixed: BTreeMap<String, usize> = selfing["individuals"]
         .as_array()
         .unwrap()
         .iter()
         .map(|i| {
-            (
-                i["id"].as_str().unwrap().to_owned(),
-                i["equalized_sequences"].as_array().unwrap().len(),
-            )
+            let id = i["id"].as_str().unwrap().to_owned();
+            let runs = i["runs"].as_array().unwrap();
+            if id.starts_with("sp") {
+                for run in runs {
+                    assert_eq!(
+                        (run["start"].as_u64(), run["end"].as_u64()),
+                        (Some(1), Some(100_000)),
+                        "{id}: a sequence fixed in part"
+                    );
+                }
+            }
+            (id, runs.len())
         })
         .collect();
     let mut heterozygous: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
@@ -819,31 +829,31 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
             .filter(|r| r.copies[s].iter().collect::<BTreeSet<_>>().len() > 1)
             .count();
         heterozygous
-            .entry(equalized[&samples[s]])
+            .entry(fixed[&samples[s]])
             .or_default()
             .push(count as f64);
     }
     let both = &heterozygous[&2];
-    assert_eq!(both.len(), 11, "individuals with both sequences equalized");
+    assert_eq!(both.len(), 15, "individuals with both sequences fixed");
     assert!(both.iter().all(|&c| c == 0.0), "{both:?}");
-    assert_eq!(heterozygous[&1].len(), 4, "individuals with one");
+    assert_eq!(heterozygous[&1].len(), 3, "individuals with one");
     about(
         mean(&heterozygous[&1]),
-        510.0,
+        490.0,
         "heterozygous records with one",
     );
-    assert_eq!(heterozygous[&0].len(), 5, "individuals with none");
+    assert_eq!(heterozygous[&0].len(), 2, "individuals with none");
     about(
         mean(&heterozygous[&0]),
-        1040.0,
+        1060.0,
         "heterozygous records with none",
     );
 
     // Guía, tomate, la fila de `microsatellite_rate`: «con 5e-5 serían unos
-    // 15, con una longitud media un 50 % mayor que la de la referencia».
+    // 14, con una longitud media un 50 % mayor que la de la referencia».
     cites(
         &section,
-        "con 5e-5 serían unos 15, con una longitud media un 50 % mayor que la de la referencia",
+        "con 5e-5 serían unos 14, con una longitud media un 50 % mayor que la de la referencia",
     );
     let faster = blocks[1]
         .1
@@ -855,6 +865,6 @@ fn the_tomato_example_of_the_guide_gives_its_figures() {
     let (samples, records) = truth_records(&out);
     assert_eq!(group_of(&samples, "sp"), sp);
     let (alleles, _, _, ratio) = microsatellite_spread(&records, &sp);
-    about(alleles, 15.0, "alleles per tract in sp with 5e-5");
+    about(alleles, 14.0, "alleles per tract in sp with 5e-5");
     about(ratio, 1.5, "mean length / reference with 5e-5");
 }

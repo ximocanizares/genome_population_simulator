@@ -152,8 +152,9 @@ una llamada con menos). gps no manda los tractos que toca lo suministrado
 
 **Con autofecundación** (entrega 21, V2-AUT-01, V2-REC-04), la petición no
 cambia: `recombination_rate` y cada tasa de `recombination_map` llegan ya
-multiplicadas por 1 − F. El ayudante no sabe de autofecundación, y el
-retoque de las copias (V2-AUT-02) lo hace gps al leer el binario.
+multiplicadas por 1 − F. El ayudante no sabe de autofecundación: las
+generaciones de cada individuo (V3-AUT-01, que sustituye al retoque de
+V2-AUT-02) las aplica gps al leer el binario.
 
 **La recombinación, exactamente de una forma.** O `recombination_rate` es
 un número y todas las secuencias llevan `recombination_map: null`, o

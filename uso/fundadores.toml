@@ -102,13 +102,21 @@ recombination_rate = 1e-7
 # ella, la endogamia de equilibrio es F = s / (2 − s): msprime recibe la
 # recombinación (la uniforme o cada tramo del mapa) multiplicada por 1 − F,
 # y después cada individuo sortea T, las generaciones de autofecundación
-# desde su último cruce (P(T = t) = (1 − s) · s^t), y en cada secuencia su
-# segunda copia se iguala a la primera, en la secuencia entera, con
-# probabilidad 1 − (1/2)^T. Los tamaños del modelo no se tocan (son
-# efectivos): cambiar selfing cambia la homocigosis y el ligamiento, no la
-# diversidad. scenario.json anota s, F, el factor y, por individuo, T y las
-# secuencias igualadas. El .trees no recoge el retoque.
+# desde su último cruce (P(T = t) = (1 − s) · s^t), y las dos copias de
+# msprime se autofecundan T veces, con meiosis que usan la recombinación
+# configurada, sin el factor: quedan tramos homocigotos, de parte de una
+# secuencia o de toda. Los tamaños del modelo no se tocan (son efectivos):
+# cambiar selfing cambia la homocigosis y el ligamiento, no la diversidad.
+# scenario.json anota s, F, el factor y, por individuo, T y sus tramos
+# homocigotos. El .trees no recoge la autofecundación.
 #selfing = 0.5
+# Tasa de recombinación propia, uniforme, de esas generaciones de
+# autofecundación, por base, en [0, 1e-4]; solo con selfing. Sustituye ahí a
+# recombination_rate o al mapa; msprime recibe lo mismo con ella o sin ella.
+# Sirve para ver bordes de tramos homocigotos en secuencias cortas: salen
+# 8·s·(1 − s) / (2 − s)² por planta y Morgan (0,77 con s = 0.85). A cambio, los
+# tramos son más cortos que los naturales de la especie.
+#selfing_recombination_rate = 1e-5
 # Intérprete de Python que se usa en vez de uv: un nombre suelto se busca en
 # el PATH; una ruta es relativa a este fichero. Debe tener msprime, tskit,
 # demes y numpy: si falta alguno es un error, y si alguno no es la versión
@@ -217,7 +225,7 @@ rates = [0.027, 0.011, 0.0029, 0.0016, 0.0015, 0.0010]
 # los microsatélites. Solo con [founders]. Lleva todos los sitios de
 # msprime, también los que gps descarta; no recoge las bases (las sortea
 # gps), qué alelos son indels o estructurales, los alelos que una deleción
-# quita, el retoque de la autofecundación, ni las variantes privadas o los
+# quita, la autofecundación, ni las variantes privadas o los
 # estructurales por copia. No es idéntico byte a byte entre dos ejecuciones
 # (tskit anota la fecha y un identificador único): dos ejecuciones se
 # comparan por sus tablas. Por omisión, false.

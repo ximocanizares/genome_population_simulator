@@ -316,7 +316,11 @@ estructurales por copia y los lotes funcionan como en la versión 1.
   de configuración, también con `selfing = 0`. `selfing = 0` con ploidía 2
   equivale a no poner la clave: los mismos genotipos con la misma semilla;
   solo cambia `scenario.json`.
-- **V2-AUT-02 (E21). Retoque.** Cada individuo sortea una vez T, las
+- **V2-AUT-02 (E21). Retoque.** **Sustituido en la versión 3.0** por la
+  autofecundación por tramos (`design/especificaciones-version-3-0.1.md`,
+  sección 18, V3-AUT-01 a V3-AUT-09; responsable, 02/01/2027), que conserva T
+  y cambia lo que sigue y su anotación en `scenario.json` (V2-SAL-01). Cada
+  individuo sortea una vez T, las
   generaciones de autofecundación desde su último cruce: geométrica con
   P(T = t) = (1 − s) · sᵗ, t ≥ 0. En cada secuencia, con probabilidad
   1 − (½)ᵀ, su segunda copia pasa a ser igual a la primera en **la

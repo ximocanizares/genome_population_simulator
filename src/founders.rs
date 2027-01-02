@@ -29,16 +29,25 @@
 //!    un flujo propio por secuencia ([`BASES_SCOPE`]) y se hace **antes** de
 //!    mirar lo suministrado, de modo que añadir un sitio suministrado no
 //!    cambia las bases de los demás sitios de los fundadores.
-//! 4. Con autofecundación, el retoque (V2-AUT-02): cada individuo sortea
-//!    una vez T, las generaciones de autofecundación desde su último cruce
-//!    ([`selfing_generations`]), y en cada secuencia su segunda copia pasa a
-//!    ser igual a la primera, en la secuencia entera, con probabilidad
-//!    1 − (½)ᵀ ([`equalized_individuals`]). Se aplica al leer las copias
-//!    portadoras de cada alelo, antes de juntar nada con lo suministrado:
-//!    la verdad, el VCF, los haplotipos y las lecturas lo ven; el `.trees`,
-//!    no (V2-SAL-02). Un alelo que solo llevaban segundas copias igualadas
-//!    se queda sin copias y no se escribe, como los de V2-MUT-04; un sitio
-//!    sin ningún alelo llevado tampoco. Se cuentan en `scenario.json`.
+//! 4. Con autofecundación (V3-AUT-01 a V3-AUT-08, entrega 28b, que sustituye
+//!    al retoque de V2-AUT-02), las dos copias que da msprime son las del
+//!    antepasado de cada individuo nacido de su último cruce. El individuo
+//!    sortea una vez T, las generaciones de autofecundación desde entonces
+//!    ([`selfing_generations`]), y ese antepasado se autofecunda T veces con
+//!    la meiosis de los cruces ([`selfed_copies`], [`crate::cross`]): cada
+//!    copia queda hecha de tramos de las dos del antepasado, y los tramos en
+//!    que las dos vienen de la misma son los homocigotos
+//!    ([`homozygous_runs`]), que anota `scenario.json`. La meiosis usa la tasa
+//!    o el mapa configurados, sin el factor 1 − F, o la tasa propia
+//!    `selfing_recombination_rate` (V3-AUT-09), y no sabe de *indels* ni de
+//!    estructurales: cada sitio toma el alelo de la copia de la que viene su
+//!    base, y cada microsatélite, el de la primera base de su tracto. Se
+//!    aplica al leer las copias portadoras de cada alelo ([`inherited_by`]),
+//!    antes de la conversión y de juntar nada con lo suministrado: la verdad,
+//!    el VCF, los haplotipos y las lecturas lo ven; el `.trees`, no
+//!    (V3-AUT-06). Un alelo que no hereda ninguna copia no se escribe, como
+//!    los de V2-MUT-04; un sitio sin ningún alelo llevado tampoco. Se cuentan
+//!    en `scenario.json` (`selfing_lost`).
 //! 5. Cada alelo derivado entra, con sus copias portadoras, en un
 //!    [`FixedBuilder`], el mismo camino que los genotipos faseados de la
 //!    forma 2 (V2-MUT-06): la verdad, el VCF y los haplotipos salen con las
@@ -55,7 +64,7 @@
 //!    modelo de un paso y su propia semilla (V2-SSR-02, V2-ESC-05,
 //!    V2-LOT-02); la tasa de cada tracto es `microsatellite_rate` por las
 //!    repeticiones del tracto entero. Con las repeticiones de cada copia
-//!    (retocadas por la autofecundación, como los demás alelos), cada
+//!    (tras la autofecundación, como los demás alelos), cada
 //!    tracto se construye directamente: su tirada gana o pierde unidades
 //!    como en el deslizamiento de la versión 1, y sus alelos van a
 //!    [`crate::microsatellite::classify`] como un locus fijado
@@ -74,6 +83,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::config::{Founders, MicrosatelliteConfig, Recombination, RecombinationMap, Scenario};
+use crate::cross::{
+    self, Counts as Crossovers, Segment, Segments, SequenceRates, sequence_rates, source_at,
+};
 use crate::detection::Tract;
 use crate::helper::{
     DemeSample, FounderSite, FoundersReader, HelperRequest, Interpreter, MicrosatelliteCall,
@@ -109,11 +121,13 @@ pub const BASES_SCOPE: &str = "founders_bases";
 /// como componente: no depende de las secuencias ni de los demás
 /// individuos.
 pub const SELFING_GENERATIONS_SCOPE: &str = "founders_selfing_generations";
-/// Ámbito del sorteo del retoque de la autofecundación (V2-AUT-02,
-/// V2-LOT-02), con el identificador de la secuencia como componente: una
-/// palabra por individuo, en su orden, de modo que el retoque de una
-/// secuencia no cambia al añadir otra.
-pub const SELFING_EQUALIZE_SCOPE: &str = "founders_selfing_equalize";
+/// Ámbito de las meiosis de la autofecundación (V3-AUT-07): un flujo por
+/// gameto y secuencia, con el identificador del individuo, la generación (de
+/// 1 a T), la posición del gameto (`"1"` o `"2"`, la copia que forma) y el
+/// identificador de la secuencia como componentes. Así los tramos de un
+/// individuo en una secuencia no dependen de los demás individuos ni de las
+/// demás secuencias.
+pub const SELFING_MEIOSIS_SCOPE: &str = "founders_selfing_meiosis";
 /// Cómo se nombra la fuente de los fundadores en los mensajes.
 pub const SOURCE: &str = "los fundadores";
 /// Más alelos derivados que bases distintas de la de referencia.
@@ -381,20 +395,40 @@ pub fn load(
         warn_filled(map);
     }
     let factor = founders.recombination_factor();
-    // El retoque (V2-AUT-02), sorteado antes de lanzar el ayudante: T por
-    // individuo y, por secuencia, qué individuos igualan su segunda copia.
-    let selfing = founders.selfing.map(|rate| {
-        let generations: Vec<u64> = individuals
-            .iter()
-            .map(|id| selfing_generations(seed, rate, id))
-            .collect();
-        let equalized: Vec<Vec<bool>> = reference
-            .sequences
-            .iter()
-            .map(|sequence| equalized_individuals(seed, &sequence.id, &generations))
-            .collect();
-        (rate, generations, equalized)
-    });
+    // La autofecundación (V3-AUT-01), sorteada antes de lanzar el ayudante:
+    // T y las dos copias de cada individuo, como tramos de las de su
+    // antepasado, con la recombinación configurada, sin `factor` (V3-AUT-02),
+    // o con la tasa propia de la autofecundación (V3-AUT-09).
+    let selfing = match founders.selfing {
+        None => None,
+        Some(rate) => {
+            let sequences: Vec<(String, usize)> = reference
+                .sequences
+                .iter()
+                .map(|sequence| (sequence.id.clone(), sequence.bases.len()))
+                .collect();
+            let rates = match founders.selfing_recombination_rate {
+                Some(own) => sequence_rates(&Recombination::Uniform(own), &sequences),
+                None => sequence_rates(&founders.recombination, &sequences),
+            };
+            let generations: Vec<u64> = individuals
+                .iter()
+                .map(|id| selfing_generations(seed, rate, id))
+                .collect();
+            let selfed: Vec<[Segments; 2]> = individuals
+                .iter()
+                .zip(&generations)
+                .map(|(id, t)| selfed_copies(seed, id, *t, &sequences, &rates))
+                .collect::<Result<_, _>>()?;
+            Some((rate, generations, selfed))
+        }
+    };
+    // Las copias de cada individuo, si alguno se autofecundó; si no, las de
+    // msprime valen tal cual.
+    let selfed = selfing
+        .as_ref()
+        .filter(|(_, generations, _)| generations.iter().any(|&t| t > 0))
+        .map(|(_, _, selfed)| selfed.as_slice());
     let copies = individuals.len() * ploidy;
     let microsatellites = scenario
         .microsatellites
@@ -496,12 +530,6 @@ pub fn load(
         let mut discarded = Discarded::default();
         let mut kept = 0_u64;
         let mut lost = Lost::default();
-        // Los individuos que igualan su segunda copia en esta secuencia;
-        // `None` si no hay ninguno.
-        let equalized = selfing
-            .as_ref()
-            .map(|(_, _, equalized)| equalized[seq].as_slice())
-            .filter(|row| row.contains(&true));
         let mut words = conversion
             .as_ref()
             .map(|_| seed.stream(CONVERSION_SCOPE, &[id]));
@@ -573,9 +601,9 @@ pub fn load(
                 continue;
             }
             let mut site_carriers = carriers(&site, copies);
-            if let Some(equalized) = equalized {
+            if let Some(selfed) = selfed {
                 for list in &mut site_carriers {
-                    *list = retouched(list, equalized);
+                    *list = inherited_by(list, selfed, seq, pos);
                 }
             }
             let carried = site_carriers.iter().filter(|c| !c.is_empty()).count();
@@ -620,8 +648,8 @@ pub fn load(
         kept_sites += kept;
         total.add(discarded);
         // Los microsatélites de la secuencia (V2-SSR-04): cada tracto de las
-        // llamadas, con las repeticiones de cada copia retocadas como los
-        // demás alelos.
+        // llamadas, con las repeticiones de cada copia tras la
+        // autofecundación, como los demás alelos.
         let calls = &request.sequences[seq].microsatellites;
         let mut repeats = RepeatCounts {
             tracts: plan.order[seq].len() as u64,
@@ -632,7 +660,7 @@ pub fn load(
         for (values, &index) in sequence.microsatellites.iter().zip(&plan.order[seq]) {
             let tract = &tracts[index];
             let (run_start, ancestral) = plan.runs[index].expect("a mutated tract has its run");
-            let per_copy = retouched_values(values, copies, equalized);
+            let per_copy = inherited_values(values, copies, selfed, seq, tract.start);
             let inherited = tract_alleles(
                 &bases[tract.start..tract.end],
                 tract.motif.len(),
@@ -663,7 +691,7 @@ pub fn load(
         if conversion.is_some() {
             entry["deletion_lost"] = json!({"sites": resolved.deletion_lost});
         }
-        // Lo que el retoque dejó sin copias, solo con autofecundación.
+        // Lo que la autofecundación dejó sin copias, solo con ella.
         if selfing.is_some() {
             entry["selfing_lost"] = lost.json();
             lost_total.add(lost);
@@ -751,33 +779,41 @@ pub fn load(
             "too_many_alleles": repeats_total.too_many_alleles,
         });
     }
-    // La autofecundación (V2-SAL-01): `null` sin ella; con ella, s, F, el
-    // factor de la recombinación y, por individuo en su orden, T y las
-    // secuencias en las que su segunda copia se igualó a la primera. Las
-    // tasas de recombinación anotadas arriba son las configuradas.
+    // La autofecundación (V2-SAL-01, V3-AUT-04): `null` sin ella; con ella,
+    // s, F, el factor de la recombinación, la tasa propia de la
+    // autofecundación (`null` sin la clave, V3-AUT-09) y, por individuo en su
+    // orden, T y sus tramos homocigotos, con la forma de
+    // `individuals[].roh`. Las tasas
+    // de recombinación anotadas arriba son las configuradas.
     report["selfing"] = match &selfing {
         None => Value::Null,
-        Some((rate, generations, equalized)) => {
+        Some((rate, generations, selfed)) => {
             report["counts"]["selfing_lost"] = lost_total.json();
+            let genome: usize = reference.sequences.iter().map(|s| s.bases.len()).sum();
             json!({
                 "rate": rate,
                 "inbreeding": founders.inbreeding(),
                 "recombination_factor": factor,
+                "recombination_rate": founders.selfing_recombination_rate,
                 "individuals": individuals
                     .iter()
                     .zip(generations)
-                    .enumerate()
-                    .map(|(i, (id, t))| json!({
-                        "id": id,
-                        "generations": t,
-                        "equalized_sequences": reference
-                            .sequences
-                            .iter()
-                            .zip(equalized)
-                            .filter(|(_, row)| row[i])
-                            .map(|(sequence, _)| sequence.id.as_str())
-                            .collect::<Vec<_>>(),
-                    }))
+                    .zip(selfed)
+                    .map(|((id, t), copies)| {
+                        let runs = homozygous_runs(copies);
+                        let bases: usize = runs.iter().map(|(_, start, end)| end - start).sum();
+                        json!({
+                            "id": id,
+                            "generations": t,
+                            "runs": runs.iter().map(|(seq, start, end)| json!({
+                                "sequence": reference.sequences[*seq].id,
+                                "start": start + 1,
+                                "end": end,
+                            })).collect::<Vec<_>>(),
+                            "bases": bases,
+                            "genome_fraction": if genome == 0 { 0.0 } else { bases as f64 / genome as f64 },
+                        })
+                    })
                     .collect::<Vec<_>>(),
             })
         }
@@ -827,18 +863,26 @@ impl RepeatCounts {
     }
 }
 
-/// Las repeticiones de cada copia en un tracto, con el retoque de la
-/// autofecundación (V2-AUT-02): la segunda copia de un individuo igualado
-/// lleva las de su primera. `equalized`, los individuos igualados en la
-/// secuencia, o `None`.
-fn retouched_values(values: &TractValues, copies: usize, equalized: Option<&[bool]>) -> Vec<u32> {
-    let mut per_copy: Vec<u32> = (0..copies).map(|copy| values.value(copy)).collect();
-    if let Some(equalized) = equalized {
-        for (individual, _) in equalized.iter().enumerate().filter(|(_, e)| **e) {
-            per_copy[2 * individual + 1] = per_copy[2 * individual];
-        }
-    }
-    per_copy
+/// Las repeticiones de cada copia en un tracto que empieza en la base `start`
+/// (base 0) de la secuencia `seq`: las de msprime o, con autofecundación
+/// (`selfed`, las copias de cada individuo), las de la copia del antepasado
+/// de la que viene la primera base del tracto (V3-AUT-03).
+fn inherited_values(
+    values: &TractValues,
+    copies: usize,
+    selfed: Option<&[[Segments; 2]]>,
+    seq: usize,
+    start: usize,
+) -> Vec<u32> {
+    (0..copies)
+        .map(|copy| match selfed {
+            None => values.value(copy),
+            Some(selfed) => {
+                let source = source_at(&selfed[copy / 2][copy % 2], seq, start);
+                values.value(copy / 2 * 2 + source as usize)
+            }
+        })
+        .collect()
 }
 
 /// Los alelos convertidos que se escribieron (V2-SAL-01).
@@ -856,10 +900,9 @@ fn kept_json(counts: Counts) -> Value {
     })
 }
 
-/// Lo que el retoque de la autofecundación dejó sin copias (V2-AUT-02):
-/// alelos derivados que solo llevaban segundas copias igualadas, y sitios
-/// que se quedaron sin ningún alelo llevado. Solo cuenta sitios que pasaron
-/// los descartes de V2-MUT-03.
+/// Lo que la autofecundación dejó sin copias (V3-AUT-04): alelos derivados
+/// que no heredó ninguna copia, y sitios que se quedaron sin ningún alelo
+/// llevado. Solo cuenta sitios que pasaron los descartes de V2-MUT-03.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Lost {
     alleles: u64,
@@ -878,7 +921,7 @@ impl Lost {
 }
 
 /// T, las generaciones de autofecundación desde el último cruce del
-/// individuo `individual` con tasa `rate` (V2-AUT-02): geométrica con
+/// individuo `individual` con tasa `rate` (V3-AUT-01): geométrica con
 /// P(T = t) = (1 − s) · sᵗ, t ≥ 0, por inversión (P(T ≥ t) = sᵗ), con una
 /// palabra del ámbito [`SELFING_GENERATIONS_SCOPE`] y el individuo como
 /// componente. Con s = 0, siempre 0.
@@ -893,39 +936,109 @@ pub fn selfing_generations(seed: RootSeed, rate: f64, individual: &str) -> u64 {
     (u.ln() / rate.ln()).floor() as u64
 }
 
-/// Qué individuos, en su orden, igualan su segunda copia a la primera en
-/// la secuencia `sequence` (V2-AUT-02): cada uno con probabilidad
-/// 1 − (½)ᵀ, con `generations` su T. Una palabra por individuo del ámbito
-/// [`SELFING_EQUALIZE_SCOPE`] con la secuencia como componente, gaste o no
-/// azar su T, de modo que no depende de las demás secuencias.
-#[must_use]
-pub fn equalized_individuals(seed: RootSeed, sequence: &str, generations: &[u64]) -> Vec<bool> {
-    let mut rng = seed.stream(SELFING_EQUALIZE_SCOPE, &[sequence]);
-    generations
-        .iter()
-        .map(|&t| {
-            let u = open_unit(&mut rng);
-            // (½)ᵀ; con T de 1075 o más es 0 en `f64`, y el retoque, seguro.
-            let kept_apart = 0.5_f64.powi(i32::try_from(t).unwrap_or(i32::MAX));
-            u < 1.0 - kept_apart
-        })
-        .collect()
+/// **Las dos copias del individuo `individual` tras `generations`
+/// autofecundaciones** de su antepasado (V3-AUT-01): por copia y secuencia de
+/// `sequences` (identificador y longitud), tramos cuyo origen es `0` o `1`, la
+/// copia del antepasado de la que vienen. En cada generación, la copia 1 y la
+/// 2 son dos gametos independientes de la planta anterior, con la meiosis de
+/// los cruces ([`cross::crossovers`]) y las tasas de `rates`, sin grupos de
+/// herencia (V3-AUT-03), cada uno de su flujo ([`SELFING_MEIOSIS_SCOPE`]).
+/// Con 0 generaciones, las del antepasado, en su orden. En cuanto las dos
+/// copias de una secuencia son iguales de punta a punta no se sortea más en
+/// ella, porque nada puede cambiar (V3-AUT-08).
+pub fn selfed_copies(
+    seed: RootSeed,
+    individual: &str,
+    generations: u64,
+    sequences: &[(String, usize)],
+    rates: &[SequenceRates],
+) -> Result<[Segments; 2], String> {
+    let mut copies = [0, 1].map(|_| Vec::with_capacity(sequences.len()));
+    for ((id, length), rates) in sequences.iter().zip(rates) {
+        let mut plant = [0, 1].map(|source| {
+            vec![Segment {
+                start: 0,
+                end: *length,
+                source,
+            }]
+        });
+        for generation in 1..=generations {
+            if plant[0] == plant[1] {
+                break;
+            }
+            let generation = generation.to_string();
+            let gamete = |position: &str| -> Result<Vec<Segment>, String> {
+                let mut rng = seed.stream(
+                    SELFING_MEIOSIS_SCOPE,
+                    &[individual, &generation, position, id],
+                );
+                let (first, cuts) = cross::crossovers(
+                    &mut rng,
+                    *length,
+                    rates,
+                    &[],
+                    &[],
+                    &mut Crossovers::default(),
+                )?;
+                Ok(cross::gamete([&plant[0], &plant[1]], *length, first, &cuts))
+            };
+            plant = [gamete("1")?, gamete("2")?];
+        }
+        for (copy, segments) in copies.iter_mut().zip(plant) {
+            copy.push(segments);
+        }
+    }
+    Ok(copies)
 }
 
-/// Las copias portadoras `carriers` de un alelo (en orden de copia) tras el
-/// retoque de un diploide (V2-AUT-02): la segunda copia de un individuo de
-/// `equalized` lleva el alelo si y solo si lo lleva su primera. Sigue en
-/// orden de copia, y puede quedarse vacía.
-fn retouched(carriers: &[u32], equalized: &[bool]) -> Vec<u32> {
-    let mut out = Vec::with_capacity(carriers.len());
-    for &copy in carriers {
-        let individual = copy as usize / 2;
-        if !equalized[individual] {
-            out.push(copy);
-        } else if copy % 2 == 0 {
-            out.push(copy);
-            out.push(copy + 1);
+/// **Los tramos homocigotos por autofecundación** de un individuo
+/// (V3-AUT-04): las bases en que sus dos copias ([`selfed_copies`]) vienen de
+/// la misma del antepasado, como `(secuencia, inicio, fin)` en base 0 y
+/// semiabiertos, en orden. Dos tramos que se tocan son uno, aunque en el
+/// borde las dos copias cambien a la vez a la otra del antepasado.
+#[must_use]
+pub fn homozygous_runs(copies: &[Segments; 2]) -> Vec<(usize, usize, usize)> {
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+    for (seq, (first, second)) in copies[0].iter().zip(&copies[1]).enumerate() {
+        let (mut i, mut j) = (0, 0);
+        while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
+            let (start, end) = (a.start.max(b.start), a.end.min(b.end));
+            if a.source == b.source {
+                match runs.last_mut() {
+                    Some(last) if last.0 == seq && last.2 == start => last.2 = end,
+                    _ => runs.push((seq, start, end)),
+                }
+            }
+            i += usize::from(a.end == end);
+            j += usize::from(b.end == end);
         }
+    }
+    runs
+}
+
+/// Las copias que llevan un alelo de la base `pos` (base 0) de la secuencia
+/// `seq` tras la autofecundación (V3-AUT-03): las que en esa base vienen de
+/// una de `carriers`, las portadoras en msprime, en orden de copia. `selfed`
+/// son las copias de cada individuo ([`selfed_copies`]). La lista sale en
+/// orden de copia, y puede quedarse vacía. El coste es proporcional a
+/// `carriers`, no a todas las copias (V3-AUT-08).
+fn inherited_by(carriers: &[u32], selfed: &[[Segments; 2]], seq: usize, pos: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(carriers.len());
+    let mut rest = carriers;
+    while let Some((&copy, tail)) = rest.split_first() {
+        let first = copy - copy % 2;
+        if copy == first && tail.first() == Some(&(first + 1)) {
+            // Lo llevan las dos del antepasado: también las dos suyas.
+            out.extend([first, first + 1]);
+            rest = &tail[1..];
+            continue;
+        }
+        for (own, segments) in (first..).zip(&selfed[first as usize / 2]) {
+            if source_at(segments, seq, pos) == copy - first {
+                out.push(own);
+            }
+        }
+        rest = tail;
     }
     out
 }
@@ -1214,6 +1327,13 @@ mod tests {
         assert!((zero - EXPECTED_ZERO).abs() < 0.02, "P(T = 0) = {zero}");
         assert!((mean - EXPECTED_MEAN).abs() < 0.08, "E[T] = {mean}");
         assert!((0..100).all(|i| selfing_generations(root(), 0.0, &format!("P_{i}")) == 0));
+        // Los mismos valores que en la versión 2 (V3-AUT-01, V3-AUT-05): los
+        // que dio la 3.0.0-alfa.3 con esta semilla y estos individuos. Muere
+        // si cambia el ámbito de la semilla.
+        let frozen: Vec<u64> = (1..=12)
+            .map(|i| selfing_generations(root(), RATE, &format!("P_{i:02}")))
+            .collect();
+        assert_eq!(frozen, [0, 2, 0, 4, 1, 1, 1, 0, 1, 3, 0, 0]);
         // T sale de la semilla raíz: otra semilla da otras T (de 200
         // individuos, casi todos con T distinta salvo coincidencias; con
         // P(T = t) geométrica, coinciden en un 25 % de los casos en
@@ -1232,16 +1352,31 @@ mod tests {
         assert!(equal < 100, "{equal} de 200 T iguales con otra semilla");
     }
 
-    /// El retoque iguala con probabilidad 1 − (½)ᵀ (V2-AUT-02): con T = 0,
-    /// nunca; con T = 1, la mitad; con T = 2, tres cuartos; con T = 3, 7/8;
-    /// con T enorme, siempre. 20 000 individuos por T; desviación típica de
-    /// una fracción, como mucho 0,0035; tolerancia 0,02. Con (½)ᵀ en vez de
-    /// 1 − (½)ᵀ, T = 2 da un cuarto: falla. Cada individuo gasta una palabra
-    /// aunque su T sea 0, así que la decisión del individuo `i` no depende
-    /// de la T de los anteriores.
+    /// Una secuencia de `length` bases con la tasa uniforme `rate`.
+    fn one_sequence(
+        id: &str,
+        length: usize,
+        rate: f64,
+    ) -> (Vec<(String, usize)>, [SequenceRates; 1]) {
+        (
+            vec![(id.to_owned(), length)],
+            [SequenceRates::Uniform(rate)],
+        )
+    }
+
+    /// Sin recombinación, una secuencia entera queda homocigota con
+    /// probabilidad 1 − (½)ᵀ (V3-AUT-01): con T = 0, nunca, y las copias son
+    /// las del antepasado en su orden; con T = 1, la mitad; con T = 2, tres
+    /// cuartos; con T = 3, 7/8; con T enorme, siempre, y el sorteo acaba
+    /// (V3-AUT-08: sin la parada no acabaría nunca). Las homocigotas vienen
+    /// de la copia 1 o de la 2 por igual. 20 000 individuos por T;
+    /// desviación típica de una fracción, como mucho 0,0036; tolerancia
+    /// 0,02, más de cinco. Con una generación de más o de menos, o con los dos
+    /// gametos del mismo flujo (siempre homocigotos), falla.
     #[test]
-    fn equalization_happens_with_probability_one_minus_a_half_to_the_t() {
+    fn without_recombination_a_sequence_is_fixed_with_probability_one_minus_a_half_to_the_t() {
         let draws = 20_000;
+        let (sequences, rates) = one_sequence("chr1", 100, 0.0);
         for (t, expected) in [
             (0_u64, 0.0),
             (1, 0.5),
@@ -1249,34 +1384,126 @@ mod tests {
             (3, 0.875),
             (u64::MAX, 1.0),
         ] {
-            let equalized = equalized_individuals(root(), "chr1", &vec![t; draws]);
-            let share = equalized.iter().filter(|&&e| e).count() as f64 / draws as f64;
+            let (mut fixed, mut from_second) = (0, 0);
+            for i in 0..draws {
+                let copies =
+                    selfed_copies(root(), &format!("P_{i}"), t, &sequences, &rates).unwrap();
+                let sources = copies.each_ref().map(|copy| {
+                    assert_eq!(copy[0].len(), 1);
+                    assert_eq!((copy[0][0].start, copy[0][0].end), (0, 100));
+                    copy[0][0].source
+                });
+                if t == 0 {
+                    assert_eq!(sources, [0, 1]);
+                }
+                let homozygous = sources[0] == sources[1];
+                fixed += i32::from(homozygous);
+                from_second += i32::from(homozygous && sources[0] == 1);
+                let runs = homozygous_runs(&copies);
+                assert_eq!(
+                    runs,
+                    if homozygous {
+                        vec![(0, 0, 100)]
+                    } else {
+                        vec![]
+                    }
+                );
+            }
+            let share = f64::from(fixed) / f64::from(draws);
             assert!((share - expected).abs() < 0.02, "T = {t}: {share}");
+            if fixed > 0 {
+                let second = f64::from(from_second) / f64::from(fixed);
+                assert!((second - 0.5).abs() < 0.03, "T = {t}: {second}");
+            }
         }
-        let mixed = equalized_individuals(root(), "chr1", &[0, 5, 0, 5]);
-        let after_zeros = equalized_individuals(root(), "chr1", &[3, 5, 3, 5]);
-        assert_eq!(mixed[1], after_zeros[1]);
-        assert_eq!(mixed[3], after_zeros[3]);
-        // Otra secuencia, otro flujo.
-        let long = vec![1_u64; 200];
-        assert_ne!(
-            equalized_individuals(root(), "chr1", &long),
-            equalized_individuals(root(), "chr2", &long)
+    }
+
+    /// Con recombinación y T enorme (V3-AUT-08) el sorteo acaba, con las dos
+    /// copias iguales de punta a punta y hechas de tramos de las dos del
+    /// antepasado. Sin la parada, la prueba no acabaría.
+    #[test]
+    fn a_huge_number_of_generations_ends_when_the_sequence_is_fixed() {
+        let (sequences, rates) = one_sequence("chr1", 100_000, 1e-4);
+        let copies = selfed_copies(root(), "P_1", u64::MAX, &sequences, &rates).unwrap();
+        assert_eq!(copies[0], copies[1]);
+        assert!(copies[0][0].len() > 5, "{:?}", copies[0]);
+        assert_eq!(homozygous_runs(&copies), [(0, 0, 100_000)]);
+    }
+
+    fn segments(list: &[(usize, usize, u32)]) -> Vec<Segment> {
+        list.iter()
+            .map(|&(start, end, source)| Segment { start, end, source })
+            .collect()
+    }
+
+    /// Los tramos homocigotos (V3-AUT-04): donde las dos copias vienen de la
+    /// misma del antepasado. En `chr1`, `[10, 40)` es un solo tramo aunque en
+    /// la base 20 las dos cambien a la vez a la otra copia, y `[60, 70)`, otro;
+    /// en `chr2`, el tramo que llega al final y el que empieza en la base 0 de
+    /// `chr3` van aparte. Muere si se publican por separado los contiguos o si
+    /// un borde se mueve una base. No puede fallar por la comparación de
+    /// secuencias de la fusión: el primer tramo de una secuencia empieza en la
+    /// base 0, donde no acaba ninguno.
+    #[test]
+    fn homozygous_runs_are_where_both_copies_share_their_source() {
+        let copies = [
+            vec![
+                segments(&[(0, 20, 0), (20, 60, 1), (60, 100, 0)]),
+                segments(&[(0, 30, 0)]),
+                segments(&[(0, 40, 1)]),
+            ],
+            vec![
+                segments(&[
+                    (0, 10, 1),
+                    (10, 20, 0),
+                    (20, 40, 1),
+                    (40, 70, 0),
+                    (70, 100, 1),
+                ]),
+                segments(&[(0, 15, 1), (15, 30, 0)]),
+                segments(&[(0, 5, 1), (5, 30, 0), (30, 40, 1)]),
+            ],
+        ];
+        assert_eq!(
+            homozygous_runs(&copies),
+            [
+                (0, 10, 40),
+                (0, 60, 70),
+                (1, 15, 30),
+                (2, 0, 5),
+                (2, 30, 40)
+            ]
         );
     }
 
-    /// La segunda copia de un individuo igualado lleva un alelo si y solo
-    /// si lo lleva su primera, y no al revés; los demás individuos no
-    /// cambian, y las portadoras siguen en orden de copia. Un alelo que solo
-    /// llevaba la segunda copia de un igualado se queda sin copias.
+    /// Cada copia lleva un alelo si y solo si lo lleva la copia del
+    /// antepasado de la que viene esa base (V3-AUT-03), a cada lado de un
+    /// corte y en orden de copia. Muere si se mira la base de al lado, si la
+    /// copia 2 toma siempre la 1 (el retoque de la versión 2) o si se
+    /// confunden las copias de dos individuos.
     #[test]
-    fn an_equalized_second_copy_takes_the_alleles_of_the_first() {
-        // Tres individuos (copias 0 a 5); el 0 y el 2, igualados.
-        let equalized = [true, false, true];
-        assert_eq!(retouched(&[0, 2, 3, 5], &equalized), vec![0, 1, 2, 3]);
-        assert_eq!(retouched(&[1, 4], &equalized), vec![4, 5]);
-        assert_eq!(retouched(&[1, 5], &equalized), Vec::<u32>::new());
-        assert_eq!(retouched(&[2, 3], &[false; 3]), vec![2, 3]);
+    fn a_copy_carries_the_alleles_of_the_ancestral_copy_its_base_comes_from() {
+        // Tres individuos (copias 0 a 5): el 0 cambia de orden en la base
+        // 50 y su copia 1 no; el 1, sin autofecundar; el 2, todo de la
+        // segunda copia de su antepasado.
+        let whole = |source| vec![segments(&[(0, 100, source)])];
+        let selfed = [
+            [vec![segments(&[(0, 50, 1), (50, 100, 0)])], whole(0)],
+            [whole(0), whole(1)],
+            [whole(1), whole(1)],
+        ];
+        let inherited = |carriers: &[u32], pos| inherited_by(carriers, &selfed, 0, pos);
+        assert_eq!(inherited(&[0], 49), [1]);
+        assert_eq!(inherited(&[0], 50), [0, 1]);
+        assert_eq!(inherited(&[1], 49), [0]);
+        assert_eq!(inherited(&[1], 50), [0_u32; 0]);
+        assert_eq!(inherited(&[2], 49), [2]);
+        assert_eq!(inherited(&[3], 50), [3]);
+        assert_eq!(inherited(&[4], 50), [0_u32; 0]);
+        assert_eq!(inherited(&[5], 50), [4, 5]);
+        assert_eq!(inherited(&[0, 1, 3, 4, 5], 49), [0, 1, 3, 4, 5]);
+        assert_eq!(inherited(&[1, 2, 5], 49), [0, 2, 4, 5]);
+        assert_eq!(inherited(&[], 49), [0_u32; 0]);
     }
 
     /// Lo suministrado ocupa su `REF` entero (V2-MUT-05): las bases de

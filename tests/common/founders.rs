@@ -2,11 +2,13 @@
 //! 03).
 //!
 //! Los fundadores los genera `gps run` con `[founders]` ([`generate_founders`]).
-//! Tres guiones de Python, en `tests/founders/`, leen o simulan con msprime
+//! Los guiones de Python de `tests/founders/` leen o simulan con msprime
 //! **por su cuenta**, sin el ayudante: el lado de msprime del juez de
 //! identidad (`partitions.py`), las secuencias de referencia de los
-//! estadísticos sin fórmula (`reference.py`) y los puntos de corte de las
-//! genealogías, para el mapa de recombinación (`breakpoints.py`). Se ejecutan con el mismo
+//! estadísticos sin fórmula (`reference.py`), los puntos de corte de las
+//! genealogías, para el mapa de recombinación (`breakpoints.py`), los
+//! microsatélites (`repeats.py`) y el pedigrí de autofecundaciones
+//! (`selfing.py`). Se ejecutan con el mismo
 //! intérprete que el ayudante, el del entorno fijado por
 //! `helper/environment.py.lock` que prepara uv
 //! ([`genome_population_simulator::helper::resolve_python`]), así que sus
@@ -20,7 +22,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use genome_population_simulator::cross::{Segments, SequenceRates};
+use genome_population_simulator::founders::{homozygous_runs, selfed_copies};
 use genome_population_simulator::helper::{Interpreter, resolve_python};
+use genome_population_simulator::rng::RootSeed;
+use serde_json::Value;
 
 use super::{gps, read_gz};
 
@@ -261,6 +267,21 @@ pub fn with_selfing(config: &str, rate: f64) -> String {
         })
         .expect("the configuration has a recombination");
     config.replacen(line, &format!("{line}\nselfing = {rate:?}"), 1)
+}
+
+/// La configuración `config` (de [`with_selfing`]) con `[founders]
+/// selfing_recombination_rate = <rate>`, la tasa de las meiosis de la
+/// autofecundación (V3-AUT-09).
+pub fn with_selfing_recombination(config: &str, rate: f64) -> String {
+    let line = config
+        .lines()
+        .find(|line| line.starts_with("selfing = "))
+        .expect("the configuration has a selfing rate");
+    config.replacen(
+        line,
+        &format!("{line}\nselfing_recombination_rate = {rate:e}"),
+        1,
+    )
 }
 
 /// Los puntos de corte de cada genealogía del directorio `trees`, por
@@ -577,6 +598,155 @@ pub fn record_spans(truth: &Path) -> Vec<(String, usize, usize, bool)> {
                 position + fields[3].len() - 1,
                 fields[7].contains("RUS="),
             )
+        })
+        .collect()
+}
+
+/// Lo que `scenario.json` anota de la autofecundación de un individuo
+/// (V3-AUT-04).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelfedIndividual {
+    pub id: String,
+    pub generations: u64,
+    /// Los tramos homocigotos: secuencia, primera y última base (base 1, fin
+    /// incluido).
+    pub runs: Vec<(String, usize, usize)>,
+}
+
+impl SelfedIndividual {
+    /// Si la base `position` (base 1) de `sequence` cae en un tramo.
+    pub fn homozygous_at(&self, sequence: &str, position: usize) -> bool {
+        self.runs
+            .iter()
+            .any(|(name, start, end)| name == sequence && (*start..=*end).contains(&position))
+    }
+
+    /// Las bases de `sequence` en algún tramo.
+    pub fn bases_in(&self, sequence: &str) -> usize {
+        self.runs
+            .iter()
+            .filter(|(name, ..)| name == sequence)
+            .map(|(_, start, end)| end - start + 1)
+            .sum()
+    }
+
+    /// Cuántas secuencias de `lengths` tienen algún tramo que no las cubre
+    /// enteras: las secuencias «a medias», que la versión 2 no daba.
+    pub fn partial_sequences(&self, lengths: &[(String, usize)]) -> usize {
+        lengths
+            .iter()
+            .filter(|(name, length)| (1..*length).contains(&self.bases_in(name)))
+            .count()
+    }
+}
+
+/// Los individuos de `founders.selfing.individuals` de un `scenario.json`, en
+/// su orden, tras comprobar la forma de V3-AUT-04 en cada uno contra
+/// `lengths`, las secuencias de la referencia y su longitud, en orden: las
+/// claves justas; los tramos dentro de su secuencia, en orden y separados por
+/// al menos una base; `bases`, la suma, y `genome_fraction`, su parte de la
+/// referencia; y ningún tramo con T = 0.
+pub fn selfed_individuals(scenario: &Value, lengths: &[(String, usize)]) -> Vec<SelfedIndividual> {
+    let genome: usize = lengths.iter().map(|(_, length)| length).sum();
+    let number = |value: &Value| usize::try_from(value.as_u64().unwrap()).unwrap();
+    scenario["founders"]["selfing"]["individuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|individual| {
+            let keys: Vec<&String> = individual.as_object().unwrap().keys().collect();
+            assert_eq!(
+                keys.iter()
+                    .map(|k| k.as_str())
+                    .collect::<std::collections::BTreeSet<_>>(),
+                ["id", "generations", "runs", "bases", "genome_fraction"].into(),
+                "{individual}"
+            );
+            let runs: Vec<(String, usize, usize)> = individual["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|run| {
+                    assert_eq!(run.as_object().unwrap().len(), 3, "{run}");
+                    (
+                        run["sequence"].as_str().unwrap().to_owned(),
+                        number(&run["start"]),
+                        number(&run["end"]),
+                    )
+                })
+                .collect();
+            let order = |name: &str| lengths.iter().position(|(id, _)| id == name).unwrap();
+            for (name, start, end) in &runs {
+                assert!(
+                    1 <= *start && start <= end && *end <= lengths[order(name)].1,
+                    "{individual}"
+                );
+            }
+            for pair in runs.windows(2) {
+                let (a, b) = (&pair[0], &pair[1]);
+                assert!(
+                    order(&a.0) < order(&b.0) || (a.0 == b.0 && a.2 + 1 < b.1),
+                    "{individual}"
+                );
+            }
+            let bases: usize = runs.iter().map(|(_, start, end)| end - start + 1).sum();
+            assert_eq!(number(&individual["bases"]), bases, "{individual}");
+            let fraction = individual["genome_fraction"].as_f64().unwrap();
+            assert!(
+                (fraction - bases as f64 / genome as f64).abs() < 1e-12,
+                "{individual}"
+            );
+            let generations = individual["generations"].as_u64().unwrap();
+            assert!(generations > 0 || runs.is_empty(), "{individual}");
+            SelfedIndividual {
+                id: individual["id"].as_str().unwrap().to_owned(),
+                generations,
+                runs,
+            }
+        })
+        .collect()
+}
+
+impl FoundersCase {
+    /// Las secuencias del caso y su longitud, en orden.
+    pub fn lengths(&self) -> Vec<(String, usize)> {
+        self.sequence_ids()
+            .into_iter()
+            .map(|id| (id, self.length))
+            .collect()
+    }
+}
+
+/// Las copias de cada individuo de un caso con tasa uniforme, como tramos de
+/// las dos de su antepasado, **calculadas con la función de gps**
+/// ([`selfed_copies`]) y la T de `scenario.json`; exige que sus tramos
+/// homocigotos sean los publicados. `scenario.json` no dice de qué copia del
+/// antepasado viene cada base, y los jueces de la conversión y de los
+/// microsatélites lo necesitan para saber qué alelos tiene que llevar cada
+/// copia. Que esos tramos son los de la verdad lo comprueba, sin esta
+/// función, el juez de identidad de `tests/founders_identity.rs`
+/// (V3-VAL-20), y que su distribución es la debida, `tests/founders_selfing.rs`.
+pub fn selfed_copies_of(case: &FoundersCase, scenario: &Value) -> Vec<[Segments; 2]> {
+    let seed = RootSeed::parse(&format!("{:064x}", case.seed)).unwrap();
+    let lengths = case.lengths();
+    let rates = vec![SequenceRates::Uniform(case.recombination_rate); lengths.len()];
+    selfed_individuals(scenario, &lengths)
+        .iter()
+        .map(|individual| {
+            let copies = selfed_copies(
+                seed,
+                &individual.id,
+                individual.generations,
+                &lengths,
+                &rates,
+            )
+            .unwrap();
+            let runs: Vec<(String, usize, usize)> = homozygous_runs(&copies)
+                .into_iter()
+                .map(|(seq, start, end)| (lengths[seq].0.clone(), start + 1, end))
+                .collect();
+            assert_eq!(runs, individual.runs, "{}", individual.id);
+            copies
         })
         .collect()
 }

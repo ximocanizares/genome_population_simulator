@@ -82,6 +82,12 @@
 //!
 //! Ningún número, generación y posición se repite en un cruce, así que
 //! cada gameto tiene su flujo. Los de la entrega 26 (F1 y F2) no cambian.
+//!
+//! **La autofecundación de los fundadores** (sección 18 de la
+//! especificación, entrega 28b) usa la misma meiosis ([`crossovers`] y
+//! [`gamete`]), sin grupos de herencia y con su propio ámbito de semilla:
+//! [`crate::founders::selfed_copies`]. El origen de sus tramos es la copia,
+//! 0 o 1, del antepasado del individuo.
 
 use std::collections::BTreeMap;
 

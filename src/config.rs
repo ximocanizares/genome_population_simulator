@@ -89,6 +89,7 @@ struct RawFounders {
     recombination_rate: Option<f64>,
     recombination_map: Option<String>,
     selfing: Option<f64>,
+    selfing_recombination_rate: Option<f64>,
     python: Option<String>,
     parameters: Option<toml::Table>,
     structural: Option<RawFoundersStructural>,
@@ -517,8 +518,14 @@ pub struct Founders {
     pub recombination: Recombination,
     /// La tasa de autofecundación *s*, en [0, 1), de `selfing` (V2-FUN-01,
     /// V2-AUT-01); `None` sin la clave. Solo con ploidía 2. `Some(0.0)` no
-    /// autofecunda: F = 0, factor 1 y ningún retoque.
+    /// autofecunda: F = 0, factor 1 y T = 0 para todos.
     pub selfing: Option<f64>,
+    /// `selfing_recombination_rate` (V3-AUT-09): la tasa uniforme de las
+    /// meiosis de la autofecundación, por base, en
+    /// [0, [`MAX_RECOMBINATION_RATE`]], en lugar de `recombination`, que es la
+    /// que usan sin la clave (`None`). No cambia lo que recibe msprime. Solo
+    /// con `selfing`.
+    pub selfing_recombination_rate: Option<f64>,
     /// El intérprete de Python que sustituye a uv (V2-AYU-02). Un nombre sin
     /// separador de directorios se queda tal cual, para buscarlo en `PATH`;
     /// una ruta relativa se resuelve contra el directorio del TOML.
@@ -1105,8 +1112,9 @@ impl Scenario {
                 check_founders_compatibility(&raw)?;
                 let founders = parse_founders(founders, base)?;
                 check_founders_microsatellites(&founders, raw.microsatellites.as_ref())?;
-                // V2-AUT-01: el retoque iguala la segunda copia a la primera,
-                // y el reescalado de Nordborg es el de un diploide.
+                // V2-AUT-01: la autofecundación (V3-AUT-01) forma las dos
+                // copias de un diploide, y el reescalado de Nordborg es el
+                // suyo.
                 if founders.selfing.is_some() && ploidy != 2 {
                     return error(format!(
                         "[founders] selfing (la autofecundación) solo se admite en diploides, \
@@ -1974,6 +1982,21 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
             "[founders] selfing, la tasa de autofecundación, debe estar en [0, 1); vale {selfing}"
         ));
     }
+    if let Some(rate) = raw.selfing_recombination_rate {
+        if raw.selfing.is_none() {
+            return error(
+                "[founders] selfing_recombination_rate, la tasa de recombinación de las \
+                 generaciones de autofecundación, necesita [founders] selfing: sin ella no hay \
+                 autofecundación; añádela o quita la clave",
+            );
+        }
+        if !(0.0..=MAX_RECOMBINATION_RATE).contains(&rate) {
+            return error(format!(
+                "[founders] selfing_recombination_rate, la tasa de recombinación de las \
+                 generaciones de autofecundación, debe estar en [0, 1e-4]; vale {rate}"
+            ));
+        }
+    }
     let python = match raw.python {
         None => None,
         Some(python) if python.is_empty() => {
@@ -2010,9 +2033,15 @@ fn parse_founders(raw: RawFounders, base: &Path) -> Result<Founders, String> {
         recombination,
         // `-0.0` pasa el rango y se anotaría tal cual en `scenario.json`: se
         // guarda como 0, que es lo que significa.
-        selfing: raw.selfing.map(|s| if s == 0.0 { 0.0 } else { s }),
+        selfing: raw.selfing.map(unsigned_zero),
+        selfing_recombination_rate: raw.selfing_recombination_rate.map(unsigned_zero),
         python,
     })
+}
+
+/// `value`, con el cero sin signo.
+fn unsigned_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 /// `[founders.structural]` (V2-CON-05): la fracción de inserciones en
