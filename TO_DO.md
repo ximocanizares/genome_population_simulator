@@ -55,13 +55,30 @@ menor sin efecto en la salida:
 
 De la entrega 28b de la versión 3 (revisión adversarial del 02/01/2027):
 
-- **El juez de la conversión falla con densidades altas, sin causa
-  conocida.** Con `snp_rate`, `indel_rate` y `structural_rate` a 8e-6, 6e-6 y
-  2e-6 (unas dos o tres veces las de la prueba), «la verdad no se explica con
-  los alelos del .trees» en 11 de 12 semillas, **también sin autofecundación**,
-  así que viene de la versión 2. Falta saber si es un límite del juez
-  (`tests/founders_identity.rs`) o un defecto del programa. La puerta externa
-  del VCF no ha fallado.
+- **El juez de la conversión falla con densidades altas: es un límite del
+  juez, no un defecto de gps** (investigado el 02/01/2027). Con `snp_rate`,
+  `indel_rate` y `structural_rate` a 8e-6, 6e-6 y 2e-6 falla en 11 de 12
+  semillas, sin autofecundación. El juez (`tests/founders_identity.rs`)
+  deduce las formas hacia atrás, desde la verdad, y:
+  - en 9 semillas no sabe que un estructural anula los alelos pequeños de su
+    copia por el **envoltorio** del grupo (F1-EST-06), aunque el registro del
+    alelo no toque la huella;
+  - en 1 (282001) juzga el estructural antes que la deleción de una base que
+    sale en la misma posición y que explica su `*`;
+  - en 1 (282008) no cuenta que una deleción alineada a la izquierda borra
+    otras bases, y rechaza un `*` correcto.
+
+  Se comprobó con una comparación hacia delante e independiente: los alelos
+  del `.trees`, con la forma sorteada de cada uno y las reglas de la
+  especificación, dan el haplotipo de cada copia. Coinciden los 20 880
+  haplotipos de 174 escenarios, hasta un sitio cada 2 bases, y `bcftools
+  consensus` los reproduce desde la verdad en los 84 en que se pasó. La 2.0.2
+  da los mismos haplotipos y la misma verdad en esos 84. No cubre la
+  autofecundación, los microsatélites ni el sorteo de las formas, que se da
+  por bueno. En lo que anula un estructural no es del todo independiente: para
+  los detalles que la especificación no fija se miró el código de gps.
+  Decidido por el responsable el 02/01/2027: la comparación pasa a las
+  pruebas en la entrega 29 (cierre de la versión 3).
 - El mismo juez, con las densidades de la prueba y `selfing = 0.6`, falla con la
   semilla 282010 al comparar lo anulado: cuenta como anulado un sitio que gps
   cuenta como borrado por una deleción homocigota. Es del juez.
